@@ -959,7 +959,8 @@ impl Adoption for Claude {
                     &record.program,
                 );
             let program = (!outdated).then_some(self.program.updates());
-            let recovery = thread::Recovery::new(controller, note, program);
+            let tools = self.relay.as_ref().map(|relay| relay.resume_held(session));
+            let recovery = thread::Recovery::new(controller, note, program, tools);
             if legacy_holder && recovery.is_idle() {
                 drop(threads);
                 recovery.stop().await?;

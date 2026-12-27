@@ -45,7 +45,7 @@ pub(super) fn remove(places: &Places, in_keyring: bool, report: &mut Report) {
     if in_keyring {
         match app.opens().map(|program| forget_key(&program, places)) {
             Some(Ok(())) => report.signed_out.push("This computer’s app key".into()),
-            Some(Err(error)) => report.problems.push(format!("The app’s key in the keyring stays: {error}. {DELETE_KEY}")),
+            Some(Err(error)) => report.problems.push(format!("{} {DELETE_KEY}", super::stays("The app’s key in the keyring stays", &error))),
             None => report.problems.push(format!("The app’s key in the keyring stays. {DELETE_KEY}")),
         }
     }
@@ -224,7 +224,7 @@ impl Places {
         if let Some(app) = &self.app
             && let Err(error) = app.finish_removal()
         {
-            report.problems.push(format!("{} stays: {error}", app.aside().display()));
+            report.problems.push(super::stays(&format!("{} stays", app.aside().display()), &error));
         }
         let settings = (choice == Choice::All && self.only_the_app()?).then(|| self.home.clone());
         // (What was set aside and stays has been said.)
@@ -233,7 +233,7 @@ impl Places {
             match remove_any(&path) {
                 Ok(true) => report.removed.push(path),
                 Ok(false) => {}
-                Err(stays) => report.problems.push(stays.to_string()),
+                Err(stays) => report.problems.push(super::left(&stays)),
             }
         }
         Ok(report)

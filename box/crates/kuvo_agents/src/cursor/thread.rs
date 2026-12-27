@@ -28,7 +28,7 @@ use crate::{
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, RelayedServer, TOOL_SERVER_NAME, ToolRelay, Wiring, args_text, env_text},
+    tool_relay::{AgentTools, HeldTools, Holder, RelayedServer, TOOL_SERVER_NAME, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -71,6 +71,7 @@ async fn mcp_servers(
 }
 
 pub struct Recovery {
+    tools: Option<HeldTools>,
     controller: Controller,
     note: Option<TurnNote>,
     meta: Metadata,
@@ -83,8 +84,10 @@ impl Recovery {
         note: Option<TurnNote>,
         meta: Metadata,
         outdated: bool,
+        tools: Option<HeldTools>,
     ) -> Self {
         Self {
+            tools,
             controller,
             note,
             meta,
@@ -97,6 +100,9 @@ impl Recovery {
             .is_some_and(|n| n.session == turn.session && n.turn == turn.turn)
     }
     pub async fn stop(mut self) -> io::Result<()> {
+        if let Some(tools) = self.tools {
+            tools.stop();
+        }
         let _ = self.controller.input.signal("SIGTERM").await;
         let _ = self.controller.input.bye().await;
         Ok(())
@@ -126,7 +132,8 @@ pub struct Conversation {
 impl Conversation {
     pub fn spawn(shared: Arc<Shared>, context: SessionContext, recovery: Option<Recovery>) -> Self {
         let (commands, rx) = mpsc::channel(32);
-        let holder_id = shared.relay.as_ref().map_or(0, ToolRelay::allocate_holder);
+        let holder_id = recovery.as_ref().and_then(|old| old.tools.as_ref())
+            .map_or_else(|| shared.relay.as_ref().map_or(0, ToolRelay::allocate_holder), |tools| tools.holder);
         tokio::spawn(Actor::new(shared, context, holder_id, commands.clone(), recovery).run(rx));
         Self { commands }
     }
@@ -610,21 +617,29 @@ impl Actor {
             }
         }
         drop(resolved_bun);
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-
-        let (selection, withdrawn) = {
-            let _guard = tokio::select! {
-                guard = self.shared.catalog_refresh.lock() => guard,
-                _ = cancel.cancelled() => return Err(stopped()),
-            };
+        let inspect = async {
+            let _guard = self.shared.catalog_refresh.lock().await;
             let rpc = &self.worker.as_ref().expect("worker").rpc;
-            let raw = tokio::select! {
-                res = rpc.request("inspect", Some(self.shared.catalog_params(&api_key, &credential)), Some(super::SIDECAR_TIMEOUT)) => res.map_err(io::Error::from),
-                _ = cancel.cancelled() => return Err(stopped()),
-            };
-            let cat = self.shared.catalog_result(&credential, raw)?;
+            let raw = rpc.starting("inspect", self.shared.catalog_params(&api_key, &credential))
+                .await.map_err(io::Error::from)?;
+            self.shared.catalog_result(&credential, Ok(raw))
+        };
+        // Cancelling a launch says nothing about the account's saved models.
+        let inspected = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(stopped()),
+            result = inspect => result,
+        };
+        let cat = match inspected {
+            Ok(cat) => cat,
+            Err(error) => {
+                if let Some(worker) = self.worker.take() {
+                    worker.rpc.abort_start().await;
+                }
+                return Err(error);
+            }
+        };
+        let (selection, withdrawn) = {
             // A subagent with a Cursor model of its own runs under the same rules.
             for (name, agent) in &mut agents {
                 let Some(id) = agent["model"]["id"].as_str().map(str::to_owned) else { continue };

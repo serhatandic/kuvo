@@ -673,14 +673,25 @@ mod mac {
         let loaded = call(&["print", &service])?;
         let present = loaded || path.try_exists()?;
         if !check && present {
-            if loaded && !call(&["bootout", &service])? {
+            // (One that's at work is taken out once it has ended, and launchd says it isn't done yet.)
+            if loaded && !call(&["bootout", &service])? && !gone(|| call(&["print", &service]))? {
                 return Err(io::Error::other(
-                    "Couldn't unload the Kuvo rescue LaunchAgent",
+                    "Kuvo couldn’t confirm that its rescue job had stopped.",
                 ));
             }
             files::remove_file_synced(&path)?;
         }
         Ok(Some(present))
+    }
+
+    fn gone(mut loaded: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
+        for _ in 0..20 {
+            if !loaded()? {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(false)
     }
 
     fn path(profile: &Path) -> PathBuf {
@@ -876,6 +887,38 @@ mod tests {
         );
         assert!(!path.exists());
         assert_eq!(writes, 4, "register once, replace once, unload once");
+    }
+
+    #[test]
+    fn a_macs_rescue_job_goes_from_whatever_an_earlier_removal_left_of_it() {
+        // (`busy`: it's at work, so launchd says it isn't done, and it's gone a moment later.)
+        for (file, loaded, busy) in [(true, true, false), (true, true, true), (true, false, false), (false, true, false), (false, true, true), (false, false, false)] {
+            let profile = tempfile::tempdir().unwrap();
+            let path = profile.path().join("Library/LaunchAgents").join(format!("{LABEL}.plist"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if file {
+                fs::write(&path, "").unwrap();
+            }
+            let (mut there, mut looks) = (loaded, 0);
+            let mut call = |args: &[&str]| -> io::Result<bool> {
+                match args[0] {
+                    "print" => {
+                        looks += 1;
+                        there &= !(busy && looks > 3);
+                        Ok(there)
+                    }
+                    "bootout" => {
+                        there &= busy;
+                        Ok(!busy)
+                    }
+                    _ => panic!("unexpected launchctl call"),
+                }
+            };
+            let state = format!("its file {file}, loaded {loaded}, at work {busy}");
+            assert_eq!(mac::uninstall_with(profile.path(), false, "gui/123", &mut call).unwrap(), Some(file || loaded), "{state}");
+            assert_eq!(mac::uninstall_with(profile.path(), false, "gui/123", &mut call).unwrap(), Some(false), "{state}");
+            assert!(!path.exists() && !there, "{state}");
+        }
     }
 
     #[test]

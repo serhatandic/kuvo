@@ -323,7 +323,7 @@ impl Projection {
             .role(gpui::Role::Status)
             .aria_label(text.clone());
         if !stale && !idle && !attention {
-            // (Whose turn it is, or who it waits for, by its own face; between turns, a plain one.)
+            // The speaker's own face or mark. Between turns the same space stays empty.
             let waiting = self.waits(d);
             let speaker = waiting.map(|w| &w.member).or(d.speaker.as_ref()).and_then(|speaker| person(d, speaker));
             let line = if let Some(waiting) = waiting {

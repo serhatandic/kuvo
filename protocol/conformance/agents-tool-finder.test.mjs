@@ -556,3 +556,32 @@ test("a long conversation gives its latest message and a file with the middle to
   const full = fs.readFileSync(file, "utf8");
   for (const row of messages) assert.ok(full.includes(row.text.trim()), row.id);
 });
+
+test("A late local relay tells the same agent when its tools arrive", { skip: process.platform === "win32", timeout: 35000 }, async t => {
+  const { env, listener, route, home } = await onBox(t,
+    (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
+    (home, id, directory) => seedSession(home, id, { directory, model: "default", ...allowed }));
+  write(path.join(env.HOME, "claude-script.json"), JSON.stringify({ hello: [{ until: "go" }, result(["$UUID"])] }));
+  const sent = await request(listener, "POST", route + "/prompt", { id: "msg_late", text: "hello" }, headers, 15000);
+  assert.equal(sent.status, 200, sent.text);
+  const given = await until(() => heard(path.join(env.HOME, "claude-heard.jsonl"))
+    .find(line => line.request?.subtype === "mcp_set_servers")?.request.servers.kuvo, "No tool server", 10000);
+  const socket = given.env.KUVO_TOOL_SOCKET;
+  assert.equal(socket, path.join(home, "run", "agents", "tools.sock"));
+  fs.renameSync(socket, socket + ".later");
+  const tools = new Tools(given, env);
+  t.after(() => tools.close());
+  try {
+    let initial;
+    tools.open().then(names => { initial = names; });
+    await until(() => initial, "The tool server didn't answer while the relay was away.", 6000);
+    assert.ok(PAIR.every(name => initial.includes(name)));
+  } finally {
+    fs.renameSync(socket + ".later", socket);
+  }
+  await until(() => tools.changed, "The agent wasn't told to check again.", 9000);
+  const listed = await tools.ask("tools/list");
+  assert.deepEqual(listed.result.tools.map(tool => tool.name).sort(), [...LISTED, ...PAIR, ...INTEGRATIONS].sort());
+  assert.equal((await tools.call("find_tools", { query: "queue_labels" })).isError, false);
+  write(path.join(env.HOME, "go"), "");
+});

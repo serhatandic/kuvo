@@ -1,8 +1,8 @@
 //! A conversation hears of the sessions it started (PROTOCOL.md, "Work"): as one finishes what it
 //! asked of it (`turns::Request`: at its first turn's end, with what still runs, and once more as
 //! nothing does), fails or asks for something, the box writes to it, as a wake-up does, so it never
-//! checks on them. Those that come close together go as one message, kept in `run/work/wakes.json`
-//! until it's there, so none is lost to the box starting again; `kuvo_store::work::TOLD` says up to
+//! checks on them. Those that come close together go as one message. Batches beginning with asks
+//! wait in `TOLD.askBatches`, other news in `run/work/wakes.json`. `kuvo_store::work::TOLD` says up to
 //! where in each session's conversation its starter was told, so what came after is what's news. Each changes its bot's work, for clients to read again.
 
 pub mod answers;
@@ -12,6 +12,8 @@ mod due;
 mod held;
 mod holding;
 mod led;
+mod open_asks;
+mod remote_asks;
 pub mod lines;
 pub mod question;
 pub mod services;
@@ -281,9 +283,13 @@ impl Watcher {
         // (Who has what's asked can change with a starter's queue held, or it archived or gone.)
         let mut queues = engine.work_engine().queue_changes();
         let mut listed = self.work().sessions.clone();
+        let mut peers = self.work().peers.watch();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
             let before = self.kept().told().await;
+            if before.as_ref().is_some_and(|told| told["askTurns"].as_object().is_some_and(|turns| !turns.is_empty())) {
+                self.work().returning.store(true, Ordering::Release);
+            }
             if before.is_some() {
                 self.kept().reconcile_ask_news().await;
                 self.kept().note_reports().await;
@@ -322,6 +328,13 @@ impl Watcher {
                         Ok(()) => self.left_running_changed(),
                         Err(_) => left_running = None,
                     },
+                    _ = self.work().ask_turns.notified() => {
+                        let watcher = self.clone();
+                        tokio::spawn(async move { watcher.look_at_held(None).await; });
+                    }
+                    Ok(()) = peers.changed() => {
+                        if !engine.work_engine().waiting_asks().is_empty() { self.held_changed(); }
+                    }
                     Ok(()) = queues.changed() => self.held_changed(),
                     true = listed.changed_beyond_moments() => self.held_changed(),
                     event = async {
@@ -606,12 +619,9 @@ impl Watcher {
             (Some(_), Some(id), None) if elsewhere => {
                 let line = wake_line_shown(&lines);
                 let news: Vec<_> = lines.iter().map(|line| session_news::Line { text: line.clone(), ended: ended(line) }).collect();
-                let left = self.work().news_elsewhere(starter, &id, &news, &line, asks);
+                let asked = lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned()).collect();
+                let left = self.work().news_elsewhere(starter, &id, &news, &line, asks, asked).await;
                 let left = matches!(left, Some(Ok(())));
-                if left {
-                    let asked = lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned());
-                    self.kept().discard_ask_news(asked).await;
-                }
                 left.then_some(id)
             }
             _ => None,
@@ -670,7 +680,7 @@ impl Watcher {
         for sent in &unread {
             for ask in sent.ask_lines.values() {
                 let told = self.kept().session_told(&ask.session).await;
-                if told.told_ask(Some(&ask.ask)) {
+                if told.told_ask(Some(&ask.ask)) && !told.ask_handed_on.contains(&ask.ask) {
                     open.insert((ask.session.clone(), ask.ask.clone()));
                 }
             }
@@ -833,7 +843,7 @@ impl Watcher {
                 .written_to(&engine, &session, starter.is_some(), stopped)
                 .await;
         }
-        // Its own turn over: what it read there and left unanswered is the person's.
+        // Its turn ended. Check what it read and left unanswered.
         if kind.starts_with("session.execution") && kind != "session.execution.started" {
             let (watcher, id) = (self.clone(), session_id.clone());
             tokio::spawn(async move { watcher.look_at_held(Some(&id)).await });
@@ -921,21 +931,12 @@ impl Watcher {
                         .suppress_ask_news(&session_id, ask.map(str::to_owned).into_iter()).await;
                     return;
                 }
-                let (line, ask) = match kind {
-                    "form.created" => {
-                        let form = if data["form"].is_object() {
-                            &data["form"]
-                        } else {
-                            data
-                        };
-                        (self.work().form_line(&session, form), form["id"].as_str())
-                    }
-                    _ => (
-                        self.work().permission_line(&session, data),
-                        data["id"].as_str(),
-                    ),
-                };
-                self.tell_asks_once(&session_id, &starter, vec![(ask.map(str::to_owned), line)]).await;
+                // Name it against the same set list_sessions and answer_ask see. A reply
+                // may already have overtaken the event.
+                if let Some(open) = open_asks::current(&engine, &session_id).await {
+                    let asks = open.iter().map(|item| (Some(item.ask.id().to_owned()), item.line(self.work(), &session))).collect();
+                    self.tell_asks_once(&session_id, &starter, asks).await;
+                }
             }
         }
     }

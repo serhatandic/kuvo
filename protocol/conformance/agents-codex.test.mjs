@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import {
-  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, toldHeader, until, withoutPersonLine, write, yourInstructions,
+  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, queueReady, releasedStart, request, scratch, toldHeader, until, withoutPersonLine, write, yourInstructions,
 } from "./adapter.mjs";
 import {
   answerSessionAsk, assertCommandCard, assertMatch, assertPreservedParentTranscript, askFirst, idles, sessionAsks, keptListener, steps, stopFixtureHolders, stopPids, texts, toolCalls,
@@ -3370,3 +3370,95 @@ test("dismissing an idle child's question leaves it idle", { timeout: 90000 }, (
     await codex.stop();
     assert.deepEqual(starts(), []);
   }));
+
+// Exercise an update while the thread is running and while it is still
+// loaded between turns, as well as ordinary restarts of this build.
+const toolRestarts = ["this build"];
+if (process.env.KUVO_LEAD_BIN) toolRestarts.push("the previous build", "the previous build between turns");
+for (const from of toolRestarts) {
+  test("Codex keeps calling the Work Queue during a turn across a restart from " + from, { timeout: 120000 }, async t => {
+    const codex = await scriptedCodex();
+    t.after(() => codex.close());
+    const id = "ses_ongoingTools";
+    codex.go("keep-tools");
+    codex.seed(id, { permissions: [], metadata: { kuvo: { applied: "fullAccess" } } });
+    const step = { type: "mcpToolCall", id: "call_queue", server: "kuvo", tool: "queue_list", arguments: {}, status: "inProgress" };
+    const started = item("item/started", step);
+    const done = item("item/completed", { ...step, status: "completed", result: { content: [] } });
+    codex.script("First", [started, { queue: "before" }, { until: "resume-first" }, { queue: "first" }, done]);
+    codex.script("Second", [started, { checkpoint: "running" }, { until: "resume-second" },
+      { queue: "after", checkRelease: true }, done]);
+
+    async function start(binary) {
+      await codex.start(binary);
+      await queueReady((method, route) => request(codex.listener, method, route, undefined, headers));
+    }
+    async function call(label) {
+      const answer = await until(() => codex.heard().find(line => line.queue === label),
+        () => "No tool answer at " + label, 30000);
+      assert.equal(answer.ok, label !== "closed", label + ": " + answer.status);
+      return answer;
+    }
+    const initial = from === "this build" ? codex.binary : boxBinary(process.env.KUVO_LEAD_BIN);
+    await start(initial);
+    await codex.prompt(id, "First");
+    const before = await call("before");
+    await codex.crash();
+    await start(from === "the previous build between turns" ? initial : codex.binary);
+    codex.go("resume-first");
+    const first = await call("first");
+    assert.equal(first.pid, before.pid);
+    assert.equal(first.tools, before.tools);
+    await codex.idles(id);
+
+    await until(() => {
+      const holder = heldCodex(codex.home);
+      return holder && !Object.keys(holder.meta.turns ?? {}).length;
+    }, "The holder did not finish the first turn");
+    // An idle thread can still be loaded in the same shared app-server. Its
+    // previous key is retired. A new turn must get the new configuration.
+    await codex.crash();
+    await start();
+    await codex.prompt(id, "Second");
+    const running = await until(() => codex.heard().find(line => line.checkpoint === "running"), "No second turn");
+    assert.equal(running.pid, first.pid);
+    await codex.crash();
+    await start();
+    codex.go("resume-second");
+    const after = await call("after");
+    assert.equal(after.pid, running.pid);
+    assert.equal(after.tools, running.tools);
+    assert.equal(codex.sent("turn/start").length, 2);
+    await codex.idles(id, 2);
+
+    const removed = await request(codex.listener, "DELETE", `kuvo/sessions/${id}`, {}, headers);
+    assert.equal(removed.status, 200);
+    codex.go("deleted");
+    assert.equal((await call("closed")).status, "HTTP 401");
+  });
+}
+
+test("Codex loses its tools when a restart finds the conversation gone", { timeout: 60000 }, async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
+  const id = "ses_toolsGone";
+  codex.go("keep-tools");
+  codex.seed(id, { permissions: [], metadata: { kuvo: { applied: "fullAccess" } } });
+  codex.script("Wait here", [
+    item("item/started", { type: "mcpToolCall", id: "queue", server: "kuvo", tool: "queue_list",
+      arguments: {}, status: "inProgress" }), { queue: "open", checkRelease: true }, "stop",
+  ]);
+  await codex.start();
+  await queueReady((method, route) => request(codex.listener, method, route, undefined, headers));
+  await codex.prompt(id, "Wait here");
+  const reply = await until(() => codex.heard().find(line => line.queue === "open"), "No initial call");
+  assert.equal(reply.ok, true);
+  await codex.crash();
+  fs.renameSync(path.join(codex.home, "agents/sessions", id), path.join(codex.root, "gone"));
+  await codex.start();
+  await until(() => codex.sent("turn/interrupt").length, "The abandoned turn was never stopped");
+  codex.go("deleted");
+  const last = await until(() => codex.heard().find(line => line.queue === "closed"), "No final call");
+  assert.equal(last.tools, reply.tools);
+  assert.equal(last.status, "HTTP 401");
+});

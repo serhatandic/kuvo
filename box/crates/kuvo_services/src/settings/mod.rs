@@ -19,6 +19,7 @@ mod kit;
 mod mcp;
 mod mcp_sign_in;
 mod model_settings;
+pub use model_settings::CheckAccounts;
 mod new_sessions;
 mod pages;
 mod permissions;
@@ -194,6 +195,7 @@ struct Settings {
     removal: removal::Standing,
     /// Local account slots to keep visible read-only during a restart.
     last_agents: std::sync::Mutex<Vec<Value>>,
+    account_rows: every_account::Recent,
     /// This Mac's screen, where Open System Settings asked from another computer opens its pane.
     screen: Arc<dyn crate::mac_permissions::Screen>,
     /// The permissions whose pane was opened on this Mac's screen just now, and when.
@@ -321,6 +323,8 @@ struct Context {
     /// Read for a search (`search.rs`): Storage starts no measuring and lists no sessions, and the
     /// Vault reads no activity.
     searching: bool,
+    /// One read for the revision check and the local action it authorizes, never for the reply.
+    checked_accounts: Option<Arc<Value>>,
     parts: Option<Arc<tabs::Parts>>,
     refresh: bool,
     vault_action: Option<vault::Needs>,
@@ -359,6 +363,7 @@ impl Context {
             vault_client: Default::default(),
             quiet: false,
             searching: false,
+            checked_accounts: None,
             parts: None,
             refresh: true,
             vault_action: None,
@@ -374,6 +379,10 @@ impl Context {
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.ask_with(method, path, body, http::Extensions::new()).await
+    }
+
+    async fn ask_with(&self, method: Method, path: &str, body: Option<Value>, mut extensions: http::Extensions) -> Result<Value, Refusal> {
         let receipt = method == Method::PATCH && path == "kuvo/config";
         let request = DispatchRequest {
             method,
@@ -388,7 +397,6 @@ impl Context {
                 .unwrap_or_default(),
             caller: self.asker().caller.clone(),
         };
-        let mut extensions = http::Extensions::new();
         if path.starts_with("kuvo/vault") {
             let client = self
                 .vault_client
@@ -592,9 +600,22 @@ async fn changed(
     if section == Section::Vault {
         ctx.vault_action = Some(vault::Needs::for_row(&id,action_id.as_deref(),&given["values"]));
     }
-    let _turn = ctx.settings.turns[section as usize].lock().await;
+    // The old Accounts page and the shared one change the same local accounts.
+    let turn = if section == Section::Accounts { Section::EveryAccount } else { section };
+    let settings = ctx.settings.clone();
+    let _turn = settings.turns[turn as usize].lock().await;
+    let targets = model_settings::check_for_change(&mut ctx, section, &id, action_id.as_deref(), &given["was"]).await?;
     let page = ctx.read(section).await;
-    let row = find_row(&page, &id).ok_or_else(|| missing("That isn't on this page now."))?;
+    let row = find_row(&page, &id);
+    if let Some(action @ ("signOut" | "disconnect" | "remove")) = action_id.as_deref()
+        && let Some(on) = targets
+        && row.is_none_or(|row| find_action(row, action).is_none())
+        && every_account::already_out(&ctx, &on, action, &page)?
+    {
+        ctx.checked_accounts = None;
+        return Ok(ctx.read(section).await);
+    }
+    let row = row.ok_or_else(|| missing("That isn't on this page now."))?;
     let action = action_id.as_deref().and_then(|id| find_action(row, id));
     if !still_as_read(row, action_id.as_deref(), &given["was"]) {
         return Err(stale(page));
@@ -631,6 +652,7 @@ async fn changed(
         rule.fits(&given["value"]).map_err(bad)?;
         ctx.change(section, row, &given).await
     };
+    ctx.checked_accounts = None;
     let changed = match changed {
         Ok(changed) => changed,
         Err(error) => {
@@ -806,6 +828,7 @@ pub fn register(
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
         last_agents: Default::default(),
+        account_rows: Default::default(),
         screen: crate::mac_permissions::screen(),
         opened: Default::default(),
     });
@@ -999,6 +1022,7 @@ pub fn register(
                     let action=decoded(call.param("action"));
                     ctx.vault_action = Some(vault::Needs::for_row(&row,Some(&action),&given["values"]));
                 }
+                model_settings::check_for_change(&mut ctx, section, &decoded(call.param("row")), Some(&decoded(call.param("action"))), &given["was"]).await?;
                 let page = ctx.read(section).await;
                 let row = find_row(&page, &decoded(call.param("row")))
                     .ok_or_else(|| missing("That isn't on this page now."))?;

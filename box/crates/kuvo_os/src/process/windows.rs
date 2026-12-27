@@ -219,6 +219,25 @@ fn environment_block(env: &Environment) -> Vec<u16> {
     block
 }
 
+/// Only the holder has the job handle. Its child can still be queried directly.
+pub(super) fn process_work(who: &ProcessIdentity, so_far: &mut GroupWork) -> io::Result<()> {
+    // SAFETY: OpenProcess validates the PID. Keep one handle for identity and both counters.
+    let handle = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, who.pid) })?;
+    let process = handle.as_raw_handle();
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle stays open and each output is a distinct FILETIME.
+    ok(unsafe { GetProcessTimes(process, created, exited, kernel, user) })?;
+    if ticks(created).to_string() == who.start_identity {
+        let mut io = IO_COUNTERS::default();
+        // SAFETY: the buffer is sized for the requested counters.
+        let _ = unsafe { GetProcessIoCounters(process, &mut io) };
+        let busy = (ticks(kernel) + ticks(user)).saturating_mul(100);
+        so_far.set(io.WriteTransferCount, Duration::from_nanos(busy));
+    }
+    Ok(())
+}
+
 fn start_time(process: HANDLE) -> io::Result<String> {
     let mut times = [FILETIME::default(); 4];
     let [created, exited, kernel, user] = &mut times;

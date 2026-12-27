@@ -26,7 +26,11 @@ trap 'kill $keeper $serve 2>/dev/null; wait; exit 0' TERM
 pipe="$HOME/helper-secrets.$$"; mkfifo "$pipe"; exec 3<>"$pipe"
 /bin/sh "$home/bin/kuvo-start" serve --resident <"$pipe" 3>&- >/dev/null 2>&1 & serve=$!
 printf '{"formatVersion":1,"password":"fixture-helper","renews":true}\\n' >&3
-while :; do sleep 1 & wait $!; done
+# (Turned off or paused, its keeper ends, and it stops Kuvo and goes with it.)
+while :; do
+  sleep 1 & wait $!
+  if ! kill -0 $keeper 2>/dev/null && { [ -e "$home/run/off" ] || [ -e "$home/run/paused" ]; }; then kill $serve 2>/dev/null; wait $serve; exit 0; fi
+done
 `;
 const launchctl = `#!/bin/sh
 state="$HOME/launchd"; mkdir -p "$state"
@@ -36,7 +40,7 @@ runs() { p=$(cat "$state/pid" 2>/dev/null) && kill -0 "$p" 2>/dev/null; }
 start() { runs || { "$helper" keep --home "$HOME/.kuvo-code" </dev/null >/dev/null 2>&1 & echo $! >"$state/pid"; }; }
 case "$1:$2" in *:*.permissions) exit 113 ;; esac
 case "$1" in
-  print) [ -f "$state/loaded" ] || exit 113; if runs; then echo "state = running"; echo "pid = $p"; else echo "state = waiting"; fi ;;
+  print) [ -f "$state/loaded" ] || exit 113; echo "program = $helper"; if runs; then echo "state = running"; echo "pid = $p"; else echo "state = waiting"; fi ;;
   bootstrap) : >"$state/loaded"; start ;;
   kickstart) [ -f "$state/loaded" ] || exit 113; start ;;
   bootout) rm -f "$state/loaded"; if runs; then kill "$p"; while kill -0 "$p" 2>/dev/null; do sleep 0.1; done; fi ;;

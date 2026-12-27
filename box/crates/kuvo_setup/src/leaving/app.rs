@@ -119,7 +119,7 @@ pub(super) fn forget_credentials(ours: impl Fn(&str) -> bool, what: &str, report
     match credentials::forget(ours) {
         Ok(_) => true,
         Err(error) => {
-            report.problems.push(format!("{what} in Credential Manager stays: {error}"));
+            report.problems.push(super::stays(&format!("{what} in Credential Manager stays"), &error));
             false
         }
     }
@@ -147,7 +147,7 @@ pub(super) fn remove(places: &Places, choice: Choice, report: &mut Report) {
     if choice == Choice::All {
         match only_the_apps(&places.home).and_then(|only| if only { remove_any(&places.home).map(drop).map_err(io::Error::from) } else { Ok(()) }) {
             Ok(()) => {}
-            Err(error) => report.problems.push(error.to_string()),
+            Err(error) => report.problems.push(super::stays("Some of Kuvo’s folder stays", &error)),
         }
     }
 }
@@ -171,7 +171,7 @@ pub fn remove_app_alone(places: &Places) -> io::Result<Report> {
     // (Where one of these can't be done, the app stays, to uninstall it again.)
     if places.app.is_some() {
         kuvo_keeper::windows::StartupTask::forget(&places.home)
-            .map_err(|error| io::Error::new(error.kind(), format!("Kuvo’s startup entries couldn’t be removed: {error}. Uninstall Kuvo again to finish.")))?;
+            .map_err(|error| io::Error::other(format!("{} Uninstall Kuvo again to finish.", super::startup_stays(&error))))?;
     }
     if places.unfinished()? {
         return Err(not_all_deleted(&places.receipts()));

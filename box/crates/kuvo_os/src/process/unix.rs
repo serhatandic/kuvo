@@ -164,6 +164,17 @@ impl Owner {
         }
     }
 
+    /// Signals the leader and all it started. Once the leader has ended, what's left may run as another
+    /// user and be out of reach: that takes nothing from how the leader ended.
+    fn signal_all(&self, signal: Signal) -> io::Result<()> {
+        // If another component unexpectedly reaped the leader, there is no longer a safe PGID.
+        let exited = self.has_exited()?;
+        match self.signal(signal) {
+            Err(error) if exited && error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+            sent => sent,
+        }
+    }
+
     pub(super) fn has_exited(&self) -> io::Result<bool> {
         if self.status.is_some() {
             return Ok(true);
@@ -191,8 +202,7 @@ impl Owner {
     }
 
     pub(super) fn stop(&mut self, grace: Duration) -> io::Result<ExitStatus> {
-        self.has_exited()?;
-        self.signal(Signal::TERM)?;
+        self.signal_all(Signal::TERM)?;
         let start = Instant::now();
         loop {
             if self.has_exited()? && !group_has_live_members(self.child.id())? {
@@ -218,9 +228,7 @@ impl Owner {
     }
 
     fn finish(&mut self) -> io::Result<ExitStatus> {
-        // If another component unexpectedly reaped the leader, there is no longer a safe PGID.
-        self.has_exited()?;
-        self.signal(Signal::KILL)?;
+        self.signal_all(Signal::KILL)?;
         let status = self.child.wait()?;
         self.status = Some(status);
         Ok(status)
@@ -398,7 +406,7 @@ fn started(mut command: Command) -> io::Result<ChildGroup> {
     let pid = owner.child.id();
     let identity = ProcessIdentity {
         pid,
-        start_identity: start_identity(pid, start_record(pid)?, || owner.has_exited())?,
+        start_identity: start_identity(pid, start_record(pid), || owner.has_exited())?,
     };
     Ok(ChildGroup {
         owner,
@@ -412,16 +420,20 @@ fn started(mut command: Command) -> io::Result<ChildGroup> {
 /// A child's start identity from its process record. The process may have exited already: Linux
 /// still describes it while it's unreaped, but macOS can stop describing a child that exits at
 /// once (a quick `ssh … true` under load). Unreaped, its PID can't name another process, so it's
-/// known as exited, which no live process ever matches.
+/// known as exited, which no live process ever matches. One the system won't describe to this account
+/// (a program with root's rights, on a Linux that hides other accounts' processes) runs all the same:
+/// it isn't stopped for that, and its state is Unknown.
 fn start_identity(
     pid: u32,
-    record: Option<(String, bool)>,
+    record: io::Result<Option<(String, bool)>>,
     exited: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<String> {
     match record {
-        Some((start, _)) => Ok(start),
-        None if exited()? => Ok(format!("exited:{pid}")),
-        None => Err(io::Error::other("child start identity is unavailable")),
+        Ok(Some((start, _))) => Ok(start),
+        Ok(None) if exited()? => Ok(format!("exited:{pid}")),
+        Ok(None) => Err(io::Error::other("child start identity is unavailable")),
+        Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound) => Ok(String::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -443,7 +455,7 @@ pub(super) fn read_start(pid: u32) -> io::Result<Option<String>> {
 
 /// What each live member of `group` has done, its leader among them.
 #[cfg(target_os = "linux")]
-fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
+pub(super) fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
     // SAFETY: sysconf is a pure query; a non-positive answer means an unknown tick rate.
     let ticks = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|ticks| *ticks > 0).unwrap_or(100);
     let Ok(processes) = std::fs::read_dir("/proc") else { return Vec::new() };
@@ -470,7 +482,7 @@ fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
 /// (macOS doesn't add what an ended process wrote to its parent's, as Linux does: one that comes and
 /// goes between two looks isn't counted.)
 #[cfg(target_os = "macos")]
-fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
+pub(super) fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
     let (numer, denom) = mach_timebase();
     let mut members = vec![0_i32; 32];
     let count = loop {
@@ -634,9 +646,9 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
 
 #[cfg(target_os = "macos")]
 fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
-    Ok(bsd_info(pid)?.map(|record| (
-        format!("{}:{:06}", record.pbi_start_tvsec, record.pbi_start_tvusec),
-        record.pbi_status != libc::SZOMB,
+    Ok(mac_record(pid)?.map(|record| (
+        format!("{}:{:06}", record.start.0, record.start.1),
+        record.status != libc::SZOMB,
     )))
 }
 
@@ -647,7 +659,68 @@ pub(super) fn paused(pid: u32) -> io::Result<bool> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn paused(pid: u32) -> io::Result<bool> {
-    Ok(bsd_info(pid)?.is_some_and(|record| record.pbi_status == libc::SSTOP))
+    Ok(mac_record(pid)?.is_some_and(|record| record.status == libc::SSTOP))
+}
+
+/// What macOS says of a process, whoever it runs as.
+#[cfg(target_os = "macos")]
+struct MacRecord {
+    /// Seconds and microseconds.
+    start: (u64, u64),
+    status: u32,
+    user: u32,
+    real_user: u32,
+}
+
+#[cfg(target_os = "macos")]
+fn mac_record(pid: u32) -> io::Result<Option<MacRecord>> {
+    match bsd_info(pid) {
+        Ok(info) => Ok(info.map(|info| MacRecord {
+            start: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+            status: info.pbi_status,
+            user: info.pbi_uid,
+            real_user: info.pbi_ruid,
+        })),
+        // It describes only this account's own processes. A child that took root's rights as it started
+        // (`crontab`) isn't one, and is in the list `ps` reads.
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => listed_record(pid),
+        Err(error) => Err(error),
+    }
+}
+
+/// A process's record in the system's list (`KERN_PROC_PID`), which has every account's and the ended
+/// ones nobody has reaped. Its start is the one `bsd_info` gives.
+#[cfg(target_os = "macos")]
+fn listed_record(pid: u32) -> io::Result<Option<MacRecord>> {
+    // `struct kinfo_proc` (<sys/sysctl.h>), which the libc crate doesn't have for macOS: its size, and
+    // where the fields read here are. The same on both kinds of Mac.
+    const SIZE: usize = 648;
+    const STATUS: usize = 36;
+    const PID: usize = 40;
+    const REAL_USER: usize = 392;
+    const USER: usize = 420;
+    let pid = i32::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid process ID"))?;
+    let mut record = [0_u8; SIZE];
+    let mut size = SIZE;
+    let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    // SAFETY: the output buffer is writable for the advertised length.
+    if unsafe { libc::sysctl(name.as_mut_ptr(), 4, record.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if size == 0 {
+        return Ok(None);
+    }
+    let word = |at: usize| u32::from_ne_bytes(record[at..at + 4].try_into().expect("four bytes"));
+    if size != SIZE || word(PID) != pid as u32 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unreadable process record"));
+    }
+    Ok(Some(MacRecord {
+        start: (u64::from_ne_bytes(record[..8].try_into().expect("eight bytes")), u64::from(word(8))),
+        status: u32::from(record[STATUS]),
+        user: word(USER),
+        real_user: word(REAL_USER),
+    }))
 }
 
 #[cfg(target_os = "macos")]
@@ -793,9 +866,9 @@ fn split_procargs(bytes: &[u8]) -> Option<(Vec<OsString>, &[u8])> {
 /// Only inspect the launch environment of a process of this account. Keep its contents private.
 #[cfg(target_os = "macos")]
 pub(super) fn launched_for(pid: u32, home: &Path) -> io::Result<bool> {
-    let Some(info) = bsd_info(pid)? else { return Ok(false) };
-    if info.pbi_uid != rustix::process::geteuid().as_raw()
-        || info.pbi_ruid != rustix::process::getuid().as_raw()
+    let Some(record) = mac_record(pid)? else { return Ok(false) };
+    if record.user != rustix::process::geteuid().as_raw()
+        || record.real_user != rustix::process::getuid().as_raw()
     {
         return Ok(false);
     }
@@ -985,12 +1058,21 @@ mod tests {
     #[test]
     fn a_child_that_exited_before_its_record_was_read_is_known_as_exited() {
         assert_eq!(
-            start_identity(41, Some(("1:000002".into(), false)), || Ok(true)).unwrap(),
+            start_identity(41, Ok(Some(("1:000002".into(), false))), || Ok(true)).unwrap(),
             "1:000002"
         );
-        assert_eq!(start_identity(41, None, || Ok(true)).unwrap(), "exited:41");
-        let running = start_identity(41, None, || Ok(false)).unwrap_err();
+        assert_eq!(start_identity(41, Ok(None), || Ok(true)).unwrap(), "exited:41");
+        let running = start_identity(41, Ok(None), || Ok(false)).unwrap_err();
         assert_eq!(running.to_string(), "child start identity is unavailable");
+    }
+
+    #[test]
+    fn a_child_the_system_wont_describe_is_started_all_the_same_and_never_called_gone() {
+        for hidden in [libc::EPERM, libc::EACCES, libc::ENOENT] {
+            let start_identity = start_identity(41, Err(std::io::Error::from_raw_os_error(hidden)), || Ok(false)).unwrap();
+            assert_eq!(super::ProcessIdentity { pid: 41, start_identity }.state(), super::ProcessState::Unknown);
+        }
+        assert!(start_identity(41, Err(std::io::Error::from_raw_os_error(libc::EIO)), || Ok(false)).is_err());
     }
 
     #[test]

@@ -75,6 +75,7 @@ async fn the_next_message_resumes_the_same_codex_thread_after_a_reader_panics() 
         shared,
         relay: None,
         feed: None,
+        pending_tools: 0,
         threads: Mutex::default(),
     };
 

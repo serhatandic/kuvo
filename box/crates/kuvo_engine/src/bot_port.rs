@@ -49,9 +49,12 @@ impl BotEngine {
             .is_starters(id, ask, notes, |_| archived, self.engine.bot_starter.as_ref())
     }
 
-    /// Whether another computer lists `starter` as its bot.
-    pub fn bot_elsewhere(&self, starter: &str) -> bool {
-        (self.engine.bot_starter)(starter)
+    /// A native question or permission the agent cannot work past. A posted
+    /// question stays up while the agent works, so it doesn't block a steer.
+    pub fn blocked_on_ask(&self, session: &str) -> bool {
+        self.engine.agent_source().and_then(|source| source.waiting()).is_some_and(|waiting| {
+            waiting.borrow().iter().any(|ask| ask.session == session && ask.ask != crate::AgentAsk::PostedQuestion)
+        })
     }
 
     /// What the conversations here ask now: whose, and each ask's id.
@@ -124,7 +127,7 @@ impl BotEngine {
         let source = source.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
         let answered = source.answer_ask(session, ask, body).await;
         answered.map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Unreachable("That was answered already.".into()),
+            std::io::ErrorKind::NotFound => Unreachable("That ask is no longer open. Check list_sessions.".into()),
             _ => Unreachable(error.to_string()),
         })
     }

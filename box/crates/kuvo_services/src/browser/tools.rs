@@ -818,6 +818,32 @@ fn finder() -> [Value; 2] {
     ]
 }
 
+fn hello(params: &Value, version_name: &str, note: &str) -> Value {
+    let wanted = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = if ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+        .contains(&wanted)
+    {
+        wanted
+    } else {
+        "2025-06-18"
+    };
+    json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":kuvo_store::own_tools::SERVER,"title":"Kuvo","version":version_name},"instructions":note})
+}
+
+/// What the stdio program can offer before it can reach the resident. Both tools
+/// resolve the conversation and its permissions at call time, even for clients
+/// that keep only the first list. Never infer the conversation's role here.
+pub fn connecting(params: &Value) -> Value {
+    let mut answer = hello(params, env!("CARGO_PKG_VERSION"),
+        "Kuvo's tools are connecting. Use find_tools to discover them and call_tool to run one.");
+    answer["capabilities"]["tools"]["listChanged"] = json!(true);
+    answer
+}
+
+pub fn connecting_tools() -> Value {
+    json!({"tools":finder()})
+}
+
 pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
     json!({"content":[{"type":"text","text":words.into()}],"isError":error})
 }
@@ -844,15 +870,7 @@ impl NativeTools for ToolServer {
             let result = match message["method"].as_str().unwrap_or_default() {
                 "initialize" => {
                     let note = self.tool_list(session, cancel).await.1;
-                    let wanted = params["protocolVersion"].as_str().unwrap_or_default();
-                    let version = if ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-                        .contains(&wanted)
-                    {
-                        wanted
-                    } else {
-                        "2025-06-18"
-                    };
-                    json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":kuvo_store::own_tools::SERVER,"title":"Kuvo","version":self.version},"instructions":note})
+                    hello(params, &self.version, &note)
                 }
                 "ping" => json!({}),
                 "tools/list" => json!({"tools":self.listed(session, cancel).await}),

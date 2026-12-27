@@ -54,8 +54,54 @@ impl Workspace {
         if !self.collapsed.remove(project) {
             self.collapsed.insert(project.to_owned());
         }
+        self.keep_project_folds(cx);
         self.prune_session_popover(cx);
         cx.notify();
+    }
+
+    fn keep_project_folds(&self, cx: &App) {
+        if let Some(key) = &self.place_key {
+            crate::yours::keep(crate::yours::Moved::SidebarFolds(key.clone(), self.collapsed.clone()), cx);
+        }
+    }
+
+    /// A confirmed removal also covers the last project on an otherwise empty computer.
+    pub(crate) fn forget_project_fold(&mut self, project: &str, cx: &App) {
+        if self.collapsed.remove(project) {
+            self.keep_project_folds(cx);
+        }
+    }
+
+    /// A missing computer can be offline without being listed as pending. Only its own
+    /// rows can tell us that its list is here. Chats can be empty and come back later.
+    pub(super) fn prune_project_folds(&mut self, cx: &App) {
+        let list = &self.listing;
+        // The merged list can arrive with just the other computers, before this one's list.
+        if !list.is_read() || list.at() == Some("peers") || !list.pending().is_empty() {
+            return;
+        }
+        if self.collapsed.iter().all(|key| key == crate::sidebar::CHATS || list.project(key).is_some()) {
+            return;
+        }
+        // A session can supply its folder even when there's no project record.
+        let sidebar = list.sidebar();
+        let folders: HashSet<_> = sidebar.projects.iter().map(|group| group.directory.as_str()).collect();
+        let mut heard: HashSet<_> = list.projects().values().filter_map(|project| project.on.as_ref())
+            .chain(list.sessions().values().filter_map(|session| session.on.as_ref()))
+            .filter(|on| !on.away)
+            .map(|on| on.id.as_str())
+            .collect();
+        for pending in list.pending_computers() {
+            heard.remove(pending.id.as_str());
+        }
+        let before = self.collapsed.len();
+        self.collapsed.retain(|key| {
+            key == crate::sidebar::CHATS || folders.contains(key.as_str())
+                || kuvo_box::sessions::project_elsewhere(key).is_some_and(|(owner, _)| !heard.contains(owner))
+        });
+        if self.collapsed.len() != before {
+            self.keep_project_folds(cx);
+        }
     }
 
     /// Whether the box says each session's sub-sessions; an older one says only its subagents.
@@ -360,8 +406,33 @@ impl Workspace {
         })
     }
 
+    /// Keep the last few editors warm for Back. Sessions and Bots can both own
+    /// a view, even when another area is in front. Recheck older sends as they finish.
+    fn keep_recent_composers(&mut self, session: &str, cx: &App) {
+        const RECENT: usize = 8;
+        self.recent_composers.retain(|id| id != session);
+        self.recent_composers.insert(0, session.to_owned());
+        self.recent_composers.truncate(RECENT);
+        let open = match &self.open {
+            Open::Conversation { session, .. } => Some(session),
+            _ => None,
+        };
+        self.composers.retain(|id, (editor, _)| {
+            let keep = self.recent_composers.contains(id)
+                || open == Some(id)
+                || self.bot_chat.as_ref().is_some_and(|chat| chat.session == *id)
+                || self.moved_chat.as_ref().is_some_and(|moved| moved.chat.session == *id)
+                || !editor.read(cx).idle(cx);
+            if !keep && let Some(answer) = editor.read(cx).dismissed_suggestion() {
+                self.dismissed_suggestions.insert(id.clone(), answer.to_owned());
+            }
+            keep
+        });
+    }
+
     /// A session's composer reads its settings from the owner and sends through this box.
     pub(super) fn composer_on(&mut self, session: &str, client: BoxClient, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
+        self.keep_recent_composers(session, cx);
         let named = self.computer_named(session, computer.as_deref(), cx);
         let delivery = kuvo_box::queue::DeliveryBox::new(self.client.clone(), computer.clone());
         // Its folder, where its project's own settings may add models to what's offered.
@@ -386,6 +457,7 @@ impl Workspace {
         // Not on screen until its conversation opens.
         let asked = self.computer_asked();
         composer.update(cx, |composer, cx| {
+            composer.restore_dismissal(self.dismissed_suggestions.remove(session));
             composer.set_delivery_box(delivery);
             composer.set_shown(false, cx);
             composer.set_computer(asked, cx);
@@ -792,16 +864,15 @@ impl Workspace {
 
     pub(super) fn composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ComposerEvent::Started { session, project, files, first, computer, .. } => {
+            ComposerEvent::Started(start) => {
+                let (session, project, computer) = (&start.session, &start.project, &start.computer);
                 self.started.insert(session.clone(), project.clone());
                 if let Some(computer) = computer {
                     self.started_on.insert(session.clone(), computer.clone());
                 }
                 let client = self.client_for(session).unwrap_or_else(|| self.client.clone());
                 let composer = self.composer_on(session, client, computer.clone(), window, cx);
-                composer.update(cx, |composer, cx| {
-                    composer.queue_first(session, first.clone(), files.clone(), cx);
-                });
+                composer.update(cx, |composer, cx| composer.queue_started(start, cx));
                 // Opened, unless you've gone to another conversation meanwhile, or started
                 // writing the next one.
                 let writing_next = !self.landing.read(cx).field().read(cx).text().trim().is_empty() || !self.landing.read(cx).attached().is_empty();

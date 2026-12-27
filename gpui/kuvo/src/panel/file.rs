@@ -384,7 +384,7 @@ impl FileView {
                 .child(Button::new("files-open-image", "View Image").icon(IconName::ExpandEditor).size(ButtonSize::Small)
                     .on_click(cx.listener(|this, _, window, cx| this.open_image_in_viewer(window, cx)))).into_any_element(),
             // (Still being read: never said as failed before it has.)
-            Drawing::Picture(Read::Reading) => kuvo_ui::small::LoadingLabel::new("file-picture-loading", "Reading…").fill().into_any_element(),
+            Drawing::Picture(Read::Reading | Read::Rereading { .. }) => kuvo_ui::small::LoadingLabel::new("file-picture-loading", "Reading…").fill().into_any_element(),
             Drawing::Picture(Read::Missing) => kuvo_ui::Empty::new("file-picture-failed", "Image Not Found").then("This file was deleted.").quiet().when_some(self.finder(), |e, finder| e.action(finder)).into_any_element(),
             Drawing::Picture(read) => {
                 let (why, again) = match read {

@@ -11,7 +11,7 @@ use kuvo_box::messages::Where;
 use kuvo_box::models::StartIn;
 use kuvo_ui::theme::space;
 
-use crate::composer::{Composer, ComposerEvent, Target};
+use crate::composer::{Composer, ComposerEvent, SessionStart, Target};
 use crate::conversation::ConversationView;
 
 /// What a side chat tells the panel.
@@ -67,10 +67,9 @@ impl SideChatView {
             composer
         });
         let subscription = cx.subscribe(&composer, |this: &mut SideChatView, _, event: &ComposerEvent, cx| {
-            if let ComposerEvent::Started { session, folder, files, first, .. } = event {
-                let first = (files.clone(), first.clone());
-                this.open(session.clone(), Some((folder.clone(), first)), cx);
-                cx.emit(SideChatEvent::Started(session.clone()));
+            if let ComposerEvent::Started(start) = event {
+                this.open(start.session.clone(), Some(start), cx);
+                cx.emit(SideChatEvent::Started(start.session.clone()));
             }
         });
         let mut view = SideChatView { client, home, live, main, shown: Shown::New(composer), on_screen: false, on_key, on, focus_field: false, _composer: Some(subscription) };
@@ -110,11 +109,10 @@ impl SideChatView {
     }
 
     /// Hand the first draft and its files to the session's own composer.
-    #[allow(clippy::type_complexity)]
-    fn open(&mut self, session: String, started: Option<(Option<String>, (Vec<std::path::PathBuf>, kuvo_box::Draft))>, cx: &mut Context<Self>) {
+    fn open(&mut self, session: String, started: Option<&SessionStart>, cx: &mut Context<Self>) {
         let (client, live) = (self.client.clone(), self.live);
         let started_here = started.is_some();
-        let folder = started.as_ref().and_then(|(folder, _)| folder.clone());
+        let folder = started.and_then(|start| start.folder.clone());
         let composer = cx.new(|cx| {
             let mut composer = Composer::in_folder(client.clone(), Target::Session { id: session.clone(), place: Where::Engine }, folder, live, cx);
             // (Sent through this computer's delivery, as a session's composer's are, to wherever
@@ -122,8 +120,8 @@ impl SideChatView {
             composer.set_delivery_box(kuvo_box::queue::DeliveryBox::new(self.home.clone(), self.on_key.clone()));
             composer.set_session_on(self.on_key.clone(), self.on.clone(), cx);
             composer.set_shown(self.on_screen, cx);
-            if let Some((_, (files, first))) = started {
-                composer.queue_first(&session, first, files, cx);
+            if let Some(start) = started {
+                composer.queue_started(start, cx);
             }
             composer
         });

@@ -77,6 +77,7 @@ worker outside Kuvo's folder stops the keeper and removes startup entries. Both 
 remove Kuvo's saved credentials for accounts it added, including external keyring
 entries, and remove the installed app. On a Mac the bundle goes to the Trash.
 Deleting the bundle by hand leaves the data in place.
+A removal that can't go on starts Kuvo again, and choosing Remove again finishes it.
 
 - **Keep Data** leaves `~/.kuvo-code` for a reinstall.
 - **All Data** moves the folder aside into `~/.kuvo-code-removal-receipts` and removes

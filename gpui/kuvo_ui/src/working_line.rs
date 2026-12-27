@@ -19,7 +19,7 @@ use crate::{
     Disclosure,
     bot::{Face, Look, Nod, Shape},
     button::line_focus,
-    icon::{provider_mark, provider_mark_color},
+    icon::{mark_color, provider_mark},
     path::text_width,
     theme::{ActiveTheme, StyledType, TypeSize, radius, scaled, space},
 };
@@ -34,11 +34,11 @@ pub enum Worker {
 }
 
 impl Worker {
-    /// An agent whose provider has no logo here is drawn as a plain grey face.
+    /// Only a bot has a face. An agent without a known mark leaves its space empty.
     pub(crate) fn body(&self) -> Option<(Shape, SharedString)> {
         match self {
             Worker::Bot { shape, color } => Some((*shape, color.clone())),
-            Worker::Agent(provider) => provider_mark(provider).is_none().then(|| (Shape::Round, "graphite".into())),
+            Worker::Agent(_) => None,
         }
     }
 }
@@ -395,22 +395,24 @@ impl RenderOnce for WorkingLine {
             said.push_str(", ");
             said.push_str(note);
         }
-        let bot = matches!(self.worker, Worker::Bot { .. });
         let (square, drawn, gap) = match self.face {
             Some(size) => (size, size, space::S2),
-            None if bot => (scaled(px(FACE)), scaled(px(FACE)), scaled(px(FACE_GAP))),
+            None if body.is_some() => (scaled(px(FACE)), scaled(px(FACE)), scaled(px(FACE_GAP))),
             None => (scaled(px(LOGO)), scaled(px(LOGO - 1.)), space::S2),
         };
-        let logo = match (&body, &self.worker) {
-            (None, Worker::Agent(provider)) => {
-                let color = if look == Look::Shut { c.text_faint } else { provider_mark_color(provider).unwrap_or(c.text) };
-                let path = provider_mark(provider).map_or("", |(_, path)| path);
-                Some(svg().path(path).size(drawn).flex_none().relative().top(scaled(px(DIP * dip))).text_color(color))
-            }
-            _ => None,
+        let logo = match &self.worker {
+            Worker::Agent(provider) => provider_mark(provider).map(|(service, path)| {
+                let color = if look == Look::Shut { c.text_faint } else { mark_color(service).unwrap_or(c.text) };
+                svg().path(path).debug_selector(|| format!("working-mark-{service}"))
+                    .size(drawn).flex_none().relative().top(scaled(px(DIP * dip))).text_color(color)
+            }),
+            Worker::Bot { .. } => None,
         };
         let painted = line.clone();
-        let leads = div().debug_selector(|| "working-face".into()).relative().flex_none().size(square).flex().items_center().justify_center().children(logo).child(
+        let leads = div()
+            .debug_selector(|| if body.is_some() { "working-face".into() } else { "working-agent".into() })
+            .relative().flex_none().size(square).flex().items_center().justify_center().children(logo);
+        let leads = leads.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
@@ -544,12 +546,36 @@ mod tests {
         Worker::Bot { shape: Shape::Round, color: "coral".into() }
     }
 
+    #[test]
+    fn only_bots_have_faces_even_before_the_model_is_known() {
+        assert!(bot().body().is_some());
+        for provider in ["", "new-provider", "codex-cli", "claude-code@work"] {
+            assert!(Worker::Agent(provider.into()).body().is_none(), "{provider:?} drew a bot face");
+        }
+    }
+
     fn change(page: &Entity<Page>, cx: &mut VisualTestContext, how: impl FnOnce(&mut Page)) {
         page.update(cx, |page, cx| {
             how(page);
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_unread_or_unknown_provider_keeps_the_marks_place(cx: &mut TestAppContext) {
+        let (page, cx, _) = page(Worker::Agent("".into()), cx);
+        let words = cx.debug_bounds("working-word").unwrap();
+        for provider in ["new-provider", "codex-cli@work", "", "claude-code"] {
+            change(&page, cx, |page| page.worker = Worker::Agent(provider.into()));
+            assert_eq!(cx.debug_bounds("working-word"), Some(words));
+            assert!(cx.debug_bounds("working-face").is_none());
+            assert_eq!(cx.debug_bounds("working-mark-codex").is_some(), provider == "codex-cli@work");
+            assert_eq!(cx.debug_bounds("working-mark-claude").is_some(), provider == "claude-code");
+        }
+        change(&page, cx, |page| page.worker = bot());
+        assert!(cx.debug_bounds("working-face").is_some());
+        assert!(cx.debug_bounds("working-mark-claude").is_none());
     }
 
     /// Lets `seconds` pass as a 60 Hz window would, and says how many frames were drawn.

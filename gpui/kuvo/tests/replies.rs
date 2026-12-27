@@ -350,7 +350,7 @@ fn a_reply_has_one_time_copy_and_quote_at_its_end_for_all_of_it(cx: &mut TestApp
     hover(cx, &format!("entry-{first}"));
     assert!(bounds(cx, &format!("message-actions-{first}")).is_none(), "no row under each part");
     let actions = bounds(cx, &format!("message-actions-{last}")).expect("the reply's row, at its end");
-    assert!(actions.top() >= bounds(cx, &format!("entry-{last}")).unwrap().bottom() - px(24.), "under its last words");
+    assert!(actions.top() > bounds(cx, "words-msg_turn").unwrap().bottom(), "under its last words");
     // On what it did between them, too.
     hover(cx, "entry-msg_turn#1");
     assert!(bounds(cx, &format!("message-actions-{last}")).is_some());

@@ -828,7 +828,7 @@ fn lines_up(cx: &mut VisualTestContext, rows: &[&str]) {
         cx.simulate_resize(size(px(width), px(1300.)));
         cx.run_until_parked();
         let mut at = |id: String| cx.debug_bounds(Box::leak(id.clone().into_boxed_str())).unwrap_or_else(|| panic!("{id} at {width}"));
-        let face = at("working-face".into());
+        let face = at("working-agent".into());
         for row in rows {
             let (starts, words) = (at(format!("starts-group-chat-{row}")), at(format!("words-group-chat-{row}")));
             assert_eq!((starts.left(), starts.size.width), (face.left(), face.size.width), "{row} at {width}");
@@ -1247,6 +1247,27 @@ fn members_words_are_formatted_and_copied_as_markdown_across_messages(cx: &mut T
     // Across messages it's the Markdown they wrote; a line about the chat stays as it is.
     select_everything(&chat, cx);
     assert_eq!(copied(cx), format!("{reply}\n\nWhat about *tags*?\n\nNeon passed **."));
+}
+
+#[gpui::test]
+fn a_group_message_has_its_time_after_its_actions(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (chat, cx) = talk(cx, &host, &[("speech", neon(), "Titles are **ready**."), ("question", mira(), "What about tags?")]);
+    let words = cx.debug_bounds("words-group-chat-message-1").unwrap();
+    cx.simulate_mouse_move(words.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    let time = cx.debug_bounds("message-time-group-chat-message-1").unwrap();
+    let quote = cx.debug_bounds("message-quote-group-chat-message-1").unwrap();
+    assert!(quote.top() > words.bottom() && time.left() >= quote.right());
+    let copy = cx.debug_bounds("message-copy-group-chat-message-1").unwrap();
+    cx.simulate_click(copy.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("Titles are **ready**."));
+    assert_eq!(cx.debug_bounds("words-group-chat-message-1"), Some(words));
+    cx.simulate_click(quote.center(), Modifiers::default());
+    cx.run_until_parked();
+    let text = chat.read_with(cx, |chat, cx| chat.composer.read(cx).quotes().first().map(|q| q.text.clone()));
+    assert_eq!(text.as_deref(), Some("Titles are ready."));
 }
 
 #[gpui::test]

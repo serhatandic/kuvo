@@ -295,6 +295,7 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       return card;
     }, `${id} never asked (${ask}).`, 30000);
     vars[ask] = card.id;
+    vars[ask + "Short"] = createHash("sha256").update(card.id).digest("hex").slice(0, 8);
   }
 
   // Where a session's wake-ups are kept: its bot's folder, or its own.

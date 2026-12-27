@@ -253,7 +253,7 @@ fn plays(play: &mut Play, state: &str) -> anyhow::Result<()> {
         }
         "plans-key" | "plans-key-wrong" => {
             play.plans()?;
-            play.with(|opening, cx| opening.press_maker("alibaba-coding-plan", cx));
+            play.with(|opening, cx| opening.list().update(cx, |list, cx| list.press_maker("alibaba-coding-plan", cx)));
             play.goes_on(0.6)?;
             if state == "plans-key-wrong" {
                 // (The one key the stand-in turns down.)
@@ -265,7 +265,7 @@ fn plays(play: &mut Play, state: &str) -> anyhow::Result<()> {
         }
         "plans-others" => {
             play.plans()?;
-            play.with(Opening::press_others);
+            play.with(|opening, cx| opening.list().update(cx, |list, cx| list.press_others(cx)));
             play.goes_on(0.8)
         }
         "plans-free-coming" | "plans-free-learns" => {

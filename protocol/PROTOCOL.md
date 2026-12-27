@@ -1158,13 +1158,14 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
-What a session asks that another conversation on its computer started (a bot or a session, with `asks`
+What a session asks that another conversation started (a bot or a session, with `asks`
 in its `wake`) is its starter's first: until the starter answers it, only the session's own card shows
 it, its row has `askForBot`, and nothing counts or tells of it. It becomes the person's, everywhere at
 once and with one notice, when the starter gives it to them (`answer_ask`, `decision: "user"`, or an
-allow only the person may give), when the starter's turn that read it ends with it open, or when the
-starter can't take it (gone, archived, its queue held). No clock decides it. The box notes it in
-`run/work/told.json` (`askHandedOn`). Then a session's asks also have what the sessions it started on
+allow only the person may give), when two turns have read and left it open, or when the starter
+can't act (gone, archived, its queue held, blocked on a question or its computer away). After
+the first turn the starter gets the whole ask once more. No clock decides it. The box notes
+the handoff in `run/work/work.db` (`told`, `askHandedOn`). Then a session's asks also have what the sessions it started on
 the same computer ask the person: `shown.in: {session, title}` is where one is asked, and its answer goes
 to the conversation it's shown in, as any other's. What Kuvo asks itself (the Vault, a page's code, a
 sign-in) is the person's from the start. An offer nobody waits for stays with its own session.
@@ -1835,7 +1836,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   report, or those 30 minutes), nor when it fails. A `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
   (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and
-  `answer_ask` answers every part (`answer`: words for one part, else JSON by part number).
+  `answer_ask` answers every part (`answer` gives words for one part, else JSON by part number).
+  Session news and `list_sessions` use the same short ID for each open ask. `answer_ask` accepts
+  this or the original ID. It accepts an omitted ID only when exactly one ask is open.
+  An answer without an ID is sent only live. It never waits for a computer to reconnect,
+  when the session may have a different question.
 - **One entry of news.** A news message names its sessions (`metadata.kuvo.note.sessions`), and
   its `line` each one and what it did last ("“Build” finished · “Plan” asks something"). News
   still waiting unread in the starter's queue goes into the next: that one is sent with its lines,
@@ -1843,7 +1848,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   is left to it. Queued news waits behind every other message queued: the user's go ahead of it,
   unless you placed it yourself. An ask is steered, so it's read at the next step.
 - **A starter on another computer** gets the same news as a note letter, kept in the outbox until
-  its computer has it, and sent on where the starter has moved since.
+  its computer has it, and sent on where the starter has moved since. With `work.elsewhere.ask-turn`,
+  a letter carrying questions names a return session in `note.askTurn`. Its computer gets a read
+  reply (`read.askTurn`, `answers` names that letter) saying only `ended` or `blocked`. The session
+  checks whether each ask is still open before acting. Older starters get ordinary news and
+  their computer's next updated idle row is the only indication that a turn ended.
 - **Late news.** A report that couldn't be sent is dropped a week after its session ended. One sent
   over an hour after that says how long ago it was, in words fixed as it's first sent.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its

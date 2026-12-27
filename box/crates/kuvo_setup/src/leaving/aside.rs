@@ -68,7 +68,7 @@ pub(super) fn unfinished(receipts: &Path) -> io::Result<bool> {
 pub(super) fn finish(places: &Places, going: &Going, at_once: bool, held: Duration, report: &mut Report) {
     let receipts = places.receipts();
     let aside = detached(&receipts).unwrap_or_else(|error| {
-        report.problems.push(format!("{} stays: {error}", receipts.display()));
+        report.problems.push(stays(&format!("{} stays", receipts.display()), &error));
         Vec::new()
     });
     #[cfg(unix)]
@@ -93,7 +93,7 @@ pub(super) fn finish(places: &Places, going: &Going, at_once: bool, held: Durati
             match remove_any(&path) {
                 Ok(true) => report.removed.push(path),
                 Ok(false) => {}
-                Err(stays) => report.problems.push(stays.to_string()),
+                Err(stays) => report.problems.push(left(&stays)),
             }
         }
         forget_mac_preferences(places, report);
@@ -102,7 +102,7 @@ pub(super) fn finish(places: &Places, going: &Going, at_once: bool, held: Durati
     let mut whole = true;
     for folder in &aside {
         if let Err(stays) = files::erase_tree(folder, until) {
-            report.problems.push(stays.to_string());
+            report.problems.push(left(&stays));
             whole = false;
         }
     }

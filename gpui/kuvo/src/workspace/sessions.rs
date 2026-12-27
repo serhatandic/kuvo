@@ -261,6 +261,7 @@ impl Workspace {
 
     /// Open an integration or a file from a conversation in this window.
     pub(super) fn wire_conversation(&self, view: &Entity<ConversationView>, window: &mut Window, cx: &mut Context<Self>) {
+        kuvo_ui::Pictures::leaving_page(window, cx);
         cx.subscribe_in(view, window, |this, _, open: &crate::conversation::OpenIntegration, window, cx| {
             this.open_integration(&open.id, Some(&open.computer), window, cx);
         }).detach();

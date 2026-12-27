@@ -17,9 +17,8 @@ use kuvo_ui::{
 
 use crate::settings::sign_in;
 
-use super::Opening;
-use super::accounts::{Keyed, Maker, Now, Row, mark};
-use super::plans::tile_name;
+use super::sign_ins::{Keyed, Maker, Now, Row, mark};
+use super::{PlanList, tile_name};
 
 /// What's called every provider that has no place of its own.
 pub(super) const OTHERS: &str = "Another provider";
@@ -60,7 +59,7 @@ impl Card {
     }
 }
 
-impl Opening {
+impl PlanList {
     pub(super) fn open_card(&mut self, card: Card, cx: &mut Context<Self>) {
         // (From here the field in it takes the keyboard.)
         self.wants_focus = Some(self.sign_ins.read(cx).focus().clone());
@@ -71,13 +70,13 @@ impl Opening {
         cx.notify();
     }
 
-    pub(super) fn close_card(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn close_card(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.put_away(window.last_input_was_keyboard(), cx);
     }
 
     /// Puts it away. A sign-in that only waited for something typed in it goes with it; one that
     /// goes on elsewhere (an install, a page in the browser) goes on.
-    pub(super) fn put_away(&mut self, by_keys: bool, cx: &mut Context<Self>) {
+    pub fn put_away(&mut self, by_keys: bool, cx: &mut Context<Self>) {
         let Some(card) = self.card.take() else { return };
         if let Some(key) = card.key() {
             let only_here = self.sign_ins.read(cx).row_of(key, cx).is_some_and(|row| matches!(row.now, Now::Asks { browser: false, .. } | Now::Stopped { .. }));
@@ -87,11 +86,11 @@ impl Opening {
             }
         }
         // (To what it opened from, where that's seen to have the keyboard: after a click Return is the way on.)
-        self.wants_focus = Some(if by_keys { self.place_of(&card.beside, cx) } else { self.focus_handle(cx) });
+        self.wants_focus = Some(if by_keys { self.place_of(&card.beside, cx) } else { self.focus.clone() });
         cx.notify();
     }
 
-    pub(super) fn close_card_of(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
+    pub fn close_card_of(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
         if self.card.as_ref().is_some_and(|card| card.is_of(key)) {
             self.close_card(window, cx);
         }
@@ -99,7 +98,7 @@ impl Opening {
 
     /// What the sign-ins ask for is shown as it comes, once each, where nothing else is open; what's
     /// signed in or given up is put away.
-    pub(super) fn follow_cards(&mut self, cx: &mut Context<Self>) {
+    pub fn follow_cards(&mut self, cx: &mut Context<Self>) {
         let sign_ins = self.sign_ins.read(cx);
         let asking = sign_ins.asking(cx);
         let over = self.card.as_ref().and_then(Card::key).is_some_and(|key| {
@@ -124,7 +123,7 @@ impl Opening {
     }
 
     /// A maker's chip pressed: its key is asked for, or its card put away again.
-    pub(super) fn open_maker(&mut self, id: &str, by_keys: bool, cx: &mut Context<Self>) {
+    pub fn open_maker(&mut self, id: &str, by_keys: bool, cx: &mut Context<Self>) {
         if self.is_beside(&maker_name(id)) {
             return self.put_away(by_keys, cx);
         }
@@ -178,7 +177,7 @@ impl Opening {
     }
 
     /// The list of every other provider, or one of them that's in use; or its card put away again.
-    pub(super) fn open_other(&mut self, picked: Option<String>, by_keys: bool, cx: &mut Context<Self>) {
+    pub fn open_other(&mut self, picked: Option<String>, by_keys: bool, cx: &mut Context<Self>) {
         let beside = picked.as_deref().map_or_else(|| "opening-others".into(), tile_name);
         if self.is_beside(&beside) {
             return self.put_away(by_keys, cx);
@@ -255,7 +254,7 @@ impl Opening {
     }
 
     /// The card, where `name` is what it opens from: `trigger`, whose presses are its own.
-    pub(super) fn card_beside(&mut self, name: &SharedString, trigger: &OwnTrigger, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn card_beside(&mut self, name: &SharedString, trigger: &OwnTrigger, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.card.as_ref().filter(|card| card.beside == *name)?;
         let named = |row: &Row| SharedString::from(format!("{}, {}", row.name, row.under()));
         let (named, inside) = match &card.of {
@@ -425,6 +424,6 @@ impl Opening {
     }
 }
 
-pub(super) fn maker_name(id: &str) -> SharedString {
+pub fn maker_name(id: &str) -> SharedString {
     format!("opening-maker-{id}").into()
 }

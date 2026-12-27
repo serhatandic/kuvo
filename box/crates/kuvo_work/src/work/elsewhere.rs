@@ -14,7 +14,7 @@ use std::{
 
 use kuvo_peers::{
     calls::{
-        Admission, Answer, MailedCall, Permission, RemoteWork, Resource, Rule, Tool, WorkFuture,
+        Admission, Answer, Lead, MailedCall, Permission, RemoteWork, Resource, Rule, Tool, WorkFuture,
     },
     directory::ComputerKey,
     outbox::Id,
@@ -130,7 +130,7 @@ impl RemoteWork for Elsewhere {
             }
             if tool == Tool::AnswerAsk {
                 return Ok(work
-                    .admit_answer(&engine, &call.from, &call.request.args)
+                    .admit_answer(&engine, &call.from, &call.request.args, &call.request.lead)
                     .await);
             }
             if tool == Tool::StartSession && !super::starts::start_call(call) {
@@ -319,18 +319,19 @@ impl Work {
         engine: &kuvo_engine::BotEngine,
         lead: &str,
         args: &serde_json::Map<String, Value>,
+        rules: &Lead,
     ) -> Admission {
         let refused = |text: String| Admission::Refused(Answer::refused(text));
-        let (data, permission) = match self.ask_to_answer(engine, lead, args).await {
+        let (data, ask) = match self.ask_to_answer(engine, lead, args).await {
             Err(said) => return refused(said.text),
-            // (Giving it to the user allows nothing.)
-            Ok(_) if args.get("decision").and_then(Value::as_str) == Some("user") => return Admission::Ready,
-            // (Ask First is about what a session does: what it asks to know is its bot's to answer.)
-            Ok((_, Ask::Question(_))) => return Admission::Ready,
-            Ok((data, Ask::Permission(permission))) => (data, permission),
+            Ok(found) => found,
         };
+        let id = ask.id().to_owned();
+        let ready = || Admission::Ask { id: id.clone(), permission: None };
+        // Giving it to the user or answering a question allows nothing.
+        let Ask::Permission(permission) = ask else { return ready() };
         match args.get("decision").and_then(Value::as_str) {
-            Some("deny") => return Admission::Ready,
+            Some("deny" | "user") => return ready(),
             Some("allow") => {}
             _ => return refused("Say allow, deny or user (decision).".into()),
         }
@@ -346,7 +347,7 @@ impl Work {
             kuvo_store::session_rules::held_back(&kept)
         });
         let title = data["title"].as_str().filter(|title| !title.is_empty());
-        Admission::Permission(Permission {
+        let check = Permission {
             title: title.unwrap_or("New Session").to_owned(),
             ask_first: false,
             checks: checks
@@ -361,7 +362,15 @@ impl Work {
                     effect: rule.effect,
                 })
                 .collect(),
-        })
+        };
+        // A refusal on either computer's rules puts this permission in the user's
+        // hands. The peer also checks how long an allow spent on its way here.
+        let now = kuvo_store::now_ms();
+        if let Some(answer) = check.refusal(rules, now, now) {
+            self.hand_on_asked(engine, &data, &permission).await;
+            return Admission::Refused(answer);
+        }
+        Admission::Ask { id, permission: Some(check) }
     }
 
     /// The rows of the sessions here whose lead lives elsewhere, by lead: each session's leads are

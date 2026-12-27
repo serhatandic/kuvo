@@ -493,7 +493,7 @@ impl View {
             })
     }
 
-    /// A live bot conversation here or one another computer still lists as a bot.
+    /// A live bot here, or a starter another computer owns (bot or session).
     pub fn bot_starter(&self, starter: &str) -> bool {
         if let Some(row) = self.local.list.as_ref().and_then(|list| list.sessions.get(starter))
             && row.facts.away != Some(true)
@@ -506,6 +506,7 @@ impl View {
             .flat_map(|copy| &copy.list)
             .filter_map(AnnouncedAgent::work_bot)
             .any(|(_, session, _)| session == starter)
+            || !self.announcing(RecordScope::Session, starter).is_empty()
     }
 
     pub fn peer_bot_named(&self, name: &str) -> Option<&AnnouncedAgent> {
@@ -668,6 +669,14 @@ impl View {
     }
 
     /// Whether that computer last told that `session` waits for the person.
+    /// A stopped conversation or one held at a usage limit cannot read its queue.
+    pub fn peer_paused(&self, key: &ComputerKey, session: &str, now: Millis) -> bool {
+        self.lists.get(key).is_some_and(|copy| {
+            !self.copy_standing(*key, copy.seen, now).away()
+                && copy.value.queues.iter().any(|row| row.session == session && row.queue.paused)
+        })
+    }
+
     pub fn peer_waits(&self, key: &ComputerKey, session: &str) -> bool {
         self.lists.get(key).is_some_and(|lists| lists.value.waiting.iter().any(|row| row.session == session))
     }
@@ -698,7 +707,7 @@ impl View {
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
         let gated: [(&[&'static str], bool); 6] = [
-            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::JOB_ASKS, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
+            (&[crate::calls::FEATURE, crate::calls::ASK_TURN, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::JOB_ASKS, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
             (
                 &[
                     "moves",

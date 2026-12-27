@@ -59,6 +59,29 @@ impl sqlite::Schema for Work {
 
 pub struct Tables<'a>(&'a Connection);
 
+impl Tables<'_> {
+    /// News waiting to go, without reading the history of every session to check a queue.
+    pub fn ask_batches(&self) -> Result<Map<String, Value>, Error> {
+        let mut query = self.0.prepare_cached("SELECT key, json FROM told WHERE part = 'askBatches' ORDER BY place")?;
+        let mut rows = query.query([])?;
+        let mut batches = Map::new();
+        while let Some(row) = rows.next()? {
+            let json: String = row.get(1)?;
+            batches.insert(row.get(0)?, serde_json::from_str(&json).map_err(io::Error::from)?);
+        }
+        Ok(batches)
+    }
+
+    /// A setup switch must preserve a question on its way or an outstanding turn receipt.
+    pub fn ask_pending(&self) -> Result<bool, Error> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM told WHERE part IN ('askBatches', 'askTurns'))",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+}
+
 /// The one of `run`. What reads often holds it, so it stays open.
 pub fn database(run: &Path) -> Arc<Database> {
     Database::at(run.join(FILE))

@@ -1,3 +1,4 @@
+import { coldStart, slowStart } from "./stand-ins/slow-start.mjs";
 // A scripted ACP agent that the resident runs, as Google's `agy` (`agy acp`), and the harness its
 // cases share.
 import assert from "node:assert/strict";
@@ -227,6 +228,7 @@ async function play(sessionId, id, steps, earlier) {
     heard({ownTurn:sessionId});
   }
 }
+(${coldStart})(own("cold-start"), fs);
 let buffer = "";
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
@@ -241,7 +243,11 @@ process.stdin.on("data", (chunk) => {
     if (method === undefined) { waiting.get(id)?.(message); waiting.delete(id); continue; }
     const answer = (result) => send({ id, result });
     const refuse = (code, words) => send({ id, error: { code, message: words } });
-    if (method === "initialize") answer({ protocolVersion: 1, authMethods: [{ id: "oauth-personal" }], agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, mcpCapabilities: { http: true }, auth: { logout: true }, ...read("acp-capabilities.json", {}) } });
+    if (method === "initialize") {
+      const ready = () => answer({ protocolVersion: 1, authMethods: [{ id: "oauth-personal" }], agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, mcpCapabilities: { http: true }, auth: { logout: true }, ...read("acp-capabilities.json", {}) } });
+      if (fs.existsSync(own("slow-start"))) (${slowStart})(own("slow-start"), fs).then(ready);
+      else ready();
+    }
     else if (method === "authenticate") signedIn() ? answer({}) : refuse(-32000, "Authentication required");
     else if (method === "logout") { fs.rmSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"), { force: true }); answer({}); }
     else if (method === "session/new") {

@@ -72,6 +72,112 @@ fn file(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// Inspect the very first window, before it has a list to draw, then the rows
+/// themselves. Closing the window doesn't give the settings store a chance to save.
+#[gpui::test]
+fn sidebar_folds_come_back_before_the_projects_do(cx: &mut TestAppContext) {
+    const WEBSITE: &str = "/Users/sam/Projects/website";
+    const BILLING: &str = "key_devbox:/home/sam/billing";
+    let (_folder, path) = kept();
+    let both = || {
+        let here = StandIn::at(Replies::Never, NOW);
+        here.share_setup_lists();
+        here
+    };
+    {
+        let (home, cx) = open_over(cx, &path, both(), |_, _| {});
+        cx.simulate_resize(size(px(1200.), px(1800.)));
+        workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+        cx.run_until_parked();
+        for (header, row) in [
+            ("project-Website", "session-project-ses_signup"),
+            ("project-Billing", "session-project-ses_releases"),
+            ("header-Chats", "session-chat-ses_recipes"),
+        ] {
+            assert!(shown(cx, row), "{row}");
+            let at = cx.debug_bounds(header).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(!shown(cx, row), "{row}");
+        }
+        cx.update(|window, _| window.remove_window());
+    }
+    let here = StandIn::at(Replies::Never, NOW);
+    here.add_project("/new", "New");
+    {
+        let (home, cx) = open_over(cx, &path, here.clone(), |home, cx| {
+            workspace(home, cx).read_with(cx, |w, _| {
+                for key in [WEBSITE, BILLING, kuvo::sidebar::CHATS] {
+                    assert!(w.is_collapsed(key), "{key} before the first list");
+                }
+            });
+        });
+        cx.simulate_resize(size(px(1200.), px(1800.)));
+        cx.run_until_parked();
+        assert_eq!(opened(&home, cx).as_deref(), Some("ses_signup"));
+        assert!(shown(cx, "project-Website") && !shown(cx, "session-project-ses_signup"));
+        assert!(shown(cx, "header-Chats") && !shown(cx, "session-chat-ses_recipes"));
+        assert!(shown(cx, "project-New") && !shown(cx, "project-Billing"));
+        let view = workspace(&home, cx);
+        view.update(cx, |w, cx| {
+            assert!(!w.is_collapsed("/new"));
+            w.toggle_project(WEBSITE, cx);
+            w.toggle_project("/new", cx);
+        });
+        // Close before the other computer supplies its list.
+        cx.update(|window, _| window.remove_window());
+    }
+    {
+        let (home, cx) = open_over(cx, &path, both(), |_, _| {});
+        let view = workspace(&home, cx);
+        assert!(shown(cx, "project-Billing") && !shown(cx, "session-project-ses_releases"));
+        view.read_with(cx, |w, _| {
+            assert!(w.is_collapsed(BILLING) && w.is_collapsed(kuvo::sidebar::CHATS));
+            assert!(!w.is_collapsed(WEBSITE));
+            assert!(!w.is_collapsed("/new"), "the project was removed while Kuvo was closed");
+        });
+        cx.update(|window, _| window.remove_window());
+    }
+    let (home, cx) = open_over(cx, &path, here, |_, _| {});
+    assert!(!workspace(&home, cx).read_with(cx, |w, _| w.is_collapsed("/new")), "added back at the same path");
+}
+
+/// A peer's first copy may contain just a chat, after its last project was removed there.
+#[gpui::test]
+fn sidebar_folds_wait_for_each_computers_list(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let (home, cx) = open_over(cx, &path, stand_in, |_, _| {});
+    let here = workspace(&home, cx);
+    let local = "/Users/sam/Projects/website";
+    let remote = "key_devbox:/home/sam/billing";
+    here.update(cx, |w, cx| {
+        w.toggle_project(local, cx);
+        w.toggle_project(remote, cx);
+    });
+    let mut line = json!({"at":"peers", "full":true, "archivedGroups":[], "unreadSessions":[]});
+    let take = |line: &Value, cx: &mut VisualTestContext| {
+        let mut list = kuvo_box::sessions::Listing::new();
+        list.take(serde_json::from_value(line.clone()).unwrap());
+        here.update(cx, |w, cx| {
+            w.take_list(kuvo_box::ListUpdate::Listing(list), cx);
+            (w.is_collapsed(local), w.is_collapsed(remote))
+        })
+    };
+    assert_eq!(take(&line, cx), (true, true));
+    line["at"] = json!("1.1");
+    line["pendingComputers"] = json!([{"id":"key_devbox","name":"devbox"}]);
+    assert_eq!(take(&line, cx), (false, true));
+    line["pendingComputers"] = json!([]);
+    line["sessions"] = json!({"ses_chat":{
+        "kind":"chat", "directory":"/home/sam/chat", "title":"A chat", "created":NOW, "updated":NOW,
+        "on":{"id":"key_devbox", "name":"devbox", "away":false, "actions":["open"]}
+    }});
+    assert_eq!(take(&line, cx), (false, false));
+    assert!(file(&path)["place"].get("sidebarFolds").is_none());
+}
+
 #[gpui::test]
 fn a_conversation_and_folded_sidebar_open_again_after_a_restart(cx: &mut TestAppContext) {
     let (_folder, path) = kept();

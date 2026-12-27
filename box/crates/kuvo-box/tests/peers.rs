@@ -3373,7 +3373,7 @@ mod work {
                             effect: effect.into(),
                         })
                         .collect();
-                    return Ok(Admission::Permission(Permission {
+                    return Ok(Admission::Ask { id: command.into(), permission: Some(Permission {
                         title: "Billing".into(),
                         ask_first: self.ask_first.load(Ordering::Relaxed),
                         checks: vec![Resource {
@@ -3381,7 +3381,7 @@ mod work {
                             value: command.into(),
                         }],
                         local_rules,
-                    }));
+                    }) });
                 }
                 Ok(Admission::Ready)
             })

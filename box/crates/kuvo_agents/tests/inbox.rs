@@ -1426,7 +1426,7 @@ async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
     case.settled(&session, 1).await;
     let failed = case.idles(&session).await;
     assert_eq!(failed[0]["outcome"], "failed");
-    assert!(failed[0]["error"]["message"].as_str().unwrap().contains("did not start"));
+    assert_eq!(failed[0]["error"]["message"], "Codex didn't start. Try again.");
     assert_eq!(case.inbox(&session).await[0].id, input.id);
     assert_eq!(case.runs(), ["Wake up"], "no unconfirmed automatic resend");
     case.with(|script| script.mode = Mode::Replies);

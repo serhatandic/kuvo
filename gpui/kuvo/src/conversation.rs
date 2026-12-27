@@ -210,6 +210,18 @@ impl Flight {
     }
 }
 
+/// A folded tool can move from the working line to its turn's count.
+enum PictureOwner {
+    Row(String),
+    Step(String),
+}
+
+struct PictureRead {
+    owner: PictureOwner,
+    source: kuvo_box::pictures::Source,
+    _task: Task<()>,
+}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -277,8 +289,8 @@ pub struct ConversationView {
     /// The questions of its sessions still waiting on it, opened for them until they're answered
     /// ([`ConversationView::keep_asks_open`]).
     waiting_asks: Rc<HashSet<Fold>>,
-    /// How the rows of a bot's chat stood when they were last drawn.
-    stood: Vec<(String, Option<f64>, entries::Next)>,
+    /// Which bot rows had a footer and what followed them when last measured.
+    stood: Vec<(String, bool, entries::Next)>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -374,9 +386,11 @@ pub struct ConversationView {
     printing: bool,
     /// Its pictures as read, by their ids (each read once).
     pictures: HashMap<String, Read>,
+    /// Measurements of pictures on unloaded pages. No files or pixels.
+    picture_sizes: HashMap<String, (u32, u32)>,
     /// Where each picture was read from: one whose place changes (yours on its way, read from this
     /// Mac, then its box's copy) is read again from there.
-    read_from: HashMap<String, kuvo_box::pictures::Source>,
+    read_from: HashMap<String, PictureRead>,
     /// Each row's pictures, found as it changed (its revision, and which of its steps were open),
     /// not at each drawing: finding them copies what a message carries.
     row_pictures: HashMap<String, (u64, Vec<(String, usize)>, Vec<Picture>)>,
@@ -557,6 +571,7 @@ impl ConversationView {
             running: false,
             printing: false,
             pictures: HashMap::new(),
+            picture_sizes: HashMap::new(),
             read_from: HashMap::new(),
             row_pictures: HashMap::new(),
             sent_pictures: HashMap::new(),
@@ -978,7 +993,7 @@ impl ConversationView {
         match &self.bot {
             Some(Whose { look: Some(look), .. }) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into() },
             Some(_) => Worker::Bot { shape: Shape::Round, color: "graphite".into() },
-            None => Worker::Agent(self.composer.read(cx).model().map(|model| model.provider_id).unwrap_or_default().into()),
+            None => Worker::Agent(self.composer.read(cx).working_provider().unwrap_or_default().into()),
         }
     }
 
@@ -1818,11 +1833,13 @@ impl ConversationView {
         let (client, session) = (self.client.clone(), self.session.clone());
         let composer = self.composer.clone();
         let delivery = composer.read(cx).delivery_box().clone();
+        let keep = composer.read(cx).keep_for_result();
         // Asked once: its box answers once whatever was out to the agent is answered (PROTOCOL.md,
         // "Sending without waiting"). One its box didn't take now (no answer, or busy) is offered
         // again, under its receipt, once that box is next heard from: never on a timer of the app's own.
         let heard = delivery.client.clone();
         cx.spawn(async move |this, cx| {
+            let _keep = keep;
             let result = loop {
                 let (reader, session_id, item_id, receipt) = (client.clone(), session.clone(), item.clone(), pending.receipt().map(str::to_owned));
                 let delivery = delivery.clone();
@@ -2603,6 +2620,30 @@ impl ConversationView {
             let row = kept.unwrap_or_else(|| (*revision, opened, Self::pictures_of(entry, &self.open, &self.sent_pictures)));
             found.insert(key, row);
         }
+        // A folded step still belongs to its row. Only discard its read when the row
+        // leaves the loaded pages. A picture can also move between rows as a turn ends.
+        if !self.row_pictures.is_empty() && !self.read_from.is_empty() {
+            for (row, (_, _, pictures)) in &found {
+                for picture in pictures {
+                    if let Some(PictureRead { owner: PictureOwner::Row(was), .. }) = self.read_from.get_mut(&picture.id) && was != row {
+                        was.clone_from(row);
+                    }
+                }
+            }
+            self.read_from.retain(|_, read| match &read.owner {
+                PictureOwner::Row(row) => found.contains_key(row),
+                PictureOwner::Step(step) => self.message_ids.contains(step),
+            });
+            self.pictures.retain(|id, read| {
+                if self.read_from.contains_key(id) {
+                    return true;
+                }
+                if let Read::Shown { width, height, .. } | Read::Rereading { width, height } = read {
+                    self.picture_sizes.insert(id.clone(), (*width, *height));
+                }
+                false
+            });
+        }
         self.row_pictures = found;
     }
 
@@ -2637,37 +2678,46 @@ impl ConversationView {
             let previews = self.composer.read(cx).previews().read(cx);
             self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
         };
-        for picture in self.all_pictures() {
-            let key = picture.id.clone();
-            if small.contains(&key) {
+        let rows = self.entries.iter().filter_map(|entry| self.row_pictures.get_key_value(entry.key()));
+        for (row, opened, picture) in rows.flat_map(|(row, (_, opened, pictures))| pictures.iter().map(move |picture| (row, opened, picture))) {
+            let key = &picture.id;
+            if small.contains(key) {
                 continue;
             }
-            let moved = self.read_from.get(&key).is_some_and(|was| !pictures::same_place(was, &picture.source));
-            if self.pictures.contains_key(&key) && !moved {
+            let moved = self.read_from.get(key).is_some_and(|was| !pictures::same_place(&was.source, &picture.source));
+            if self.pictures.contains_key(key) && !moved {
                 continue;
             }
-            // (One read from elsewhere before stays shown until it's read from where it is now.)
+            // One read from elsewhere stays shown until the new read succeeds. Replacing
+            // the task cancels the old read, so it cannot put an old picture back.
             if !moved {
-                self.pictures.insert(key.clone(), Read::Reading);
+                let reading = match self.picture_sizes.remove(key) {
+                    Some((width, height)) => Read::Rereading { width, height },
+                    None => Read::Reading,
+                };
+                self.pictures.insert(key.clone(), reading);
             }
-            self.read_from.insert(key.clone(), picture.source.clone());
             let (client, source) = (self.client.clone(), picture.source.clone());
-            let read_source = source.clone();
-            let task = cx.background_executor().spawn(async move { pictures::read(&client, &read_source) });
-            self.tasks.retain(|task| !task.is_ready());
-            self.tasks.push(cx.spawn(async move |this, cx| {
+            let task = cx.background_executor().spawn(async move { pictures::read(&client, &source) });
+            let id = key.clone();
+            let task = cx.spawn(async move |this, cx| {
                 let read = task.await;
                 this.update(cx, |this, cx| {
-                    // (Unless it has moved again since; and one shown stays, if where it is now can't give it.)
-                    let keeps = matches!(read, Read::Failed { .. } | Read::Missing) && matches!(this.pictures.get(&key), Some(Read::Shown { .. }));
-                    if !keeps && this.read_from.get(&key).is_some_and(|now| pictures::same_place(now, &source)) {
-                        this.pictures.insert(key.clone(), read);
-                        this.picture_changed(&key);
+                    let keeps = matches!(read, Read::Failed { .. } | Read::Missing) && matches!(this.pictures.get(&id), Some(Read::Shown { .. }));
+                    if !keeps {
+                        this.pictures.insert(id.clone(), read);
+                        this.picture_changed(&id);
                         cx.notify();
                     }
                 })
                 .ok();
-            }));
+            });
+            // of_step_own numbers its pictures after the step and content index.
+            let owner = match opened.iter().find(|(step, n)| *n != usize::MAX && key.starts_with(&format!("{step}:{n}-"))) {
+                Some((step, _)) => PictureOwner::Step(step.clone()),
+                None => PictureOwner::Row(row.clone()),
+            };
+            self.read_from.insert(key.clone(), PictureRead { owner, source: picture.source.clone(), _task: task });
         }
     }
 
@@ -2991,6 +3041,22 @@ impl ConversationView {
             Entry::Steps { items, .. } => items.iter().any(|(step, n)| matches!(&step.content[*n], Content::Tool { name, state, .. } if entries::live_output(name, state).is_some())),
             _ => false,
         });
+    }
+
+    pub(crate) fn open_folds(&self) -> Rc<[Fold]> {
+        self.open.difference(&self.waiting_asks).cloned().collect()
+    }
+
+    /// Back to a view that was released. Restore before the first frame, including
+    /// when the conversation's rows come from its computer later.
+    pub(crate) fn restore_folds(&mut self, folds: &[Fold], cx: &mut Context<Self>) {
+        self.open.extend(folds.iter().cloned());
+        if !self.entries.is_empty() {
+            self.follow_outputs(cx);
+            self.find_pictures();
+            self.read_pictures(cx);
+        }
+        cx.notify();
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.
@@ -3440,16 +3506,15 @@ impl ConversationView {
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
     }
 
-    /// Has the rows that stand otherwise now measured again: what comes under a row says how much
-    /// room it has, and a picture that comes can start a message.
-    fn rows_stand(&mut self, now: &[BotRow]) {
-        let now = || self.entries.iter().map(Entry::key).zip(now).map(|(key, row)| (key, row.began, row.next));
-        if self.stood.iter().map(|(key, began, next)| (key.as_str(), *began, *next)).eq(now()) { return; }
-        let was: HashMap<&str, _> = self.stood.iter().map(|(key, began, next)| (key.as_str(), (*began, *next))).collect();
-        for (ix, _) in now().enumerate().filter(|(_, (key, began, next))| was.get(key).is_some_and(|was| *was != (*began, *next))) {
+    /// A picture arriving can move a message's footer even when its words stayed the same.
+    fn rows_stand(&mut self, rows: &[BotRow]) {
+        let now = || self.entries.iter().zip(rows).map(|(entry, row)| (entry.key(), row.footer.is_some(), row.next));
+        if self.stood.iter().map(|(key, footer, next)| (key.as_str(), *footer, *next)).eq(now()) { return; }
+        let was: HashMap<&str, _> = self.stood.iter().map(|(key, footer, next)| (key.as_str(), (*footer, *next))).collect();
+        for (ix, _) in now().enumerate().filter(|(_, (key, footer, next))| was.get(key).is_some_and(|was| *was != (*footer, *next))) {
             self.list.list_state().remeasure_items(ix..ix + 1);
         }
-        self.stood = now().map(|(key, began, next)| (key.to_owned(), began, next)).collect();
+        self.stood = now().map(|(key, footer, next)| (key.to_owned(), footer, next)).collect();
     }
 
     /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
@@ -3523,18 +3588,20 @@ impl Render for ConversationView {
             });
             // One time, Copy and Quote for each reply, at its end, shown while the pointer is on
             // any of its rows (the user, 11-22: "for each full response").
-            let ends = Rc::new(entries::reply_ends(&self.entries));
             let sign_ins = self.sign_ins(window, cx);
-            let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
-            if let Some(rows) = &bot_rows { self.rows_stand(rows); }
-            let end_of = {
-                let bot_rows = bot_rows.clone();
-                move |ix: usize| match &bot_rows {
-                    Some(rows) => rows.get(ix).and_then(|row| row.end),
-                    None => ends.get(ix).copied().flatten(),
+            let bot_rows = self.bot_rows(sign_ins.as_ref(), cx);
+            let ends = match &bot_rows {
+                Some(rows) => {
+                    self.rows_stand(rows);
+                    rows.iter().map(|row| row.end).collect()
                 }
+                None => entries::reply_ends(&self.entries),
             };
-            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(&end_of);
+            // A trailing step count or status line still belongs to the answer above it.
+            let last_answer = (0..ends.len()).rev().find(|&ix| {
+                ends[ix].is_some() || matches!(self.entries[ix], Entry::Message(_) | Entry::Working(_) | Entry::Outgoing { .. } | Entry::Group { .. })
+            }).and_then(|ix| ends[ix]);
+            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(|ix| ends[ix]);
             let items = self.chat_references.items();
             let first = self.first_jobs.clone().filter(|_| self.greeting().is_some());
             self.list.fill_first(first.is_some());
@@ -3691,7 +3758,7 @@ impl Render for ConversationView {
                     show_changes: this.show_changes.clone(),
                 };
                 let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()), list: Some(this.list.clone()) };
-                let reply = end_of(ix);
+                let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.
                 if this.editing_sent() == Some(entry.key()) && let Some(card) = this.edit_sent_card(&list_view, cx) {
@@ -3700,20 +3767,24 @@ impl Render for ConversationView {
                 // Edit, on one of yours its box says can be sent again in its place.
                 let editable = matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if user.can_edit));
                 // (One of yours with only files has its row too: its time and Edit.)
-                let said = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (time, true));
-                let said = said.or_else(|| entries::files_only(entry).map(|time| (time, false)));
+                let said = if let Some(footer) = bot.and_then(|row| row.footer) {
+                    Some((footer.time, footer.words))
+                } else if matches!(entry, Entry::Message(_)) || ends_reply {
+                    entries::copyable(entry).map(|(_, time)| (time, Some(ix)))
+                        .or_else(|| entries::files_only(entry).map(|time| (time, None)))
+                } else {
+                    None
+                };
                 let actions = said.map(|(time, words)| {
-                    let key = entry.key().to_owned();
+                    let key = this.entries[words.unwrap_or(ix)].key().to_owned();
                     let (copier, quoter, editor) = (list_view.clone(), list_view.clone(), list_view.clone());
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
-                        of: key.clone(),
-                        time: bot.is_none_or(|row| !row.inset).then_some(time),
-                        shown: ends_reply && hovered_end == Some(ix),
-                        now: this.now(),
+                        time: crate::time::said_at(time, this.now()),
+                        shown: ends_reply && (hovered_end == Some(ix) || last_answer == Some(ix)),
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
-                        copy: words.then(|| Rc::new(move |_: &mut Window, cx: &mut App| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
-                        quote: words.then(|| Rc::new(move |window: &mut Window, cx: &mut App| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
+                        copy: words.is_some().then(|| Rc::new(move |_: &mut Window, cx: &mut App| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
+                        quote: words.is_some().then(|| Rc::new(move |window: &mut Window, cx: &mut App| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });

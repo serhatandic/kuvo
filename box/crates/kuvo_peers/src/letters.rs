@@ -157,6 +157,8 @@ struct Note {
     delivery: NoteDelivery,
     line: Option<String>,
     about: Option<Value>,
+    #[serde(rename = "askTurn")]
+    ask_turn: Option<String>,
     #[serde(rename = "sendResult")]
     send_result: Option<kuvo_engine::SendResult>,
 }
@@ -784,6 +786,14 @@ impl Letters {
             return Ok(Some(delivered(id)));
         }
         if let Some(answered) = &letter.answers
+            && letter.read.as_ref().is_some_and(|read| read.get("askTurn") == Some(&Value::Bool(true)))
+        {
+            self.engine.ask_turn(encode(&key), answered.as_str().to_owned(),
+                kuvo_engine::AskTurn::Ended { blocked: letter.text == "blocked" }).await?;
+            self.receipts()?.accepted(&id, false, now).map_err(io::Error::other)?;
+            return Ok(Some(delivered(id)));
+        }
+        if let Some(answered) = &letter.answers
             && (self
                 .accept_answer(view, key, &letter, answered, &id, now)
                 .await?
@@ -1016,6 +1026,15 @@ impl Letters {
         {
             Ok(delivered_letter) => {
                 let mut receipt = delivered(id.clone());
+                if let Some(session) = note.as_ref()
+                    .filter(|note| note.from == kuvo_engine::SESSION_NEWS_FROM)
+                    .and_then(|note| note.ask_turn.as_ref())
+                    .filter(|id| crate::ownership::session_id(id))
+                {
+                    self.engine.ask_turn(encode(&key), id.as_str().to_owned(), kuvo_engine::AskTurn::Delivered {
+                        session: session.clone(), starter: letter.to.clone(), message: prompt_id.clone(),
+                    }).await?;
+                }
                 if note.is_none() && letter.wait {
                     if let (
                         Some((from, _)),
