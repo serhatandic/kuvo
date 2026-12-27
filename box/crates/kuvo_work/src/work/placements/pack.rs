@@ -31,7 +31,7 @@ use crate::work::projects::git;
 use kuvo_services::git::safe;
 
 /// Folders that are made again by building, or kept as caches: never copied, whatever git says.
-const SKIPPED: [&str; 16] = [
+pub(super) const SKIPPED: [&str; 16] = [
     "node_modules", "target", "build", "dist", ".venv", "venv", "__pycache__", ".cache", ".next",
     ".nuxt", ".gradle", ".turbo", ".parcel-cache", ".pytest_cache", ".mypy_cache", "DerivedData",
 ];
@@ -42,14 +42,14 @@ const LINK: &str = "link";
 /// The transfer and its contents each have this budget.
 const MOST: u64 = 4 << 30;
 const MAX_MANIFEST: u64 = 32 << 20;
-const MAX_ENTRIES: usize = 250_000;
+pub(super) const MAX_ENTRIES: usize = 250_000;
 const MAX_NAME: u64 = 32 * 1024;
 
-fn too_big() -> io::Error {
+pub(super) fn too_big() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "A project copy can be up to 4 GiB before and after compression. Move large files out of the project or copy a smaller folder, then try again.")
 }
 
-fn too_many() -> io::Error {
+pub(super) fn too_many() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "A project copy can have up to 250,000 entries and a 32 MiB file list. Copy a smaller folder or leave out generated files, then try again.")
 }
 
@@ -77,7 +77,7 @@ impl Budget {
         Ok(Self::Return(room.saturating_sub(64 << 20)))
     }
 
-    fn check(self, bytes: u64) -> io::Result<()> {
+    pub(super) fn check(self, bytes: u64) -> io::Result<()> {
         match self {
             Self::Copy if bytes > MOST => Err(too_big()),
             Self::Return(room) if bytes > room => Err(no_room()),
@@ -169,6 +169,8 @@ pub struct Manifest {
     pub branch: Option<String>,
     pub remote: Option<String>,
     pub bundle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trip: Option<super::trip::Changes>,
     /// Each [`DELETED`] file is one deleted there. Older computers say it too of a file they were
     /// told of that's again as its commit has it.
     #[serde(default)]
@@ -244,13 +246,13 @@ fn as_is(path: &Path) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn executable(path: &Path) -> bool {
+pub(super) fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn executable(_: &Path) -> bool { false }
+pub(super) fn executable(_: &Path) -> bool { false }
 
 fn split_z(said: &str) -> impl Iterator<Item = &str> {
     said.split('\0').filter(|path| !path.is_empty())
@@ -385,7 +387,7 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Sending { Copy, BringBack }
+pub(super) enum Sending { Copy, BringBack }
 
 /// The project may have grown on this computer. Only the receiver can say how
 /// much room it has for the return; packing local files needs just the archive.
@@ -448,6 +450,7 @@ async fn build_for(home: &Path, directory: &str, from: &str, ask: &Ask, sending:
         branch: facts.branch.clone(),
         remote: facts.remote.clone(),
         bundle: bundled,
+        trip: None,
         deletions: true,
         files,
     };
@@ -469,7 +472,7 @@ async fn build_for(home: &Path, directory: &str, from: &str, ask: &Ask, sending:
 }
 
 /// Writes the pack, the same bytes for the same contents: its SHA-256 and size.
-fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &Path, sending: Sending) -> io::Result<(String, u64)> {
+pub(super) fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &Path, sending: Sending) -> io::Result<(String, u64)> {
     struct Hashing<W> { inner: W, hash: Sha256, size: u64 }
     impl<W: Write> Write for Hashing<W> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
