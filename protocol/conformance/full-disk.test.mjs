@@ -185,19 +185,26 @@ test("on a full disk the keeper stays, and starts Kuvo again once there's room",
   assert.equal(pc.updater(), keeper, "the same keeper");
 }));
 
-for (const [where, left] of [["is downloaded", 1], ["is unpacked", 40]]) {
+for (const where of ["is downloaded", "is unpacked"]) {
   test(`a disk that fills up while an update ${where} leaves the Kuvo that runs as it is, and the update goes on once there's room`, { skip: keeperSkip, timeout: 300000 }, t => onSmallDisk(t, 700, async (pc, disk, before) => {
     const active = () => fs.readFileSync(path.join(pc.home, "active-release"), "utf8"), was = active();
     disk.fill(path.join(pc.run, "keeper.log"), path.join(pc.run, "serve.log"));
-    disk.some(left);
     pc.offer("0.8.1");
+    // Room for part of the download, or for all of it and part of what's in it.
+    const pack = Math.ceil(pc.feed.files.get("/box-0.8.1.tar.gz").length / 1024 / 1024);
+    disk.some(where === "is unpacked" ? pack + 40 : 40);
+    let unpacks = false;
+    const watched = fs.watch(path.join(pc.home, "versions"), (_, name) => { unpacks ||= name?.startsWith(".staging-") ?? false; });
     pc.look();
     for (let second = 0; second < 20; second += 1) {
       await wait(1000);
       const answer = await request(before, "GET", "kuvo/update");
       assert.deepEqual([answer.status, answer.json.version, active()], [200, "0.8.0", was]);
     }
-    assert.deepEqual(fs.readdirSync(path.join(pc.home, "versions")).filter(name => name.startsWith("0.8.1")), []);
+    watched.close();
+    assert.equal(unpacks, where === "is unpacked", "how far it came");
+    assert.match(readJSON(path.join(pc.run, "update.json")).last.message, /No space left/);
+    assert.deepEqual(fs.readdirSync(path.join(pc.home, "versions")).filter(name => name.startsWith("0.8.1") || name.startsWith(".staging-")), [], "nothing of it is left");
     disk.room();
     // (Asked again, as Check Now does.)
     const asks = setInterval(() => pc.look(), 5000);
