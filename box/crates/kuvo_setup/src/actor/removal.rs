@@ -30,7 +30,7 @@ use crate::{
     },
     object, random, wipe,
 };
-mod left;
+pub(super) mod left;
 mod records;
 pub(super) mod untold;
 pub(crate) use left::{any as any_left, said};
@@ -317,6 +317,13 @@ struct LocalUnlink {
     until: Option<u64>,
 }
 
+fn waiting_in(link: &Link, roster: &Membership, now: u64) -> Vec<Removal> {
+    roster.extra.get("removals").and_then(Value::as_object).into_iter().flatten()
+        .filter_map(|(key, value)| read_removal(key, value))
+        .filter(|record| record.exchanges_mail() && !record.delivered && !left::over(link, record, now))
+        .collect()
+}
+
 impl Owner {
     pub(super) async fn unlink_computer(
         &mut self,
@@ -396,7 +403,8 @@ impl Owner {
             if let Err(error) = self.clean_saved_ssh_address(&key).await {
                 eprintln!("Removal machines-list cleanup failed: {error}");
             }
-            return Ok(removal_reply(&record, saved));
+            let heard = self.relay_hears(&record).await;
+            return Ok(self.heard_reply(&record, saved, heard));
         }
         if request.resolve.is_some() {
             return Ok(answer(404, "That removal operation is unknown."));
@@ -479,15 +487,16 @@ impl Owner {
         )?;
         self.commit(next).await?;
         self.tell_unlinks_now();
-        // (The relay is to know that it's out before anything is left there for it.)
-        self.next = Some(Instant::now());
+        // (The relay is to know that it's out before anything is left there for it, and before it's
+        // called done: until then that computer could still lead.)
+        let heard = self.relay_hears(&record).await;
         if let Err(error) = self.offer_unlinks().await {
             eprintln!("publishing removal offer: {error}");
         }
         if let Err(error) = self.publish(false).await {
             eprintln!("publishing accepted removal: {error}");
         }
-        let mut reply = removal_reply(&record, Some(proof));
+        let mut reply = self.heard_reply(&record, Some(proof), heard);
         if let Err(error) = self.clean_saved_ssh_address(&key).await {
             eprintln!("Removal machines-list cleanup failed: {error}");
             reply.status = 503;
@@ -559,7 +568,8 @@ impl Owner {
         {
             eprintln!("publishing cancellation offer: {error}");
         }
-        Ok(removal_reply(&record, saved))
+        let heard = self.relay_hears(&record).await;
+        Ok(self.heard_reply(&record, saved, heard))
     }
 
     async fn wipe_last(
@@ -644,11 +654,7 @@ impl Owner {
         let Some(roster) = self.link.setup().ok().filter(|setup| setup.role == Role::Primary).and_then(|_| self.roster().ok()) else {
             return Vec::new();
         };
-        let now = crate::lease::wall();
-        roster.extra.get("removals").and_then(Value::as_object).into_iter().flatten()
-            .filter_map(|(key, value)| read_removal(key, value))
-            .filter(|record| record.exchanges_mail() && !record.delivered && !left::over(&self.link, record, now))
-            .collect()
+        waiting_in(&self.link, &roster, crate::lease::wall())
     }
 
     /// Whether a removal is still to be told from here: not once it's with the relay, unless its
@@ -656,6 +662,7 @@ impl Owner {
     pub(super) fn pending_unlinks(&self) -> bool {
         let waiting = self.waiting();
         waiting.iter().any(|record| self.unlink_heard || !self.is_left(record)) || !self.left_over(&waiting).is_empty()
+            || self.led_by_removed().is_some()
     }
 
     /// Tells what's still to be told: a removal to the computer it's of, or to its old main that
@@ -714,8 +721,11 @@ impl Owner {
     }
 
     pub(super) async fn offer_unlinks(&self) -> Result<(), Error> {
-        if self.network.is_none() || self.can_write().is_err() {
+        if self.network.is_none() {
             return Ok(());
+        }
+        if self.can_write().is_err() {
+            return self.tell_removed_main().await;
         }
         for record in self.waiting() {
             if self.unlink_heard || !self.is_left(&record) {
@@ -751,6 +761,9 @@ impl Owner {
             && (self.can_write().is_err() || self.link.setup().is_ok_and(|setup| setup.role == Role::Member))
         {
             self.look_for_removal().await?;
+        }
+        if let Some(note) = envelope.0.get("note").and_then(Value::as_str) {
+            return self.take_removal_as_main(sender, note).await;
         }
         if self.link.extra.contains_key("localUnlink")
             || self
@@ -1102,6 +1115,10 @@ impl Owner {
         next.extra.shift_remove("pairing");
         next.extra.shift_remove("appPairing");
         if let Some(review) = review {
+            // (One that led since stops, and that main hears why.)
+            if next.setup()?.role == Role::Primary {
+                next.follow_out(&removal.position, &removal.sign, &removal.primary)?;
+            }
             next.extra.insert("removalSource".into(), json!({
                 "setup": removal.position.id, "operation": removal.operation, "review": review,
             }));

@@ -227,6 +227,7 @@ impl Owner {
             self.share_kept_marketplace().await?;
         }
         self.offer_subagent_import().await?;
+        self.offer_instructions().await?;
         if !self.lease_needed() {
             self.primary_bot_tick().await;
             self.names_tick().await;
@@ -352,20 +353,22 @@ impl Owner {
         if let Some((seen, takeover_in)) = observation.as_ref()
             && takeover_in == &0
             && lease::Client::expired(seen)
-            && (setup.role == Role::Member || seen.holder == own.public)
+            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some())
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
             && !(setup.role == Role::Member && self.went_on_without_us())
         {
             // Prefer a member with the complete library, but the missing
             // files may be on the very computer whose lease just expired.
-            let grace = if setup.role == Role::Member {
+            // (One that followed the removed computer has what was saved since: it goes first.)
+            let after_others = self.led_by_removed().is_some() && self.roster()?.boxes.len() > 1;
+            let grace = if setup.role == Role::Member || after_others {
                 self.lease.skill_grace(seen.term)
             } else {
                 Duration::ZERO
             };
             if grace.is_zero()
-                || tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
+                || !after_others && tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
             {
                 observation = self
                     .lease
@@ -409,7 +412,7 @@ impl Owner {
             != prior;
         let takeover_in = observation.as_ref().map_or(2000, |(_, wait)| *wait);
         self.next = if self.lease_needed() {
-            let wait = if self.relay_roster_dirty() {
+            let wait = if self.relay_roster_dirty() && (in_charge || self.led_by_removed().is_none()) {
                 Duration::from_secs(2)
             } else {
                 self.lease.next_observation(in_charge, takeover_in)
@@ -819,7 +822,7 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 // (A computer's own change: to the computers, or to the setup's values.)
-                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents"));
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | super::instructions::IMPORT | "queueUse" | "subagents"));
                 if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
@@ -1283,8 +1286,9 @@ impl Owner {
         if !self.link.setup().is_ok_and(|setup| setup.role == Role::Member) {
             return Ok(());
         }
-        // (Its own subagents wait to hear that the main takes them.)
+        // (What it brought as it joined waits to hear that the main takes it.)
         self.offer_subagent_import().await?;
+        self.offer_instructions().await?;
         self.offer_inventory(true).await?;
         if !self.main_available() {
             for (key, (_, have)) in self.inventories.clone() {

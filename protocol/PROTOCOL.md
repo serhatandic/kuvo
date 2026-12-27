@@ -644,6 +644,15 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   A `reset` action dismisses a finished result. It never cancels a pending decision.
   Show the number while `waiting`. Neither `approved` nor a timeout confirms a join.
   Only `joined` confirms membership and activation.
+  What it had of its own as instructions for every session goes to the main after that, as an `act` in
+  area `instructions.import` (`PUT`, `text`, `{text, more}`: only the paragraphs the setup's text hasn't, as far as it's here), to a
+  main that says `instructions.import` among its features. The main adds them below its text and takes
+  one from each computer; any later one is answered 200 and changes nothing. That's one message for a
+  join, as long as the text, and none when the setup has it all. Past 48 KB it goes in pieces, each
+  after the one before was answered, all but the last with `more: true`.
+  Its subagents go the same way (`subagents`, `PUT`, `import`, `{agents, joined: true}`). With `joined`, one
+  that has the name of a subagent deleted in the setup before is added too, never taken for a copy of
+  that; without it (a member that says only now what it had before the setup kept them) it isn't.
 - **Merge** (`setup.merge`). The main you keep stays main, and every computer of the joining setup
   becomes a member, with its data left on its own disk. Joining Work Queue items get a new block of
   numbers and keep their ids, with `set_<origin>:#<n>` aliases. Revocations beat stale grants,
@@ -668,6 +677,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   another main left before it), and then has it deleted. A computer that let go of its setup directly
   tells the relay too where its main doesn't answer, for a day at most (`localUnlink.until`). With an
   earlier relay (400) the main offers it itself for as long as it takes, as before.
+  The main answers a removal once the relay has the list without that computer: its lease's renewal
+  goes at once and says it. Where the relay can't be reached for 10 seconds, the answer is 202 with
+  `state: "saving"` and a `message`: the removal is kept and goes to the relay by itself, but the computer
+  could still take over before. Asked again with the same `operation`, it says how that stands. If the
+  removed one did take over, the main that removed it sends it that same sealed document itself
+  (`{note}`, as removal mail). It takes that only from one its own leadership records say led before it, and
+  lets go as it would for the relay's; where it can't be erased, it stops leading and answers with why. Once
+  its lease has lapsed, the main that removed it takes the lease back, though it never followed that one.
+  With other computers in the setup it waits two minutes for one of them first: one that followed the
+  removed computer has what was saved since.
 - **Retired daily backups.** New computers no longer offer daily backup or Vault backup routes.
   Older computers may still advertise them; new clients should not offer them. Existing files
   and the safety copies before format changes and moves remain untouched.

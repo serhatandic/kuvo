@@ -34,6 +34,29 @@ pub(super) fn over(link: &Link, record: &Removal, now: u64) -> bool {
         || kept(link, &record.peer.key).is_some_and(|kept| kept.until <= now)
 }
 
+/// Whether a removal by this main isn't with its computer or the relay yet: only this main can tell it.
+pub(crate) fn untold(link: &Link) -> Option<String> {
+    let setup = link.setup().ok()?;
+    let now = lease::wall();
+    let members = link.member_list().ok()?;
+    // (One from before computers signed can't be left there.)
+    let row = super::waiting_in(link, &members, now).into_iter()
+        .find(|record| record.peer.sign.is_some() && !is_left(link, setup.position.epoch, record))?;
+    Some(row.peer.name.clone())
+}
+
+/// Lets go of what it left with the relay: it stays there for whom it's for, as only the main of that setup
+/// may take it back.
+pub(crate) fn forget(link: &mut Link) {
+    link.extra.shift_remove(LEFT);
+}
+
+fn is_left(link: &Link, epoch: u64, record: &Removal) -> bool {
+    kept(link, &record.peer.key).is_some_and(|kept| {
+        kept.operation == record.operation && kept.wipe == record.asks_erase() && kept.epoch == epoch
+    })
+}
+
 /// Whether something left with the relay may have been answered there.
 pub(crate) fn any(link: &Link) -> bool {
     link.extra.get(LEFT).and_then(Value::as_object).is_some_and(|rows| !rows.is_empty())
@@ -119,13 +142,107 @@ fn read(link: &Link, own: &Identity, followed: u64, left: &Left, now: u64) -> Op
     })
 }
 
+/// Whether the setup's own record here says that `key` led it with this number: a member that never did
+/// can say so of itself.
+fn led(link: &Link, key: &str, sign: &str, epoch: u64) -> bool {
+    let tip = |epoch: u64| {
+        let doc = documents::verify(link.leadership.get(&epoch)?.clone()).ok()?;
+        Some((encode(&doc.origin), checkpoint::certificate(&doc).ok()?))
+    };
+    tip(epoch).is_some_and(|(by, cert)| cert.setup.primary == key && by == sign)
+        || tip(epoch + 1).is_some_and(|(_, cert)| cert.previous.as_deref() == Some(key))
+}
+
 impl Owner {
+    /// Says a removal to the relay with this computer's renewal, which is due with it anyway, and
+    /// whether the relay has it. (Where it hasn't, that goes again by itself.)
+    pub(super) async fn relay_hears(&mut self, record: &Removal) -> bool {
+        const WITHIN: Duration = Duration::from_secs(10);
+        if self.link.relay.is_none() || record.delivered || self.is_left(record) || self.lease.roster_current(&self.link) {
+            return true;
+        }
+        if let (Some(own), Some(term)) = (self.identity.as_ref(), self.lease.seen.as_ref().filter(|_| self.can_write().is_ok()).map(|seen| seen.term)) {
+            let asked = self.lease.request(&self.files, &self.link, own, lease::Action::Renew, term, None);
+            if let Ok(Err(error)) = tokio::time::timeout(WITHIN, asked).await {
+                eprintln!("telling the relay of a removal: {error}");
+            }
+        }
+        let heard = self.lease.roster_current(&self.link);
+        let next = if heard {
+            // (The others count from this renewal too, and none goes right after it.)
+            self.announce_lease().await;
+            self.lease.next_observation(true, 0)
+        } else {
+            Duration::from_secs(2)
+        };
+        self.next = Some(Instant::now() + next);
+        heard
+    }
+
+    /// What's answered to a removal: never that it's done while the computer could still lead.
+    pub(super) fn heard_reply(&self, record: &Removal, saved: Option<crate::Receipt>, heard: bool) -> Response {
+        let mut reply = removal_reply(record, saved);
+        if !heard {
+            let names = crate::names::chosen(&self.link);
+            let main = self.roster().ok().and_then(|roster| roster.boxes.into_iter().find(|peer| self.own().is_ok_and(|own| own.public == peer.key)))
+                .map(|peer| crate::names::of(&names, &peer)).filter(|name| !name.is_empty());
+            let gone = Some(record.peer.name.as_str()).filter(|name| !name.is_empty()).unwrap_or("that computer");
+            reply.status = 202;
+            reply.value["removal"]["state"] = json!("saving");
+            reply.value["message"] = json!(format!(
+                "Kuvo couldn’t confirm this online yet, so {gone} could still come back as the main computer. Keep {} on and connected: Kuvo tries again by itself.",
+                main.as_deref().unwrap_or("your main computer"),
+            ));
+        }
+        reply
+    }
+
+    /// The computer that leads now, where this main removed it: it was off then, and took over before the
+    /// relay knew.
+    pub(in crate::actor) fn led_by_removed(&self) -> Option<String> {
+        let setup = self.link.setup().ok().filter(|setup| setup.role == Role::Primary)?;
+        let seen = self.lease.seen.as_ref().filter(|seen| seen.setup == setup.position.id)?;
+        removal_for(&self.roster().ok()?, &seen.holder).map(|record| record.peer.key)
+    }
+
+    /// Tells that one itself what the relay takes only from who leads. Less and less often: an earlier
+    /// Kuvo doesn't take it.
+    pub(super) async fn tell_removed_main(&self) -> Result<(), Error> {
+        if self.unlink_tries > 0 && !self.unlink_tries.is_power_of_two() {
+            return Ok(());
+        }
+        // (Also one given up as lost: it isn't erased then, and only lets go.)
+        let Some(record) = self.led_by_removed().and_then(|leads| removal_for(&self.roster().ok()?, &leads)) else { return Ok(()) };
+        let Some(host) = record.host().filter(|_| !record.delivered) else { return Ok(()) };
+        let until = record.extra.get("at").and_then(Value::as_u64).unwrap_or_else(lease::wall) + HOLDS;
+        let note = make(&self.files, &self.link, self.own()?, self.followed_term(), &record, until)?;
+        self.send_removal(&host, json!({"note": note})).await;
+        Ok(())
+    }
+
+    /// The main before this one removed this computer before it led. A removal always wins, whoever led
+    /// since: one that's added again has other keys.
+    pub(super) async fn take_removal_as_main(&mut self, sender: [u8; 32], note: &str) -> Result<(), Error> {
+        let busy = ["localUnlink", "localWipe", "setupMerge"].iter().any(|field| self.link.extra.contains_key(*field));
+        let holder = encode(&sender);
+        let sign = self.roster()?.boxes.into_iter().find(|peer| peer.key == holder).and_then(|peer| peer.sign);
+        let (false, Some(sign), Role::Primary) = (busy, sign, self.link.setup()?.role) else { return Ok(()) };
+        let left = Left { holder, sign, term: u64::MAX, removal: note.to_owned() };
+        let Some(removal) = read(&self.link, self.own()?, 0, &left, lease::wall()) else { return Ok(()) };
+        if !led(&self.link, &removal.position.primary, &removal.sign, removal.position.epoch) {
+            return Ok(());
+        }
+        // (That one waits for the answer itself: the relay has nothing of it.)
+        if self.accept_removal(Accepted { left: false, ..removal }).await?.is_some() {
+            // (It leads no more, and says why as that one offers it again.)
+            eprintln!("This computer was removed, and can't be erased yet.");
+        }
+        Ok(())
+    }
+
     /// Whether this removal is with the relay as it stands now.
     pub(super) fn is_left(&self, record: &Removal) -> bool {
-        let epoch = self.link.setup().map(|setup| setup.position.epoch).ok();
-        kept(&self.link, &record.peer.key).is_some_and(|kept| {
-            kept.operation == record.operation && kept.wipe == record.asks_erase() && Some(kept.epoch) == epoch
-        })
+        self.link.setup().is_ok_and(|setup| is_left(&self.link, setup.position.epoch, record))
     }
 
     /// What's left with the relay and nobody waits for any more.

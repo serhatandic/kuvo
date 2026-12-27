@@ -5,6 +5,8 @@ use super::*;
 use crate::vault::copies::{PauseTarget, PendingPause};
 
 const PAUSE_PENDING: &str = "box/vault/pause-intents-v1";
+/// Why an item is paused that was among all of them.
+const ALL: &str = "Paused by you.";
 
 fn still_local(pause: &Pause, versions: &BTreeMap<String, String>, target: &PauseTarget) -> bool {
     let key = target.key();
@@ -48,6 +50,35 @@ fn apply_local(
             .insert(key, version.unwrap_or("").into());
     } else if let Some(observed) = pause.observed.as_mut() {
         observed.remove(&key);
+    }
+}
+
+impl Pause {
+    /// What's paused in `list`: the bots, and these items, each by itself where all of them were. (In another
+    /// setup all of them are others too, which may have been resumed.)
+    pub(super) fn keep_all_of(&mut self, list: &Catalogue, items: &BTreeSet<String>) {
+        for (bot, why) in &list.paused_bots {
+            apply_local(self, &PauseTarget::Bot(bot.clone()), true, why, None);
+        }
+        for item in items {
+            if let Some(why) = list.paused_items.get(item).map(String::as_str).or(list.paused_all.then_some(ALL)) {
+                apply_local(self, &PauseTarget::Item(item.clone()), true, why, None);
+            }
+        }
+    }
+}
+
+impl Vault {
+    /// The items paused on this computer, each with why: every one where all of them are.
+    pub(super) fn paused_items(&mut self) -> Result<BTreeMap<String, String>> {
+        let Some(pause) = self.read_for_change::<Pause>(File::Paused)? else { return Ok(BTreeMap::new()) };
+        let mut paused = pause.items.unwrap_or_default();
+        if pause.all == Some(true) {
+            for item in self.read_for_change::<Vec<Item>>(File::Items)?.unwrap_or_default() {
+                paused.entry(item.id).or_insert_with(|| ALL.into());
+            }
+        }
+        Ok(paused)
     }
 }
 

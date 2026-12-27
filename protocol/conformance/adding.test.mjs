@@ -1246,6 +1246,11 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     const made = await ask("POST", "kuvo/settings/agents/agents/add", { was: form.revision ?? library.revision, values: { ...values, name, description } }, { "x-kuvo-from": "app" });
     assert.equal(made.status, 200, made.text);
   };
+  const deletes = async (ask, name) => {
+    const row = (await ask("GET", "kuvo/settings/agents")).json.groups.flatMap(group => group.rows).find(row => row.id === `agent-${name}`);
+    const gone = await ask("POST", `kuvo/settings/agents/${encodeURIComponent(row.id)}/delete`, { was: row.revision }, { "x-kuvo-from": "app" });
+    assert.equal(gone.status, 200, gone.text);
+  };
   const together = ["packer: The Mac's", "reviewer-2: The Mac's", "reviewer: Studio's"];
 
   const keys = [];
@@ -1253,13 +1258,14 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     const key = await join();
     assert.ok(!keys.includes(key), "it came back with the keys it had");
     keys.push(key);
-    await says(`before ${n}`);
-    await until(() => text() === `before ${n}`, "the Mac never heard what the setup shares", 30000);
+    await until(() => !("instructionsBrought" in link(mac)), "it goes on offering its instructions", 60000);
+    await says(`before ${n}\n\nThe same.`);
+    await until(() => text() === `before ${n}\n\nThe same.`, "the Mac never heard what the setup shares", 30000);
     if (off) for (const box of [studio, mac])
       await until(() => JSON.stringify(subagents(box)) === JSON.stringify(together), () => `its subagents are ${subagents(box)}`, 30000);
     if (off) await resident.stop();
     await post(main, `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 50 + n).toString("base64url") });
-    await says(`after ${n}`);
+    await says(`after ${n}\n\nThe same.`);
     if (off) app = mac.connect(await (resident = mac.start()).ready());
     await until(() => link(mac).setup.role === "primary" && !link(mac).localUnlink
       && link(studio).shared.membershipAndAccess.value.removals[key].delivered, () => `It never let go of the setup.\n${resident.log()}`, 60000);
@@ -1271,6 +1277,11 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     if (!off) {
       await makes(app, "packer", "The Mac's");
       await makes(app, "reviewer", "The Mac's");
+      // (Studio had one of each name before: what the Mac brings is no copy of those.)
+      for (const name of ["reviewer", "packer"]) {
+        await makes(main, name, "An earlier one");
+        await deletes(main, name);
+      }
       await makes(main, "reviewer", "Studio's");
     } else assert.deepEqual(subagents(mac), together, "it keeps the copy it had");
     for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);
@@ -1279,5 +1290,109 @@ test("a Mac that was removed is on its own with all it had, also when it was off
   // (The main says it again with its lease's renewal, every 40 s, once it knows what this one reads.)
   await until(() => !fs.existsSync(path.join(mac.home, "run/subagents-import-v1.json")), "its subagents never reached the setup", 60000);
   for (const box of [studio, mac]) assert.deepEqual(subagents(box), together);
+  // The older copy it kept brings back only what the setup's text hasn't.
+  await until(() => !("instructionsBrought" in link(mac)), "it goes on offering its instructions", 60000);
+  await until(() => text() === "after 1\n\nThe same.\n\nbefore 1", () => `the instructions are ${text()}`, 30000);
   for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);
+});
+
+test("a computer that's alone again joins with a code, with its instructions and all its logins", { timeout: 240000 }, async t => {
+  const { createServer } = await import("node:http");
+  const { SetupCodes } = await import("../../relay/src/setup-code.ts");
+  const { add, listed, names, same, paused, app: from, VAULT } = await import("./vault-list-fixture.mjs");
+  const codes = new SetupCodes();
+  const server = createServer((request, response) => codes.handle(request, response, "127.0.0.1"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) });
+  const { computer, leases } = await bench(t);
+  const starts = async name => {
+    const box = await computer(name, undefined, configure);
+    const each = { computer: box, process: box.start() };
+    each.ask = box.connect(await each.process.ready());
+    return each;
+  };
+  const link = each => readSetup(path.join(each.computer.home, "run", "link.json"));
+  const post = async (each, route, body) => {
+    const result = await each.ask("POST", route, body, from);
+    assert.ok([200, 201].includes(result.status), result.text);
+    return result.json;
+  };
+  const joins = async (each, main) => {
+    const { code, ticket } = await post(main, "kuvo/computers/add/code", { short: true });
+    const { setup } = (await main.ask("GET", "kuvo/setup")).json;
+    await until(() => leases.leaseFor(setup), "Waiting for the main's lease");
+    let last;
+    const reaches = state => until(async () => (last = await post(each, "kuvo/computers/join", { action: "status" })).state === state, () => `${state}: ${JSON.stringify(last)}`, 30000);
+    const asked = await post(each, "kuvo/computers/join", { action: "request", code });
+    assert.equal(asked.state, "requesting", asked.message);
+    await reaches("waiting");
+    const { request } = await post(main, "kuvo/computers/add/pairing", { ticket, action: "poll" });
+    await post(main, "kuvo/computers/add/pairing", { ticket, action: "approve", request });
+    await reaches("joined");
+  };
+  const route = "kuvo/settings/instructions";
+  const says = async (each, value) => {
+    const row = (await each.ask("GET", route)).json.groups[0].rows[0];
+    const change = await each.ask("PATCH", route, { row: row.id, was: row.revision, value });
+    assert.equal(change.status, 200, change.text);
+  };
+  const text = each => link(each).shared?.setupInstructions?.value.text;
+
+  const [studio, workshop, lab] = [await starts("Studio"), await starts("Workshop"), await starts("Lab")];
+  await add(workshop, "Workshop's bank");
+  await says(workshop, "Use pnpm.\n\nWrite tests.");
+  // Lab was one of Workshop's computers once: a login it made is Workshop's too, and one is paused.
+  await joins(lab, workshop);
+  const made = await until(() => add(lab, "Lab's shop").catch(() => false), "Lab couldn't add a login", 60000, 1000);
+  await until(async () => (await names(workshop)).length === 2, "Workshop never got Lab's login", 60000);
+  const stops = await workshop.ask("POST", `${VAULT}/pause`, { item: made.id, paused: true }, from);
+  assert.equal(stops.status, 200, stops.text);
+  // (The app on Workshop let itself in to reach Lab.)
+  const pairs = await workshop.ask("POST", "kuvo/devices/pair", { key: Buffer.alloc(32, 7).toString("base64url"), name: "Workshop", kind: "desktop" }, from);
+  assert.ok(pairs.status < 300, pairs.text);
+  const key = (await lab.ask("GET", "kuvo/setup")).json.you.key;
+  await post(workshop, `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 9).toString("base64url") });
+  await until(() => link(workshop).shared.membershipAndAccess.value.removals[key].delivered, "Lab was never removed", 60000);
+  const may = await post(workshop, "kuvo/computers/join", { action: "status" });
+  assert.equal(may.state, "ready", may.message);
+
+  // Its Vault is locked as it joins: nothing in it is let go of before it's open.
+  const restarts = async () => {
+    await workshop.process.stop();
+    workshop.ask = workshop.computer.connect(await (workshop.process = workshop.computer.start()).ready());
+  };
+  const lock = path.join(workshop.computer.home, "box/vault/test-system-key");
+  await workshop.process.stop();
+  fs.renameSync(lock, `${lock}-away`);
+  workshop.ask = workshop.computer.connect(await (workshop.process = workshop.computer.start()).ready());
+  assert.equal((await workshop.ask("GET", VAULT, undefined, from)).json.state.locked, true);
+
+  // Longer than a person may write, both together: nothing is cut, and joining goes on.
+  const long = `Studio's.\n\n${"a".repeat(19_900)}`;
+  await says(studio, long);
+  await add(studio, "Studio's mail");
+  await joins(workshop, studio);
+  await restarts();
+  const whole = `${long}\n\nUse pnpm.\n\nWrite tests.`;
+  for (const each of [studio, workshop]) await until(() => text(each) === whole, () => `the instructions are ${text(each)?.slice(-60)}`, 60000);
+  await until(() => !("instructionsBrought" in link(workshop)), "it goes on offering its instructions", 30000);
+  assert.deepEqual((await listed(studio)).map(item => item.name), ["Studio's mail"]);
+  // (By now Studio has asked it whether there was a list, and nothing else happens as it opens.)
+  await new Promise(resolve => setTimeout(resolve, 15_000));
+  fs.renameSync(`${lock}-away`, lock);
+  await until(async () => (await workshop.ask("GET", VAULT, undefined, from)).json?.state?.locked === false, "its Vault never opened", 30000, 500);
+  const all = ["Lab's shop", "Studio's mail", "Workshop's bank"];
+  for (const each of [studio, workshop]) {
+    let now;
+    await until(async () => JSON.stringify(now = await names(each).catch(error => `${error.stack} ${error.actual}`)) === JSON.stringify(all), () => `${each === studio ? "Studio" : "Workshop"}’s logins are ${now}\n${each.process.log()}`, 90000, 500);
+    for (const name of all) assert.ok(await same(each, name), name);
+    assert.deepEqual(await paused(each), ["Lab's shop"]);
+  }
+  // Taken once: what the person deletes since doesn't come back.
+  await says(studio, "Only this.");
+  await until(() => text(workshop) === "Only this.", "Workshop never heard", 60000);
+  await restarts();
+  await until(async () => (await names(workshop).catch(() => [])).length === 3, "Workshop's Vault never opened", 60000);
+  assert.equal(text(studio), "Only this.");
 });

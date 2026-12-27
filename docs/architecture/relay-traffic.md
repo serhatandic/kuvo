@@ -351,10 +351,13 @@ conformance relay, December 26.
 | The removed one as it's back | its question who leads (0.4 KB), what was left for it (0.4 KB; 2 KB come down), that it's done (0.4 KB) |
 | The first again, as somebody opens the computers list | what they said (0.4 KB, once a minute at most), and that it can go (0.4 KB); then nothing |
 
+The renewal goes before the removal is answered, in the place of the one that went right after it. Where the relay
+has it only after the removed one took over, the main that removed it sends that one the removal itself (2.1 KB),
+at growing intervals, until it lets go.
 The renewal names who was removed (61 bytes each, the latest 64 at most: 4 KB), only with a list that changed.
 The removal is up to 8 KB where signed lists have to lead to that main. The relay writes to its disk three
 times for all that: the removal, that it's done, and that both are gone. "A lost main computer is erased as it comes back" in
-`protocol/conformance/handover-removed.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
+`protocol/conformance/handover-removed.test.mjs` and `handover-removed-earlier.test.mjs` hold these. A computer the relay doesn't know any more asks about ten times
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
