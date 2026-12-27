@@ -44,6 +44,12 @@ impl MacAsks {
         }))
     }
 
+    /// Hold the real lock across an agent event in the resident's concurrency test.
+    #[cfg(feature = "agent-runtime-fixture")]
+    pub async fn hold_book_for_test(&self) -> impl Drop + '_ {
+        self.0.book.lock().await
+    }
+
     pub fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>> {
         self.0.waiting.subscribe()
     }
@@ -194,6 +200,7 @@ impl MacAsks {
         if answer.decision == ExternalDecision::Always {
             return Err(Refusal::new(StatusCode::BAD_REQUEST, "Only macOS can allow this."));
         }
+        let mut opened = false;
         if !reject && view.allowed == Some(false) && view.at == Some(AtScreen::You) {
             if answer.item == Some("finder") {
                 let home = service.home.clone();
@@ -223,6 +230,7 @@ impl MacAsks {
                 })
                 .await
                 .map_err(|_| unkept())??;
+                opened = true;
             }
         }
         let mut book = self.0.book.lock().await;
@@ -230,10 +238,10 @@ impl MacAsks {
         if switch.owner().is_none_or(|w| w.id != answer.id) {
             return Err(gone());
         }
-        if !reject && view.allowed == Some(false) && view.at == Some(AtScreen::You) {
-            switch.opened = true;
+        if opened {
+            switch.opened_at = Some(tokio::time::Instant::now());
         }
-        switch.view = View::of(key, &facts, screen.at_screen(), switch.opened);
+        switch.view = View::of(key, &facts, screen.at_screen(), switch.opened_at.is_some());
         let allowed = switch.view.allowed == Some(true);
         if reject || allowed {
             book.decide(key, allowed, now()).map_err(|_| unkept())?;
@@ -266,7 +274,7 @@ impl MacAsks {
 
     /// One local observation covers every pending switch. No timer, Helper or relay
     /// request while idle. The ordinary asks stream filters unchanged cards.
-    pub async fn follow(&self, engine: Engine) {
+    pub async fn follow(self, engine: Engine) {
         loop {
             let delay = self.round(&engine).await;
             tokio::select! {
@@ -301,7 +309,7 @@ impl MacAsks {
             if switch.owner().is_some() {
                 let view = facts
                     .as_ref()
-                    .map(|f| View::of(key, f, at, switch.opened))
+                    .map(|f| View::of(key, f, at, switch.opened_at.is_some()))
                     .unwrap_or_default();
                 changed |= view != switch.view;
                 switch.view = view;
@@ -338,7 +346,7 @@ impl MacAsks {
         if !book.pending() {
             return None;
         }
-        let watching = at == Some(AtScreen::You) && book.has_card();
+        let watching = at == Some(AtScreen::You) && book.recently_opened();
         Some(Duration::from_secs(if watching { 1 } else { 15 }))
     }
 

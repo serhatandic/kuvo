@@ -165,7 +165,7 @@ async fn only_a_live_card_needs_the_helper_and_only_a_change_reaches_the_stream(
     }
     let mut changes = service.waiting();
     assert_eq!(changes.borrow_and_update().len(), 2);
-    assert_eq!(service.round(&engine).await, Some(Duration::from_secs(1)));
+    assert_eq!(service.round(&engine).await, Some(Duration::from_secs(15)));
     assert!(!changes.has_changed().unwrap());
     say("nobody", false);
     assert_eq!(service.round(&engine).await, Some(Duration::from_secs(15)));
@@ -181,4 +181,68 @@ async fn only_a_live_card_needs_the_helper_and_only_a_change_reaches_the_stream(
     assert!(!changes.has_changed().unwrap());
     service.forget_session("ses_first").await;
     assert_eq!(service.round(&engine).await, None);
+}
+
+#[cfg(feature = "agent-runtime-fixture")]
+#[tokio::test(start_paused = true)]
+async fn only_a_recently_opened_pane_at_your_screen_needs_fast_checks() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let display = |at: &str, fail: bool| {
+        fs::write(
+            home.path().join("test-mac.json"),
+            json!({"at":at,"screenRecording":false,"accessibility":false,"fail":fail}).to_string(),
+        )
+        .unwrap()
+    };
+    display("you", false);
+    let service = register(&mut Registry::new(), home.path(), true, || "Studio".into());
+    for (id, permission) in [("ses_first", "screen"), ("ses_other", "accessibility")] {
+        let args = json!({"permission":permission,"why":"Check the alert."});
+        service.request(id, args.as_object().unwrap()).await.unwrap();
+    }
+    let id = service
+        .waiting()
+        .borrow()
+        .iter()
+        .find(|a| a.session == "ses_first")
+        .unwrap()
+        .id
+        .clone();
+    let open = async || {
+        service
+            .reply(ExternalReply {
+                kind: ExternalAskKind::Mac,
+                session: "ses_first",
+                id: &id,
+                decision: ExternalDecision::Once,
+                sign_in: None,
+                item: None,
+                folder: None,
+                given: &json!({"answer":"once"}),
+                request: &viewer(),
+                cancel: &tokio_util::sync::CancellationToken::new(),
+            })
+            .await
+    };
+    let slow = Some(Duration::from_secs(15));
+    let fast = Some(Duration::from_secs(1));
+    assert_eq!(service.round(&engine).await, slow, "unopened");
+    display("you", true);
+    assert!(open().await.is_err());
+    assert_eq!(service.round(&engine).await, slow, "failed to open");
+    display("you", false);
+    open().await.ok().unwrap();
+    assert_eq!(service.round(&engine).await, fast);
+    display("someone", false);
+    assert_eq!(service.round(&engine).await, slow);
+    display("you", false);
+    tokio::time::advance(WAITED - Duration::from_secs(1)).await;
+    assert_eq!(service.round(&engine).await, fast);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(service.round(&engine).await, slow, "ten minutes after opening");
+    open().await.ok().unwrap();
+    assert_eq!(service.round(&engine).await, fast, "Open Again");
+    service.forget_session("ses_first").await;
+    assert_eq!(service.round(&engine).await, slow, "the other card was never opened");
 }

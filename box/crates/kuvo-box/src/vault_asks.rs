@@ -14,6 +14,7 @@ use kuvo_services::proposals::Proposals;
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
 use kuvo_work::{group_chats::{GroupChatRef, OpenAsk, OpenAsks}, work::session_asks::WorkAsks};
 use tokio::{sync::watch, task::JoinHandle};
+use tokio_util::task::AbortOnDropHandle;
 
 pub(crate) struct VaultAsks {
     vault: Arc<Resident>,
@@ -192,17 +193,20 @@ impl ExternalAsks for VaultAsks {
 /// What outlives the call that asked (the Vault's, projects and resets, proposals) ends with its
 /// conversation: a deleted one's cards leave every list, and nothing is told to it later. (An
 /// agent's questions are kept in the conversation's own folder, and go with that.)
-pub(crate) fn end_with_conversations(engine: kuvo_engine::Engine, vault: Arc<Resident>, work: WorkAsks, proposals: Proposals, mac: MacAsks) -> JoinHandle<()> {
-    tokio::spawn(async move {
+pub(crate) fn end_with_conversations(
+    engine: kuvo_engine::Engine,
+    vault: Arc<Resident>,
+    work: WorkAsks,
+    proposals: Proposals,
+    mac: MacAsks,
+) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(tokio::spawn(async move {
         let Some(mut events) = engine.agent_events() else { return };
-        let follow = mac.follow(engine.clone());
-        tokio::pin!(follow);
+        // The observer can be ahead of forget_session in the book's lock queue.
+        // It must keep running while this task waits for the same lock.
+        let _observer = AbortOnDropHandle::new(tokio::spawn(mac.clone().follow(engine)));
         loop {
-            let event = tokio::select! {
-                () = &mut follow => return,
-                event = events.recv() => event,
-            };
-            match event {
+            match events.recv().await {
                 Ok(event) if event.kind == "session.execution.interrupted" && event.data["reason"] == "stopped" => {
                     mac.forget_session(&event.session).await;
                 }
@@ -218,7 +222,7 @@ pub(crate) fn end_with_conversations(engine: kuvo_engine::Engine, vault: Arc<Res
                 Err(kuvo_engine::NotHeard::Closed) => return,
             }
         }
-    })
+    }))
 }
 
 /// The Vault's asks, the bots' work asks and the group chats' own asks waiting now, by conversation and request id: what the
@@ -278,6 +282,69 @@ fn joined(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "agent-runtime-fixture")]
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_behind_the_permission_follower_leaves_cards_readable() {
+        use kuvo_engine::{AgentEvent, AgentEventHub, AgentEvents, AgentSessionRead, AgentSessionSource, Engine};
+        use kuvo_server::{Caller, LocalOrigin, Registry, Transport};
+        use tokio::time::{Duration, sleep, timeout};
+
+        struct Sessions(AgentEventHub);
+        impl AgentSessionSource for Sessions {
+            fn inventory(&self) -> AgentSessionRead<'_> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn events(&self) -> Option<AgentEvents> {
+                Some(self.0.subscribe())
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::write(path.join("test-mac.json"), r#"{"at":"you","screenRecording":false}"#).unwrap();
+        let mac = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
+        let session = "ses_one";
+        let args = json!({"permission":"screen","why":"Check the layout."});
+        mac.request(session, args.as_object().unwrap()).await.unwrap();
+        let mut waiting = mac.waiting();
+        assert_eq!(waiting.borrow_and_update().len(), 1);
+        let events = AgentEventHub::new();
+        let engine = Engine::new(path.to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(Arc::new(Sessions(events.clone())));
+        let vault = Resident::new_fixture(path, path.to_owned(), path, None);
+        let work = WorkAsks::new(path, kuvo_work::work::WorkSettings::new(path, path, false));
+        let viewer = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/sessions/{session}/asks"),
+            body: Default::default(),
+            headers: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+
+        let held = mac.hold_book_for_test().await;
+        let task = end_with_conversations(engine, vault, work, Proposals::new(path), mac.clone());
+        // Paused time advances only when every task has parked. First the follower
+        // queues for the book, then the Stop handler queues for it behind the follower.
+        sleep(Duration::from_millis(1)).await;
+        events.send(AgentEvent {
+            session: session.into(), kind: "session.execution.interrupted",
+            data: json!({"reason":"stopped"}), sequence: None,
+        });
+        sleep(Duration::from_millis(1)).await;
+        drop(held);
+        timeout(Duration::from_secs(1), async {
+            waiting.changed().await.unwrap();
+            assert!(waiting.borrow().is_empty());
+            let cards = mac.cards(&[session.into()], &viewer).await.ok().unwrap();
+            assert!(cards.is_empty());
+        }).await.expect("Stop and reading cards must both finish after the book is released");
+        // Dropping the resident's handle must also retire the observer.
+        drop(task);
+        drop(mac);
+        timeout(Duration::from_secs(1), waiting.changed()).await
+            .expect("The observer outlived the event listener").expect_err("the channel closes");
+    }
 
     /// The bell keeps an ask's notice only while this says it's open.
     #[tokio::test]

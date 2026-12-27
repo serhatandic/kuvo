@@ -143,6 +143,57 @@ test("a stopped owner hands the switch to the next conversation, even after its 
   assert.equal((await receipt(listener, other)).length, 1);
 });
 
+test("Send Now from the composer or queue keeps the same card until a real Stop", options, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  facts(box);
+  box.agents.seed(session, { directory: box.home, ...full });
+  const listener = await box.start().ready();
+  const ask = box.connect(listener);
+  const base = "kuvo/sessions/" + session;
+  const send = async (id, words, delivery) => {
+    const result = await ask("POST", base + "/send", { id, words, delivery }, headers);
+    assert.equal(result.status, 200, result.text);
+  };
+  for (const prompt of ["Check the warning", "Try the other window", "Also check the title"]) {
+    box.agents.script(prompt, [
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } } },
+      "hang",
+    ]);
+  }
+  const running = text => until(async () => {
+    // The first prompt also has instructions. Wait for the turn's work, so it
+    // really is under way when the next message interrupts it.
+    const rows = await box.agents.rows(listener, session);
+    const first = rows.findIndex(row => row.type === "user" && row.text?.includes(text));
+    return first >= 0 && rows.slice(first + 1).some(row => row.type === "assistant"
+      && row.content?.some(part => part.type === "text" && part.text === "Working"));
+  }, () => "Never started " + text + ": " + JSON.stringify(box.agents.prompts().map(p => p.slice(-100))), 20000);
+  await send("msg_first", "Check the warning", "steer");
+  await running("Check the warning");
+  await call(ask);
+  const [card] = await cards(ask);
+  const draft = { id: "msg_next", text: "Try the other window", message: { delivery: "now" } };
+  const sent = await ask("POST", base + "/delivery?computer=here", draft, headers);
+  assert.ok([200, 202].includes(sent.status), sent.text);
+  await running("Try the other window");
+  assert.equal((await cards(ask))[0]?.id, card.id);
+  await send("msg_last", "Also check the title", "queue");
+  const now = await ask("POST", base + "/queue/msg_last/now", {}, headers);
+  assert.equal(now.status, 200, now.text);
+  await running("Also check the title");
+  const ends = async () => (await box.agents.rows(listener, session)).filter(row => row.type === "idle");
+  assert.deepEqual((await ends()).map(row => row.reason), ["superseded", "superseded"]);
+  assert.equal((await cards(ask))[0]?.id, card.id);
+  const stop = await ask("POST", base + "/stop", {}, headers);
+  assert.equal(stop.status, 200, stop.text);
+  await until(async () => (await ends()).length === 3, "The last turn didn't stop.", 20000);
+  const last = (await ends())[2];
+  assert.equal(last.outcome, "interrupted");
+  assert.notEqual(last.reason, "superseded");
+  assert.deepEqual(await cards(ask), []);
+});
+
 test("a desktop on another computer can open and answer with the released ask protocol", {
   ...options, skip: !fixture || !hasWire(),
 }, async t => {

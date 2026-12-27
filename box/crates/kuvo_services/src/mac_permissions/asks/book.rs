@@ -37,7 +37,8 @@ impl Decision {
 pub(super) struct Switch {
     pub waiters: Vec<Waiter>,
     pub decision: Option<Decision>,
-    pub opened: bool,
+    /// Last successful Open on this switch. The card keeps its help after fast checks end.
+    pub opened_at: Option<tokio::time::Instant>,
     pub view: View,
 }
 
@@ -109,6 +110,12 @@ impl Book {
 
     pub fn has_card(&self) -> bool {
         self.switches.values().any(|s| s.owner().is_some())
+    }
+
+    pub fn recently_opened(&self) -> bool {
+        self.switches
+            .values()
+            .any(|switch| switch.owner().is_some() && switch.opened_at.is_some_and(|at| at.elapsed() < WAITED))
     }
 
     pub fn waiting(&self) -> Vec<ExternalWaiting> {
@@ -189,7 +196,7 @@ impl Book {
         let switch = self.get_mut(key);
         switch.waiters.retain(|w| w.id != id);
         if switch.waiters.is_empty() {
-            switch.opened = false;
+            switch.opened_at = None;
             switch.view = View::default();
         }
         Ok(())

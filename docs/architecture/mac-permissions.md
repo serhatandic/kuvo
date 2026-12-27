@@ -82,8 +82,10 @@ asks the Helper and opens that switch’s pane on the named Mac, with the same c
 is at its screen as Settings. Only a subsequent observation can confirm access. Not Now lets
 all the waiting agents work without it and quiets that switch for a day or until observed on.
 
-One local check covers all active cards. It slows down while nobody is at that account’s
-screen and ends when the last request is gone. The usual asks stream conveys changes. No
+One local check every 15 seconds covers all active cards. For ten minutes after Open System
+Settings or Open Again opens the pane, Kuvo checks once a second while that account is at the
+screen and the switch is still needed. Checks end when the last request is gone. Send Now
+replaces the running turn and keeps its card. The usual asks stream conveys changes. No
 other computer follows the Helper. A missing observation during Quit & Reopen keeps the
 request open. On restart the resident loads the waiters from `run/mac-asks`. It saves the
 decision before delivering each answer through `WakeEngine::tell_answer` with a stable id.
