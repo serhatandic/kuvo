@@ -256,15 +256,13 @@ impl Bots {
         self.primary = Some(Primary { bot: "bot_chief".into(), signed_in, ..Primary::default() });
     }
 
-    /// What Chief runs on here. (Made before any sign-in, it has no model yet: the box gives it one
-    /// once there is one.)
-    pub(super) fn chief_runs(&mut self) -> Option<Value> {
+    /// What Chief runs on from now, the once he gets it: made before any sign-in he has no model,
+    /// and the box gives him one as soon as there is one.
+    pub(super) fn chief_gets_a_model(&mut self) -> Option<Value> {
         let chief = self.primary.as_ref().filter(|chief| chief.signed_in && chief.computer.is_none())?;
-        let bot = self.bots.iter_mut().find(|bot| bot["id"] == json!(chief.bot))?;
-        if bot["model"].is_null() {
-            let (model, _) = chiefs_model();
-            bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"], "variant": "high" });
-        }
+        let bot = self.bots.iter_mut().find(|bot| bot["id"] == json!(chief.bot) && bot["model"].is_null())?;
+        let (model, _) = chiefs_model();
+        bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"], "variant": "high" });
         Some(bot["model"].clone())
     }
 

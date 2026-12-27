@@ -1939,7 +1939,6 @@ impl StandIn {
         let mut state = self.state();
         let now = state.made.unwrap_or_else(now_ms);
         state.bots.add_chief(now, signed_in);
-        state.chief_runs();
         state.sync_bots();
     }
 
@@ -1955,7 +1954,6 @@ impl StandIn {
         if let Some(primary) = state.bots.primary.as_mut() {
             change(primary);
         }
-        state.chief_runs();
         if state.chief_waits(bots::CHIEF).is_none() {
             let now = now_ms();
             for item in state.queues.remove(bots::CHIEF).unwrap_or_default() {
@@ -4292,6 +4290,7 @@ impl State {
     }
 
     fn sync_bots(&mut self) {
+        let chiefs = self.bots.chief_gets_a_model();
         // Those following the bots hear them as they are now.
         if let Some((200, list)) = self.bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], &self.marketplace, 0.) {
             let line = list.to_string();
@@ -4312,15 +4311,11 @@ impl State {
                 changed = true;
             }
         }
+        if let Some(model) = chiefs {
+            self.models.insert(bots::CHIEF.into(), model);
+        }
         if changed {
             self.list_changed();
-        }
-    }
-
-    /// What Chief runs on is what his conversation runs on.
-    fn chief_runs(&mut self) {
-        if let Some(model) = self.bots.chief_runs() {
-            self.models.insert(bots::CHIEF.into(), model);
         }
     }
 
