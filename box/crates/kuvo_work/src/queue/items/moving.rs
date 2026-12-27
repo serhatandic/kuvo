@@ -99,7 +99,7 @@ use serde::{Deserialize, Serialize};
 /// the main doesn't have those, so they stay, and go as another move. (Under the queue's lock.)
 fn set_aside(store: &Store, known: &Contents, moved: &Moved, stamp: &str) -> Result<bool, Error> {
     store.change(|| {
-        let (named, rows) = own_to_move(store, known)?;
+        let Some((named, rows)) = own_to_move(store, known, &moved.setup)? else { return Ok(false) };
         if named != stamp {
             return Ok(false);
         }
@@ -115,18 +115,28 @@ fn arriving_folder(store: &Store, sender: &ComputerKey, id: &str) -> PathBuf {
     store.root.join("arriving").join(format!("{}-{}", &sender[..sender.len().min(16)], id))
 }
 
-/// This computer's own items to send, and the name of exactly these: what a move is named by. (Named
-/// again only once one changed.)
-fn own_to_move(store: &Store, known: &Contents) -> Result<(String, Vec<Row>), Error> {
-    let items = store.view()?.items(&Place::Own);
+/// A handover can change our role before step_down turns the main's rows into a copy.
+/// Read the mark and rows together. Only a separate queue goes through a one-time move.
+fn movable(store: &Store, setup: &str) -> Result<Option<Items>, Error> {
+    let view = store.view()?;
+    let items = view.items(&Place::Own);
+    if items.is_empty() || view.state::<copy_files::MainMark>(state::MAIN)?.is_some_and(|mark| mark.setup == setup) {
+        return Ok(None);
+    }
+    Ok(Some(items))
+}
+
+/// Name the move by exactly these rows, once per change.
+fn own_to_move(store: &Store, known: &Contents, setup: &str) -> Result<Option<(String, Vec<Row>)>, Error> {
+    let Some(items) = movable(store, setup)? else { return Ok(None) };
     let rows = copy_files::item_rows(&items);
     let mut known = known.lock().expect("move");
     if let Some((_, named)) = known.as_ref().filter(|(was, _)| std::ptr::eq(was.as_ptr(), Arc::as_ptr(&items))) {
-        return Ok((named.clone(), rows));
+        return Ok(Some((named.clone(), rows)));
     }
     let named = key(json!(rows));
     *known = Some((Arc::downgrade(&items), named.clone()));
-    Ok((named, rows))
+    Ok(Some((named, rows)))
 }
 
 fn move_id(setup: &str, here: &str, stamp: &str) -> String {
@@ -144,10 +154,10 @@ impl Writer {
     /// Whether this computer still has items of its own to send to the main: in a setup, with a
     /// queue of its own it hasn't moved.
     pub(super) fn unmoved(&self) -> bool {
-        let Role::Member { .. } = self.copies.role() else {
+        let Role::Member { setup, .. } = self.copies.role() else {
             return false;
         };
-        self.store.view().is_ok_and(|view| !view.items(&Place::Own).is_empty())
+        matches!(movable(&self.store, &setup), Ok(Some(_)))
     }
 
     /// While a standalone queue is arriving, its numbers/labels are not in the main's space.
@@ -188,15 +198,13 @@ impl Writer {
         if self.setup.queue_setup().is_some_and(|setup| setup.joining_work.contains(&here)) {
             return Ok(None);
         }
-        let writer = self.clone();
-        let (stamp, own) = tokio::task::spawn_blocking(move || {
-            own_to_move(&writer.store, &writer.moving.contents).map(|(stamp, rows)| (stamp, rows.len()))
+        let (writer, setup_id) = (self.clone(), setup.clone());
+        let moving = tokio::task::spawn_blocking(move || {
+            Ok::<_, Error>(own_to_move(&writer.store, &writer.moving.contents, &setup_id)?.map(|(stamp, rows)| (stamp, rows.len())))
         })
         .await
         .map_err(io::Error::other)??;
-        if own == 0 {
-            return Ok(None);
-        }
+        let Some((stamp, own)) = moving else { return Ok(None) };
         let id = move_id(&setup, &here, &stamp);
         let answered = self.moving.answered.lock().expect("move").take();
         if let Some(answered) = answered.filter(|answered| answered.setup == setup && answered.main == sender && answered.id == id) {
@@ -278,7 +286,7 @@ impl Writer {
         let (writer, setup_id, here, sending) = (self.clone(), setup.to_owned(), here.to_owned(), id.to_owned());
         let pages = tokio::task::spawn_blocking(move || {
             // (The main's answer sets aside what this name names, so only that is sent under it.)
-            let (named, rows) = own_to_move(&writer.store, &writer.moving.contents)?;
+            let (named, rows) = own_to_move(&writer.store, &writer.moving.contents, &setup_id)?.ok_or(Error::Busy)?;
             if move_id(&setup_id, &here, &named) != sending {
                 return Err(Error::Busy);
             }
@@ -772,19 +780,34 @@ mod tests {
         save("Before");
         let known = Contents::default();
         let moved = Moved { setup: "lab".into(), main: "main".into(), at: 1, items: 1 };
-        let (sent, _) = own_to_move(&store, &known).unwrap();
-        assert_eq!(own_to_move(&store, &Contents::default()).unwrap().0, sent, "named by what they are");
+        let (sent, _) = own_to_move(&store, &known, "lab").unwrap().unwrap();
+        assert_eq!(own_to_move(&store, &Contents::default(), "lab").unwrap().unwrap().0, sent, "named by what they are");
 
         save("Changed");
         assert!(!set_aside(&store, &known, &moved, &sent).unwrap());
         assert_eq!(store.shared_items().unwrap()[0].title, "Changed");
 
-        let (next, rows) = own_to_move(&store, &known).unwrap();
+        let (next, rows) = own_to_move(&store, &known, "lab").unwrap().unwrap();
         assert_ne!(next, sent);
         assert_eq!(rows[0].item["title"], "Changed");
         assert!(set_aside(&store, &known, &moved, &next).unwrap());
         assert!(store.shared_items().unwrap().is_empty());
         assert_eq!(store.fields(state::MOVED).unwrap()["setup"], "lab");
+    }
+
+    #[test]
+    fn taking_over_the_same_items_prevents_a_late_move_answer_from_retiring_them() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let row = Row::new("usr_you", json!({"id":"wqi_00000000000000000001","title":"One","status":"todo","number":1}));
+        store.save_items(Place::Own, vec![row], Vec::new()).unwrap();
+        let known = Contents::default();
+        let moved = Moved { setup: "lab".into(), main: "main".into(), at: 1, items: 1 };
+        let (sent, _) = own_to_move(&store, &known, "lab").unwrap().unwrap();
+        copy_files::write_main(&store, &copy_files::MainMark { setup: "lab".into(), ..Default::default() }).unwrap();
+        assert!(own_to_move(&store, &known, "lab").unwrap().is_none());
+        assert!(!set_aside(&store, &known, &moved, &sent).unwrap());
+        assert_eq!(own_to_move(&store, &known, "another setup").unwrap().unwrap().0, sent);
     }
 
     #[test]

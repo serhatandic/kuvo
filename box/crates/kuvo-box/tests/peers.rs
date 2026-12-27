@@ -5764,6 +5764,53 @@ async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
     }).await.expect("the main kept both the local write and the member's move");
 }
 
+// A resend may already be on the way when the member hears "busy". Only a new
+// call (a waiting write trying again) can ask the main to try making the change again.
+#[tokio::test]
+async fn a_refused_queue_write_stays_refused_when_its_mail_arrives_again() {
+    let _turn = beside_others().await;
+    time::timeout(HUNG, async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_leased(listener, Destinations::default());
+        fixture(main, &url, 1, Some(2));
+        let mut member = connecting_client(&url, 2, vec![host(1)]).await;
+        let (_process, app) = start(main).await;
+        while !matches!(member.events.recv().await.unwrap(), Event::Mail { .. }) {}
+        get_after_loading(&app, "kuvo/work-queue?owner=all", true, "The Work Queue is still starting.").await;
+        while main_mark(main)["ready"] != true {
+            tokio::task::yield_now().await;
+        }
+        let before = main_mark(main)["seq"].as_u64().unwrap();
+        let at = system_clock();
+        let id = format!("wqa_{at:015}_abcdefghijkl");
+        let act = json!({"act":{"id":id,"area":"work-queue-main","item":"route",
+            "body":{"method":"POST","path":"kuvo/work-queue/items","body":{"operation":"retry","title":"One"}}}});
+        let send = async |member: &mut Relay, sent| {
+            for frame in kuvo_peers::work_queue_mails(act.clone(), sent).unwrap() {
+                member.sender.mail(host(1), frame).await.unwrap();
+            }
+            loop {
+                if let Event::Mail { envelope, .. } = member.events.recv().await.unwrap()
+                    && let Some(queue) = envelope.0.get("workQueue")
+                    && queue["acted"]["id"] == id
+                {
+                    break queue["acted"]["status"].clone();
+                }
+            }
+        };
+        let held = queue::hold(main);
+        assert_eq!(send(&mut member, at).await, 503);
+        drop(held);
+        assert_eq!(send(&mut member, at).await, 503, "a late resend of the refused call");
+        assert_eq!(main_mark(main)["seq"], before);
+        assert_eq!(send(&mut member, system_clock()).await, 200, "a new call for the waiting write");
+        assert_eq!(main_mark(main)["seq"], before + 1);
+    }).await.expect("the main answered all three requests");
+}
+
 // A real main and member, with a loopback relay. The main started again and is reachable, and can't
 // save a change yet.
 #[tokio::test]
@@ -5808,7 +5855,8 @@ async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
             if code == 200 && shown["item"]["title"] == "Settled other queue" { break; }
             tokio::task::yield_now().await;
         }
-        let before = copy_mark(&member)["seq"].as_u64().unwrap();
+        let before = main_mark(&main)["seq"].as_u64().unwrap();
+        assert_eq!(copy_mark(&member)["seq"], before);
         a_process.kill().await.unwrap();
         let restarted_at = system_clock();
         let (_a_process, a) = start(&main).await;
@@ -5821,6 +5869,7 @@ async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
             tokio::task::yield_now().await;
         }
         get_after_loading(&a, &item, true, "The Work Queue is still starting.").await;
+        assert_eq!(main_mark(&main)["seq"], before, "a restart counts nothing by itself");
         let held = queue::hold(&main);
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
@@ -5845,13 +5894,15 @@ async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
                 && shown["item"]["waitingFor"].is_null() { break; }
             tokio::task::yield_now().await;
         }
-        assert_eq!(main_mark(&main)["seq"], before + 1, "a restart counts nothing by itself");
+        assert_eq!(main_mark(&main)["seq"], before + 1, "only the accepted status change counts");
         // The copy can already show the accepted edit without waitingFor
         // while the main's reply is still on its way. Wait for removal too.
         while kuvo_store::work_queue::read(&member, |tables| tables.changes(kuvo_store::work_queue::change::TO_MAIN)).unwrap().is_some_and(|kept| !kept.is_empty()) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let (_, completed) = request(&a, "GET", &item, None, true).await;
+        assert!(!completed["item"]["events"].as_array().unwrap().iter().any(|event| event["kind"] == "related"),
+            "the main refused this relation");
         assert_eq!(completed["item"]["events"].as_array().unwrap().iter()
             .filter(|event| event["kind"] == "moved" && event["to"] == "in-progress").count(), 1);
     }).await.expect("the held write reached the restarted main and its member");

@@ -1966,11 +1966,12 @@ test("an attachment opens after the main changes, and goes from every computer w
 });
 
 /** Makes another computer the main one, and waits until both have settled into it. */
-async function handOver(ask, from, to, key, setup, item) {
+async function handOver(ask, from, to, key, setup, item, steppingDown) {
   await until(() => readSetup(path.join(to.home, "run", "link.json")).leadership?.[setup.epoch],
     "The next main did not receive the current leadership certificate.", 20000, 100);
   const answer = await ask("POST", "kuvo/setup/handover", { primary: key, epoch: setup.epoch }, { "x-kuvo-from": "mac" }, 30000);
   assert.equal(answer.status, 202, answer.text);
+  if (steppingDown) await steppingDown();
   await until(() => savedState(queueRoot(to), "main")?.ready === true, "The next main did not take over the Work Queue.", 60000, 100);
   await until(() => ownRows(from).length === 0 && copyRows(from).some(row => row.id === item),
     "The main before did not make its queue a copy.", 60000, 100);
@@ -2028,10 +2029,21 @@ test("the files of open items follow the main once, and a removal brings the oth
   t.diagnostic(`A change of main, ${small.bytes.length} bytes on an open item: ${JSON.stringify(there)}`);
   assert.ok(there.Studio + there.Lab < small.bytes.length * 1.03 + 1000, JSON.stringify(there));
 
-  await handOver(member, lab, studio, studioKey, (await member("GET", "kuvo/setup")).json, small.id);
+  // Let the setup change main before the previous main can turn its own rows into a
+  // copy. Keep them there through a full exchange round, including the move of older queues.
+  const delayCopy = (box, run) => {
+    const allow = refuseSaves(queueRoot(box), "state", "NEW.name = 'copy'");
+    return async () => {
+      try {
+        await until(() => run.log().split("\n").filter(line => line.includes("Work Queue copies:") && line.includes("The fixture refuses it")).length >= 2,
+          run.log, 30000);
+      } finally { allow(); }
+    };
+  };
+  await handOver(member, lab, studio, studioKey, (await member("GET", "kuvo/setup")).json, small.id, delayCopy(lab, labProcess));
   await new Promise(resolve => setTimeout(resolve, 13000));
   const back = bytes();
-  await handOver(main, studio, lab, labKey, (await main("GET", "kuvo/setup")).json, small.id);
+  await handOver(main, studio, lab, labKey, (await main("GET", "kuvo/setup")).json, small.id, delayCopy(studio, primary));
   await new Promise(resolve => setTimeout(resolve, 13000));
   const again = bytes();
   t.diagnostic(`Back, and there again: ${JSON.stringify([back, again])}`);
