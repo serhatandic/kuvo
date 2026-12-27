@@ -111,7 +111,7 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, MessageScan, MessageVisitor, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageScan, MessageVisitor, PartGate, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use find::{Finding, Found, Place};
 pub use sessions::SIDE_OF;

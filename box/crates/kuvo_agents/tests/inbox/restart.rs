@@ -80,3 +80,149 @@ async fn restart_follows_only_an_unheld_line_once_its_question_is_answered() {
         assert!(!folder(&format!("ses_quiet{i}")).join("messages-v1.sqlite").exists());
     }
 }
+
+// A part of a group chat's work that waited through a restart stays where it is until the box has a
+// word on it. What waits behind it goes meanwhile.
+#[tokio::test]
+async fn a_group_chats_part_waits_for_the_boxs_word_and_holds_nothing_else() {
+    let mut case = Case::new().await;
+    case.runs.inbox("ses_missing").await.unwrap();
+    let id = "ses_part";
+    case.create(id);
+    std::fs::write(case.root.join("agents/sessions").join(id).join("messages.json"), br#"[{"type":"user","id":"msg_work","text":"Work","time":{"created":1}}]"#).unwrap();
+    case.store.edit_line(id, |line| {
+        let mut part = Input::new("msg_part".into(), "Part".into(), vec![], Delivery::Queue);
+        part.metadata = json!({"kuvo":{"groupChatPart":{"task":"one"}}}).as_object().cloned();
+        line.inputs.push(part);
+        line.inputs.push(Input::new("msg_next".into(), "Next".into(), vec![], Delivery::Queue));
+        ((), true)
+    }).await.unwrap().unwrap();
+    let (runs, start) = prepare_after(&case.root, &case.store, &case.script, AgentKind::Codex, Update::default()).await;
+    start(runs.notice_requests());
+    case.runs = runs;
+    case.events = case.runs.events();
+    until("what waits behind it", || case.runs().len() == 1).await;
+    assert_eq!(case.runs(), ["Next"]);
+    let word = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let may = word.clone();
+    case.runs.use_part_gate(Arc::new(move |_, kuvo| {
+        assert_eq!(kuvo["groupChatPart"]["task"], "one");
+        may.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    case.runs.look_again(None).await.unwrap();
+    assert_eq!(case.inbox(id).await[0].id, "msg_part");
+    assert_eq!(case.runs(), ["Next"]);
+    word.store(true, std::sync::atomic::Ordering::SeqCst);
+    case.runs.look_again(Some(id)).await.unwrap();
+    until("the part", || case.runs().len() == 2).await;
+    assert_eq!(case.runs(), ["Next", "Part"]);
+}
+
+/// A conversation left in the middle of a turn, with a part waiting. `word`: whether it may begin;
+/// how often it was looked at.
+async fn with_a_part(case: &mut Case, id: &str) -> (Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    case.runs.inbox("ses_missing").await.unwrap();
+    case.create(id);
+    let saved = case.root.join("agents/sessions").join(id).join("session.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    let folder = case.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    record["location"]["directory"] = json!(folder);
+    std::fs::write(&saved, record.to_string()).unwrap();
+    std::fs::write(case.root.join("agents/sessions").join(id).join("messages.json"), br#"[{"type":"user","id":"msg_work","text":"Work","time":{"created":1}}]"#).unwrap();
+    case.store.edit_line(id, |line| {
+        let mut part = Input::new("msg_part".into(), "Part".into(), vec![], Delivery::Queue);
+        part.metadata = json!({"kuvo":{"groupChatPart":{"task":"one"}}}).as_object().cloned();
+        line.inputs.push(part);
+        ((), true)
+    }).await.unwrap().unwrap();
+    let (runs, start) = prepare_after(&case.root, &case.store, &case.script, AgentKind::Codex, Update::default()).await;
+    let (word, looks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (may, looked) = (word.clone(), looks.clone());
+    runs.use_part_gate(Arc::new(move |_, _| {
+        looked.fetch_add(1, SeqCst);
+        may.load(SeqCst)
+    }));
+    start(runs.notice_requests());
+    case.runs = runs;
+    case.events = case.runs.events();
+    assert_eq!(case.inbox(id).await[0].id, "msg_part");
+    assert!(case.runs().is_empty());
+    (word, looks)
+}
+
+// What comes to a conversation at rest goes though a part waits there, and one that can't start isn't
+// tried again and again.
+#[tokio::test]
+async fn what_comes_while_a_part_waits_goes_and_is_tried_once() {
+    let mut case = Case::new().await;
+    let id = "ses_part";
+    let (word, looks) = with_a_part(&mut case, id).await;
+    case.with(|script| script.mode = Mode::Works);
+    case.hears(id, "News", Delivery::Queue).await;
+    until("what came", || case.runs() == ["News"]).await;
+    case.hears(id, "More", Delivery::Queue).await;
+    let folder = case.root.join("work");
+    std::fs::remove_dir_all(&folder).unwrap();
+    case.release(Outcome::Succeeded);
+    answered(async {
+        while !case.rows(id).await.iter().any(|row| row["outcome"] == "failed") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await;
+    // (Time for more tries, if there were any.)
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    case.inbox(id).await;
+    let looked = looks.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(looked < 40, "looked at {looked} times");
+    assert_eq!(case.runs(), ["News"]);
+    std::fs::create_dir_all(&folder).unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    word.store(true, std::sync::atomic::Ordering::SeqCst);
+    case.send(id, "Go on", Delivery::Steer).await;
+    until("the part", || case.runs().contains(&"Part".to_owned())).await;
+}
+
+// Its timer looks at the line before the box's word does.
+#[tokio::test]
+async fn a_part_begins_with_its_word_whatever_looked_at_the_line_before() {
+    let mut case = Case::new().await;
+    let id = "ses_part";
+    let (word, looks) = with_a_part(&mut case, id).await;
+    let mut news = Input::new("msg_news".into(), "News".into(), vec![], Delivery::Queue);
+    news.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64() + 200}}).as_object().cloned();
+    case.runs.prompt(id.into(), news, None).await.unwrap();
+    case.runs.cancel_input(id.into(), "msg_news".into(), false).await.unwrap();
+    let before = looks.load(std::sync::atomic::Ordering::SeqCst);
+    until("the timer", || looks.load(std::sync::atomic::Ordering::SeqCst) > before).await;
+    assert_eq!(case.inbox(id).await[0].id, "msg_part");
+    word.store(true, std::sync::atomic::Ordering::SeqCst);
+    case.runs.look_again(Some(id)).await.unwrap();
+    until("the part", || case.runs() == ["Part"]).await;
+}
+
+// Its word comes in a turn that its agent began itself and that fails: nothing starts after an error.
+#[tokio::test]
+async fn a_part_with_its_word_stays_after_a_turn_that_failed() {
+    let mut case = Case::new().await;
+    let id = "ses_part";
+    let (word, _) = with_a_part(&mut case, id).await;
+    let mut events = case.runs.events();
+    case.hears(id, "News", Delivery::Queue).await;
+    turn_idle(&mut events, id).await;
+    let own_turns = case.with(|script| {
+        script.mode = Mode::Works;
+        script.own_turns.clone()
+    }).expect("no thread opened");
+    assert!(own_turns.offer(id, "codex-cli").await, "its own turn wasn't taken");
+    until("its own turn", || case.runs().len() == 2).await;
+    word.store(true, std::sync::atomic::Ordering::SeqCst);
+    case.runs.look_again(Some(id)).await.unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Failed(TurnError { kind: "provider.unknown".into(), message: "No".into(), status: None, limit: None }));
+    turn_idle(&mut events, id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(case.inbox(id).await[0].id, "msg_part");
+    assert_eq!(case.runs().len(), 2);
+}

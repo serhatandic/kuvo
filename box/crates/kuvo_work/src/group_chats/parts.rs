@@ -118,10 +118,22 @@ impl GroupChat {
         }
     }
 
-    /// The computer that has it is there again.
+    /// The computer that has it is there again. Its word that it began can still be on its way, or
+    /// lost: that it's there with the part says so too.
     pub(super) fn back(&mut self, attempt: &str) -> Reply<()> {
-        let task = self.part(attempt).map(|(r, p)| &mut self.results[r].tasks[p]).filter(|t| t.status == TaskStatus::Started);
-        task.ok_or_else(|| GroupChatError::Refused("This part isn’t yours any more.".into()))?.stuck = None;
+        let task = self.part(attempt).map(|(r, p)| &mut self.results[r].tasks[p]).filter(|t| match t.status {
+            TaskStatus::Started => true,
+            TaskStatus::Pending => !t.stuck.as_ref().is_some_and(|s| matches!(s.why, Why::Declined(_))),
+            _ => false,
+        });
+        let task = task.ok_or_else(|| GroupChatError::Refused("This part isn’t yours any more.".into()))?;
+        task.stuck = None;
+        if task.status == TaskStatus::Pending {
+            task.status = TaskStatus::Started;
+            for d in self.outbox.iter_mut().filter(|d| matches!(&d.effect, Effect::Task(id) if id == attempt)) {
+                d.status = DeliveryStatus::Accepted;
+            }
+        }
         Ok(())
     }
 

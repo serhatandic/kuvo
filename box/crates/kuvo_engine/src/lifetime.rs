@@ -63,6 +63,8 @@ pub struct Engine {
     /// What was said in the conversations, as the search reads it.
     pub(crate) search_words: std::sync::Arc<crate::search_words::SearchWords>,
     pub(crate) message_clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// When this box started, in ms.
+    pub(crate) opened: u64,
     turns: Turns,
     pub(crate) submission_turns: Turns,
     pub(crate) draft_turns: Turns,
@@ -180,6 +182,7 @@ impl Engine {
             finds: Default::default(),
             search_words: std::sync::Arc::new(crate::search_words::SearchWords::at(&home)),
             message_clock: Default::default(),
+            opened: kuvo_store::now_ms_u64(),
             home,
             account_home,
             state: watch::channel(initial).0,
@@ -188,6 +191,11 @@ impl Engine {
 
     pub(crate) async fn turn(&self, session: &str) -> crate::turns::Turn {
         self.turns.acquire(session).await
+    }
+
+    /// How long ago this box started, in ms.
+    pub fn up_for(&self) -> u64 {
+        kuvo_store::now_ms_u64().saturating_sub(self.opened)
     }
 
     /// The engine's state as it changes.

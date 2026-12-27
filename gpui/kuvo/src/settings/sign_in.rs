@@ -683,7 +683,8 @@ impl SignIn {
     fn connect_key(&mut self, cx: &mut Context<Self>) {
         let Step::Key(_) = &self.step else { return };
         let key = self.key.read(cx).text().trim().to_owned();
-        if key.is_empty() || !self.answered(cx) {
+        // (One at a time: Cancel gives up the one it knows of.)
+        if self.adding.is_some() || key.is_empty() || !self.answered(cx) {
             return;
         }
         let answer = self.answer(cx);
@@ -1178,9 +1179,9 @@ impl SignIn {
         ];
         out.extend(self.fields(window, cx));
         let several = self.goes_back();
-        let empty = self.key.read(cx).text().trim().is_empty() || !self.answered(cx);
+        let waits = self.adding.is_some() || self.key.read(cx).text().trim().is_empty() || !self.answered(cx);
         foot.back = several.then(|| self.back_button(cx));
-        foot.ahead = Some(Button::new("sign-in-connect", "Connect").primary().disabled(empty).on_click(cx.listener(|this, _, _, cx| this.connect_key(cx))));
+        foot.ahead = Some(Button::new("sign-in-connect", "Connect").primary().disabled(waits).on_click(cx.listener(|this, _, _, cx| this.connect_key(cx))));
         out
     }
 

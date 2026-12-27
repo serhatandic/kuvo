@@ -59,6 +59,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Personalities | `bots/personalities.json`, legacy `personalities{,-removed}.json` | `kuvo:1`, gated on live writes and staged import. Edit versions and tombstones order merges. The wire document is signed v1. |
 | Time zone | `time-zone.json` | `kuvo:1`; the parser declines an unknown marker. A change count orders accepted changes. |
 | Choices for every computer | `setup-choices` and `choices-before` in `box/settings.db`; the signed `setupChoices` record in `run/setup.db` | The first holds what this computer and its setup last agreed on, saved in one go with the choices themselves, what's on its way (with the choice it replaces), noted before it's sent, and what was changed elsewhere. While it can't be read, this computer neither takes nor sends choices. The second keeps what was chosen here before the setup's choices counted here too, for the person. Each choice in the signed record is `{value, by, at}`; unknown ones are kept and passed on. How hard subagents and suggestions think (`subagentThinking`, `suggestionThinking`) is `provider/id#level`, and counts only while that model is the one picked, so a computer that knows of the model alone can change it. Older computers aren't sent the record and keep their own settings. |
+| Last online with a group chat’s part | `run/group-chats-away.json` | Unversioned: `since`, in ms, when this computer last reached the others, and `online` where it still did then. Only there while it has a part of a chat on another; noted every ten minutes. One that can’t be read counts as missing. |
 | Pinned bots and group chats | `pins` in `box/settings.db` | Each one's place by its id, or false once it was unpinned. Unknown ids and values stay. No pins are said while they can't be read. The signed `setupChoices` record carries each as a choice of its own (`pin:<id>`), which computers from before pins keep and pass on. |
 | Vault key wrapper | `vault/key.json`, `vault/unlock.key` (32 raw bytes; Linux and Macs without Kuvo Helper) | `v:1`. An unknown version cannot unlock the key. Releases before `unlock.key` do not read it. |
 | Vault integrity records | `vault/{items,grants}.json`, `vault/transaction-v1` | What earlier versions (up to 0.8.0-beta.104) kept [the Vault's records](#the-vaults-records) in; still written while an update is on trial. Signed envelope `v:2`; legacy plain JSON is still imported. `v:3` only says that `vault.db` has them now; every version before it refuses that. The generation counts integrity, not schema. Optional `integrationApprovals` contains digests of approved custom integrations. A nonempty list keeps the API key out of commands after uninstall. |
@@ -644,7 +645,9 @@ A part whose computer is away waits. After 30 minutes the leader hears of it, al
 doesn’t take it though its computer is there (`unable`), and after a week nobody
 waits for it any more. The same holds for one that had begun: it stays `started`, with why (`stuck`, from
 when its computer was away) until that's back. The leader can take it back meanwhile. Its computer hears so (`callOff`)
-and stops it. Cut off for as long, it asks before it goes on (`stillMine`) and waits for the answer.
+and stops it. Cut off for as long, or with the part's message still in its conversation's line, it asks before
+the part goes on or begins (`stillMine`), once per time it was away, and waits for the answer. Asked about one
+that the host has as `pending`, the host takes it for begun: the word of that is still on its way.
 A stop goes before what the same computer still has to send, and names it in `before`. The host
 never applies one of those once it has the stop.
 
