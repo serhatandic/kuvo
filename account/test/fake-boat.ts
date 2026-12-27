@@ -79,6 +79,8 @@ export class FakeBoat {
   exportMissingKey = false;
   exportUnknownPath = false;
   staleInventory = false;
+  staleInventoryLink = false;
+  inventoryNotReady = 0;
   exportInventory: Record<string, { from: number; size: number }> = {};
   #inventory = Buffer.alloc(0);
   exportLayers: Buffer[] = [];
@@ -186,7 +188,7 @@ export class FakeBoat {
   limits = sample("limits.200");
   private server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
-    if (url.pathname === "/export-inventory") {
+    if (/^\/chains\/chain_0\/inventory-\d+\.json\.zst$/.test(url.pathname)) {
       assert.equal(req.headers.authorization, undefined);
       return res.writeHead(200, {"content-length": this.#inventory.length}).end(this.#inventory);
     }
@@ -350,7 +352,7 @@ export class FakeBoat {
       this.#inventory = zstdCompressSync(Buffer.from(JSON.stringify({files})));
       return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, kind: last ? "incremental" : "base", chunks,
         snapshotDeks: this.exportSealed ? snapshotDeks : undefined,
-        inventory: { r2Key: `chains/chain_0/inventory-${this.staleInventory ? 0 : last}.json.zst`, signedUrl: `${this.exportChunkOrigins[0] ?? this.base}/export-inventory?sig=fixture` } });
+        inventory: this.inventoryNotReady > 0 && this.inventoryNotReady-- ? null : { r2Key: `chains/chain_0/inventory-${this.staleInventory ? 0 : last}.json.zst`, signedUrl: `${this.exportChunkOrigins[0] ?? this.base}/chains/chain_0/inventory-${this.staleInventoryLink ? 0 : last}.json.zst?sig=fixture` } });
     }
     if (resource !== "sandboxes") return fail(404, "not_found");
     const machine = this.machines.get(id!);

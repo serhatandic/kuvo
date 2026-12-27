@@ -247,7 +247,14 @@ export class BoatClient {
   async exportManifest(id: string): Promise<ExportManifest> {
     const snapshot = (await this.request("GET", `${this.path(id)}/snapshots/latest`)).snapshot;
     if (!snapshot || snapshot.sandboxId !== id || snapshot.status !== "completed" || typeof snapshot.id !== "string") throw new BoatError(409, 30);
-    const manifest = await this.request("GET", `/snapshots/${encodeURIComponent(snapshot.id)}/download`);
+    const path = `/snapshots/${encodeURIComponent(snapshot.id)}/download`;
+    let manifest = await this.request("GET", path);
+    // The last stop can finish just before its inventory becomes available.
+    for (const wait of [500, 1000, 2000]) {
+      if (manifest.inventory !== null) break;
+      await new Promise(resolve => setTimeout(resolve, wait));
+      manifest = await this.request("GET", path);
+    }
     if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download" ||
         manifest.generation !== snapshot.generation) throw new Error("Boat snapshot mismatch");
     const url = (given: unknown) => {
@@ -304,7 +311,14 @@ export class BoatClient {
         (generation !== undefined && Number(generation) !== manifest.generation) ||
         (index.generation !== undefined && index.generation !== manifest.generation) ||
         (index.snapshotId !== undefined && index.snapshotId !== snapshot.id)) throw new Error("Snapshot inventory mismatch");
-    const inventory = { snapshotId: snapshot.id, objectId: sha256Hex(index.r2Key), url: url(index.signedUrl) };
+    // Signed storage URLs may have a bucket prefix. Bind the entire object
+    // path, not just the generation in the separately reported name.
+    const link = url(index.signedUrl);
+    let pathname: string;
+    try { pathname = decodeURIComponent(new URL(link).pathname); }
+    catch { throw new Error("Snapshot inventory mismatch"); }
+    if (!pathname.endsWith("/" + index.r2Key)) throw new Error("Snapshot inventory mismatch");
+    const inventory = { snapshotId: snapshot.id, objectId: sha256Hex(index.r2Key), url: link };
     return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", expiresInSeconds: manifest.expiresInSeconds, inventory, entries });
   }
   /** An account read, with the account key only. */

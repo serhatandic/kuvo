@@ -32,7 +32,7 @@ it("only the purchasing setup gets a sealed export and old boxes receive an expl
   assert.equal(current.status, 200);
   assert.equal(current.json.expiresInSeconds, 3600);
   assert.equal(current.headers.get("cache-control"), "no-store");
-  assert.ok(current.json.inventory?.url.startsWith(boat().base + "/export-inventory?"));
+  assert.ok(current.json.inventory?.url.startsWith(boat().base + "/chains/chain_0/inventory-6.json.zst?"));
   assert.ok(current.json.inventory.snapshotId === current.json.entries.at(-1).seal.snapshotId);
   const entries = current.json.entries;
   assert.equal(entries.length, 7);

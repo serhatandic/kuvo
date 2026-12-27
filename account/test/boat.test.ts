@@ -154,6 +154,21 @@ describe("snapshot download hosts", () => {
   });
   after(() => boat.stop());
 
+  it("refuses an earlier signed inventory link beside the correct object name", async () => {
+    boat.exportChunkOrigins = [bucket(""), bucket("")];
+    boat.exportGenerations = 2;
+    boat.staleInventoryLink = true;
+    try { await assert.rejects(client(pattern).exportManifest(id), /inventory mismatch/); }
+    finally { boat.staleInventoryLink = false; boat.exportGenerations = 1; }
+  });
+
+  it("waits for an inventory still being written after a stop", async () => {
+    boat.exportChunkOrigins = [bucket(""), bucket("")];
+    boat.inventoryNotReady = 1;
+    try { assert.ok((await client(pattern).exportManifest(id)).inventory); }
+    finally { boat.inventoryNotReady = 0; }
+  });
+
   it("exports chunks from the base bucket and new numbered shards alongside exact hosts", async () => {
     const exporter = client(`${pattern}, chunks.example-storage.com`);
     for (const origins of [[bucket("-1"), bucket("-21")], [bucket(""), "https://chunks.example-storage.com"]]) {

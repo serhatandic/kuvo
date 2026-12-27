@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Export Data waits for a newly stopped sandbox’s file list and refuses a link to an older copy.
+
 - Canceling an export while it finishes saving keeps the previous file intact.
 
 - Agent messages, session queue changes and requests for models, projects or a conversation now wake a sandbox from standby. Browsing the list of agents leaves it asleep and shows when it last answered.
