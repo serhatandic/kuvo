@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use kuvo_wire::page::{checked, restore_tool};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -946,7 +947,7 @@ impl ReadParts {
 
 /// The events that say the box's accounts, models, or settings changed
 /// (PROTOCOL.md, "A session's model").
-pub const MODELS_CHANGED: &[&str] = &["server.connected", "credential.updated", "credential.switched", "integration.updated", "model.updated", "provider.updated", "config.updated"];
+pub use kuvo_protocol::events::MODELS_CHANGED;
 
 /// What an event asks of what's shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1044,6 +1045,14 @@ impl Conversation {
             && let Some(step) = event.pointer("/data/assistantMessageID").and_then(Value::as_str).filter(|step| !step.is_empty())
         {
             let step = step.to_owned();
+            if applied == Applied::Changed
+                && let Some(groups) = event.pointer("/data/stepGroups").filter(|v| v.is_array())
+                && let Some(row) = self.step(&step)
+                && let Some(metadata) = row.metadata.get_or_insert_with(|| serde_json::json!({})).as_object_mut()
+                && let Some(kuvo) = metadata.entry("kuvo").or_insert_with(|| serde_json::json!({})).as_object_mut()
+            {
+                kuvo.insert("stepGroups".into(), groups.clone());
+            }
             self.changed(&step);
         }
         applied
@@ -1129,6 +1138,20 @@ impl Conversation {
             }
             "session.text.ended" | "session.reasoning.ended" => {
                 let text = kind == "session.text.ended";
+                if let Some(mark) = data.get("textCheck") {
+                    let Some(block) = self.block(&step, ordinal, text) else { return Applied::ReadAgain };
+                    let words = match block {
+                        Content::Text(words) | Content::Reasoning { text: words, .. } => words,
+                        _ => return Applied::ReadAgain,
+                    };
+                    if !checked(&Value::String(words.clone()), mark) {
+                        return Applied::ReadAgain;
+                    }
+                    if let Content::Reasoning { done, .. } = block {
+                        *done = true;
+                    }
+                    return Applied::Changed;
+                }
                 let whole = data.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
                 let ended = if text { Content::Text(whole) } else { Content::Reasoning { text: whole, done: true } };
                 if let Some(block) = self.block(&step, ordinal, text) {
@@ -1149,6 +1172,9 @@ impl Conversation {
                     found.time.completed = Some(event.get("created").and_then(Value::as_f64).unwrap_or(found.time.created));
                     found.finish = data.get("finish").and_then(Value::as_str).map(str::to_owned).or(found.finish.take());
                     found.error = data.get("error").cloned().filter(|error| !error.is_null());
+                    if data["marked"] == true {
+                        return Applied::Changed;
+                    }
                     return Applied::ChangedAndReadAgain;
                 }
                 Applied::ReadAgain
@@ -1220,7 +1246,22 @@ impl Conversation {
             return Applied::Changed;
         }
 
-        let Some(Content::Tool { state, .. }) = existing else { return Applied::ReadAgain };
+        let Some(existing) = existing else { return Applied::ReadAgain };
+        let Content::Tool { state, .. } = existing else { return Applied::ReadAgain };
+        if let Some(tool) = data.get("tool") {
+            if matches!(state["status"].as_str(), Some("completed" | "error")) {
+                return Applied::Nothing;
+            }
+            let mut tool = tool.clone();
+            if tool["type"] != "tool" || tool["id"] != id || !tool["state"].is_object()
+                || restore_tool(&mut tool["state"], state, data).is_none()
+            {
+                return Applied::ReadAgain;
+            }
+            let Ok(part) = serde_json::from_value(tool) else { return Applied::ReadAgain };
+            *existing = part;
+            return Applied::Changed;
+        }
         match (kind, state["status"].as_str()) {
             ("session.tool.input.delta", Some("streaming")) => {
                 let (Some(delta), Some(input)) = (data["delta"].as_str(), state["input"].as_str()) else { return Applied::Nothing };
@@ -1239,7 +1280,11 @@ impl Conversation {
                 Applied::ChangedAndReadAgain
             }
             ("session.tool.progress", Some("running")) => {
-                state["metadata"] = data["metadata"].clone();
+                let mut next = serde_json::json!({"metadata":data["metadata"]});
+                if restore_tool(&mut next, state, data).is_none() {
+                    return Applied::ReadAgain;
+                }
+                state["metadata"] = next["metadata"].take();
                 Applied::Changed
             }
             ("session.tool.success" | "session.tool.failed", Some("streaming" | "pending" | "running")) => {

@@ -5929,9 +5929,11 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
 }
 
 /// A main starts again in its term with its member's copy holding other rows, at the position the
-/// main counts or one further. The member's check says so, whatever its position: it takes the
-/// whole queue, the main counts nothing for it, and the changes after go on.
-async fn a_member_with_other_rows_takes_the_restarted_mains(ahead: u64) {
+/// main counts or one further: it missed a change and an item, though its count says otherwise. The
+/// member's check says so, whatever its position, and it gets the main's queue. Where the member's row
+/// was changed after the main's instead (`later`), by a version that dates no single field, that
+/// change was made last: it goes to the main, and both have it.
+async fn a_member_with_other_rows_takes_the_restarted_mains(ahead: u64, later: bool) {
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5941,35 +5943,39 @@ async fn a_member_with_other_rows_takes_the_restarted_mains(ahead: u64) {
         let _relay = run_leased(listener, Destinations::default());
         fixture(&main, &url, 1, Some(2));
         fixture(&member, &url, 2, Some(1));
-        let id = "wqi_00000000000000000001";
+        let (id, missed) = ("wqi_00000000000000000001", "wqi_00000000000000000002");
         let stamp = json!({"at":1,"by":{"user":true}});
-        queue::put_items(&main, queue::OWN, "usr_you", &json!([{
-            "id":id,"title":"First","number":1,"status":"todo",
-            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]));
+        let new = |id: &str, number: u64, title: &str| json!({
+            "id":id,"title":title,"number":number,"status":"todo",
+            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]});
+        queue::put_items(&main, queue::OWN, "usr_you", &json!([new(id, 1, "First"), new(missed, 2, "Missed")]));
         let (mut a_process, a) = start(&main).await;
         let (mut b_process, b) = start(&member).await;
-        let item = format!("kuvo/work-queue/items/{id}");
-        let shown_on = |at: Value, title: &'static str| {
-            let item = item.clone();
-            async move {
-                loop {
-                    let (code, shown) = request(&at, "GET", &item, None, true).await;
-                    if code == 200 && shown["item"]["title"] == title { break; }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+        let shown_on = |at: Value, id: &'static str, title: &'static str| async move {
+            loop {
+                let (code, shown) = request(&at, "GET", &format!("kuvo/work-queue/items/{id}"), None, true).await;
+                if code == 200 && shown["item"]["title"] == title { break; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
+        let item = format!("kuvo/work-queue/items/{id}");
+        shown_on(b.clone(), id, "First").await;
+        let first = queue::item(&member, queue::COPY, id).unwrap();
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"On the main"})), true).await;
         assert_eq!(code, 200, "{edited}");
-        shown_on(b.clone(), "On the main").await;
+        shown_on(b.clone(), id, "On the main").await;
         let before = main_mark(&main)["seq"].as_u64().unwrap();
         assert_eq!(copy_mark(&member)["seq"], before);
         a_process.kill().await.unwrap();
         b_process.kill().await.unwrap();
         assert_eq!(main_mark(&main)["seq"], before);
-        let mut missed = queue::item(&member, queue::COPY, id).unwrap();
-        missed["title"] = "Missed changes".into();
-        queue::put_items(&member, queue::COPY, "usr_you", &json!([missed]));
+        let mut other = first;
+        if later {
+            other = queue::item(&member, queue::COPY, id).unwrap();
+            other["title"] = "Changed later".into();
+        }
+        queue::put_items(&member, queue::COPY, "usr_you", &json!([other]));
+        queue::remove_item(&member, queue::COPY, missed);
         let mut mark = copy_mark(&member);
         assert_eq!(mark["seq"].as_u64(), Some(before));
         mark["seq"] = (before + ahead).into();
@@ -5977,30 +5983,48 @@ async fn a_member_with_other_rows_takes_the_restarted_mains(ahead: u64) {
         mark.as_object_mut().unwrap().remove("check");
         queue::put_state(&member, queue::state::COPY, &mark);
         let (_b_process, b) = start(&member).await;
-        shown_on(b.clone(), "Missed changes").await;
+        shown_on(b.clone(), id, if later { "Changed later" } else { "First" }).await;
+        assert_eq!(request(&b, "GET", &format!("kuvo/work-queue/items/{missed}"), None, true).await.0, 404);
         let (_a_process, a) = start(&main).await;
         // (Though it may have asked just before the main counted on, not only when the main says a
         // minute later where it is.)
-        time::timeout(Duration::from_secs(40), shown_on(b.clone(), "On the main")).await.expect("asked again soon");
-        assert_eq!(main_mark(&main)["seq"], before);
-        assert_eq!((&copy_mark(&member)["seq"], &copy_mark(&member)["check"]), (&json!(before), &main_mark(&main)["check"]));
+        time::timeout(Duration::from_secs(40), async {
+            shown_on(b.clone(), missed, "Missed").await;
+            for at in [&a, &b] { shown_on(at.clone(), id, if later { "Changed later" } else { "On the main" }).await; }
+            while main_mark(&main)["check"] != copy_mark(&member)["check"] { tokio::time::sleep(Duration::from_millis(50)).await; }
+        }).await.expect("both have one queue soon");
+        assert_eq!(copy_mark(&member)["seq"], main_mark(&main)["seq"]);
+        // (The main counts nothing for a member that only missed something.)
+        assert_eq!(main_mark(&main)["seq"], before + u64::from(later));
         // And the changes after go on as ever.
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"Afterwards"})), true).await;
         assert_eq!(code, 200, "{edited}");
-        shown_on(b.clone(), "Afterwards").await;
-    }).await.expect("the member with other rows took the restarted main's");
+        shown_on(b.clone(), id, "Afterwards").await;
+    }).await.expect("the member with other rows and the restarted main have one queue");
 }
 
 #[tokio::test]
 async fn a_member_with_other_rows_at_the_mains_position_takes_its_queue() {
     let _turn = beside_others().await;
-    a_member_with_other_rows_takes_the_restarted_mains(0).await;
+    a_member_with_other_rows_takes_the_restarted_mains(0, false).await;
 }
 
 #[tokio::test]
 async fn a_member_with_other_rows_past_the_mains_position_takes_its_queue() {
     let _turn = beside_others().await;
-    a_member_with_other_rows_takes_the_restarted_mains(1).await;
+    a_member_with_other_rows_takes_the_restarted_mains(1, false).await;
+}
+
+#[tokio::test]
+async fn a_members_later_change_at_the_mains_position_reaches_the_main() {
+    let _turn = beside_others().await;
+    a_member_with_other_rows_takes_the_restarted_mains(0, true).await;
+}
+
+#[tokio::test]
+async fn a_members_later_change_past_the_mains_position_reaches_the_main() {
+    let _turn = beside_others().await;
+    a_member_with_other_rows_takes_the_restarted_mains(1, true).await;
 }
 
 // A's routes must act on B's own projects, not on matching paths in A's list.

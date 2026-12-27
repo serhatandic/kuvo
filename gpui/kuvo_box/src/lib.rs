@@ -29,6 +29,7 @@ pub mod boxes;
 pub mod client;
 pub mod error;
 pub mod find;
+pub mod first_jobs;
 pub mod folders;
 pub mod follow;
 pub mod gate;

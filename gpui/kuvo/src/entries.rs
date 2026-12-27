@@ -1156,14 +1156,6 @@ pub fn render(
     }
 }
 
-/// The agent's words of row `entry`, without its frame, for a view that draws more around them
-/// (Chief's greeting, with its checklist under them); none for any other row.
-pub fn agent_words(entry: &Entry, selection: &SelectionState, looks: &Looks) -> Option<AnyElement> {
-    let Entry::Words { key, step, parts, error, .. } = entry else { return None };
-    let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
-    Some(words(step, parts, *error, &sel, looks))
-}
-
 /// A message as a conversation draws it, its text selectable in `selection` under row `key` (as
 /// [`units`] says): what you wrote in your bubble, the agent's steps and words, a note's line.
 pub fn message_body(

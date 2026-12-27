@@ -6,9 +6,11 @@ import { html } from "./html.ts";
 import { browserSession, ownerPage, webSignIn } from "./admin.ts";
 import { initOwnerSettings } from "./owner-settings.ts";
 import {
+  cancelSandbox,
   cancelSubscription,
   changeSubscription,
   checkoutState,
+  endCancelledSandboxes,
   handleCreemWebhook,
   licenceStatus,
   listSubscriptions,
@@ -19,7 +21,7 @@ import {
 } from "./billing.ts";
 import { SANDBOX_PAID_PATH } from "./config.ts";
 import { mainComputerSeen, Rentals } from "./rentals.ts";
-import { refundFailedRentals } from "./refunds.ts";
+import { refundFailedRentals, undoDoubledLicences } from "./refunds.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -29,6 +31,7 @@ import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts
 import { acceptFeedback, retryFeedback } from "./feedback.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
 import { sendNext } from "./release-mail.ts";
+import { sendPost } from "./outbox.ts";
 import {
   answerToken,
   eraseReleaseLists,
@@ -184,6 +187,8 @@ export interface Service {
   pendingRentalWakes(): Promise<void>;
   /** The release email's next one, if the owner has started it and its limits allow (release-mail.ts). */
   releaseMail(): Promise<void>;
+  /** One round of the mail waiting to go out: how many it tried. */
+  sendPost(): Promise<number>;
   /** At start, with rentals on: what each provider's key may not read that the service uses. */
   checkAccess(): Promise<void>;
 }
@@ -286,7 +291,7 @@ export async function createService(deps: Deps): Promise<Service> {
     const who = c.header("authorization") ? c.signedIn() : null;
     if (who) {
       if (input.list !== undefined) joinReleaseList(deps, who.email, releaseList(input.list));
-      else await joinWaitlist(deps, who.email, plan(input.plan), true);
+      else joinWaitlist(deps, who.email, plan(input.plan), true);
       return json({ joined: true }, 202);
     }
     const ip = c.ip();
@@ -298,7 +303,7 @@ export async function createService(deps: Deps): Promise<Service> {
     // The same answer whether or not the address was on the list already: a release list's join
     // gets an answer token either way (release-lists.ts › Answers).
     if (!list) {
-      await joinWaitlist(deps, address, planId!, false);
+      joinWaitlist(deps, address, planId!, false);
       return json({ joined: true }, 202);
     }
     const added = joinReleaseList(deps, address, list);
@@ -400,6 +405,10 @@ export async function createService(deps: Deps): Promise<Service> {
   route("GET", "/v1/subscriptions", (c) => json({ subscriptions: listSubscriptions(deps, c.signedIn()) }));
 
   route("POST", "/v1/subscriptions/:id/cancel", async (c) => json(await cancelSubscription(deps, c.signedIn(), c.param("id"))));
+
+  // One of the sandboxes it bills.
+  route("POST", "/v1/subscriptions/:id/sandboxes/:sandbox/cancel", async (c) =>
+    json(await cancelSandbox(deps, c.signedIn(), c.param("id"), c.param("sandbox"))));
 
   route("POST", "/v1/subscriptions/:id/change", async (c) => {
     const input = await c.body();
@@ -577,17 +586,21 @@ export async function createService(deps: Deps): Promise<Service> {
 
     releaseMail: () => sendNext(deps),
 
+    sendPost: () => sendPost(deps),
+
     async checkAccess() {
       if (rentals) await checkProviderAccess(deps);
     },
     async everyMinute() {
       analytics?.prune();
       expireHolds(deps);
-      await notifyWaitlist(deps);
+      notifyWaitlist(deps);
       await renewGrants(deps);
+      await endCancelledSandboxes(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
       if (rentals) await refundFailedRentals(deps);
+      await undoDoubledLicences(deps);
       await checkProviderAlarms(deps);
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);

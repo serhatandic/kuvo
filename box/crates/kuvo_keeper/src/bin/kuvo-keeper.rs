@@ -1,5 +1,8 @@
 //! A keeper executable independent of the resident and its dependencies.
 
+#[macro_use]
+extern crate kuvo_log;
+
 use std::{env, io, process::ExitCode};
 
 use kuvo_keeper::{Command, SELECTOR, build_stamp};

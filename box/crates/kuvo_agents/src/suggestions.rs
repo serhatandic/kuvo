@@ -10,7 +10,7 @@ use crate::{
     inbox::InboxEvent,
     resident::ResidentAgents,
     session::{ModelRef, Usage},
-    session_runs::{SessionRuns, cheap_model},
+    session_runs::{SessionRuns, small_model},
     session_store::{MessageOrder, SessionHeader, SessionStore},
 };
 use kuvo_protocol::settings_pages;
@@ -397,7 +397,7 @@ impl Inner {
         let roster = self.agents.roster();
         let Some(entry) = roster.find(&provider) else { return Ok(None) };
         let Ok(Ok(models)) = tokio::time::timeout(CHECK, entry.agent.choice_models()).await else { return Ok(None) };
-        Ok(cheap_model(provider.kind, named, &models.models).map(|id| ModelRef { provider: named.to_owned(), id, variant: None }))
+        Ok(small_model(provider.kind, named, on["id"].as_str(), &models.models).map(|id| ModelRef { provider: named.to_owned(), id, variant: None }))
     }
 
     /// Whether `agent` has `model`: false only where it listed them all.

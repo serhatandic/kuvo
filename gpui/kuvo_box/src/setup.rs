@@ -1,4 +1,4 @@
-//! Your setup as the box says it (PROTOCOL.md, "Your setup"): first run, account readiness and
+//! Your setup as the box says it (PROTOCOL.md, "Your setup"): whether its first minutes were had, and
 //! who leads.
 
 use serde::Deserialize;
@@ -19,105 +19,6 @@ struct Welcomed {
 pub enum SetupOffer {
     AddComputer,
     ReinstallLocal,
-}
-
-/// Whether a first run has anything to ask about your accounts on a box, as it says
-/// (`kuvo/setup/ready`): the box decides it, a client only goes by it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Ready {
-    /// Nothing to ask: a model on an account of yours runs and no plan needs you. A first run
-    /// passes over its accounts step.
-    pub ready: bool,
-    /// A model that needs an account runs here now.
-    #[serde(default)]
-    pub runs: bool,
-    /// The plans whose sign-in ended or says something's wrong, by id.
-    #[serde(default, rename = "needsYou")]
-    pub needs_you: Vec<String>,
-    /// The sides that can't say yet (`engine`, `agents`): what's said may change in a moment,
-    /// and a client asks again.
-    #[serde(default)]
-    pub pending: Vec<String>,
-    /// The welcome's coding agents, as the box words them (#5629); absent
-    /// where the agents couldn't be read.
-    #[serde(default)]
-    pub welcome: Option<Welcome>,
-}
-
-/// The first run's coding agents (`kuvo/setup/ready`'s `welcome`): one row per agent, ready first,
-/// every ready one shown, the install fold's words, and the card's title, line and way on. A client draws them as sent.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Welcome {
-    pub title: String,
-    #[serde(default)]
-    pub line: Option<String>,
-    #[serde(default)]
-    pub agents: Vec<AgentRow>,
-    /// The fold the agents to install are behind (none: they're listed open).
-    #[serde(default, rename = "installFold")]
-    pub install_fold: Option<InstallFold>,
-    pub next: Next,
-}
-
-/// One coding agent, as the welcome draws it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct AgentRow {
-    /// Its account's id among the coding agents' (`kuvo/sign-in/accounts?agents=1`).
-    pub id: String,
-    pub name: String,
-    /// Its mark, by service (none: its name's first letter).
-    #[serde(default)]
-    pub icon: Option<String>,
-    pub state: AgentState,
-    pub words: String,
-    #[serde(default)]
-    pub action: Option<AgentAction>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentState {
-    Ready,
-    SignedOut,
-    NotInstalled,
-    /// A state this client doesn't know: drawn as signed out.
-    #[serde(other)]
-    Other,
-}
-
-/// What a row offers: its account's sign-in or its agent's install, with its words while it goes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct AgentAction {
-    pub id: String,
-    pub label: String,
-    pub busy: String,
-    /// Only from the computer the box is on (its sign-in page comes back there).
-    #[serde(default)]
-    pub here: bool,
-}
-
-impl AgentAction {
-    pub fn installs(&self) -> bool {
-        self.id == "install"
-    }
-
-    /// Whether this app can take it from where it runs (`here`: whether it's on the box's computer).
-    pub fn offered(&self, here: bool) -> bool {
-        (self.id == "install" || self.id == "signIn") && (here || !self.here)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct InstallFold {
-    pub words: String,
-}
-
-/// The card's way on: its words, and whether it's a quiet button.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Next {
-    pub label: String,
-    #[serde(default)]
-    pub quiet: bool,
 }
 
 /// Who's in your setup and who leads it, as this box says it (`kuvo/setup`, PROTOCOL.md "Your
@@ -167,11 +68,6 @@ impl BoxClient {
     /// Your setup as this box says it (`kuvo/setup`).
     pub fn setup_view(&self) -> Result<SetupView> {
         self.get("kuvo/setup")
-    }
-
-    /// Whether a first run has anything to ask about your accounts on this box, as it says now.
-    pub fn first_run_ready(&self) -> Result<Ready> {
-        self.get("kuvo/setup/ready")
     }
 
     /// Whether you've had the first run with this box.

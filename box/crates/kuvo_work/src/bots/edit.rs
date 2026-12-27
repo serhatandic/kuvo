@@ -452,6 +452,8 @@ impl Bots {
         }
         let described = here.described.clone();
         let mut changed = described.clone();
+        // COMPAT(2027-06-27): × on the getting-started list an app up to 0.8.0-beta.104 has under
+        // Chief's greeting; goes with them.
         let dismiss = given.contains_key("onboardingDismissed");
         if dismiss {
             if given.get("onboardingDismissed") != Some(&Value::Bool(true))

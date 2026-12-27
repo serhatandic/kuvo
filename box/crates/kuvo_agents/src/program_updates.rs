@@ -17,6 +17,7 @@ mod releases;
 pub(crate) mod rental;
 mod opencode;
 mod installer;
+pub(crate) mod whole;
 pub use installer::Installer;
 pub use opencode::install_computer_opencode;
 
@@ -25,19 +26,19 @@ use std::{
     ffi::OsString,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as Plain, OnceLock},
+    sync::{Arc, Mutex as Plain, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{Duration, Instant, SystemTime},
 };
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use kuvo_os::{
     platform::{Environment, Executable},
-    process::{Spawn, Stdio},
+    process::{ProcessIdentity, Spawn, Stdio},
 };
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
-use crate::{accounts::AgentKind, removed::{EarlyVersions, Removed}};
+use crate::{accounts::AgentKind, moving::{Moving, stands_still}, removed::{EarlyVersions, Removed}, why::Why};
 pub use releases::Build;
 pub(crate) use releases::node_platform;
 pub use versions::compare_versions;
@@ -60,8 +61,6 @@ pub(crate) fn first_check() -> Duration {
 
 /// How long npm's newest is kept.
 const NEWEST_FOR: Duration = CHECKED_FOR;
-/// An installer's longest run.
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long what an update brought is news. Why one failed stays until it's seen.
 pub(crate) const NEWS_KEPT: u64 = 60 * 60_000;
 
@@ -736,9 +735,28 @@ fn which(name: &str) -> Option<PathBuf> {
 /// What a program printed.
 pub(crate) struct Ran {
     pub success: bool,
+    /// It took longer than it may, or stood still, and was stopped.
     timed_out: bool,
     pub stdout: String,
     stderr: String,
+}
+
+impl Ran {
+    /// Why it failed (none: it didn't).
+    fn why(&self) -> Option<Why> {
+        match (self.success, self.timed_out) {
+            (true, _) => None,
+            (_, true) => Some(Why::Stalled),
+            _ => Some(Why::printed(&versions::plain(&format!("{}\n{}", self.stderr, self.stdout)))),
+        }
+    }
+}
+
+/// How long a program may run.
+enum Limit {
+    Within(Duration),
+    /// An installer: as long as it gets on, by what all it started does. Its process is told.
+    WhileItMoves(Started),
 }
 
 /// Runs `program` as a group of its own, at most `timeout` (then its group is stopped). None when
@@ -750,6 +768,11 @@ async fn run(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<Ran> {
+    run_until(program, args, with(env), cwd, Limit::Within(timeout), CancellationToken::new()).await
+}
+
+/// The environment programs run in here, with `env` over it.
+fn with(env: &[(String, String)]) -> kuvo_os::platform::Environment {
     let mut environment: kuvo_os::platform::Environment = crate::login_path::environment();
     // COMPAT(2027-03-11): Older keepers use the OpenCode binary as Bun for their own scripts.
     // A computer-owned agent must run as itself, even inside that resident.
@@ -762,7 +785,7 @@ async fn run(
         }
         environment.insert(name.into(), value.into());
     }
-    run_in(program, args, environment, cwd, timeout).await
+    environment
 }
 
 pub(crate) async fn run_in(
@@ -772,34 +795,39 @@ pub(crate) async fn run_in(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<Ran> {
-    run_until(program, args, environment, cwd, timeout, CancellationToken::new()).await
+    run_until(program, args, environment, cwd, Limit::Within(timeout), CancellationToken::new()).await
 }
 
-/// The same, stopped with all it started once `cancel` is.
+/// The same, stopped with all it started once `cancel` is, or once nobody waits for this answer.
 async fn run_until(
     program: &Path,
     args: &[OsString],
     environment: kuvo_os::platform::Environment,
     cwd: Option<&Path>,
-    timeout: Duration,
+    limit: Limit,
     cancel: CancellationToken,
 ) -> Option<Ran> {
     // (A bare name, `npm`, as your PATH finds it.)
     let executable = kuvo_os::platform::which(program.as_os_str(), &environment, &[])?;
     let mut spawn = Spawn::new(program, environment);
-    spawn.priority = kuvo_os::process::Priority::Background;
+    spawn.priority = kuvo_os::process::background();
     spawn.executable = executable;
     spawn.args = args.to_vec();
     spawn.cwd = cwd.map(Path::to_path_buf);
     spawn.stdout = Stdio::Pipe;
     spawn.stderr = Stdio::Pipe;
-    kuvo_os::process::wait_for_background_memory().await;
-    if cancel.is_cancelled() {
-        return None;
+    tokio::select! {
+        () = kuvo_os::process::wait_for_background_memory() => {}
+        () = cancel.cancelled() => return None,
     }
-    tokio::task::spawn_blocking(move || {
+    // (An installer can take long: a thread of its own, not one of the runtime's few.)
+    let stop = cancel.child_token();
+    let _left = stop.clone().drop_guard();
+    kuvo_os::threads::own_thread("kuvo-run", move || {
         let mut child = spawn.spawn().ok()?;
+        let printed = Arc::new(AtomicU64::new(0));
         let read = |pipe: Option<io::PipeReader>| {
+            let printed = printed.clone();
             std::thread::spawn(move || {
                 let mut text = String::new();
                 if let Some(mut pipe) = pipe {
@@ -810,6 +838,7 @@ async fn run_until(
                     let mut chunk = [0u8; 8192];
                     while let Ok(read) = pipe.read(&mut chunk) {
                         if read == 0 { break; }
+                        printed.fetch_add(read as u64, Ordering::Relaxed);
                         let excess = (bytes.len() + read).saturating_sub(LIMIT);
                         if excess > 0 { bytes.drain(..excess); }
                         bytes.extend_from_slice(&chunk[..read]);
@@ -820,8 +849,17 @@ async fn run_until(
             })
         };
         let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
-        let deadline = Instant::now() + timeout;
-        while !child.has_exited().unwrap_or(true) && Instant::now() < deadline && !cancel.is_cancelled() {
+        if let Limit::WhileItMoves(told) = &limit {
+            told(child.identity());
+        }
+        let started = Instant::now();
+        let mut moving = Moving::new(stands_still());
+        while !child.has_exited().unwrap_or(true) && !stop.is_cancelled() {
+            let over = match &limit {
+                Limit::Within(limit) => started.elapsed() >= *limit,
+                Limit::WhileItMoves(_) => moving.stands_still(&child, printed.load(Ordering::Relaxed)),
+            };
+            if over { break; }
             std::thread::sleep(Duration::from_millis(50));
         }
         let timed_out = !child.has_exited().unwrap_or(false);
@@ -849,6 +887,8 @@ fn download_stalled(ran: &Ran) -> bool {
 
 fn update_output(ran: &Ran) -> String {
     let text = versions::plain(&format!("{}\n{}", ran.stderr, ran.stdout));
+    // (A progress bar writes over its own line: only how it stood last.)
+    let text = text.lines().map(|line| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
     crate::claude::diagnostic::redact(text.trim())
 }
 
@@ -895,7 +935,7 @@ pub async fn update(
     // (Run where Kuvo keeps its scratch, as you'd run it: none of your projects.)
     let _ = files::private_folder(temporary);
     let original = file_stamp(&definition.executable);
-    let attempt = || run(Path::new(&command[0]), &args, &before.env, Some(temporary), INSTALL_TIMEOUT);
+    let attempt = || run_until(Path::new(&command[0]), &args, with(&before.env), Some(temporary), Limit::WhileItMoves(Told::default().started), CancellationToken::new());
     let mut ran = attempt().await;
     // Keep both attempts inside the same program lock and one Updating
     // state. Never remove or replace the installed program to retry.
@@ -908,11 +948,12 @@ pub async fn update(
     // OpenCode, as when upgrading from v1 failed during the download.
     let failure = |reason: String, version| {
         let output = ran.as_ref().map(update_output).unwrap_or_default();
-        let summary = if opencode::is_computer(definition) {
+        let known = ran.as_ref().and_then(|ran| ran.why()?.update_words(&definition.name));
+        let summary = if let Some(known) = known {
+            known
+        } else if opencode::is_computer(definition) {
             match ran.as_ref() {
                 None => "The OpenCode updater couldn’t start. Check its installation and try again.".into(),
-                Some(ran) if ran.timed_out => "The OpenCode update timed out. Try again.".into(),
-                Some(ran) if download_stalled(ran) => "The OpenCode download stalled. Check the connection and try again.".into(),
                 Some(ran) if !ran.success => {
                     let text = output.to_ascii_lowercase();
                     if text.contains("permission denied") || text.contains("eacces") {
@@ -924,8 +965,6 @@ pub async fn update(
                 _ if output.is_empty() => format!("{reason} Refresh Accounts and try again."),
                 _ => format!("{reason} Open Details and try again."),
             }
-        } else if ran.as_ref().is_some_and(download_stalled) {
-            "Couldn’t update because the download stalled.".into()
         } else {
             reason
         };
@@ -1058,9 +1097,14 @@ pub struct InstallResult {
     pub installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// What went wrong and how to install by hand.
+    /// What went wrong, in a sentence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The same by its kind, and what its installer said with how to install by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Why>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
     /// Its maker's installer ran and put the program there (it wasn't there before).
     #[serde(skip)]
     pub ran_installer: bool,
@@ -1069,9 +1113,21 @@ pub struct InstallResult {
     pub cancelled: bool,
 }
 
+impl InstallResult {
+    pub(crate) fn failed(name: &str, why: Why, installer: Installer, output: &str) -> Self {
+        let output = crate::output_tail::last_chars(output.trim(), 2000);
+        let details = [installer.by_hand().as_str(), output].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+        Self { message: Some(why.install_words(name)), reason: Some(why), details: Some(details), ..Self::default() }
+    }
+}
+
 /// Installs an agent's program with its maker's own installer, run as you'd run
 /// it in Terminal: it goes where that installer puts it. Once at a time per program, and not while
-/// it updates; then whether `found` finds it. One that's there already isn't installed again.
+/// it updates; then whether `found` finds it and it says its version: half a program is none
+/// (`whole`). One that's there already isn't installed again.
+/// It goes on for as long as something moves. One that stands still is stopped. That one, and one
+/// whose connection failed, is run once more (`told.again`), when the installs beside it are
+/// done: they share the connection, and Codex's own installer gives up on 180 MB after 5 minutes.
 /// Cancelled, its installer is stopped.
 pub async fn install(
     kind: crate::accounts::AgentKind,
@@ -1079,25 +1135,39 @@ pub async fn install(
     temporary: &Path,
     home: &Path,
     cancel: &CancellationToken,
+    told: &Told<'_>,
     found: impl Fn() -> Option<PathBuf>,
 ) -> InstallResult {
     let name = kind.display_name();
     let Some((program, args)) = installer.invocation() else {
         #[cfg(windows)]
-        return opencode::install_windows(home).await;
+        return cancel.run_until_cancelled(opencode::install_windows(home)).await.unwrap_or_default();
         #[cfg(not(windows))]
-        return InstallResult { message: Some(installer.failure(name)), ..InstallResult::default() };
+        return InstallResult::failed(name, Why::Installer, installer, "");
     };
     let one = one_at_a_time(name);
-    let _one = one.lock().await;
+    let Some(_one) = cancel.run_until_cancelled(one.lock()).await else { return InstallResult::default() };
     crate::login_path::refresh(home).await;
+    let found = || whole::halves_too(&found);
     if let Some(there) = found() {
-        return InstallResult {
-            installed: true,
-            version: installed_version(&there).await,
-            ..InstallResult::default()
-        };
+        let Some(version) = cancel.run_until_cancelled(whole::version(home, &there, None)).await else { return InstallResult::default() };
+        if version.is_some() {
+            return InstallResult { installed: true, version, ..InstallResult::default() };
+        }
     }
+    let _written = whole::written(kind);
+    // What's there once an installer ended, however it did: whole only if it says its version.
+    // (Given up before that's known, it stays a half: asked for again, it answers at once if it's whole.)
+    let unsettled = whole::Unsettled::new(home, &found);
+    let left = async || {
+        if !cancel.is_cancelled() {
+            // (Its installer can have put it on the PATH just now.)
+            crate::login_path::refresh(home).await;
+        }
+        unsettled.settle();
+        let there = found()?;
+        whole::version(home, &there, cancel.is_cancelled().then_some(Duration::from_secs(3))).await
+    };
     let _ = files::private_folder(temporary);
     let mut environment = crate::login_path::environment();
     if cfg!(unix) && !environment.contains_key(std::ffi::OsStr::new("SHELL"))
@@ -1109,27 +1179,79 @@ pub async fn install(
     if cfg!(windows) && kind == crate::accounts::AgentKind::Codex {
         environment.insert("CODEX_NON_INTERACTIVE".into(), "1".into());
     }
-    let ran = run_until(
-        Path::new(program),
-        &args.into_iter().map(OsString::from).collect::<Vec<_>>(),
-        environment,
-        Some(temporary),
-        INSTALL_TIMEOUT,
-        cancel.clone(),
-    )
-    .await;
-    crate::login_path::refresh(home).await;
-    if let Some(executable) = found() {
-        return InstallResult {
-            installed: true,
-            version: installed_version(&executable).await,
-            ran_installer: ran.is_some(),
-            ..InstallResult::default()
-        };
+    let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+    let attempt = || run_until(Path::new(program), &args, environment.clone(), Some(temporary), Limit::WhileItMoves(told.started.clone()), cancel.clone());
+    let why = |ran: &Option<Ran>| {
+        // (`curl … | sh` succeeds with nothing to run where curl got nothing: its words still say why.)
+        ran.as_ref().map_or(Why::Installer, |ran| ran.why().unwrap_or_else(|| Why::printed(&update_output(ran))))
+    };
+    let mut ran = {
+        let _beside = Beside::enter();
+        attempt().await
+    };
+    let mut version = left().await;
+    if !cancel.is_cancelled() && version.is_none() && matches!(why(&ran), Why::Stalled | Why::NoConnection) {
+        (told.again)();
+        let Some(_turn) = cancel.run_until_cancelled(Beside::alone()).await else { return InstallResult::default() };
+        let unsettled = whole::Unsettled::new(home, &found);
+        let _beside = Beside::enter();
+        ran = attempt().await;
+        drop(unsettled);
+        version = left().await;
     }
-    InstallResult {
-        message: Some(installer.failure(name)),
-        ..InstallResult::default()
+    if version.is_some() {
+        return InstallResult { installed: true, version, ran_installer: ran.is_some(), ..InstallResult::default() };
+    }
+    let why = match why(&ran) {
+        // Its installer said nothing was wrong.
+        Why::Installer if found().is_some() && ran.as_ref().is_some_and(|ran| ran.success) => Why::Damaged,
+        why => why,
+    };
+    InstallResult::failed(name, why, installer, &ran.as_ref().map(update_output).unwrap_or_default())
+}
+
+/// What whoever asked for an install hears of it on its way.
+pub struct Told<'a> {
+    /// It's on its second try.
+    pub again: &'a (dyn Fn() + Send + Sync),
+    /// Its installer runs, as this process.
+    pub started: Started,
+}
+
+type Started = Arc<dyn Fn(&ProcessIdentity) + Send + Sync>;
+
+impl Default for Told<'_> {
+    fn default() -> Self {
+        Self { again: &|| {}, started: Arc::new(|_| {}) }
+    }
+}
+
+/// The makers' installers running now, which share the connection.
+struct Beside;
+
+impl Beside {
+    fn running() -> &'static tokio::sync::watch::Sender<usize> {
+        static RUNNING: OnceLock<tokio::sync::watch::Sender<usize>> = OnceLock::new();
+        RUNNING.get_or_init(|| tokio::sync::watch::channel(0).0)
+    }
+
+    fn enter() -> Self {
+        Self::running().send_modify(|running| *running += 1);
+        Self
+    }
+
+    /// Once none runs. The second tries take turns.
+    async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let turn = TURN.lock().await;
+        let _ = Self::running().subscribe().wait_for(|running| *running == 0).await;
+        turn
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        Self::running().send_modify(|running| *running -= 1);
     }
 }
 
@@ -1239,7 +1361,8 @@ pub struct ProgramUpdates {
     root: PathBuf,
     temporary: PathBuf,
     kept: Arc<Plain<HashMap<String, ProgramUpdate>>>,
-    running: Arc<Plain<HashMap<String, Running>>>,
+    /// Each with whether a person asked for it: then it isn't held up or slowed down.
+    running: Arc<Plain<HashMap<String, (Running, Arc<AtomicBool>)>>>,
     accounts: Accounts,
     /// Told that a program's update changed (started, or ended so): its accounts' rows say so.
     changed: Changed,
@@ -1339,16 +1462,27 @@ impl ProgramUpdates {
     /// Updates `agent`'s program, or joins the update of it under way: never waits for running
     /// turns. Never fails: what went wrong is its outcome.
     pub fn update(&self, agent: Arc<dyn Program>) -> Running {
-        self.update_to(agent, Target::Newest)
+        self.start(agent, Target::Newest, true)
+    }
+
+    /// The same, by Kuvo itself. A person who asks for it meanwhile joins it.
+    pub(crate) fn update_by_itself(&self, agent: Arc<dyn Program>) -> Running {
+        self.start(agent, Target::Newest, false)
     }
 
     /// The same, to one version. One under way already is joined, whichever it goes to.
     pub fn update_to(&self, agent: Arc<dyn Program>, target: Target) -> Running {
+        self.start(agent, target, true)
+    }
+
+    fn start(&self, agent: Arc<dyn Program>, target: Target, by_person: bool) -> Running {
         let program = agent.program().to_owned();
         let mut running = lock(&self.running);
-        if let Some(running) = running.get(&program) {
+        if let Some((running, asked)) = running.get(&program) {
+            asked.fetch_or(by_person, Ordering::Relaxed);
             return running.clone();
         }
+        let asked = Arc::new(AtomicBool::new(by_person));
         lock(&self.kept).insert(program.clone(), ProgramUpdate::Updating { at: now_ms() });
         let this = self.clone();
         let name = program.clone();
@@ -1371,10 +1505,9 @@ impl ProgramUpdates {
             }
             this.finish(&name, &result);
             result
-        }
-        .boxed()
-        .shared();
-        running.insert(program.clone(), done.clone());
+        };
+        let done = kuvo_os::process::waited_for(asked.clone(), done).boxed().shared();
+        running.insert(program.clone(), (done.clone(), asked));
         (self.changed)(&program, None);
         drop(running);
         tokio::spawn(done.clone());

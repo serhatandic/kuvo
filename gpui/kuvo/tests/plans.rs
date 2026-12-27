@@ -1572,3 +1572,211 @@ fn cancel_and_quitting_give_the_spot_back(cx: &mut TestAppContext) {
     TestAppContext::update(cx, |cx| cx.shutdown());
     assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned(), "hold_2".to_owned()]);
 }
+
+fn builders() -> Vec<Sandbox> {
+    let builder = |name: &str| Sandbox::new(name, "pro", "monthly", "ready", "2026-12-28T00:00:00.000Z").with("builder-1");
+    vec![builder("builder-1"), builder("builder-2"), builder("builder-3")]
+}
+
+fn show(workspace: &Entity<Workspace>, page: &str, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+        workspace.show_in_computers(page, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Three bought in one checkout: cancelling one says the others go on and cancels only that one.
+/// It then says until when it works, and offers neither Cancel nor Change Plan.
+#[gpui::test]
+fn cancelling_one_of_several_leaves_the_others(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(builders(), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in.clone());
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_builder-2");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Cancel Sandbox…");
+    let (title, message, _) = page.read_with(cx, |page, _| page.confirm_words()).expect("asked first");
+    assert_eq!(title, "Cancel builder-2?");
+    assert_eq!(message, "It keeps working until 28 December 2026, then it and everything on it are deleted. The 2 other sandboxes billed with it go on.");
+    click(cx, "computers-confirm-go");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.cancelled_alone, now.cancelled), (vec!["sb_builder-2".to_owned()], Vec::<String>::new()));
+
+    let said = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.said("sandbox-plan")).map(|(_, words)| words).unwrap_or_default();
+    assert!(said(cx).starts_with("Works until 28 December 2026, and isn’t renewed"), "{}", said(cx));
+    assert!(!shown(cx, "computer-menu") && !shown(cx, "sandbox-change-plan"));
+    click(cx, "settings-computer-key_sb_builder-1");
+    assert!(said(cx).starts_with("Renews 28 December 2026"));
+    assert!(shown(cx, "computer-menu") && shown(cx, "sandbox-change-plan"));
+    // The last one that goes on takes its subscription along.
+    for name in ["builder-1", "builder-3"] {
+        click(cx, &format!("settings-computer-key_sb_{name}"));
+        click(cx, "computer-menu");
+        click(cx, "menu-item-Cancel Sandbox…");
+        click(cx, "computers-confirm-go");
+    }
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.cancelled_alone, now.cancelled), (["builder-2", "builder-1", "builder-3"].map(|name| format!("sb_{name}")).to_vec(), vec!["sub_builder-1".to_owned()]));
+}
+
+/// The button that leaves the sandbox alone is named for that, and it and Escape cancel nothing.
+#[gpui::test]
+fn the_question_about_cancelling_says_which_button_keeps_the_sandbox(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(builders(), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in.clone());
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_builder-2");
+    for escape in [false, true] {
+        click(cx, "computer-menu");
+        click(cx, "menu-item-Cancel Sandbox…");
+        let go = page.read_with(cx, |page, _| page.confirm_words()).map(|(.., go)| go);
+        assert_eq!((page.read_with(cx, |page, _| page.confirm_keep()), go.as_deref()), ("Keep Sandbox", Some("Cancel Sandbox")));
+        if escape {
+            cx.simulate_keystrokes("escape");
+        } else {
+            click(cx, "computers-confirm-cancel");
+        }
+        let now = stand_in.cloud_now().unwrap();
+        assert!(page.read_with(cx, |page, _| page.confirm_words()).is_none() && now.cancelled_alone.is_empty() && now.cancelled.is_empty());
+    }
+}
+
+/// Confirmed after the list changed under the question: nothing is sent, and that's said.
+#[gpui::test]
+fn a_cancellation_that_cant_be_sent_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(builders(), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in.clone());
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_builder-2");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Cancel Sandbox…");
+    let mut elsewhere = builders();
+    elsewhere[1].ends = true;
+    stand_in.cloud(Cloud::signed_in(elsewhere, Licence::Included));
+    page.update(cx, |_, cx| cx.emit(kuvo::computers::ComputersEvent::ReadAgain));
+    cx.run_until_parked();
+    click(cx, "computers-confirm-go");
+    let now = stand_in.cloud_now().unwrap();
+    assert!(now.cancelled_alone.is_empty() && now.cancelled.is_empty());
+    assert!(page.read_with(cx, |page, _| page.said("manage-problem")).is_some_and(|(_, said)| said.contains("nothing was cancelled just now")));
+}
+
+/// A change of plan is for every sandbox billed together that goes on: each is named, and each
+/// size says what they cost together.
+#[gpui::test]
+fn changing_the_plan_of_several_names_them_and_their_whole_price(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut rented = builders();
+    rented[0].ends = true;
+    stand_in.cloud(Cloud::signed_in(builders(), Licence::Included));
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans:sub_builder-1", cx);
+    assert!(shown(cx, "plans-together-builder-1, builder-2 and builder-3 are billed together, so their plan changes together."));
+    assert!(shown(cx, "plans-summary-Pick their new plan. They keep their sessions, bots and files."));
+    assert!(shown(cx, "plans-total-starter-monthly-3") && shown(cx, "plans-total-pro-monthly-3") && shown(cx, "plans-total-max-monthly-3"));
+    // One of them cancelled: it keeps its plan, and isn't part of it.
+    stand_in.cloud(Cloud::signed_in(rented, Licence::Included));
+    show(&workspace, "plans:sub_builder-1", cx);
+    assert!(shown(cx, "plans-together-builder-2 and builder-3 are billed together, so their plan changes together."));
+    assert!(shown(cx, "plans-total-max-monthly-2") && !shown(cx, "plans-total-max-monthly-3"));
+    click(cx, "plans-switch-max");
+    assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_builder-1".to_owned(), "max".to_owned())]);
+}
+
+/// A bigger plan needs only the room it adds: where the service says there's room it can be picked,
+/// though a new one of that size is sold out; and not where it says there isn't.
+#[gpui::test]
+fn a_bigger_plan_is_offered_by_the_room_it_adds(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let changes = |max: &str| Cloud {
+        sold_out: Some("max"),
+        changes: Some(serde_json::json!({ "starter": "room", "pro": "room", "max": max })),
+        ..Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z")], Licence::Included)
+    };
+    stand_in.cloud(changes("room"));
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans:sub_ci-runner", cx);
+    assert!(shown(cx, "plans-summary-Pick its new plan. It keeps its sessions, bots and files."));
+    click(cx, "plans-switch-max");
+    assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_ci-runner".to_owned(), "max".to_owned())]);
+    for (why, words) in [("sold_out", "There isn’t room for a bigger plan right now. You can still pick a smaller one."), ("sales_paused", "Bigger plans aren’t on sale right now. You can still pick a smaller one.")] {
+        stand_in.cloud(changes(why));
+        show(&workspace, "plans:sub_ci-runner", cx);
+        assert!(!shown(cx, "plans-switch-max") && shown(cx, "plans-switch-starter") && shown(cx, &format!("plans-summary-{words}")), "{why}");
+    }
+}
+
+/// Its own size billed the other way is a change too, said with when it starts and is charged. What a
+/// change waiting for the renewal comes to isn't offered again, and what it has now is the way back.
+#[gpui::test]
+fn only_the_billing_of_a_plan_can_be_changed(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rented = |pending: (Option<&'static str>, Option<&'static str>)| {
+        let sandbox = Sandbox::new("ci-runner", "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z").changing(pending.0, pending.1);
+        Cloud { sold_out: Some("pro"), ..Cloud::signed_in(vec![sandbox], Licence::Included) }
+    };
+    stand_in.cloud(rented((None, None)));
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans:sub_ci-runner", cx);
+    assert!(shown(cx, "plans-current-pro") && !shown(cx, "plans-sold-out"));
+    let starts = "plans-summary-With yearly billing, the change starts when it renews on 14 January 2027. You’re charged then, not now.";
+    assert!(!shown(cx, starts));
+    click(cx, "plans-yearly");
+    assert!(shown(cx, starts) && shown(cx, "plans-switch-pro-Switch to Yearly") && !shown(cx, "plans-current-pro") && !shown(cx, "plans-sold-out"));
+    click(cx, "plans-switch-pro");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.changed, now.rebilled), (vec![("sub_ci-runner".to_owned(), "pro".to_owned())], vec!["yearly".to_owned()]));
+
+    // Waiting for the renewal: a smaller size, or the other billing.
+    let read = |cx: &mut VisualTestContext, cloud| {
+        stand_in.cloud(cloud);
+        show(&workspace, "plans:sub_ci-runner", cx);
+        show(&workspace, "plans:sub_ci-runner", cx);
+    };
+    read(cx, rented((Some("starter"), None)));
+    assert!(shown(cx, "plans-current-starter") && shown(cx, "plans-switch-pro-Keep Medium") && shown(cx, "plans-switch-max"));
+    read(cx, rented((None, Some("yearly"))));
+    assert!(shown(cx, "plans-switch-pro-Keep Medium"));
+    click(cx, "plans-yearly");
+    assert!(shown(cx, "plans-current-pro"));
+
+    // Billed yearly since the account was read last: its own plan isn't offered back as a change.
+    let yearly = Sandbox::new("ci-runner", "pro", "yearly", "ready", "2027-12-14T00:00:00.000Z");
+    stand_in.cloud(Cloud::signed_in(vec![yearly], Licence::Included));
+    show(&workspace, "plans:sub_ci-runner", cx);
+    assert!(shown(cx, "plans-current-pro") && !shown(cx, "plans-switch-pro"));
+}
+
+/// The waitlist keeps one size, the last asked for: only that one says so, and the other can be
+/// asked for again.
+#[gpui::test]
+fn the_waitlist_says_only_the_size_it_keeps(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { paused: true, ..Cloud::signed_in(Vec::new(), Licence::None) });
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans", cx);
+    click(cx, "plans-waitlist-pro");
+    assert!(shown(cx, "plans-waitlisted-pro"));
+    click(cx, "plans-waitlist-max");
+    assert!(shown(cx, "plans-waitlisted-max") && !shown(cx, "plans-waitlisted-pro") && shown(cx, "plans-waitlist-pro"));
+    assert_eq!(stand_in.cloud_now().unwrap().waitlisted, vec!["pro".to_owned(), "max".to_owned()]);
+}
+
+/// Asked too often how a checkout stands, Kuvo goes on waiting and hears the payment after.
+#[gpui::test]
+fn a_checkout_asked_about_too_often_is_asked_again(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(300), true)));
+    spot(&stand_in, |cloud| cloud.limited = Some(60));
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Finish checkout in your browser") && shown(cx, "checkout-unheard"));
+    spot(&stand_in, |cloud| {
+        cloud.limited = None;
+        cloud.checkout = "paid";
+    });
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received"));
+}

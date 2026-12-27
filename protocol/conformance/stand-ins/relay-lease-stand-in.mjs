@@ -13,11 +13,13 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   const now = () => Date.now() + offset;
   let graceUntil = now() + 120_000;
   const offline = new Set();
+  // Actions nobody gets an answer to.
+  const unheard = new Set();
   const calls = [];
   const removals = new Map();
   let keepsRemovals = true, losesDone = false;
   return {
-    calls,
+    calls, unheard,
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
     removals,
     /** From here on as a relay from before it kept any. */
@@ -58,14 +60,15 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         }
         return answer(200, { kept: true });
       }
-      const { setup, action, computer, sign, term, high, roster: listed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
-      calls.push({ action, computer, term, bytes: body.length });
-      if (offline.has(computer)) return response.writeHead(503).end();
+      const { setup, action, computer, sign, term, high, roster: listed, removed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
+      calls.push({ action, computer, term, bytes: body.length, ...(removed && { removed }) });
+      if (offline.has(computer) || unheard.has(action)) return response.writeHead(503).end();
       const at = now();
       let lease = leases.get(setup);
       const member = lease?.roster?.[computer] === sign, left = removals.get(setup) ?? {};
-      // (One a main removed stays out with the keys it had, whoever still lists it.)
-      const roster = listed && Object.fromEntries(Object.entries(listed).filter(([key, sign]) => key === computer || !keepsRemovals || left[key]?.sign !== sign));
+      // (One a main removed stays out with the key it had, whoever still lists it.)
+      const gone = keepsRemovals ? [...new Set([...lease?.removed ?? [], ...member || !lease ? removed ?? [] : []])] : [];
+      const roster = listed && Object.fromEntries(Object.entries(listed).filter(([key]) => !gone.includes(key)));
       if (["remove", "removal"].includes(action)) {
         if (!keepsRemovals) return answer(400, {});
         if (!lease || action === "remove" && (!member || lease.holder !== computer)) return answer(403, {});
@@ -73,27 +76,27 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
           if (note && lease.roster[target]) return answer(404, {});
           const { [target]: before, ...rest } = left;
           if (note && before?.completed && before.operation === operation) return answer(200, { kept: true, done: true });
-          removals.set(setup, note ? { ...rest, [target]: { sign: targetSign, operation, note } } : rest);
+          removals.set(setup, note ? { ...rest, [target]: { sign: targetSign, operation, note, by: { holder: computer, sign, term: lease.term } } } : rest);
           return answer(200, note ? { kept: true } : { gone: true });
         }
         if (member) return lease.holder === computer
           ? answer(200, { done: Object.fromEntries(Object.entries(left).filter(([, row]) => row.done).map(([key, row]) => [key, row.done])) }) : answer(403, {});
         const row = left[computer];
-        return row?.sign === sign && row.note ? answer(200, { holder: lease.holder, sign: lease.sign, term: lease.term, removal: row.note }) : answer(403, {});
+        return row?.sign === sign && row.note ? answer(200, { ...row.by, removal: row.note }) : answer(403, {});
       }
       if (lease?.roster && !member) return answer(403, {});
       const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : lasts));
       if (!lease && action === "claim" && bootstrap ||
           lease && action === "claim" && term === lease.term && at >= takeoverAt()) {
-        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster };
+        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster, removed: gone };
       } else if (action === "renew" && lease?.holder === computer && term === lease.term && roster?.[computer] === sign &&
           (at < lease.expires || at < graceUntil)) {
-        lease = { ...lease, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster };
+        lease = { ...lease, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster, removed: gone };
       } else if (action === "transfer" && lease?.holder === computer && term === lease.term && target !== computer && roster?.[target] &&
           at >= lease.starts && at < lease.expires) {
         // The departing holder may still have a cached grant, so the new one starts when it ends.
         const starts = transferStartsNow ? at : lease.expires;
-        lease = { holder: target, sign: roster[target], term: lease.term + 1, starts, expires: starts + lasts, high: Math.max(high, lease.high), roster };
+        lease = { holder: target, sign: roster[target], term: lease.term + 1, starts, expires: starts + lasts, high: Math.max(high, lease.high), roster, removed: gone };
       }
       if (lease) leases.set(setup, lease);
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(lease

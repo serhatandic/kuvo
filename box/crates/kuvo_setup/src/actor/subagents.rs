@@ -1,5 +1,5 @@
 //! The main computer owns the library; members keep its accepted copy for local turns.
-use super::{Command, Owner, Response, SetupHandle, computer_requests::ComputerRequest};
+use super::{Command, changes, Owner, Response, SetupHandle, computer_requests::ComputerRequest};
 use crate::{
     Error, SharedKind,
     edits::Submitter,
@@ -74,6 +74,28 @@ pub(super) fn prepare_scope(files: &Files, link: &Link) -> Result<(), Error> {
     Ok(())
 }
 
+/// A computer that joins another setup offers what it has to that one, once it's in it. Kept before
+/// the link changes: the accepted library takes the place of the local copy then.
+pub(crate) fn carry(files: &Files, link: &Link) -> Result<(), Error> {
+    let mut agents = match library(link)? {
+        Some(library) => library.agents,
+        None => subagents::read(files.root()).map_err(disk)?.unwrap_or_default(),
+    };
+    for (name, entry) in files.read::<Map<String, Value>>(subagents::IMPORT)?.unwrap_or_default() {
+        if !has(&agents, &name) {
+            agents.insert(name, entry);
+        }
+    }
+    if !agents.is_empty() {
+        files.write(subagents::IMPORT, &agents)?;
+    }
+    Ok(())
+}
+
+fn has(agents: &Map<String, Value>, name: &str) -> bool {
+    agents.keys().any(|kept| kept.to_lowercase() == name.to_lowercase())
+}
+
 impl SetupHandle {
     pub async fn save_subagents(
         &self,
@@ -143,8 +165,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Each computer's old local definitions are offered exactly once. The main
-    /// wins same-name conflicts, and retired names cannot reappear.
+    /// Each computer's own definitions are offered exactly once. Another one of a name the main has
+    /// comes under the next free name, and retired names cannot reappear.
     pub(super) async fn offer_subagent_import(&mut self) -> Result<(), Error> {
         if !self.files.path(subagents::IMPORT).is_file() || self.forwarding.importing_subagents() {
             return Ok(());
@@ -192,15 +214,14 @@ impl Owner {
         let mut library = library(&self.link)?.ok_or(Error::Conflict)?;
         if library.imported.insert(computer.to_owned()) {
             for (name, entry) in offered {
-                let lower = name.to_lowercase();
-                if !library.retired.contains(&lower)
-                    && !library
-                        .agents
-                        .keys()
-                        .any(|name| name.to_lowercase() == lower)
+                if library.retired.contains(&name.to_lowercase())
+                    || library.agents.iter().any(|(kept, same)| kept.to_lowercase() == name.to_lowercase() && *same == entry)
                 {
-                    library.agents.insert(name, entry);
+                    continue;
                 }
+                let free = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}")))
+                    .find(|name| !has(&library.agents, name) && !library.retired.contains(&name.to_lowercase()));
+                library.agents.insert(free.expect("one of them is free"), entry);
             }
             self.save(KIND, json!(library), None, None).await?;
         } else {
@@ -213,6 +234,7 @@ impl Owner {
         &mut self,
         before: Value,
         after: Value,
+        seen: Option<u64>,
         reply: tokio::sync::oneshot::Sender<Result<Response, Error>>,
     ) {
         let answer = match self
@@ -237,7 +259,7 @@ impl Owner {
                         value: json!({"message":message}),
                     })
                 } else {
-                    let request = ComputerRequest::Subagents { before, after };
+                    let request = ComputerRequest::Subagents { before, after, seen };
                     if let Err(error) = self
                         .begin_computer_request(request, Submitter::Computer, reply)
                         .await
@@ -247,15 +269,18 @@ impl Owner {
                     return;
                 }
             }
-            _ => self.keep_subagents(before, after).await,
+            _ => self.keep_subagents(before, after, seen).await,
         };
         let _ = reply.send(answer);
     }
 
+    /// (With `seen`, only in the place of that change of them: one added since and deleted again leaves
+    /// the same list.)
     pub(super) async fn keep_subagents(
         &mut self,
         before: Value,
         after: Value,
+        seen: Option<u64>,
     ) -> Result<Response, Error> {
         let agents = after.as_object().ok_or(Error::Invalid("subagents"))?;
         subagents::validate(agents).map_err(disk)?;
@@ -268,11 +293,8 @@ impl Owner {
                 ..Library::default()
             },
         };
-        if before.as_object() != Some(&library.agents) {
-            return Ok(Response {
-                status: 409,
-                value: json!({"message":"It changed since you read it."}),
-            });
+        if before.as_object() != Some(&library.agents) || changes::since(&self.link, KIND, seen) {
+            return Ok(changes::outrun());
         }
         if self.link.setup().is_ok() {
             for name in library.agents.keys() {

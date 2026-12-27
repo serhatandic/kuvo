@@ -418,11 +418,40 @@ impl Settings {
         self.ended.clear();
     }
 
-    /// More coding agents listed (each id and name), installed and signed out, as one more kind
-    /// of agent would be.
-    pub fn more_coding_agents(&mut self, more: &[(&str, &str)]) {
-        for (id, name) in more {
-            self.agents.push(integration(id, name, json!([]), json!({ "addedAccounts": true, "agent": id, "installed": true, "version": "1.0.0", "remoteSignIn": true })));
+    /// The plans OpenCode's catalog has besides: those signed in to on a page of their own, and
+    /// those that come with a key, by the names it gives them.
+    pub fn more_plans(&mut self) {
+        let plans = [
+            ("opencode", "OpenCode", true),
+            ("xai", "SpaceXSI", true),
+            ("opencode-go", "OpenCode Go", false),
+            ("alibaba-coding-plan", "Alibaba Coding Plan", false),
+            ("alibaba-coding-plan-cn", "Alibaba Coding Plan (China)", false),
+            ("alibaba-token-plan", "Alibaba Token Plan", false),
+            ("alibaba-token-plan-cn", "Alibaba Token Plan (China)", false),
+            ("kimi-code-plan-cn", "Kimi For Coding (kimi.com)", false),
+            ("kimi-code-plan-global", "Kimi For Coding (kimi.ai)", false),
+            ("kuae-cloud-coding-plan", "KUAE Cloud Coding Plan", false),
+            ("minimax-cn-coding-plan", "MiniMax Token Plan (minimax.cn)", false),
+            ("minimax-coding-plan", "MiniMax Token Plan (minimax.io)", false),
+            ("scnet-token-plan", "SCNet Token Plan", false),
+            ("stepfun-ai-step-plan", "StepFun Step Plan (Global)", false),
+            ("stepfun-step-plan", "StepFun Step Plan (China)", false),
+            ("tencent-coding-plan", "Tencent Coding Plan (China)", false),
+            ("tencent-token-plan", "Tencent Token Plan", false),
+            ("tencent-token-plan-intl", "Tencent Token Plan (International)", false),
+            ("umans-ai-coding-plan", "Umans AI Coding Plan", false),
+            ("volcengine-coding-plan", "Volcengine Ark Coding Plan", false),
+            ("xiaomi-token-plan-ams", "Xiaomi Token Plan (Europe)", false),
+            ("xiaomi-token-plan-cn", "Xiaomi Token Plan (China)", false),
+            ("xiaomi-token-plan-sgp", "Xiaomi Token Plan (Singapore)", false),
+            ("zai-coding-plan", "Z.AI Coding Plan", false),
+            ("zhipuai-coding-plan", "Zhipu AI Coding Plan", false),
+        ];
+        for (id, name, signs_in) in plans {
+            let method = if signs_in { json!([{ "type": "oauth", "id": "browser", "label": "Sign in" }, { "type": "key", "label": "API key" }]) } else { json!([{ "type": "key", "label": "API key" }]) };
+            self.engine.push(integration(id, name, json!([]), json!({})));
+            self.ways.insert(id.into(), ways(method, json!([]), if signs_in { "Sign in" } else { "API key" }));
         }
     }
 
@@ -453,56 +482,16 @@ impl Settings {
         }
     }
 
-    /// The plans that need you, as a box says them in `kuvo/setup/ready` (`needsYou`): those
-    /// Accounts lists, not added beside an agent's own, whose sign-in ended or says something's
-    /// wrong, the coding agents' first; none where a side can't say.
-    pub fn needs_you(&mut self) -> Option<Vec<String>> {
-        let mut needing = Vec::new();
-        for agents in [true, false] {
-            let query = move |name: &str| (agents && name == "agents").then(|| "1".to_owned());
-            // (Accounts say nothing by the computer's name or where the app runs.)
-            let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &query, &Value::Null, super::NAME, true)?;
-            if status != 200 {
-                return None;
-            }
-            for account in said["accounts"].as_array().into_iter().flatten() {
-                if account["listed"] == true && account["plan"] == true && account["added"] != true && (account["state"] == "ended" || account["state"] == "problem") {
-                    needing.extend(account["id"].as_str().map(str::to_owned));
-                }
-            }
-        }
-        Some(needing)
+    /// The coding agents' accounts, as Accounts lists them; none where they can't be read.
+    pub fn coding_agents(&mut self) -> Option<Vec<Value>> {
+        let agents = |name: &str| (name == "agents").then(|| "1".to_owned());
+        let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &agents, &Value::Null, super::NAME, true)?;
+        (status == 200).then(|| said["accounts"].as_array().cloned())?
     }
 
-    /// The coding agents' accounts as the welcome's rows are made from (each with its name, and
-    /// `removed` where it was taken out here), and whether one of OpenCode's providers is signed in
-    /// (none where they can't be read); none where the agents can't be read.
-    pub fn welcome_agents(&mut self) -> Option<(Vec<Value>, Option<bool>)> {
-        let agents_query = |name: &str| (name == "agents").then(|| "1".to_owned());
-        let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &agents_query, &Value::Null, super::NAME, true)?;
-        if status != 200 {
-            return None;
-        }
-        let agents = said["accounts"]
-            .as_array()?
-            .iter()
-            .filter(|row| row["listed"] == true)
-            .filter_map(|row| {
-                let account = self.agents.iter().find(|each| each["id"] == row["id"])?;
-                let mut row = row.clone();
-                row["name"] = account["name"].clone();
-                if account["metadata"]["removed"] == true {
-                    row["removed"] = json!(true);
-                }
-                Some(row)
-            })
-            .collect();
-        let engine_ready = match self.answer("GET", "kuvo/sign-in/accounts", &|_| None, &Value::Null, super::NAME, true) {
-            Some((200, said)) => Some(said["accounts"].as_array().is_some_and(|accounts| accounts.iter().any(|row| row["listed"] == true && row["kind"] == "provider" && row["id"] != "github-work-queue" && row["state"] == "signedIn"))),
-            // (OpenCode's providers can't be read just now.)
-            _ => None,
-        };
-        Some((agents, engine_ready))
+    /// Those of its coding agents being installed now.
+    pub fn agents_coming(&self) -> Vec<String> {
+        self.agents.iter().filter(|agent| agent["metadata"]["programInstall"]["state"] == "installing").filter_map(|agent| Some(agent["id"].as_str()?.to_owned())).collect()
     }
 
     /// Every sign-in there is works: none has ended.

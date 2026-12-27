@@ -159,6 +159,9 @@ async function run(t, plan, step, time, stays = false) {
     await delay(200);
     if ((await before.items()).length) rested = -1;
   }
+  // (As its keeper has it make way for an update: its agent's turn goes on. Stopped for good, that ends
+  // too, and what waits may begin before the next thing a person does.)
+  fs.copyFileSync(path.join(here.home, "run/serve.json"), path.join(here.home, "run/next-resident.json"));
   await before.child.stop();
 
   // (Its next start is the next update's trial, or the first one after this one's.)

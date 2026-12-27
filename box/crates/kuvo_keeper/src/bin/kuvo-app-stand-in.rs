@@ -9,6 +9,9 @@
 //! On a Mac it's the program of a real bundle the test made (`mac`), opened by macOS, and does what the
 //! app does there.
 
+#[macro_use]
+extern crate kuvo_log;
+
 use std::{
     io::Read as _,
     path::Path,

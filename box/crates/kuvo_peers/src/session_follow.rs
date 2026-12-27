@@ -296,7 +296,14 @@ pub(crate) async fn own_conversation(
             };
             match resource {
                 Resource::Events => {
-                    scoped_events(read(format!("{prefix}api/event")).await, session)
+                    let mut route = format!("{prefix}api/event");
+                    if query_value(query, "changes").as_deref() == Some("append") {
+                        let scope = form_urlencoded::Serializer::new(String::new())
+                            .append_pair("session", session).append_pair("changes", "append").finish();
+                        route.push('?');
+                        route.push_str(&scope);
+                    }
+                    scoped_events(read(route).await, session)
                 }
                 Resource::Session => read(format!("{prefix}api/session/{session}")).await,
                 _ => read(format!("{prefix}api/session/{session}/message?{query}")).await,
@@ -384,10 +391,14 @@ fn next_block(bytes: &[u8]) -> Option<(usize, usize)> {
     }
 }
 
+fn read_event(block: &[u8]) -> Option<Value> {
+    let data = std::str::from_utf8(block).ok()?.lines().find_map(|line| line.strip_prefix("data:"))?;
+    serde_json::from_str(data).ok()
+}
+
 /// What an event says it is.
 fn event_kind(block: &[u8]) -> Option<String> {
-    let data = std::str::from_utf8(block).ok()?.lines().find_map(|line| line.strip_prefix("data:"))?;
-    Some(serde_json::from_str::<Value>(data).ok()?.get("type")?.as_str()?.to_owned())
+    Some(read_event(block)?.get("type")?.as_str()?.to_owned())
 }
 
 fn event_for(block: &[u8], session: &str) -> bool {
@@ -522,7 +533,13 @@ async fn keep_together(kept: KeptTogether, reader: Reader, relay: RelayHandle, h
 /// A conversation on another computer.
 type Of = (ComputerKey, String);
 /// Those whose events are followed from here now, and by how many.
-type Followed = Arc<Mutex<HashMap<Of, usize>>>;
+type Followed = Arc<Mutex<HashMap<Of, Readers>>>;
+
+#[derive(Default)]
+struct Readers {
+    count: usize,
+    finished: Option<page::Words>,
+}
 
 /// One that's followed, for as long as this is kept.
 struct Following {
@@ -533,7 +550,7 @@ struct Following {
 impl Following {
     fn new(of: Of, followed: &Followed) -> Self {
         if let Ok(mut followed) = followed.lock() {
-            *followed.entry(of.clone()).or_default() += 1;
+            followed.entry(of.clone()).or_default().count += 1;
         }
         Self { of, followed: followed.clone() }
     }
@@ -543,8 +560,8 @@ impl Drop for Following {
     fn drop(&mut self) {
         let Ok(mut followed) = self.followed.lock() else { return };
         if let Some(by) = followed.get_mut(&self.of) {
-            *by -= 1;
-            if *by == 0 {
+            by.count -= 1;
+            if by.count == 0 {
                 followed.remove(&self.of);
             }
         }
@@ -657,7 +674,7 @@ impl Follows {
 
     /// The newest page whole, from what its owner sent of it and `had`, the one it was asked to
     /// go on from. Kept, for the next read and for while its computer is away.
-    async fn newest(&self, peer: ComputerKey, session: &str, query: &str, answer: Reply, had: Option<Arc<page::Page>>) -> Result<Reply, page::Missing> {
+    async fn newest(&self, peer: ComputerKey, session: &str, query: &str, answer: Reply, had: Option<Arc<page::Page>>, words: &page::Words) -> Result<Reply, page::Missing> {
         if answer.status != StatusCode::OK {
             if answer.status == StatusCode::NOT_FOUND {
                 self.let_go(peer, session);
@@ -668,7 +685,7 @@ impl Follows {
             Ok(answer) => answer,
             Err(refused) => return Ok(refused),
         };
-        let page = page::whole(&mut answer, had.as_deref()).inspect_err(|_| self.let_go(peer, session))?;
+        let page = page::whole_with(&mut answer, had.as_deref(), words).inspect_err(|_| self.let_go(peer, session))?;
         let new = match page {
             Some(page) => self.hold(peer, session, query, page),
             None => Some(self.reader.now()),
@@ -808,7 +825,7 @@ impl Follows {
             id,
             kept: None,
             events: resource == Resource::Events,
-            _following: (resource == Resource::Events).then(|| Following::new((peer.key, session.to_owned()), &self.followed)),
+            following: (resource == Resource::Events).then(|| Following::new((peer.key, session.to_owned()), &self.followed)),
         };
         self.open.fetch_add(1, Ordering::SeqCst);
         let resource_path = format!(
@@ -821,6 +838,13 @@ impl Follows {
             }
         );
         let had = (newest && go_on).then(|| self.held(peer.key, session, query)).flatten();
+        // This hop has its own page and its own copy of the words. Rebuild
+        // the complete page here too, so it is still available offline.
+        let words = if newest && go_on {
+            self.followed.lock().ok().and_then(|mut follows| {
+                follows.get_mut(&(peer.key, session.into()))?.finished.take()
+            }).unwrap_or_default()
+        } else { page::Words::default() };
         let mut open =
             json!({"open": {"resource": resource_path, "client": client, "compressed": true, "flowing": true}});
         if together {
@@ -828,6 +852,7 @@ impl Follows {
         }
         if newest {
             open["open"]["since"] = had.as_ref().map_or("", |had| &had.name).into();
+            if let Some(hint) = words.hint() { open["open"]["heard"] = hint.into(); }
         }
         let sent = relay
             .sender
@@ -847,7 +872,7 @@ impl Follows {
                     if !newest {
                         return answer;
                     }
-                    return match self.newest(peer.key, session, query, answer, had).await {
+                    return match self.newest(peer.key, session, query, answer, had, &words).await {
                         Ok(page) => page,
                         // What changed doesn't go with the page held: the page whole, once.
                         Err(page::Missing) if go_on =>
@@ -935,7 +960,7 @@ struct Opened {
     kept: Option<Kept>,
     events: bool,
     /// While its events are followed, its page is kept.
-    _following: Option<Following>,
+    following: Option<Following>,
 }
 
 const STILL_THERE: &[u8] = b"data: {\"type\":\"server.heartbeat\",\"data\":{}}\n\n";
@@ -1095,6 +1120,8 @@ impl Opened {
         let mut first = Some(first);
         let mut whole = false;
         let mut flow = Decompress::new(true);
+        let mut turn = page::Turn::default();
+        let mut pending = Vec::new();
         loop {
             let part = match first.take() {
                 Some(part) => Heard::Part(part),
@@ -1131,6 +1158,25 @@ impl Opened {
                 };
                 if queued.fetch_add(body.len(), Ordering::SeqCst) + body.len() > MAX_BUFFER {
                     break;
+                }
+                if let Some(follow) = &self.following {
+                    // Compression can split one event across several frames
+                    // or combine several deltas in one.
+                    pending.extend_from_slice(&body);
+                    let mut at = 0;
+                    while let Some((end, next)) = next_block(&pending[at..]) {
+                        if let Some(event) = read_event(&pending[at..at + end])
+                            && event["data"]["sessionID"] == follow.of.1
+                            && let Some(words) = turn.event(&event)
+                            && let Ok(mut map) = follow.followed.lock()
+                            && let Some(readers) = map.get_mut(&follow.of)
+                        {
+                            readers.finished = Some(words);
+                        }
+                        at += next;
+                    }
+                    pending.drain(..at);
+                    if pending.len() > MAX_BUFFER { pending.clear(); }
                 }
                 if tx.send(Ok(Bytes::from(body))).await.is_err() {
                     break;
@@ -1259,6 +1305,7 @@ pub fn serve(
                     .then(|| Compress::new(Compression::fast(), true)),
                 since: follow["open"]["since"].as_str().filter(|_| resource == Resource::Messages)
                     .map(|since| (since.to_owned(), given.clone())),
+                heard: follow["open"]["heard"].as_str().map(str::to_owned),
                 state,
             };
             let serving = serving.clone();
@@ -1321,6 +1368,7 @@ struct Answer {
     flow: Option<Compress>,
     /// The page its reader has, to answer with what changed since.
     since: Option<(String, Arc<Mutex<page::Given>>)>,
+    heard: Option<String>,
     state: Serving,
 }
 
@@ -1379,6 +1427,9 @@ impl Answer {
                 Ok(mut answer) => {
                     if let Ok(mut given) = given.lock() {
                         given.answer(&mut answer, &session, &since);
+                    }
+                    if let Some(heard) = self.heard.as_deref() {
+                        page::reuse(&mut answer, heard);
                     }
                     Reply::json(StatusCode::OK, answer)
                 }

@@ -40,8 +40,46 @@ struct Agent {
     unable: std::sync::Mutex<Option<String>>,
     messages: mpsc::UnboundedSender<(String, Value)>,
     tick: AtomicU64,
+    /// Whether a message waits for the turn under way to end. What waits is kept over a restart.
+    queues: std::sync::atomic::AtomicBool,
+    line: std::sync::Mutex<Vec<Waits>>,
+    kept: std::path::PathBuf,
+    gate: std::sync::OnceLock<kuvo_engine::PartGate>,
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Waits {
+    session: String,
+    id: String,
+    text: String,
+    files: Vec<Value>,
+    metadata: Option<Map<String, Value>>,
+    at: u64,
 }
 impl Agent {
+    fn change_line<T>(&self, change: impl FnOnce(&mut Vec<Waits>) -> T) -> T {
+        let mut line = self.line.lock().unwrap();
+        let changed = change(&mut line);
+        std::fs::write(&self.kept, serde_json::to_vec(&*line).unwrap()).unwrap();
+        changed
+    }
+    fn waits(&self, session: &str) -> usize {
+        self.line.lock().unwrap().iter().filter(|waits| waits.session == session).count()
+    }
+    /// What waits there and may begin does, once no turn is under way.
+    async fn goes_on(&self, session: Option<&str>) {
+        let next = self.change_line(|line| {
+            let may = |waits: &Waits| session.is_none_or(|session| session == waits.session)
+                && !self.running.borrow().contains(&waits.session)
+                && waits.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")).filter(|kuvo| kuvo["groupChatPart"].is_object())
+                    .is_none_or(|kuvo| self.gate.get().is_none_or(|gate| gate(&waits.session, kuvo)));
+            let (go, stay) = line.drain(..).partition::<Vec<_>, _>(|waits| may(waits));
+            *line = stay;
+            go
+        });
+        for Waits { session, id, text, files, metadata, .. } in next {
+            self.deliver(&session, id, text, files, metadata).await.unwrap();
+        }
+    }
     fn tick(&self) -> u64 {
         self.tick.fetch_add(1, Ordering::SeqCst)
     }
@@ -162,11 +200,38 @@ impl AgentSessionSource for Agent {
     fn prompt<'a>(&'a self, id: &'a str, p: kuvo_engine::AgentPrompt) -> AgentCall<'a, ()> {
         Box::pin(self.deliver(id, p.id, p.text, vec![], p.metadata))
     }
-    fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
-        Box::pin(async { Ok(Some(vec![])) })
+    fn line<'a>(&'a self, session: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        let line = self.line.lock().unwrap().iter().filter(|waits| waits.session == session)
+            .map(|waits| json!({"id":waits.id,"type":"user","delivery":"queue","payload":{"text":waits.text,"files":waits.files,"metadata":waits.metadata}}))
+            .collect();
+        Box::pin(async { Ok(Some(line)) })
     }
     fn put_in_line<'a>(&'a self, id: &'a str, p: AgentLinePrompt) -> AgentCall<'a, ()> {
-        Box::pin(self.deliver(id, p.id, p.text, p.files, p.metadata))
+        Box::pin(async move {
+            if !self.queues.load(Ordering::SeqCst) {
+                return self.deliver(id, p.id, p.text, p.files, p.metadata).await;
+            }
+            self.change_line(|line| if line.iter().all(|waits| waits.id != p.id) {
+                line.push(Waits { session: id.into(), id: p.id, text: p.text, files: p.files, metadata: p.metadata, at: kuvo_store::now_ms_u64() });
+            });
+            self.goes_on(Some(id)).await;
+            Ok(())
+        })
+    }
+    fn take_back<'a>(&'a self, _: &'a str, item: &'a str) -> AgentCall<'a, kuvo_engine::AgentTakeBack> {
+        let before = self.line.lock().unwrap().len();
+        let left = self.change_line(|line| { line.retain(|waits| waits.id != item); line.len() });
+        Box::pin(async move { Ok(if left < before { kuvo_engine::AgentTakeBack::Removed } else { kuvo_engine::AgentTakeBack::Missing }) })
+    }
+    fn waiting_since<'a>(&'a self, _: &'a str, message: &'a str) -> AgentCall<'a, Option<u64>> {
+        let at = self.line.lock().unwrap().iter().find(|waits| waits.id == message).map(|waits| waits.at);
+        Box::pin(async move { Ok(at) })
+    }
+    fn use_part_gate(&self, gate: kuvo_engine::PartGate) {
+        let _ = self.gate.set(gate);
+    }
+    fn look_again<'a>(&'a self, session: Option<&'a str>) -> AgentCall<'a, ()> {
+        Box::pin(async move { self.goes_on(session).await; Ok(()) })
     }
     fn approve_command<'a>(
         &'a self,
@@ -206,6 +271,22 @@ impl AgentSessionSource for Agent {
     }
     fn has_message<'a>(&'a self, id: &'a str, msg: &'a str) -> AgentCall<'a, bool> {
         Box::pin(self.store.has_message(id, msg))
+    }
+    fn interrupt_turns<'a>(&'a self, id: &'a str, _: Vec<String>) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            let n = self.tick();
+            let end = json!({"id":format!("idl_{n}"),"type":"idle","time":{"created":n},"outcome":"interrupted","reason":"stopped"});
+            self.store.write_messages(id, vec![end]).await?;
+            self.end(id);
+            Ok(true)
+        })
+    }
+    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Value) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            let line = json!({"type":"assistant","id":message,"time":{"created":self.tick()},"content":[{"type":"text","text":text}],"metadata":metadata});
+            self.store.write_messages(id, vec![line]).await?;
+            Ok(true)
+        })
     }
     fn mark_row<'a>(
         &'a self,
@@ -366,12 +447,21 @@ impl Machine {
     ) -> (Self, Option<TestRelay>) {
         Self::boot_as(home, studio, network, NEWEST).await
     }
+    /// After it was off for that long.
+    async fn boot_later(home: tempfile::TempDir, studio: bool, minutes: u64) -> (Self, TestRelay) {
+        let (machine, relay) = Self::boot_at(home, studio, true, NEWEST, minutes).await;
+        (machine, relay.unwrap())
+    }
     /// `served`: as `connect_as` has it.
-    async fn boot_as(
+    async fn boot_as(home: tempfile::TempDir, studio: bool, network: bool, served: usize) -> (Self, Option<TestRelay>) {
+        Self::boot_at(home, studio, network, served, 0).await
+    }
+    async fn boot_at(
         home: tempfile::TempDir,
         studio: bool,
         network: bool,
         served: usize,
+        minutes: u64,
     ) -> (Self, Option<TestRelay>) {
         let root = home.path();
         for dir in ["box", "chats", "run"] {
@@ -387,7 +477,7 @@ impl Machine {
             kuvo_peers::devices::Devices::load(root, name.into(), ComputerKind::Machine)
                 .await
                 .unwrap();
-        let clock = Arc::new(AtomicU64::new(kuvo_store::now_ms_u64()));
+        let clock = Arc::new(AtomicU64::new(kuvo_store::now_ms_u64() + minutes * 60_000));
         let now = clock.clone();
         let time: kuvo_peers::setup_lists::Clock =
             Arc::new(move || now.load(Ordering::SeqCst) as i64);
@@ -414,7 +504,7 @@ impl Machine {
                     None,
                     time,
                     None,
-                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE, MANAGE_FEATURE],
+                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE, MANAGE_FEATURE, CALL_OFF_FEATURE],
                     false,
                     false,
                 )
@@ -447,6 +537,10 @@ impl Machine {
             waiting: watch::channel(Arc::default()).0,
             observed: watch::channel(BTreeSet::new()).0,
             unable: Default::default(),
+            queues: Default::default(),
+            line: std::sync::Mutex::new(std::fs::read(root.join("line.json")).map(|line| serde_json::from_slice(&line).unwrap()).unwrap_or_default()),
+            kept: root.join("line.json"),
+            gate: Default::default(),
         });
         let engine = Engine::new(root.to_owned(), Default::default())
             .unwrap()
@@ -508,6 +602,8 @@ impl Machine {
         let group_chats = resident::open(root, &peers, &work, &queue, engine.clone())
             .await
             .unwrap();
+        // As a conversation's own line goes on after a restart.
+        agent.goes_on(None).await;
         (
             Self {
                 home,
@@ -570,7 +666,8 @@ impl Machine {
         assert_eq!(answer["status"], "accepted");
     }
     async fn landed(&mut self, session: &str) -> Value {
-        let (id, row) = timeout(Duration::from_secs(15), self.messages.recv())
+        // (Longer than the 15 seconds after which mail that got lost is sent again.)
+        let (id, row) = timeout(Duration::from_secs(40), self.messages.recv())
             .await
             .unwrap_or_else(|_| {
                 let store = Store::new(self.home.path());
@@ -2300,7 +2397,11 @@ async fn started_and_gone() -> (tempfile::TempDir, tempfile::TempDir, GroupChatR
 }
 
 /// The relay of a computer whose others are all off.
-fn alone(mut one: TestRelay) -> tokio::task::JoinHandle<()> {
+fn alone(one: TestRelay) -> tokio::task::JoinHandle<()> {
+    alone_as(one, STUDIO)
+}
+
+fn alone_as(mut one: TestRelay, who: [u8; 32]) -> tokio::task::JoinHandle<()> {
     let mut asked = asked_if_heard();
     tokio::spawn(async move {
         loop {
@@ -2308,7 +2409,7 @@ fn alone(mut one: TestRelay) -> tokio::task::JoinHandle<()> {
                 Some(say) = asked.recv() => { one.heard().await; let _ = say.send(()); continue; }
                 frame = one.binary() => frame,
             };
-            if frame.get(1..17) == Some(&address_of(&STUDIO)[..]) {
+            if frame.get(1..17) == Some(&address_of(&who)[..]) {
                 one.send(frame).await;
             } else if frame.first() == Some(&2) {
                 let mut gone = vec![3];
@@ -2580,6 +2681,13 @@ async fn later(a: &Machine, minutes: u64) {
         pass(30).await;
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
+}
+
+/// A moment for both the clock and the work itself, which a busy computer needs more of.
+async fn soon() {
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    relays_heard().await;
+    pass(5).await;
 }
 
 /// Until this computer knows that Atlas is off, which is where its time away counts from.
@@ -3956,6 +4064,427 @@ async fn a_plan_from_the_leaders_own_turn_goes_on_with_what_was_answered() {
             let chat = a.delivered(&r).await;
             assert!(chat.result().unwrap().open.is_empty(), "{:?}", chat.result());
         }
+    })
+    .await
+    .unwrap()
+}
+
+/// Neon began its part on Atlas, Builder waits for it, and Atlas went away.
+async fn begun_and_away() -> (Machine, Machine, watch::Sender<bool>, tokio::task::JoinHandle<()>, GroupChatRef) {
+    let link = watch::channel(true).0;
+    let (mut a, mut b, relay) = machines_on(link.subscribe()).await;
+    let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":NEON}])).await;
+    a.hands_out(&r, &[(json!({"session":NEON}), "Fix it"), (json!({"session":BUILD}), "Write it up")]).await;
+    b.take(NEON).await;
+    a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
+    link.send_replace(false);
+    off(&a).await;
+    (a, b, link, relay, r)
+}
+
+/// The mail about a part that was taken back, or may have been: who sent it, and its bytes.
+fn off_mail(m: &Machine) -> Vec<(String, usize)> {
+    let mut sent: Vec<_> = Store::new(m.home.path()).journals().unwrap().into_iter()
+        .filter(|j| j.direction == Direction::Outgoing)
+        .filter_map(|j| {
+            let kind = match &j.mail.body { MailKind::CallOff { .. } => "off", MailKind::StillMine { .. } => "mine", _ => return None };
+            Some((kind.to_owned(), serde_json::to_vec(&j.mail).unwrap().len()))
+        })
+        .collect();
+    sent.sort();
+    sent
+}
+
+impl Machine {
+    /// What the conversation says last, in whatever kind of row.
+    async fn says(&self, session: &str, words: &str) -> bool {
+        json!(self.agent.recent(session, 30).await.unwrap()).to_string().contains(words)
+    }
+    async fn seat(&self, r: &GroupChatRef, name: &str) -> String {
+        let chat = self.detail_told(r).await;
+        let row = chat["members"].as_array().unwrap().iter().find(|m| m["person"]["name"] == name).unwrap().clone();
+        row["words"].as_str().unwrap_or_default().to_owned()
+    }
+    async fn status(&self, r: &GroupChatRef, part: usize) -> TaskStatus {
+        self.saved(r).tasks().nth(part).unwrap().status
+    }
+}
+
+/// Lab never comes back: the leader hears once, with all it needs, and gives the part on.
+#[tokio::test]
+async fn a_part_that_began_on_a_computer_that_stays_away_is_told_once_and_can_be_given_on() {
+    timeout(LONG, async {
+        let (mut a, mut b, link, relay, r) = begun_and_away().await;
+        assert!(a.seat(&r, "Neon").await.starts_with("Atlas has been offline since "), "{}", a.seat(&r, "Neon").await);
+        later(&a, 20).await;
+        assert!(a.messages.try_recv().is_err());
+        later(&a, 11).await;
+        let said = a.looks_after().await;
+        for words in ["Part 1.1, Neon’s, had begun", "Atlas has been away since", "Waiting for it: 1.2 (Builder)", "The task: Fix it", "may still be working"] {
+            assert!(said.contains(words), "{words}: {said}");
+        }
+        // Nothing is sent to one that's away until something is called off, and it's told once.
+        assert!(off_mail(&a).is_empty());
+        a.part(json!({"part":"1.1","choice":"wait"})).await;
+        a.complete(LEAD).await;
+        later(&a, 600).await;
+        assert!(a.messages.try_recv().is_err());
+        assert_eq!(a.status(&r, 0).await, TaskStatus::Started);
+
+        // Later the leader does it itself. Atlas only lost its network, and Neon is still at it.
+        a.write_to(LEAD, "Go on without Neon.").await;
+        a.part(json!({"group_chat":r,"part":"1.1","choice":"give","to":{"bot":"bot_ivy"}})).await;
+        a.complete(LEAD).await;
+        assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Fix it"));
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
+        link.send_replace(true);
+        while !b.says(NEON, "called this part off").await {
+            later(&a, 1).await;
+        }
+        assert!(!b.agent.running.borrow().contains(NEON), "it stopped");
+        a.complete(LEAD).await;
+        a.take(BUILD).await;
+        a.complete(BUILD).await;
+        a.told().await;
+        later(&a, 5).await;
+        assert!(a.messages.try_recv().is_err() && b.messages.try_recv().is_err(), "nothing twice");
+        assert!(a.saved(&r).tasks().all(|t| t.status == TaskStatus::Completed));
+        let sent = off_mail(&a);
+        assert!(sent.len() == 1 && sent[0].1 < 400, "{sent:?}");
+        assert!(off_mail(&b).is_empty());
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// It comes back before anyone decided: it goes on, and the next time it's away is news again.
+#[tokio::test]
+async fn a_part_whose_computer_is_back_goes_on_and_a_second_absence_is_told_again() {
+    timeout(LONG, async {
+        let (mut a, b, link, relay, r) = begun_and_away().await;
+        later(&a, 33).await;
+        a.looks_after().await;
+        link.send_replace(true);
+        while a.saved(&r).tasks().next().unwrap().stuck.is_some() {
+            later(&a, 1).await;
+        }
+        let no = a.refused(LEAD, "group_chat_part", json!({"part":"1.1","choice":"drop"})).await;
+        assert!(no.contains("stays where it is"), "{no}");
+        a.complete(LEAD).await;
+        link.send_replace(false);
+        off(&a).await;
+        later(&a, 33).await;
+        a.looks_after().await;
+        a.part(json!({"part":"1.1","choice":"wait"})).await;
+        a.complete(LEAD).await;
+        link.send_replace(true);
+        while a.saved(&r).tasks().next().unwrap().stuck.is_some() {
+            later(&a, 1).await;
+        }
+        b.complete(NEON).await;
+        a.take_later(BUILD).await;
+        a.complete(BUILD).await;
+        a.told().await;
+        assert!(off_mail(&a).is_empty() && off_mail(&b).is_empty(), "nobody called anything off or had to ask");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// Atlas itself was off. Back after long, it asks before its part goes on: `off` says what the
+/// leader or the person did meanwhile.
+#[test]
+fn a_part_cut_off_long_ago_goes_on_only_where_it_is_still_that_computers() {
+    for off in ["nothing", "given", "dropped", "stopped", "deleted"] {
+        let (one, two, r) = run_cold_within(LONG, async {
+            let (mut a, b, _link, relay, r) = begun_and_away().await;
+            later(&a, 33).await;
+            a.looks_after().await;
+            match off {
+                "given" => a.part(json!({"part":"1.1","choice":"give","to":{"bot":"bot_ivy"}})).await,
+                "dropped" => a.part(json!({"part":"1.1","choice":"drop"})).await,
+                "stopped" | "deleted" => {
+                    let (route, body) = if off == "stopped" { ("stop", json!({"groupChat":r,"operation":"end"})) } else { ("delete", json!({"groupChat":r,"operation":"end"})) };
+                    request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/{route}", r.id), Some(body), 200).await;
+                }
+                _ => a.part(json!({"part":"1.1","choice":"wait"})).await,
+            }
+            relay.abort();
+            (a.home, b.home, r)
+        });
+        run_cold_within(LONG, async {
+            // Its turn is closed as Kuvo starts again there.
+            let at = kuvo_store::now_ms_u64();
+            let end = json!({"id":"idl_off","type":"idle","time":{"created":at},"outcome":"interrupted","reason":"restart"});
+            SessionStore::new(two.path().join("agents/sessions")).write_messages(NEON, vec![end]).await.unwrap();
+            // Studio, the leader's, is off as Atlas comes back.
+            let (mut b, two) = Machine::boot_later(two, false, 40).await;
+            let relay = alone_as(two, ATLAS);
+            while !b.says(NEON, "Waiting for Studio").await {
+                soon().await;
+            }
+            assert!(b.messages.try_recv().is_err(), "{off}: it waits for a word");
+            relay.abort();
+            let two = b.home;
+            let (a, one) = Machine::boot(one, true, true).await;
+            let (mut b, two) = Machine::boot_later(two, false, 41).await;
+            let relay = forward(one.unwrap(), two);
+            if off == "nothing" {
+                b.take_later(NEON).await;
+                assert!(b.says(NEON, "was cut off").await);
+                assert!(!b.says(NEON, "called this part off").await);
+                b.complete(NEON).await;
+                a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+            } else {
+                while !b.says(NEON, "called this part off").await {
+                        soon().await;
+                }
+                later(&b, 5).await;
+                assert!(b.messages.try_recv().is_err(), "{off}: it never goes on");
+            }
+            let asked = off_mail(&b);
+            assert!(asked.len() <= 1 && asked.iter().all(|(kind, bytes)| kind == "mine" && *bytes < 400), "{asked:?}");
+            relay.abort();
+            if off != "nothing" {
+                // It holds after one more restart, a short one.
+                let (mut b, two) = Machine::boot_later(b.home, false, 48).await;
+                let relay = alone_as(two, ATLAS);
+                later(&b, 5).await;
+                assert!(b.messages.try_recv().is_err(), "{off}: it still doesn't go on");
+                relay.abort();
+            }
+        });
+    }
+}
+
+/// Only the leader's computer calls a part off, and only the one that has it may ask about it.
+#[tokio::test]
+async fn a_word_about_a_part_from_anyone_else_changes_nothing() {
+    timeout(LONG, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":NEON}])).await;
+        a.hands_out(&r, &[(json!({"session":BUILD}), "Build"), (json!({"session":NEON}), "Review")]).await;
+        a.take(BUILD).await;
+        let first = a.saved(&r).tasks().next().unwrap().id.clone();
+        let mail = |delivery: &str, body: MailKind| GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
+        let answer = |m: &Machine, id: &str| Store::new(m.home.path()).journals().unwrap().into_iter()
+            .find(|j| j.direction == Direction::Outgoing && j.mail.delivery == format!("reply_{id}")).map(|j| matches!(j.mail.body, MailKind::Ack { .. }));
+        // Builder's part is Studio's own: Atlas neither takes it back nor asks for it.
+        a.group_chats.receive(b.here(), mail("x1", MailKind::CallOff { group_chat: r.clone(), task: first.clone() })).await.unwrap();
+        a.group_chats.receive(b.here(), mail("x2", MailKind::StillMine { group_chat: r.clone(), task: first, cut: 1 })).await.unwrap();
+        assert_eq!((answer(&a, "x1"), answer(&a, "x2")), (Some(false), Some(false)));
+        assert!(a.agent.running.borrow().contains(BUILD));
+        a.complete(BUILD).await;
+        b.take(NEON).await;
+        let second = a.saved(&r).tasks().nth(1).unwrap().id.clone();
+        a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Started).await;
+        // One that Atlas never got.
+        b.group_chats.receive(a.here(), mail("x3", MailKind::CallOff { group_chat: r.clone(), task: format!("{second}9") })).await.unwrap();
+        assert_eq!(answer(&b, "x3"), Some(false));
+        assert!(b.agent.running.borrow().contains(NEON));
+        // The same one twice stops it once.
+        for _ in 0..2 {
+            b.group_chats.receive(a.here(), mail("x4", MailKind::CallOff { group_chat: r.clone(), task: second.clone() })).await.unwrap();
+        }
+        assert_eq!(answer(&b, "x4"), Some(true));
+        let stops = b.agent.recent(NEON, 30).await.unwrap().iter().filter(|row| row["reason"] == "stopped").count();
+        assert_eq!(stops, 1);
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// What the person asked of that conversation in the same turn isn't stopped with the part.
+#[tokio::test]
+async fn a_turn_that_is_also_yours_goes_on_when_its_part_is_called_off() {
+    timeout(LONG, async {
+        let (mut a, mut b, link, relay, _r) = begun_and_away().await;
+        b.steer(NEON).await;
+        later(&a, 33).await;
+        a.looks_after().await;
+        a.part(json!({"part":"1.1","choice":"drop"})).await;
+        a.complete(LEAD).await;
+        a.told().await;
+        link.send_replace(true);
+        while !b.says(NEON, "The leader called off the part").await {
+            later(&a, 1).await;
+        }
+        assert!(b.agent.recent(NEON, 30).await.unwrap().iter().all(|row| row["reason"] != "stopped"));
+        assert!(b.messages.try_recv().is_ok());
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// One that can't be told to stop keeps its part, or the leader drops it and hears that it may
+/// still be done there.
+#[tokio::test]
+async fn an_older_computer_keeps_the_part_it_began() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, one) = Machine::boot(tempfile::tempdir().unwrap(), true, true).await;
+        let (mut b, two) = Machine::boot_as(tempfile::tempdir().unwrap(), false, true, NEWEST - 1).await;
+        let relay = forward_while(one.unwrap(), two.unwrap(), link.subscribe());
+        tokio::join!(a.ready(), b.ready());
+        let r = a.open("Plan the handoff", json!([{"session":NEON}])).await;
+        a.hands_out(&r, &[(json!({"session":NEON}), "Fix it")]).await;
+        b.take(NEON).await;
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
+        link.send_replace(false);
+        off(&a).await;
+        later(&a, 33).await;
+        a.looks_after().await;
+        let no = a.refused(LEAD, "group_chat_part", json!({"part":"1.1","choice":"give","to":{"bot":"bot_ivy"}})).await;
+        assert!(no.contains("older Kuvo"), "{no}");
+        a.part(json!({"part":"1.1","choice":"drop"})).await;
+        a.complete(LEAD).await;
+        assert!(a.told().await.contains("may still be done there"));
+        link.send_replace(true);
+        later(&a, 5).await;
+        assert!(b.agent.running.borrow().contains(NEON) && off_mail(&a).is_empty());
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// Its message still waited behind other work there as Atlas went off: it asks before it begins, as
+/// one that was cut off does.
+#[test]
+fn a_part_that_waited_while_its_computer_was_off_asks_before_it_begins() {
+    for given in [false, true] {
+        let (one, two, r) = run_cold_within(LONG, waited_and_away(given));
+        run_cold_within(LONG, async {
+            // Studio, the leader's, is off as Atlas comes back.
+            let (mut b, two) = Machine::boot_later(two, false, 40).await;
+            let relay = alone_as(two, ATLAS);
+            while !b.says(NEON, "Waiting for Studio").await {
+                soon().await;
+                assert!(b.messages.try_recv().is_err(), "it began without a word");
+            }
+            assert_eq!(b.agent.waits(NEON), 1);
+            relay.abort();
+            // A short restart meanwhile doesn't answer that.
+            let (mut b, two) = Machine::boot_later(b.home, false, 41).await;
+            let relay = alone_as(two, ATLAS);
+            later(&b, 1).await;
+            assert!(b.messages.try_recv().is_err(), "it still waits");
+            relay.abort();
+            let two = b.home;
+            let (a, one) = Machine::boot(one, true, true).await;
+            let (mut b, two) = Machine::boot_later(two, false, 42).await;
+            let relay = forward(one.unwrap(), two);
+            if given {
+                while !b.says(NEON, "called this part off").await {
+                    soon().await;
+                }
+                later(&b, 5).await;
+                assert!(b.messages.try_recv().is_err(), "it never begins");
+                assert!(!b.says(NEON, "Do no more of it").await, "its agent never read of it");
+                assert_eq!(b.agent.waits(NEON), 0);
+            } else {
+                b.take_later(NEON).await;
+                b.complete(NEON).await;
+                a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+            }
+            let asked = off_mail(&b);
+            assert!(asked.len() == 1 && asked[0].1 < 400, "asked once: {asked:?}");
+            relay.abort();
+        });
+    }
+}
+
+/// After a short restart nobody can have been given it: it begins with no word, wherever its
+/// leader's computer is.
+#[test]
+fn a_part_that_waited_through_a_short_restart_begins_at_once() {
+    let (_one, two, _r) = run_cold_within(LONG, waited_and_away(false));
+    run_cold_within(LONG, async {
+        let (mut b, two) = Machine::boot_later(two, false, 5).await;
+        let relay = alone_as(two, ATLAS);
+        b.take(NEON).await;
+        assert!(off_mail(&b).is_empty());
+        relay.abort();
+    });
+}
+
+/// Atlas was offline before it went off too, and all of that counts.
+#[test]
+fn a_part_asks_where_its_computer_was_offline_before_its_restart() {
+    let (_one, two, _r) = run_cold_within(LONG, waited_and_away(false));
+    let kept = two.path().join("run/group-chats-away.json");
+    std::fs::write(&kept, json!({"since":kuvo_store::now_ms_u64() - 28 * 60_000}).to_string()).unwrap();
+    run_cold_within(LONG, async {
+        let (mut b, two) = Machine::boot_later(two, false, 5).await;
+        let relay = alone_as(two, ATLAS);
+        while !b.says(NEON, "Waiting for Studio").await {
+            soon().await;
+            assert!(b.messages.try_recv().is_err(), "it began without a word");
+        }
+        // Back online, that's noted.
+        while serde_json::from_slice::<Value>(&std::fs::read(&kept).unwrap()).unwrap()["online"] != true {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        relay.abort();
+    });
+}
+
+/// Neon's part waits behind a turn of its own as Atlas goes off. The leader hears, and waits or
+/// gives it on.
+async fn waited_and_away(given: bool) -> (tempfile::TempDir, tempfile::TempDir, GroupChatRef) {
+    let link = watch::channel(true).0;
+    let (mut a, mut b, relay) = machines_on(link.subscribe()).await;
+    b.agent.queues.store(true, Ordering::SeqCst);
+    b.agent.start(NEON);
+    let r = a.open("Plan the handoff", json!([{"session":NEON}])).await;
+    a.hands_out(&r, &[(json!({"session":NEON}), "Fix it")]).await;
+    a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
+    assert_eq!(b.agent.waits(NEON), 1);
+    assert!(b.messages.try_recv().is_err());
+    link.send_replace(false);
+    off(&a).await;
+    later(&a, 33).await;
+    a.looks_after().await;
+    a.part(if given { json!({"part":"1.1","choice":"give","to":{"bot":"bot_ivy"}}) } else { json!({"part":"1.1","choice":"wait"}) }).await;
+    relay.abort();
+    (a.home, b.home, r)
+}
+
+/// Atlas has the part and asks about it while its word that it began is still on its way: that says
+/// that it began. Its leader can't take it for one that nobody has.
+#[tokio::test]
+async fn a_part_asked_about_before_its_start_was_heard_of_has_begun() {
+    timeout(LONG, async {
+        let (mut a, mut b, relay) = machines().await;
+        *b.agent.unable.lock().unwrap() = Some(NEON.into());
+        let r = a.open("Plan the handoff", json!([{"session":NEON}])).await;
+        a.hands_out(&r, &[(json!({"session":NEON}), "Fix it")]).await;
+        let started = |m: &Machine| Store::new(m.home.path()).journals().unwrap().into_iter()
+            .any(|j| j.direction == Direction::Incoming && matches!(j.mail.body, MailKind::StartTask { .. }));
+        while !started(&b) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let task = a.saved(&r).tasks().next().unwrap().clone();
+        assert_eq!(task.status, TaskStatus::Pending);
+        let mail = GroupChatMail { kuvo: 1, delivery: "asks".into(), body: MailKind::StillMine { group_chat: r.clone(), task: task.id, cut: 1 } };
+        a.group_chats.receive(b.here(), mail).await.unwrap();
+        let said = Store::new(a.home.path()).journals().unwrap().into_iter()
+            .find(|j| j.direction == Direction::Outgoing && j.mail.delivery == "reply_asks").map(|j| j.mail.body);
+        assert!(matches!(said, Some(MailKind::Ack { .. })), "{said:?}");
+        assert_eq!(a.status(&r, 0).await, TaskStatus::Started);
+        // The late word changes nothing, and what comes of the part is heard.
+        *b.agent.unable.lock().unwrap() = None;
+        b.take_later(NEON).await;
+        b.complete(NEON).await;
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+        a.told().await;
+        later(&a, 5).await;
+        assert!(a.messages.try_recv().is_err() && b.messages.try_recv().is_err(), "nothing twice");
+        relay.abort();
     })
     .await
     .unwrap()

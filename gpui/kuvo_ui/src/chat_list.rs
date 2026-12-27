@@ -68,6 +68,9 @@ pub struct ChatListState {
     opened: Rc<RefCell<Option<(SharedString, Option<Pixels>)>>>,
     /// The room [`ChatList`] was given over the first message and under the last.
     spaces: Rc<Cell<(Pixels, Pixels)>>,
+    /// Whether the first message takes the room the others leave, and how much that is.
+    fills: Rc<Cell<bool>>,
+    first: Rc<Cell<gpui::Size<Pixels>>>,
     /// Measures the messages again when the text size changes, while the list is kept.
     _sized: Rc<gpui::Subscription>,
 }
@@ -94,7 +97,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
+        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), fills: Rc::default(), first: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -120,6 +123,48 @@ impl ChatListState {
     /// How much of the list's bottom is under what floats over it.
     pub fn bottom_inset(&self) -> Pixels {
         self.inset.get()
+    }
+
+    /// The first message is drawn as tall as the room the ones under it leave
+    /// ([`Self::first_room`]), so a conversation that has just begun fills the view from its top.
+    pub fn fill_first(&self, fills: bool) {
+        self.fills.set(fills);
+    }
+
+    /// How much room that is, as wide as the list, for the first message to be laid out in (0 high:
+    /// the others need all of it).
+    pub fn first_room(&self) -> gpui::Size<Pixels> {
+        self.first.get()
+    }
+
+    /// Lays out what's under the first message, as far as there's room for more over it.
+    fn measure_first(&self, bounds: Bounds<Pixels>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
+        if !self.fills.get() {
+            return;
+        }
+        let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
+        let mut room = bounds.size.height - self.spaces.get().0 - self.under();
+        for ix in (1..self.item_count()).rev() {
+            if room <= px(0.) {
+                break;
+            }
+            room -= render(ix, window, cx).layout_as_root(space, window, cx).height;
+        }
+        let room = gpui::size(bounds.size.width, room.max(px(0.)));
+        if self.first.replace(room) == room || self.item_count() == 0 {
+            return;
+        }
+        self.list.remeasure_items(0..1);
+        // (Alone, and more than fits: it's read from its top.)
+        if self.item_count() == 1 && self.is_following() && render(0, window, cx).layout_as_root(space, window, cx).height > room.height {
+            self.left.set(true);
+            self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+    }
+
+    /// The room under the last message.
+    fn under(&self) -> Pixels {
+        (self.inset.get() + self.spaces.get().1 - self.covered.get()).max(px(0.))
     }
 
     /// Messages were added at the end.
@@ -684,6 +729,7 @@ impl Element for Held {
 
     fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         self.state.keep_held(bounds, self.text.as_ref(), &mut self.render.borrow_mut(), window, cx);
+        self.state.measure_first(bounds, &mut self.render.borrow_mut(), window, cx);
         self.list.style().padding.top = Some((self.state.spaces.get().0 + self.state.lead.get()).into());
         let held = self.state.left.take().then(|| self.state.list.logical_scroll_top());
         let state = self.list.prepaint(id, inspector, bounds, layout, window, cx);
@@ -745,10 +791,11 @@ impl RenderOnce for ChatList {
         if self.state.is_following() {
             self.state.lead.set(px(0.));
         }
-        let away = self.state.away_from_latest();
+        // (One that fills the view by itself has nothing under it to go to.)
+        let away = self.state.away_from_latest() && !(self.state.fills.get() && self.state.item_count() == 1);
         let unseen = self.state.has_unseen();
         let state = self.state.clone();
-        let (inset, covered) = (self.state.inset.get(), self.state.covered.get());
+        let inset = self.state.inset.get();
         let surface = cx.theme().colors.surface;
         let shadow = cx.theme().elevated_shadow();
         let jump = away.then(|| {
@@ -786,7 +833,7 @@ impl RenderOnce for ChatList {
         let row = render.clone();
         let list = list(self.state.list.clone(), move |ix, window, cx| (row.borrow_mut())(ix, window, cx))
             .size_full()
-            .pb((inset + self.bottom_space - covered).max(px(0.)));
+            .pb(self.state.under());
         div()
             .relative()
             .size_full()

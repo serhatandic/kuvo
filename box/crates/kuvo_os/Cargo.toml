@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kuvo_log = { path = "../kuvo_log" }
 hex = "0.4"
 hostname = "0.4"
 hmac = "0.12"

@@ -100,19 +100,19 @@ as it asks for something else, and has the rest deleted.
 
 It's one file for a setup, `DATA_DIR/setup-removals/<setup>.json`, with a row for each removed computer: when it
 was left, the key that computer signs with, the removal's random number, and the removal, encrypted for that
-computer (typically 1 to 3 KB, 8 KB at most), until it signed that it's done (under 1 KB). Where it says instead
+computer, with who left it (typically 1 to 3 KB, 8 KB at most), until it signed that it's done (under 1 KB). Where it says instead
 why it can't erase itself, that's kept beside it. A setup without one
-has no file, and the lease records are as they were. Every change writes the whole file and flushes it: 48 KB
+has no file. Every change writes the whole file and flushes it: 48 KB
 and 32 rows at most, and past either the ones left first go. Rows are deleted when the main computer has heard
 of them, and after a year. 20,000 setups may have one, about 60 MB as usual and 1 GB at the very most; past that,
 the one that left something longest ago goes, never the new one.
 
-A main computer that took over before it heard of a removal still lists that computer, which could then lead the setup.
-So one that something was left for, or that said it's done, stays out of the lease's list with the keys it had, whoever
-leads. The file is read for that when a list gets longer, and once for each such setup after the relay started. If it
-can't be read, the list counts as it was sent, and the next renewal looks again.
+A computer that was removed never leads: its main says its key in the renewal with the list that no longer has it
+(`removed`), and the lease's record keeps the latest 128 of these keys, whoever leads later and whatever list that one
+took over with. They're saved with the list, so there's no moment between the two. A computer a list just misses isn't
+one of them: a main that hasn't heard of it yet leaves it out too. One added again has another key.
 
-No other answer about a lease waits for these files to be read. Work on them is done one step at a time, in one of the
+No answer about a lease waits for the files of removals to be read. Work on them is done one step at a time, in one of the
 three writers' turns, so a lease's save waits for one step at most; at most 64 steps wait, and two seconds for an
 answer. When a removal can't be saved, the answer says it isn't kept (`kept: false`), and the main computer tells the
 other itself. What can't be read or saved just then is answered 503, to be asked again. A damaged file is as if
@@ -123,8 +123,8 @@ In `POST /setup-lease`, an earlier relay answers 400 to all of these:
 - `action: "remove"`, by the lease's holder: `target`, `targetSign`, `operation` and `note`, or `note: null` to take
   it back. Where that computer already said that it's done with this operation, that stays and the answer says
   `done: true`: another main left it, that went before it heard.
-- `action: "removal"`, by a computer something was left for: it, and who leads the setup or led it last
-  (`holder`, `sign`, `term`), as only that computer's signature counts. Anyone else gets 403. The holder gets
+- `action: "removal"`, by a computer something was left for: it, and who left it, leading the setup in that `term`
+  (`holder`, `sign`), as only that computer's signature counts. Another may lead by now that never heard of it. Anyone else gets 403. The holder gets
   `done` instead: the signed documents of those that are done, or can't be. (Answers about its lease say
   `done: true` when there are some.)
 - `{"done": {"d", "s"}}`, the signed document of one that's done (`completed`) or can't be yet (`review`): it may

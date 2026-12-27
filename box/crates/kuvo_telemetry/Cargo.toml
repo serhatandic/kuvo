@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kuvo_log = { path = "../kuvo_log" }
 getrandom = "0.4"
 kuvo_os = { path = "../kuvo_os" }
 kuvo_store = { path = "../kuvo_store" }

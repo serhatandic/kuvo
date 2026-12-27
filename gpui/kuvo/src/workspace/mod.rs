@@ -31,7 +31,6 @@ use kuvo_ui::{
 use crate::area::{Area, Back, Forward, OpenHelp, OpenPlace, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
 use crate::areas::{AreaView, Go, Picked, PickedAfterDelete, Reachability, Reading};
 use crate::composer::{Composer, ComposerEvent, Target};
-use crate::first_run::{Finished, FirstRun};
 use crate::conversation::ConversationView;
 use crate::rings::{self, Rings};
 use crate::session_menu::{
@@ -51,6 +50,7 @@ mod feedback;
 mod help;
 mod start;
 mod navigation;
+mod opening;
 mod panels;
 mod render;
 pub mod search;
@@ -67,7 +67,7 @@ const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 /// How many conversations a search shows: the most a box finds, as archived ones, listed below the
 /// rest, are among them.
 const SEARCH_MOST: usize = 50;
-/// How long before a box that couldn't say whether the first run's been had is asked again.
+/// How long before a box that couldn't say whether the first minutes were had is asked again.
 const WELCOME_AGAIN: Duration = Duration::from_secs(2);
 /// Narrower than this, the column folds away.
 pub const NARROW: Pixels = px(720.);
@@ -255,14 +255,13 @@ pub struct FleetRow {
     pub standing: crate::fleet::Standing,
 }
 
-/// Whether the box says you've had the first run with it (`welcomed` in `kuvo/setup`).
+/// Whether the box says you've had the app's first minutes with it (`welcomed` in `kuvo/setup`).
 enum Welcome {
     /// Not asked yet (or it couldn't say): asked as the box is reached.
     Unknown,
     Asking,
-    /// Not had yet: the window shows it, and nothing else.
-    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _again: Subscription },
-    Had,
+    /// It said (or this device knows): where they haven't been had, they're over the window.
+    Known,
 }
 
 enum Open {
@@ -469,19 +468,29 @@ pub struct Workspace {
     bot_chat: Option<BotChat>,
     moved_chat: Option<MovedChat>,
     in_bot_chat: bool,
-    /// Chiefs whose checklist × put away here: gone at once, the box told once.
-    chief_dismissed: HashSet<String>,
-    /// The window hasn't been anywhere yet (the first run just had, or nothing kept from last
-    /// time): it opens on Chief's conversation once the box's bots name it.
+    /// The window hasn't been anywhere yet (the first minutes were just had, or nothing's kept from
+    /// last time): it opens on Chief's conversation once the box's bots name it.
     chief_first: bool,
     /// Until when it waits for that at most, once it does.
     chief_waits: Option<Task<()>>,
-    /// The first run once it's over, while an install or a sign-in it started is still going.
-    first_run_left: Option<(Entity<FirstRun>, Subscription)>,
+    /// The app's first minutes, or its plans again, over the window.
+    opening: Option<opening::Over>,
+    /// The installs and sign-ins asked for there, while any of them goes on.
+    sign_ins: Option<(Entity<crate::opening::accounts::SignIns>, Subscription)>,
+    /// What Chief asks first, once it was in his chat; the view of his chat it's in; and whether he
+    /// had an agent as his guide last said, or which is on its way.
+    first_jobs: Option<(Entity<crate::first_jobs::FirstJobs>, Subscription)>,
+    chief_followed: Option<(gpui::EntityId, Subscription)>,
+    chief_has: Option<Option<(bool, Option<String>)>>,
     /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
     chief_when_listed: bool,
-    /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
-    /// followed and marked read only while it is).
+    /// A workspace can be behind another one even in a visible window.
+    front: bool,
+    window_visible: bool,
+    content_visible: bool,
+    hide_pages: Option<Task<()>>,
+    pages_paused: bool,
+    /// Whether Bots' main view was on screen as the window was last drawn.
     groups_on_screen: bool,
     import_on_screen: bool,
     /// The bot whose conversation shows, as Bots was last told.
@@ -542,8 +551,8 @@ pub struct Workspace {
     /// The settings place last shown, which the Settings button and ⌘, open: your own
     /// (`yours/…`, in Settings) or a computer's (`box/<key>/<section>`, under Computers).
     last_settings_place: Option<String>,
-    /// The first run, while the box says it hasn't been had; and the keyboard to go to the
-    /// landing view once it's done.
+    /// Whether the app's first minutes have been had; and the keyboard to go to the landing view
+    /// once they have.
     welcome: Welcome,
     /// Switching computers must never start onboarding.
     onboarding_suppressed: bool,
@@ -555,9 +564,8 @@ pub struct Workspace {
     welcome_why: Option<String>,
     focus_landing: bool,
     _sessions: Option<Follow<ListUpdate>>,
-    /// What macOS allows this Mac's agents: a step of the first run where it needs you, and the
-    /// tile beside System Settings when it's opened from Settings › This Mac (never over the
-    /// main view).
+    /// What macOS allows this Mac's agents: the tile beside System Settings when it's opened from
+    /// Settings › This Mac (never over the main view).
     permissions: Entity<crate::permissions::HeadsUp>,
     tasks: Vec<Task<()>>,
     _landing: Subscription,
@@ -723,6 +731,14 @@ impl Workspace {
                 settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));
             }
         }));
+        // Occlusion is independent of focus. Another display can still show this window.
+        area_subscriptions.push(cx.observe_window_visibility(window, |this: &mut Workspace, visibility, _, cx| {
+            this.window_visible = visibility.is_visible();
+            this.update_content_visibility(cx);
+        }));
+        area_subscriptions.push(cx.observe_global::<crate::at_computer::Screen>(|this: &mut Workspace, cx| {
+            this.update_content_visibility(cx);
+        }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
             if let Some(bots) = this.area_view(Area::Bots).cloned() {
@@ -855,11 +871,19 @@ impl Workspace {
             bot_chat: None,
             moved_chat: None,
             in_bot_chat: false,
-            chief_dismissed: HashSet::new(),
             chief_first: false,
             chief_waits: None,
-            first_run_left: None,
+            opening: None,
+            sign_ins: None,
+            first_jobs: None,
+            chief_followed: None,
+            chief_has: None,
             chief_when_listed: false,
+            front: true,
+            window_visible: window.is_visible(),
+            content_visible: true,
+            hide_pages: None,
+            pages_paused: false,
             groups_on_screen: false,
             import_on_screen: false,
             chat_open: None,
@@ -897,7 +921,7 @@ impl Workspace {
             last_settings_place: None,
             // (Tests and shots hand it what to show: asked in `read_at_once`.)
             onboarding_suppressed: false,
-            welcome: if live { Welcome::Unknown } else { Welcome::Had },
+            welcome: if live { Welcome::Unknown } else { Welcome::Known },
             welcome_answered: !live,
             welcome_why: None,
             focus_landing: false,

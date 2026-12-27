@@ -2,11 +2,12 @@
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
 import { promisedMode, salesOpen, salesAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
-import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
+import { hmacHex, randomId, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { checkFailureRun, pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
+import { post } from "./outbox.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
 import { EXPORT_FORMAT, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
@@ -80,7 +81,8 @@ type Row = {
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
-  sub.period_end, sub.status AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
+  CASE WHEN s.ends_at < sub.period_end THEN s.ends_at ELSE sub.period_end END AS period_end,
+  CASE WHEN s.ends_at IS NOT NULL AND sub.status <> 'canceled' THEN 'scheduled_cancel' ELSE sub.status END AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
 
 function integer(value: unknown): number {
@@ -465,8 +467,7 @@ export class Rentals {
         ? `Fix the cause (usually the ${provider.id} key's scopes or a ${provider.id} setting), restart the service${refund === "due" ? "" : " (it's made then)"}, then end ${provider.id}'s pause on the overview so it sells again.`
         : `Find out why its machines fail before they join and fix it${refund === "due" ? "" : ", then restart the service: it's made again then"}.`,
     ].join("\n\n");
-    try { await this.deps.mailer.send(adminAlertMail(to, "A sandbox couldn't be made", text)); }
-    catch { console.error(`Rental ${row.id}: the admin couldn't be mailed that it couldn't be made`); }
+    post(this.deps, randomId("alert"), adminAlertMail(to, "A sandbox couldn't be made", text));
   }
   /**
    * A refusal a retry won't change, whatever the call, pauses its provider, so that nothing more is
@@ -481,8 +482,11 @@ export class Rentals {
     const sub = this.deps.db.get<{ subscription_id: string | null; grant_id: string | null }>(
       "SELECT s.subscription_id, sub.grant_id FROM sandboxes s LEFT JOIN subscriptions sub ON sub.id = s.subscription_id WHERE s.id = ?", id);
     if (!sub?.subscription_id || sub.grant_id !== null) return null;
-    const billed = this.deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes WHERE subscription_id = ?", sub.subscription_id)!.n;
-    return billed > 1 ? "manual" : "due";
+    // By what its checkout bought: others may have left the subscription since, and its payments were theirs too.
+    const bought = this.deps.db.get<{ n: number }>(
+      `SELECT MAX((SELECT COUNT(*) FROM sandboxes WHERE subscription_id = sub.id), COALESCE((SELECT quantity FROM holds WHERE id = sub.request_id), 1)) AS n
+       FROM subscriptions sub WHERE sub.id = ?`, sub.subscription_id)!.n;
+    return bought > 1 ? "manual" : "due";
   }
   /** Makes the rental's machine: a claim, then a create (or finds the one a lost reply made). */
   private async make(id: string, row: Row, provider: SandboxProvider, now: number) {
@@ -561,10 +565,10 @@ export class Rentals {
         if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
         if (row.erase_hold_mailed === 0) {
           const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
-          if (account) try {
-            await this.deps.mailer.send(mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD));
+          if (account) this.deps.db.transaction(() => {
+            post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD), { tells: { of: "rental_ended", sandbox: id, ended, held: true } });
             this.update(id, "erase_hold_mailed=1");
-          } catch { console.error("Main computer hold mail could not be sent"); }
+          });
         }
         row = this.row(id);
       }
@@ -573,12 +577,13 @@ export class Rentals {
       const day = now >= ended + lastDay * DAY ? lastDay : 0;
       if (!erase && !neverMade && day > row.reminder_day) {
         const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
-        if (account) try {
-          await this.deps.mailer.send(day === 0 ? planEndedMail(account.email,row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day));
-          this.update(id,"reminder_day=?",day);
-        } catch { console.error("Rental export reminder could not be sent"); }
+        // (Worth having only while there's something left to export.)
+        if (account) this.deps.db.transaction(() => {
+          post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
+            { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
+          this.update(id, "reminder_day=?", day);
+        });
         row = this.row(id);
-        if (this.paid(row)) return;
       }
       // A create request can have committed remotely even if its response was lost.
       if (!row.machine_id && row.create_body) {

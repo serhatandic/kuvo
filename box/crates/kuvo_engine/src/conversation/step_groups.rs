@@ -22,9 +22,7 @@ const FIRST: u32 = 8;
 const MORE: u32 = 100;
 /// How far past a page its group is followed: one that goes on further says `partial`.
 const MOST: usize = 2_000;
-/// The newest rows a live step is looked for in: it's in the last one, or just before it.
-const LIVE: u32 = 3;
-/// How long a live event waits for its marks: without them, the read that follows brings them.
+/// How long a live event waits for the saved marks before using the event alone.
 const WAIT: Duration = Duration::from_millis(500);
 /// How many places are kept, and how long before one is read again from its group's start.
 const KEPT: usize = 24;
@@ -81,20 +79,41 @@ impl Engine {
     }
 
     /// The groups the tool steps on row `row` are in (`metadata.kuvo.stepGroups`, as its page says
-    /// them), for an event about one of them as it goes. None where the row isn't among the newest,
-    /// or can't be read in a moment.
+    /// them), for an event about one of them as it goes. None if the row can't be read in time.
     pub async fn live_step_groups(&self, session: &str, row: &str) -> Option<Value> {
+        self.live_step(session, row, None).await.0
+    }
+
+    /// Word the tool and its group together, with exactly the page's settings,
+    /// session marks and result handling. The writer can already be ahead of
+    /// this event, so a start must never include the eventual result.
+    pub async fn live_step(&self, session: &str, row: &str, tool: Option<(&str, &Value)>) -> (Option<Value>, Option<Value>) {
         let marks = async {
-            let mut rows = self.agent_source()?.recent(session, LIVE).await.ok()?;
-            let at = rows.iter().position(|each| each["id"] == row)?;
-            rows.truncate(at + 1);
-            let mut page = self.worded(session, rows).await;
+            // Later rows can already be on disk, but the live group ends
+            // at the event's own row.
+            let mut saved = self.agent_source()?.message(session, row).await.ok()??;
+            let index = tool.and_then(|(id, state)| {
+                let parts = saved["content"].as_array_mut()?;
+                let index = parts.iter().position(|part| part["type"] == "tool" && part["id"] == id)?;
+                if parts[index]["state"]["status"] != state["status"] {
+                    parts[index]["state"] = state.clone();
+                    if state["status"] == "running"
+                        && let Some(time) = parts[index].get_mut("time").and_then(Value::as_object_mut)
+                    {
+                        time.remove("completed");
+                    }
+                }
+                Some(index)
+            });
+            let mut page = self.worded(session, vec![saved]).await;
             let around = self.around(session, &page["data"], true).await;
             turn_words::fill_within(&mut page, around);
             let mut row = rows_of(page).pop()?;
-            Some(row.pointer_mut("/metadata/kuvo/stepGroups")?.take())
+            let groups = row.pointer_mut("/metadata/kuvo/stepGroups").map(Value::take);
+            let tool = index.and_then(|i| row.get_mut("content")?.get_mut(i)).map(Value::take);
+            Some((groups, tool))
         };
-        tokio::time::timeout(WAIT, marks).await.ok().flatten()
+        tokio::time::timeout(WAIT, marks).await.ok().flatten().unwrap_or_default()
     }
 
     /// What's around the page `rows` in its conversation, as far as its groups go. `newest`: it

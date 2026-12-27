@@ -159,7 +159,7 @@ impl Antigravity {
             if platform != kuvo_os::platform::Platform::Windows { return None; }
             let app_data = kuvo_os::platform::env_value(platform, env, "LOCALAPPDATA")?;
             let path = PathBuf::from(app_data).join("agy/bin/agy.exe");
-            kuvo_os::platform::which(path.as_os_str(), env, &[])
+            kuvo_os::platform::which(path.as_os_str(), env, &[]).filter(|found| crate::program_updates::whole::counts("agy", found.path(), env))
         })
     }
 

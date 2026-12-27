@@ -52,7 +52,7 @@ function escapeHtml(value: string): string {
 }
 
 interface Card {
-  kind: "sign-in" | "waitlist" | "release" | "payment-failed" | "plan-ended" | "export-reminder" | "main-computer-held" | "admin-alert";
+  kind: "sign-in" | "waitlist" | "release" | "payment-failed" | "licence-paid-twice" | "plan-ended" | "export-reminder" | "main-computer-held" | "admin-alert";
   heading?: string;
   code?: string;
   body: string;
@@ -231,6 +231,16 @@ function subscriptionFooter(name: string): string {
   return `We sent this to the email address on your ${name}.`;
 }
 
+/** Two licence checkouts were open and both got paid: the second is undone. */
+export function licencePaidTwiceMail(to: string): Mail {
+  const name = LICENCE.name.toLowerCase();
+  const body = `You paid for two ${name}s, and you only need one. We ended one of them and are refunding what you paid for it in full. ` +
+    `Your bank may take a few days to show it. Your other ${name} stays as it is, and there's nothing for you to do.`;
+  return cardMail({ to, subject: `You paid for your ${name} twice: one payment is being refunded`, text: `${body}\n` }, {
+    kind: "licence-paid-twice", heading: "We're refunding one of your payments", body, footer: subscriptionFooter(`Kuvo ${name}`),
+  });
+}
+
 export function planEndedMail(to: string, plan: PlanId | null): Mail {
   const name = subscriptionName(plan);
   const subject = `Your ${name} has ended`;
@@ -255,7 +265,7 @@ export function rentalExportReminderMail(to: string, plan: PlanId, remaining: nu
 export function mainComputerHeldMail(to: string, plan: PlanId, erasesAt: number): Mail {
   const name = subscriptionName(plan);
   const day = new Date(erasesAt).toISOString().slice(0, 10);
-  const body = `Your sandbox was still your main computer when its plan ended. Open Kuvo on your Mac and it takes over; the sandbox is then deleted. ` +
+  const body = `Your sandbox was still your main computer when its plan ended. Open Kuvo on another of your computers and it takes over; the sandbox is then deleted. ` +
     `If not, it's deleted on ${day}.`;
   return cardMail({ to, subject: `Your ${name} is still your main computer`, text: `${body}\n` }, {
     kind: "main-computer-held", body, footer: subscriptionFooter(name),

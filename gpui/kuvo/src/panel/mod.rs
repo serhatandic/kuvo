@@ -152,7 +152,7 @@ struct Conversation {
     browser_discovered: bool,
     browser_discovering: bool,
     closed_during_discovery: HashSet<String>,
-    /// Its side chats were asked of its box, for their tabs to come back.
+    /// The first list of side chats arrived and its tabs were restored.
     sides_discovered: bool,
     /// Its side chats put away (their tabs closed), as its box last said.
     sides_archived: HashSet<String>,
@@ -169,6 +169,7 @@ pub struct SidePanel {
     conversations: HashMap<Option<String>, Conversation>,
     /// The conversation in view.
     key: Option<String>,
+    visible: bool,
     shown: bool,
     /// The last tab number given.
     next: u64,
@@ -203,6 +204,7 @@ impl SidePanel {
             live,
             conversations: HashMap::new(),
             key: None,
+            visible: true,
             shown: false,
             next: 0,
             tab_scroll: gpui::ScrollHandle::new(),
@@ -324,35 +326,33 @@ impl SidePanel {
     }
 
     /// The conversation in view's side chats, as its box lists them: each one's tab comes back
-    /// beside the others, the tab showing left as it is. Asked once a conversation (and again where
-    /// its computer changes); a tab closed since stays closed.
+    /// beside the others, the tab showing left as it is. Restored once per conversation and
+    /// computer, so a tab closed since stays closed.
     fn discover_side_chats(&mut self, cx: &mut Context<Self>) {
+        if !self.visible { return; }
         let Some(main) = self.session().map(str::to_owned) else { return };
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
         if !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
             return;
         }
+        let live = self.live;
         let conversation = self.conversation(cx);
-        if std::mem::replace(&mut conversation.sides_discovered, true) {
-            return;
-        }
+        if conversation.sides_follow.is_some() || (!live && conversation.sides_discovered) { return; }
         let key = self.key.clone();
-        if !self.live {
+        if !live {
             let read = client.side_chats(&main);
-            self.take_side_chats(key, read, true, cx);
+            self.take_side_chats(key, read, cx);
             return;
         }
-        // (Followed: the first answer brings their tabs back; each after it, their titles.)
         let follow = client.follow_side_chats(&main);
         let updates = follow.updates().clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut first = true;
             while let Ok(update) = updates.recv().await {
                 let read = match update {
                     kuvo_box::follow::Followed::Now(sides) => Ok(sides),
                     kuvo_box::follow::Followed::Failed(error) => Err(error),
                 };
-                let taken = this.update(cx, |this, cx| this.take_side_chats(key.clone(), read, std::mem::take(&mut first), cx));
+                let taken = this.update(cx, |this, cx| this.take_side_chats(key.clone(), read, cx));
                 if taken.is_err() {
                     break;
                 }
@@ -361,13 +361,13 @@ impl SidePanel {
         self.conversation(cx).sides_follow = Some((follow, task));
     }
 
-    /// Its side chats as its box lists them: their titles, and (`first`) their tabs brought back.
-    fn take_side_chats(&mut self, key: Option<String>, read: kuvo_box::Result<kuvo_box::side_chats::SideChats>, first: bool, cx: &mut Context<Self>) {
+    /// The first list we actually receive restores the tabs, even if an earlier follow was
+    /// cancelled when the panel hid. Later lists only update titles, leaving closed tabs closed.
+    fn take_side_chats(&mut self, key: Option<String>, read: kuvo_box::Result<kuvo_box::side_chats::SideChats>, cx: &mut Context<Self>) {
         let Some(conversation) = self.conversations.get_mut(&key) else { return };
         let Ok(read) = read else {
             // (Asked again the next time it shows.)
-            if first {
-                conversation.sides_discovered = false;
+            if !conversation.sides_discovered {
                 conversation.sides_follow = None;
             }
             return;
@@ -377,7 +377,7 @@ impl SidePanel {
             conversation.side_titles = titles;
             cx.notify();
         }
-        if !first {
+        if std::mem::replace(&mut conversation.sides_discovered, true) {
             return;
         }
         let active = conversation.strip.active().id;
@@ -625,6 +625,12 @@ impl SidePanel {
     }
 
     /// Whether it's on screen: what's hidden asks the box nothing.
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible { return; }
+        self.visible = visible;
+        self.tell(cx);
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
@@ -1105,15 +1111,21 @@ impl SidePanel {
     fn tell(&mut self, cx: &mut Context<Self>) {
         self.ensure_view(cx);
         let key = self.key.clone();
-        let shown = self.shown;
-        for (at, conversation) in &self.conversations {
+        let shown = self.shown && self.visible;
+        if shown { self.discover_side_chats(cx); }
+        for (at, conversation) in &mut self.conversations {
             let here = shown && *at == key;
+            if !here { conversation.sides_follow = None; }
             let active = conversation.strip.active();
+            let mut tree = here && matches!(active.kind, Kind::Files);
             for (id, view) in &conversation.views {
                 let on = here && *id == active.id;
                 match view {
                     View::Job(_) => {}
-                    View::File(view) => view.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx)),
+                    View::File(view) => view.update(cx, |view, cx| {
+                        view.set_place(conversation.place.clone(), on, cx);
+                        if on { tree = view.tree_shown(); }
+                    }),
                     View::Process(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
                     View::Subagents(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
                     View::SideChat(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
@@ -1124,8 +1136,7 @@ impl SidePanel {
                 }
             }
             if let Some(files) = &conversation.files {
-                let on = here && matches!(active.kind, Kind::Files | Kind::File(_));
-                files.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx));
+                files.update(cx, |view, cx| view.set_place(conversation.place.clone(), tree, cx));
             }
         }
     }

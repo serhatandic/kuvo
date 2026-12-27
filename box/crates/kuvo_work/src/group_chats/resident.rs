@@ -60,6 +60,12 @@ pub fn open<'a>(
             |dispatch| Arc::new(Runner::new(store, dispatch, host.clone())),
         )?);
         let _ = host.chats.set(Arc::downgrade(&group_chats.0));
+        if let Some(source) = host.engine.agent_source() {
+            source.use_part_gate(part_gate(&host));
+            if let Err(error) = source.look_again(None).await {
+                eprintln!("Kuvo could not go on with the parts of group chats that wait here: {error}");
+            }
+        }
         let service: Arc<dyn GroupChatService> = group_chats.clone();
         work.attach_group_chats(&service);
         match group_chats.resume().await? {
@@ -68,6 +74,18 @@ pub fn open<'a>(
             n => tell(work, format!("{n} group chats on {computer} couldn’t be opened"), KEPT.into()),
         }
         Ok(service)
+    })
+}
+
+/// Holds a part in its conversation's line until it's known to be this computer's still.
+fn part_gate(native: &Arc<Native>) -> kuvo_engine::PartGate {
+    let native = Arc::downgrade(native);
+    Arc::new(move |_, kuvo| {
+        let Some(native) = native.upgrade() else { return false };
+        let Ok(chats) = native.chats() else { return false };
+        // (One that says nothing of whose it is can't be asked about.)
+        let Ok(part) = serde_json::from_value::<GroupChatAssignment>(kuvo["groupChatPart"].clone()) else { return true };
+        chats.may_begin(&part)
     })
 }
 
@@ -219,6 +237,10 @@ impl Host for Native {
     fn left(&self, group_chat: &GroupChatRef, part: &str) -> bool {
         self.chats.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| GroupChats(inner).left(group_chat, part))
     }
+    fn calls_off(&self, group_chat: &GroupChatRef, part: &str) -> bool {
+        self.chats.get().and_then(std::sync::Weak::upgrade).map(GroupChats)
+            .is_some_and(|chats| chats.handed(group_chat, part).is_some_and(|(peer, _)| chats.calls_off(&peer)))
+    }
     fn wishes(&self, group_chat: &GroupChatRef) -> Vec<Wish> {
         self.proposals.lock().unwrap().iter()
             .filter(|v| v.group_chat == *group_chat)
@@ -317,33 +339,234 @@ impl Native {
 
     // A task report is just the outcome of its exact turn. Never forward
     // the recipient's private answer or any other conversation content.
-    async fn outcome(&self, part: &GroupChatAssignment) -> Reply<TaskStatus> {
+    // None: it isn't this computer's part any more.
+    async fn outcome(&self, part: &GroupChatAssignment) -> Reply<Option<TaskStatus>> {
         let session = &part.conversation;
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changes = source.message_changes().ok_or(GroupChatError::Unsupported)?;
+        let mut away = self.chats()?.long_absences();
         let mut prompt = task_prompt(part)?;
         for cuts in 1.. {
             // Its conversation can have other work first.
             while !source.has_message(session, &prompt).await? {
-                changes.changed().await.map_err(|_| GroupChatError::Missing)?;
+                if !self.ours(part, cuts - 1).await? {
+                    return self.stops(part).await.map(|()| None);
+                }
+                tokio::select! {
+                    told = changes.changed() => told.map_err(|_| GroupChatError::Missing)?,
+                    told = away.changed() => told.map_err(|_| GroupChatError::Missing)?,
+                }
             }
             let end = voice::turn_end(&self.engine, session, &prompt).await?;
             match end.outcome {
-                Settlement::NoReply => return Ok(TaskStatus::Completed),
+                Settlement::NoReply => return Ok(Some(TaskStatus::Completed)),
                 // Nobody meant to stop it, so it's still the same part.
-                Settlement::Cancelled if end.cut && cuts <= CUTS => prompt = self.go_on(part, cuts).await?,
-                Settlement::Cancelled if !end.cut => return Ok(TaskStatus::Cancelled),
+                Settlement::Cancelled if end.cut && cuts <= CUTS => {
+                    let next = cut_prompt(part, cuts)?;
+                    if !source.has_message(session, &next).await? {
+                        if !self.ours(part, cuts).await? {
+                            return self.stops(part).await.map(|()| None);
+                        }
+                        self.go_on(part, cuts).await?;
+                    }
+                    prompt = next;
+                }
+                Settlement::Cancelled if !end.cut => return Ok(Some(TaskStatus::Cancelled)),
                 _ => break,
             }
         }
-        Ok(TaskStatus::Failed)
+        Ok(Some(TaskStatus::Failed))
+    }
+
+    async fn stops(&self, part: &GroupChatAssignment) -> Reply<()> {
+        loop {
+            match self.call_off(part).await {
+                Err(GroupChatError::Io(_) | GroupChatError::Unavailable(_)) => tokio::time::sleep(Duration::from_secs(15)).await,
+                done => return done,
+            }
+        }
+    }
+
+    fn chats(&self) -> Reply<GroupChats> {
+        self.chats.get().and_then(std::sync::Weak::upgrade).map(GroupChats).ok_or(GroupChatError::Missing)
+    }
+
+    /// Whether `part` is still this computer's to begin or go on with. Its leader's computer is
+    /// asked where this one was away for as long as it takes to be given on. From then on the part's
+    /// message may leave its conversation's line.
+    async fn ours(&self, part: &GroupChatAssignment, cut: u32) -> Reply<bool> {
+        loop {
+            match self.asks_if_ours(part, cut).await {
+                // (What couldn't be read or saved now says nothing of the part.)
+                Err(GroupChatError::Io(_) | GroupChatError::Unavailable(_)) => tokio::time::sleep(Duration::from_secs(15)).await,
+                answer => return answer,
+            }
+        }
+    }
+
+    async fn asks_if_ours(&self, part: &GroupChatAssignment, cut: u32) -> Reply<bool> {
+        let chats = self.chats()?;
+        if part.group_chat.host == chats.here() {
+            return Ok(true);
+        }
+        let known = chats.ours_at(part);
+        let (open, no) = chats.asked_of(part);
+        if no {
+            return Ok(false);
+        }
+        // (One it still waits for a word on, from before its box started, is still to be answered.)
+        let since = chats.away_after(known.unwrap_or_default());
+        match since.or(open.as_ref().filter(|_| known.is_none()).map(|_| 0)) {
+            None if known.is_some() => return Ok(true),
+            None => {}
+            Some(since) => if !self.still_ours(&chats, part, cut, since, open).await? {
+                return Ok(false);
+            }
+        }
+        chats.is_ours(part);
+        let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+        source.look_again(Some(&part.conversation)).await?;
+        Ok(true)
+    }
+
+    /// Has it noted when this computer is away, from the last sign of it before its box started.
+    pub(super) async fn follow_link(&self, chats: &GroupChats) {
+        let kept = self.home.join("run/group-chats-away.json");
+        let since = match begins::Reached::kept(&kept) {
+            Some(at) if !at.online => at.since,
+            // (Without a sign the parts here are asked about.)
+            at => self.last_sign(chats).await.unwrap_or_default().max(at.map_or(0, |at| at.since)),
+        };
+        chats.follow_link(since, kept);
+    }
+
+    async fn last_sign(&self, chats: &GroupChats) -> Reply<u64> {
+        let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+        let started = chats.now().saturating_sub(self.engine.up_for());
+        let parts = chats.parts_here();
+        if parts.is_empty() {
+            return Ok(started);
+        }
+        let mut signs: Vec<_> = source.inventory().await?.iter().filter_map(|row| row.header.get("time")?["updated"].as_u64()).collect();
+        for part in &parts {
+            let session = &part.conversation;
+            signs.extend(source.recent(session, 64).await?.iter()
+                .filter_map(|row| row["time"]["completed"].as_u64().or_else(|| row["time"]["created"].as_u64())));
+            signs.extend(source.waiting_since(session, &task_prompt(part)?).await?);
+            for cut in 1..=CUTS {
+                signs.extend(source.waiting_since(session, &cut_prompt(part, cut)?).await?);
+            }
+        }
+        Ok(signs.into_iter().filter(|at| *at < started).max().unwrap_or_default())
+    }
+
+    /// Whether the leader still counts on this computer for `part`, as its own computer says. That
+    /// can be away too: then the conversation says what it waits for.
+    async fn still_ours(&self, chats: &GroupChats, part: &GroupChatAssignment, cut: u32, since: u64, open: Option<String>) -> Reply<bool> {
+        let host = &part.group_chat.host;
+        let (mut open, mut since) = (open, since);
+        loop {
+            let (asked, before) = (chats.now(), open.is_some());
+            // (Asked before a restart, it's answered under that id.)
+            let id = match open {
+                Some(id) => id,
+                None => match chats.asks_about(part, cut, since)? {
+                    Some(id) => id,
+                    None => return Ok(true),
+                },
+            };
+            let reply = match chats.response(host, &id, Duration::from_secs(15)).await? {
+                Some(reply) => reply,
+                None => {
+                    let leaders = self.reader.view().roster.members.iter().find(|m| kuvo_wire::keys::encode(&m.key) == *host).map(|m| m.name.clone());
+                    let leaders = leaders.unwrap_or_else(|| "the leader’s computer".into());
+                    self.says(part, &format!("asks{cut}"), format!("Waiting for {leaders}: it says whether this part of the group chat is still to be done here.")).await;
+                    chats.wait_for_reply(host, &id).await?
+                }
+            };
+            if !matches!(reply, MailKind::Ack { .. }) {
+                return Ok(false);
+            }
+            // (Its yes can be from before this computer was away again. The time away it was asked
+            // for ends only as the question gets through.)
+            match chats.away_after(asked).filter(|again| before || *again > asked) {
+                Some(again) => (open, since) = (None, again),
+                None => return Ok(true),
+            }
+        }
+    }
+
+    /// A line for the person in the part's conversation. No agent is woken by it.
+    async fn says(&self, part: &GroupChatAssignment, what: &str, line: String) {
+        if let Some(agents) = self.engine.agents_wake_engine()
+            && let Err(error) = agents.keep_unanswered(&self.line(part, what, &line)).await
+        {
+            eprintln!("Kuvo could not say in a conversation how its part of a group chat stands: {}", error.0);
+        }
+    }
+
+    /// Its agent reads that the part was called off with the next message it gets.
+    async fn tells_next(&self, part: &GroupChatAssignment) {
+        let Some(agents) = self.engine.agents_wake_engine() else { return };
+        let late = kuvo_engine::LateAnswer { told: TOLD_OFF, ..self.line(part, "told", CALLED_OFF) };
+        if let Err(error) = agents.tell_with_next(&late).await {
+            eprintln!("Kuvo could not tell a conversation that its part was called off: {}", error.0);
+        }
+    }
+
+    fn line<'a>(&self, part: &'a GroupChatAssignment, what: &'a str, line: &'a str) -> kuvo_engine::LateAnswer<'a> {
+        kuvo_engine::LateAnswer { session: &part.conversation, ask: &part.task, again: what, asked: serde_json::Value::Null, told: line, line, card: None }
+    }
+
+    /// Stops the part here. A turn that's also about something else goes on, and is told.
+    pub(super) async fn call_off(&self, part: &GroupChatAssignment) -> Reply<()> {
+        let session = &part.conversation;
+        let agents = self.engine.agents_wake_engine().ok_or(GroupChatError::Unsupported)?;
+        let unavailable = |e: kuvo_engine::Unreachable| GroupChatError::Unavailable(e.to_string());
+        let mut prompts = vec![task_prompt(part)?];
+        for cut in 1..=CUTS {
+            prompts.push(cut_prompt(part, cut)?);
+        }
+        for prompt in &prompts {
+            if agents.waits(session, prompt).await {
+                if !agents.withdraw(session, prompt).await.map_err(unavailable)? {
+                    return Err(GroupChatError::Unavailable("Its message can’t be taken back now.".into()));
+                }
+            }
+        }
+        let now = self.engine.turn_prompts(session).await.unwrap_or_default();
+        let of_it = |row: &serde_json::Value| prompts.iter().any(|id| row["id"] == *id);
+        if now.iter().any(of_it) {
+            if now.iter().all(of_it) {
+                let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+                source.interrupt_turns(session, prompts.clone()).await?;
+            } else {
+                let id = format!("msg_{}", &digest(&("group_chat-task-off", part))?[..36]);
+                let message = BoxMessage {
+                    id, text: TOLD_OFF.into(), from: "Group Chat", words: CALLED_OFF, steer: true, files: vec![],
+                    metadata: Some(json!({"kuvo":{"groupChatTask":part.task,"note":{"from":"Group Chat","line":CALLED_OFF}}})),
+                };
+                agents.tell(session, message).await.map_err(unavailable)?;
+                return Ok(());
+            }
+        }
+        self.says(part, "stopped", CALLED_OFF.into()).await;
+        // (An agent that never read of it has nothing to stop.)
+        let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+        for prompt in &prompts {
+            if source.has_message(session, prompt).await? {
+                self.tells_next(part).await;
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Has a part whose turn was cut off go on in the next one. Its message has the same id each
     /// time, so a computer that restarts again meanwhile sends it once.
     async fn go_on(&self, part: &GroupChatAssignment, cuts: u32) -> Reply<String> {
         let session = &part.conversation;
-        let id = format!("msg_{}", &digest(&("group_chat-task-cut", part, cuts))?[..36]);
+        let id = cut_prompt(part, cuts)?;
         loop {
             let sent = match self.recipient(&part.assignment, session).await {
                 Ok(()) => {
@@ -375,8 +598,24 @@ impl Native {
     }
 }
 
+const CALLED_OFF: &str = "The group chat’s leader called this part off while this computer was away, so it stopped here.";
+const TOLD_OFF: &str = "[Group chat assignment] The leader called off the part of the group chat you had here while this computer was away: someone else has it, or nobody needs it any more. Do no more of it and leave what you changed as it is.";
+
+/// The message that has a part go on after it was cut off, the `cuts`th time.
+fn cut_prompt(part: &GroupChatAssignment, cuts: u32) -> Reply<String> {
+    Ok(format!("msg_{}", &digest(&("group_chat-task-cut", part, cuts))?[..36]))
+}
+
 /// How often a part whose turn is cut off goes on by itself.
 const CUTS: u32 = 5;
+
+/// Ends once the leader's computer says that this part was called off.
+async fn called_off(chats: &std::sync::Weak<service::Inner>, part: &GroupChatAssignment) {
+    let Some(mut changed) = chats.upgrade().map(|inner| GroupChats(inner).delivery_changes()) else { return };
+    while chats.upgrade().is_some_and(|inner| !GroupChats(inner).was_called_off(&part.group_chat, &part.task))
+        && changed.changed().await.is_ok()
+    {}
+}
 
 fn answer(reply: Option<MailKind>) -> Reply<()> {
     match reply {
@@ -511,7 +750,7 @@ impl GroupChats {
                 let Some(mut task) = group_chat.numbered(part).map(|(r, p)| group_chat.results[r].tasks[p].clone()) else {
                     return Ok(None);
                 };
-                if task.status != TaskStatus::Pending || task.assignment.member == *to || group_chat.member(to).is_none() {
+                if task.status != TaskStatus::Pending && task.stuck.is_none() || task.assignment.member == *to || group_chat.member(to).is_none() {
                     return Ok(None);
                 }
                 // As it'll be: whoever takes it over says whether it does before the other loses it.
@@ -704,7 +943,7 @@ impl GroupChats {
     async fn takes(&self, key: &GroupChatRef, attempt: &str, answer: Reply<()>) -> Reply<bool> {
         match answer {
             Err(GroupChatError::Refused(reason)) => {
-                let stuck = Command::Stuck { part: attempt.to_owned(), why: Why::of(reason), on_its_way: false };
+                let stuck = Command::Stuck { part: attempt.to_owned(), why: Why::of(reason), on_its_way: false, since: None };
                 self.submit(key.clone(), stuck).await?;
                 Ok(false)
             }
@@ -769,14 +1008,21 @@ impl GroupChats {
                 if task.attempt() != *id {
                     return Ok(());
                 }
-                let Some(_began) = Box::pin(self.hand_out(&group_chat, &task)).await? else { return Ok(()) };
+                let Some(began) = Box::pin(self.hand_out(&group_chat, &task)).await? else { return Ok(()) };
                 task.stuck = None;
                 task.status = TaskStatus::Started;
-                self.submit(group_chat.group_chat.clone(), Command::Task(task)).await?;
-                if let Some((peer, _)) = self.handed(&group_chat.group_chat, id) {
-                    self.watch_far(group_chat.group_chat.clone(), id.clone(), peer);
-                }
-                Ok(())
+                // (On its own: once the chat says it began, this delivery is over and is ended.)
+                let (chats, key, id) = (self.clone(), group_chat.group_chat.clone(), id.clone());
+                tokio::spawn(async move {
+                    let _began = began;
+                    chats.submit(key.clone(), Command::Task(task)).await?;
+                    if let Some((peer, _)) = chats.handed(&key, &id) {
+                        chats.watch_far(key, id, peer);
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap_or(Err(GroupChatError::Missing))
             }
             _ => Err(GroupChatError::Unsupported),
         }
@@ -811,12 +1057,19 @@ impl GroupChats {
         let weak = Arc::downgrade(&self.0);
         let id = digest(&("task-report", &part))?;
         let id = self.deferred_id(&part.group_chat.host, id);
-        if self.queued(&part.group_chat.host, &id) {
+        if self.queued(&part.group_chat.host, &id) || self.was_called_off(&part.group_chat, &part.task) {
             return Ok(());
         }
         tokio::spawn(async move {
-            let status = native.outcome(&part).await.unwrap_or(TaskStatus::Failed);
-            let Some(inner) = weak.upgrade() else { return };
+            let status = tokio::select! {
+                biased;
+                _ = called_off(&weak, &part) => None,
+                status = native.outcome(&part) => status.unwrap_or(Some(TaskStatus::Failed)),
+            };
+            if let Some(inner) = weak.upgrade() {
+                GroupChats(inner).done_with_part(&part);
+            }
+            let (Some(status), Some(inner)) = (status, weak.upgrade()) else { return };
             let group_chats = GroupChats(inner);
             if part.group_chat.host == group_chats.here() {
                 let _ = group_chats
@@ -863,7 +1116,7 @@ impl GroupChats {
             return Err(GroupChatError::Conflict);
         }
         if let Some(reason) = no {
-            let stuck = Command::Stuck { part: id.to_owned(), why: Why::Declined(reason), on_its_way: false };
+            let stuck = Command::Stuck { part: id.to_owned(), why: Why::Declined(reason), on_its_way: false, since: None };
             self.submit(group_chat.clone(), stuck).await?;
             return Ok(());
         }
@@ -888,6 +1141,7 @@ impl GroupChats {
             return Err(ended.map_or(error, |why| GroupChatError::Refused(why.into())));
         }
         if start {
+            self.is_ours(part);
             native.send_task(part).await
         } else {
             native

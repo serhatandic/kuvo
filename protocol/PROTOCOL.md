@@ -187,6 +187,22 @@ Feature `line`. A client opens one stream to each box, and everything it follows
 - **Older box.** A `404` for `kuvo/line` means a box from before the line, which is updating. Retry
   as after a drop, keep what each topic last said, and never show the `404`.
 
+For `kuvo/work/background/<session>/events`, `kuvo/work/subagents/<session>/events` and
+`kuvo/wakes/<session>/events`, a topic can ask for `?changes=fields`. Its first `d` is
+`{revision, page}`. The page has times in place of changing age words. Session and command
+times are Unix milliseconds, wake and watch times Unix seconds. The reader uses the same
+display words as the box. The box still decides which jobs have ended and when a row expires.
+
+Later `d` values are `{since, revision, changes}`. Apply changes to the raw page at `since`.
+A `set` replaces one value. A `fields` object maps keys to changes, with null removing a key.
+A `rows` array holds ordered edits, each with one key. `remove` takes an index, `insert` and
+`edit` take an index paired with a row or change, and `move` takes the old and new indices.
+Indices start at zero and refer to the result of all preceding edits. A returning view
+can append `&since=<revision>`. The same caller may resume the same route while the box
+retains that revision. Otherwise it gets the current page. A reader missing a base or
+edit requests just that topic anew without `since`. A reader omitting `changes` gets the
+usual fully worded states. An older box ignores the query and sends those same states.
+
 Setup-wide topics publish the kept peer copies in their first state. `pendingComputers`
 names reachable setup members whose first copy is still coming. An empty copy is complete.
 Away peers keep their last-seen rows and cannot act on this line.
@@ -326,11 +342,22 @@ agents' versions, and tries a failed update again.
   answer named (`since=` the first time). An answer with `since` leaves out what that page had: in
   `data`, `[from, to]` stands for those rows of it, the last included, and `{of: n, row}` for its
   row `n` changed, whose `content` may hold `[from, to]` for that row's blocks; `parts` are only
-  those of the messages it gives whole. One without `since` is whole, and one without `page` is
+  those of the messages it gives whole. One without `since` or `heard` is whole, and one without `page` is
   from an earlier release. `page` is a digest of the rows: a reader checks what it put together
   against it, and asks once more with `since=` where they differ. Boxes ask each other the same
   way (`sessionFollow`'s `open.since`), and `open.flowing` asks for events on one zlib stream, each
   part `flowing`. (`kuvo_wire::page` does both ends.)
+- **At the end of a turn** the reader may add `heard` to that request (`open.heard` between
+  boxes). It names up to 360 strings and complete tool blocks the reader has from the events.
+  Use unpadded base64url of their concatenated eight-byte names in slot order. Each name is
+  the first eight bytes of SHA-256 of the UTF-8 string, or of byte `ff` and the tool's compact
+  JSON in page field order. A writer can leave any value whole. A reply with `heard: true`
+  may have `{"$heard": n}` in assistant content for slot `n` (zero based). On the app route
+  a string in `data` then carries the rows as raw DEFLATE in unpadded base64url. Unpack at most
+  64 MiB. Restore each reference once, apply the ordinary `since` changes and check the complete
+  page against `page`. On failure, request just that page again with `since=` and no `heard`.
+  The nearest box does this independently on each connection and keeps only verified rows.
+  Older readers omit the parameter. Older owners ignore it.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and
@@ -497,6 +524,9 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
   the old main can't make setup-wide writes. A computer that's alone in its setup can save offline.
+  A renewal with a changed list also names the computers that were removed (`removed`, the latest 64). The
+  relay keeps those keys out of the lease for good, whoever leads later and whatever that one lists, so
+  a removed computer never leads. An earlier relay ignores the field.
 - **Leadership checkpoints.** The signed `leadership` certificate binds a signed
   `setup-checkpoint` manifest to the main, setup and epoch. The manifest carries `shared`
   and references the pages of earlier operation outcomes. New kinds must keep a positive,
@@ -527,7 +557,25 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   - Any other setting is asked for again, as a change made there now, where the main's value is still the
     one it was changed from: field by field for names, choices, labels, starred models, subagents and
     usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
-    took, and none after 30 days. Where both changed the same one, the main's stays.
+    took, and none after 30 days. Where both changed the same one, the main's stays, as it was made later. A
+    label or subagent the main deleted since stays deleted, and instructions or a switch it changed and put
+    back stay as they are.
+  - The main may have changed it while that was on its way. So a change made earlier says `seen`, the
+    `sequence` of the value it's for, and where the main has another by then it isn't taken: 409, or
+    `refresh` for an edit (`scopedOfflineEdit`, beside its `edit`). Labels say it as their `revision`, and
+    usage data as the setup value's own count; there an "off" is taken all the same. An older main ignores
+    `seen`, and a change made now has none. What wasn't taken is looked at again on the main's newer copy.
+    Stars go one at a time, each once the main's copy has the one before. So do the edits of a kind once
+    it took none of those that went together; names then go together again every other time, as two computers
+    may have changed theirs with each other.
+  - The list's rules hold for what's told too: no two labels, subagents or computers go by one name, and there
+    are 60 labels at most. What the main has stays, and the one that finds no place isn't taken. Nor is, for
+    a subagent, the deletion of the old name with it: only both together are a new name, and where that
+    can't be told from a deletion of its own, the subagent stays.
+  - Of one entry of a list, only what it is now is known once that copy is here. So one the main changed and
+    put back before, a star it added and took off again, and a subagent it deleted for the second time become
+    as they were changed alone.
+  - What isn't taken is kept where it was made, the last 20 of them, in `run/settings-not-taken.json`.
   - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
     computer took over from it), nothing says what they were made from. For each kind that both changed,
     all of the main's stays then, also what only the other changed. Labels added on the other are kept all
@@ -611,7 +659,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   another main or after a change (a cancelled wipe). The main then offers it directly once more
   (`left: true`) and stops: alone, it closes its connection two minutes later and has no lease. The target
   asks for it when the relay answers its lease question with 403, or when it's offered with `left`. It
-  acts only where the signer is the main the relay names, its own lists vouch for that one ("Who can
+  acts only where the signer is the one the relay names as the main that left it, its own lists vouch for that one ("Who can
   lead"), the year (`until`) isn't over, `term` isn't below the turn it followed last, and that main hasn't
   listed it since (`sequence`). `wipe: false` never erases. It gives the relay one signed
   `{removal: "completed"}` (or `"review"` with why it can't be erased), and tells the main too (`done` with
@@ -700,7 +748,10 @@ billing action's `billingLabel`), `cancel` (its row and confirmation) and `size`
 them as they are and draws no plan row the box hasn't said. Plans draws availability's `shown`
 words per plan (each billing's price, the line under it, the buy label and total for one to ten),
 `licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
-that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
+that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills; one
+cancelled by itself has `endsAt`. `cancel.only` says others go on: cancel it with
+`POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel`, else its subscription. A
+subscription's `changes` says which sizes it can change to now (none said: go by availability).
 Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
@@ -980,6 +1031,10 @@ every client, and with no client connected.
   conversation (`shownIn`) until the agent reads it, and its `actions` offer nothing: no `go`, an
   empty `menu`. Its row comes where the agent read it, so what the agent was still writing stays above it.
   A box from before this puts the row in as it gives the message.
+- **Waiting for a model**: what's sent to a bot that has none yet (Chief, before anyone has signed in to
+  an agent) waits in its queue, also over a restart, and goes in order once it has one. It's drawn in the
+  conversation (`shownIn`) as sent, `deliveryLine` says what it waits for where something is on its way,
+  and its `actions` have no `go`: it can only be changed or taken back.
 - **Before the box can answer**, a client draws what `kuvo/info` said when it was last read, and
   asks nothing more: `sendingOffer` (`{actions, shownIn}`, as a listed message's) on a message of
   yours on its way, until a list has it and its row's own take their place; and `answerFailed`,
@@ -1227,6 +1282,37 @@ what was read (one too long to follow, and every cut group from an older box).
 `kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. (`activity` says more: “What a turn is doing”.) A client draws these;
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
+
+### Following a single conversation
+
+On `kuvo/agents/api/event` and `api/event`, `session=<id>` selects the conversation plus
+the feed's connection and model notifications. `models=1` selects just those notifications.
+The unqualified routes still speak for every conversation. A peer follows
+`kuvo/peer-session/:computer/:session/events` as before.
+
+A reader can add `changes=append` to its single-conversation subscription. Only a supporting
+owner sends the following forms. A beta 104 owner ignores the request and a beta 104 reader
+never asks. A reader accepts ordinary events alongside these forms, including an ordinary
+tool event when the owner couldn't read its labels in time.
+
+- The append transcript can omit `session.background.updated`. Activity follows the command
+  list on `kuvo/work/background/:session/events`. The running turn's line still arrives as
+  `session.activity.updated`. Subscriptions without the opt-in keep the background notices.
+- A text or reasoning end can give `textCheck` in place of the block's words. A step end
+  with `marked: true` finishes the displayed step in place.
+- A call or result can give `tool`, the page's labeled tool part. The call replaces the
+  input-end event and carries the input once. `inputCheck` reuses an input already received,
+  parsing streamed JSON first. A result carries its content once. Each index in `outputParts`
+  takes its text from the reconstructed `state.metadata.output`.
+- A progress update or tool part can give `output: {at, check, delta}` outside its metadata.
+  Append `delta` to the first `at` UTF-8 bytes of the previous output after checking that prefix.
+  An empty delta confirms the output. With `result: true` these words belong to the single
+  text part of the result instead. A replacement that doesn't extend the prefix goes in full.
+
+Each check is the base64url encoding without padding of SHA-256 over the value's canonical
+JSON, including quotes for a string. A missing part or failed check asks for the current page,
+keeping the displayed content until it arrives. An ordinary whole turn still ends with a page
+read for the final outcome and marks. Nothing about how a page is stored or verified changes.
 
 In a bot's own chat the box decides once what each turn is (#6628), for its pages, its notices, its
 list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
@@ -1798,7 +1884,7 @@ no longer supported. Historical Mac import reads the 2.2.6 schema as data.
 
 - `GET kuvo/analytics` says when the first-launch usage note is due (`noteDue`) and gives its
   words (`note`: `title`, `words`, `more` for the link to `list`, `keepOn`, `turnOff`) and `closesAfterMs`.
-  A client draws them as given, never over the first run or What's New.
+  A client draws them as given, never over the first minutes, Chief's first question or What's New.
 - Turn Off sends `PUT kuvo/analytics` `{"enabled": false, "noted": true}`; Keep On, its close, or
   `closesAfterMs` counted only while the window is in front and the pointer isn't over the note,
   sends `{"noted": true}`. Following the link changes nothing. Until one of those is sent the
@@ -2142,12 +2228,21 @@ What a client must know that the routes don't say.
   still getting started, absence means unknown or no primary. Dismiss with
   `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
   `primaryGuide` (optional; absent from an older box: draw nothing extra) says what to draw
-  around Chief's conversation. `signIn` while Chief's computer has no coding agent signed in:
-  draw it in the composer's place; each agent opens that Settings › Accounts row's sign-in, `more`
-  the Accounts page, on the computer `computer` names where Chief lives elsewhere. `starters`
-  while getting started. `checklist` until it's dismissed: each item `toDo`, `underWay` or
-  `done`, its `opens` one of `accounts`, `session`, `computer` or `bot` (draw nothing for another);
-  `ready` once the required items are done, `complete` once all are.
+  around Chief's conversation. `signIn` while Chief's computer says no coding agent is signed in
+  there and he isn't on a model of OpenCode's, on the computer `computer` names where Chief lives
+  elsewhere (then nothing else is said). `comes`
+  while he has no model and something that will answer is on its way: what's sent to him waits for
+  it, so the composer stays, with `words` in it; `name` is what comes, for a sentence. Without
+  `comes`, draw `signIn` in the composer's place.
+- **Chief on a free model** (feature `free.model`), for who isn't signed in to an agent. `free` in
+  `primaryGuide`, only while nobody is, Chief is on this computer and nobody put him on another of
+  OpenCode's models, says where that is: `offered`
+  (nobody asked), `coming` (`now` says what's being done), `failed`, `learns` (every free model may
+  learn from what it's sent: ask first), `none`, and `given` once he's on one. `words` is Chief's
+  own sentence and `label` the button's, which is `POST kuvo/free-model`, with `learns: true` where
+  the state is `learns`. It's answered at once and followed in the guide; `DELETE` calls it off. The
+  box installs OpenCode for it where it's missing, and starts over with none asked for. Once someone
+  signs in to an agent, Chief goes on with that one's model.
 - **Bringing bots over** (`bots.import`, [contract](../docs/architecture/bot-import.md)). Ask the
   computer holding the source, never another. A client draws the box's groups, chips, notes, faces
   and states as they come and sends only the person's choices; on `reason: "previewExpired"` it
@@ -2178,11 +2273,19 @@ What a client must know that the routes don't say.
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
   Its page, instructions and code come in the start answer; a pending `kuvo/sign-in/status` may
   leave them out (OpenCode says them once), so a client keeps those it has until a status changes them.
+  A coding agent's sign-in answers within seconds, also while what the agent needs is still loaded:
+  then its `url` is empty and the status (with `wait=<seconds>`, answered as soon as there's news)
+  names the page once it's there, with `message` saying how it's going until then. A failed one may have a `reason` (`noConnection`, `stalled`, `noRoom`,
+  `damaged`, `installer`, `noPage`). Starting one again ends the one before it.
+  A key can take as long: `addKey` with an `attempt` of the client's own (`key_` and random characters)
+  is given up by `cancel` with the same `attempt`, until it's saved. An older box saves it all the same.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
-  leaves them out with its own message. The coding agents' accounts remain independent. A
-  client that can listen on its own computer's IPv4 loopback may request `browserReturn` on a box
+  leaves them out with its own message. Where OpenCode isn't installed there are none; with
+  `ahead=1` (the first minutes) they're the ones a release knows of, each signed out: install
+  `opencode-agent` for the one that's picked, then start its sign-in, whose ways are read then.
+  The coding agents' accounts remain independent. A client that can listen on its own computer's IPv4 loopback may request `browserReturn` on a box
   advertising `sign-in.forward`. For a pending attempt with `returnToBox`, it listens only on that
   port, accepts only the authorization page's callback and state, and sends the whole return to
   that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five
@@ -2201,7 +2304,8 @@ What a client must know that the routes don't say.
   kuvo/agents/api/kuvo/accounts/<its own id>`. A row with `section: "addCodingAgent"` is removed
   there: drawn apart, under Add a Coding Agent; its `install` adds it back. A conversation's model
   whose agent was removed says `missing: "removed"`, with `action.do: "add"`.
-- **The first run's agents** (#5629). `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
+- **The first run's agents** (#5629), for apps up to 0.8.0-beta.104: a newer one's first minutes go by
+  the account catalog. `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
   ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
   `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
   it goes). A client draws every ready row (#5653: a box before it may send `readyFold`, which a
@@ -2213,6 +2317,23 @@ What a client must know that the routes don't say.
   The card has no row for the computer once its Kuvo is ready. While it starts, or if it
   couldn't, the row says `kuvo/info`'s `thisComputer` words (`starting`, `failed`, with Try
   Again), kept from the box's last answer, since it can't say them while it's down.
+- **What to do first** (feature `first.jobs`). `GET kuvo/first-jobs` answers three cards for Chief's
+  "What should we do first?", found in the person's own projects on that computer and worded by the box:
+  `line` goes above them, and `jobs` holds them in the order they're shown. The first `found` of them
+  are in a project: `changes` (not committed; up to four `files`, `added` and `removed` where there are
+  any and they're known), `merge` (a branch that's ahead of the default one) and `left` (where they left
+  off), those two with up to three `commits`, the latest first. The others fill them up to three, with
+  no `project`: `folder`, `clone` and `new` (with `ideas`). `message` is what's sent to Chief for a
+  card; `folder`'s has `{folder}` where the one the person picks goes. `clone` and `new` have `begins`
+  instead: how the message starts, for the person to go on writing. `agent` (its account) and `service`
+  (its mark) are who the job goes to: the agent that last worked there, where it's signed in or the only
+  one on its way, else another that is. Without them nobody can take it yet, and the message names
+  nobody. It only reads: nothing in a project changes, and nothing is sent or kept on disk. A folder the
+  system asks about first (Documents on a Mac) is never looked into: a project there is told by its
+  agents' own histories alone, `commits` being what was asked in the latest sessions. It answers within
+  a few seconds with what's known by then: where it couldn't look everywhere and found nothing, `line`
+  says that, and the next to ask has it look again. What was found stands for a minute otherwise, while
+  agents and words are made anew each time, so a client asks again once an agent is signed in to.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another

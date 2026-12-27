@@ -1214,6 +1214,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn message<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<Value>> {
+        Box::pin(async move { self.store.message(id, message).await })
+    }
+
     fn recent<'a>(&'a self, id: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move {
             self.taken(id).await?;
@@ -1266,6 +1270,20 @@ impl AgentSessionSource for Inventory {
         if let Some(runs) = &self.running {
             runs.use_line_gate(gate);
         }
+    }
+
+    fn use_part_gate(&self, gate: kuvo_engine::PartGate) {
+        if let Some(runs) = &self.running {
+            runs.use_part_gate(gate);
+        }
+    }
+
+    fn look_again<'a>(&'a self, id: Option<&'a str>) -> AgentCall<'a, ()> {
+        Box::pin(async move { self.runs()?.look_again(id).await })
+    }
+
+    fn waiting_since<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(self.store.waiting_since(id, message))
     }
 
     fn use_folders(&self, folders: kuvo_store::folders::Folders) {

@@ -63,11 +63,12 @@ pub(crate) enum ComputerRequest {
     /// The analytics switch, or that the first-launch note was shown, for all the setup's computers.
     /// `seen`: which change of the setup's value this computer had when it was made.
     Analytics { enabled: Option<bool>, noted: bool, seen: u64 },
-    /// Your instructions for every session, for all the setup's computers.
-    Instructions { text: String },
-    Subagents { before: Value, after: Value },
+    /// Your instructions for every session, for all the setup's computers. `seen`, for one made
+    /// earlier: which change of the setup's value it's for, so that it never undoes a later one.
+    Instructions { text: String, seen: Option<u64> },
+    Subagents { before: Value, after: Value, seen: Option<u64> },
     ImportSubagents { agents: Map<String, Value> },
-    QueueUse { enabled: bool },
+    QueueUse { enabled: bool, seen: Option<u64> },
 }
 
 impl ComputerRequest {
@@ -82,21 +83,27 @@ impl ComputerRequest {
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
-        if let Self::QueueUse { enabled } = self {
+        let of = |mut body: Value, seen: &Option<u64>| {
+            if let Some(seen) = seen {
+                body["seen"] = json!(seen);
+            }
+            body
+        };
+        if let Self::QueueUse { enabled, seen } = self {
             let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"enabled": enabled}) }, grant: None };
+            return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"enabled": enabled}), seen) }, grant: None };
         }
         if let Self::ImportSubagents { agents } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "import".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents}) }, grant: None };
         }
-        if let Self::Subagents { before, after } = self {
+        if let Self::Subagents { before, after, seen } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "library".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"before":before,"after":after}) }, grant: None };
+            return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"before":before,"after":after}), seen) }, grant: None };
         }
-        if let Self::Instructions { text } = self {
+        if let Self::Instructions { text, seen } = self {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"text": text}) }, grant: None };
+            return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"text": text}), seen) }, grant: None };
         }
         if let Self::Analytics { enabled, noted, seen } = self {
             let mut body = json!({"noted": noted, "seen": seen});
@@ -323,6 +330,9 @@ pub(super) struct Forwarding {
 impl Forwarding {
     pub(super) fn importing_subagents(&self) -> bool {
         self.pending.values().any(|pending| pending.outgoing.act.area == "subagents" && pending.outgoing.act.item == "import")
+    }
+    pub(super) fn on_its_way(&self, area: &str) -> bool {
+        self.pending.values().any(|pending| pending.outgoing.act.area == area)
     }
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -911,14 +921,14 @@ impl Owner {
             let Some(enabled) = act.body["enabled"].as_bool() else {
                 return refused(400, "Say whether to use the Work Queue.");
             };
-            self.keep_queue_use(enabled).await
+            self.keep_queue_use(enabled, act.body["seen"].as_u64()).await
         } else if act.area == "subagents" {
-            self.keep_subagents(act.body["before"].clone(), act.body["after"].clone()).await
+            self.keep_subagents(act.body["before"].clone(), act.body["after"].clone(), act.body["seen"].as_u64()).await
         } else if act.area == "instructions" {
             let Some(text) = act.body["text"].as_str() else {
                 return refused(400, "Send the instructions' text.");
             };
-            self.keep_instructions(text.to_owned()).await
+            self.keep_instructions(text.to_owned(), act.body["seen"].as_u64()).await
         } else if act.method == "PATCH" {
             let name = act.body["name"].as_str().unwrap_or_default().to_owned();
             self.rename_computer(act.item, name, by).await

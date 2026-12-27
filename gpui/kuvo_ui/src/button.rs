@@ -625,13 +625,21 @@ impl RenderOnce for Button {
         };
         let disabled = self.disabled;
 
+        // What a screen reader calls it: its own name for that, else its words, else what its mark
+        // means.
+        let named = self.accessible_name.or_else(|| match (&self.label, &self.detail) {
+            (Some(label), Some(detail)) => Some(format!("{label} {detail}").into()),
+            (label, _) => label.clone().or_else(|| self.tooltip.clone()),
+        });
+
         // Found by its id in tests (`debug_bounds`), its dot as `{id}-dot`.
         let selector = self.id.to_string();
         let dot_selector = format!("{selector}-dot");
         let mut button = div()
             .id(self.id)
             .debug_selector(move || selector)
-            .when_some(self.accessible_name, |button, name| button.aria_label(name))
+            .when(!said, |button| button.role(gpui::Role::Button))
+            .when_some(named, |button, name| button.aria_label(name))
             .when_some(self.focus.as_ref(), |button, focus| button.track_focus(focus))
             .flex()
             .flex_none()

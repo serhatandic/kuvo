@@ -1,6 +1,6 @@
 //! Reads of an item or its attachment, from what this computer lists: the main's queue on the
-//! main, its read copy of it elsewhere (#5340). An attachment of one of the main's items is
-//! brought from the main when it isn't here. An item only a computer's last summary shows (one
+//! main, its read copy of it elsewhere (#5340). An attachment that isn't here is brought from a
+//! computer that has it. An item only a computer's last summary shows (one
 //! that hasn't sent its own items to the main since the update) is shown as that summary says.
 
 use super::{
@@ -19,7 +19,7 @@ use http::StatusCode;
 use kuvo_engine::LocalSessions;
 use kuvo_peers::{
     directory::ComputerKey,
-    memory_read::{Answer, Handle, Kind, Read},
+    memory_read::{Answer, Handle, Kind, Read, Standing},
     setup_lists::Reader,
 };
 use kuvo_server::Refusal;
@@ -49,7 +49,7 @@ impl Reads {
     /// Another computer's read of this one (the shared memory transport only calls this for a GET
     /// from an accepted computer): a label restore's preview, or, on the main, an attachment.
     pub async fn answer(&self, read: Read) -> Answer {
-        if let Err(error) = self.store.check_ready() {
+        if let Err(error) = self.store.available() {
             return Answer { status: super::routes::storage_refusal(error).status().as_u16(),
                 value: json!({"message":"The Work Queue can't be read yet. Try again in a moment."}) };
         }
@@ -230,11 +230,11 @@ impl Reads {
             let all = here.store.items()?;
             Ok(here.refs.find(&all, &named).map(|item| {
                 let local = attachments::read(&here.store, item, &requested, attachments::staging::MOST_FILE);
-                (item.id.clone(), item.on_main, local)
+                (item.id.clone(), attachments::entry(item, &requested).cloned(), local)
             }))
         })
         .await?;
-        let Some((id, on_main, local)) = found else {
+        let Some((id, Some(entry), local)) = found else {
             return Err(missing());
         };
         match local {
@@ -244,31 +244,78 @@ impl Reads {
             )),
             Err(ReadError::Missing) => {}
         }
-        if !on_main || !allow_remote || name.is_empty() || name.encode_utf16().count() > 300 {
+        if !allow_remote || name.is_empty() || name.encode_utf16().count() > 300 {
             return Err(missing());
         }
-        // (One of the main's items: its files are on the main.)
-        let Some((main, computer)) = self.main() else {
-            return Err(missing());
-        };
-        let display = computer["name"].as_str().unwrap_or_default().to_owned();
-        let failed = |status, message: String| Refusal::json(status, json!({"message":message,"computer":computer}));
-        let answer = self
-            .transport
-            .request(main, Read { area: None, item: id, kind: Kind::File { name }, body: None })
-            .await
-            .ok()
-            .ok_or_else(|| failed(StatusCode::SERVICE_UNAVAILABLE,
-                format!("{display} keeps the Work Queue and isn't answering now (it may be asleep, off or offline). Try again once it's back.")))?;
-        if answer.status != 200 {
+        self.bring(id, name, entry).await
+    }
+
+    /// A file that isn't here, from another computer: the main, or one that was the main as it was
+    /// attached. Each is asked in turn until one has it, only as someone opens it. The main keeps
+    /// what it got, as it does the files attached there.
+    async fn bring(&self, id: String, name: String, entry: Value) -> Result<attachments::Download, Refusal> {
+        let main = self.main();
+        let view = self.peers.view();
+        let mut computers: Vec<_> = main.as_ref().map(|(key, _)| *key).into_iter().collect();
+        let mut away = Vec::new();
+        for member in view.roster.members_by_name() {
+            if main.as_ref().is_some_and(|(key, _)| *key == member.key) {
+                continue;
+            }
+            match self.transport.standing(member.key, kuvo_peers::memory_read::FEATURE) {
+                Standing::Ready => computers.push(member.key),
+                _ => away.push(member.key),
+            }
+        }
+        let mut refused = None;
+        for key in computers {
+            let read = Read { area: None, item: id.clone(), kind: Kind::File { name: name.clone() }, body: None };
+            let Ok(answer) = self.transport.request(key, read).await else {
+                away.push(key);
+                continue;
+            };
+            if answer.status == 200 {
+                let bytes = answer.value["data"].as_str().and_then(|data| STANDARD.decode(data).ok());
+                // (One on an earlier version sends what has the name, whatever file that is.)
+                let Some(bytes) = bytes.filter(|bytes| attachments::is_file(&entry, bytes)) else { continue };
+                if main.is_none() {
+                    let (store, item, entry, kept) = (self.store.clone(), id, entry.clone(), bytes.clone());
+                    let _ = blocking(move || {
+                        if let Err(error) = attachments::keep(&store, &item, &entry, &kept) {
+                            eprintln!("Work Queue: an attachment from another computer couldn't be kept: {error}");
+                        }
+                        Ok(())
+                    }).await;
+                }
+                let media_type = entry["type"].as_str().unwrap_or("application/octet-stream").to_owned();
+                return Ok(attachments::Download { media_type, bytes });
+            }
+            if answer.status != 404 && refused.is_none() {
+                refused = Some((key, answer));
+            }
+        }
+        let named = |key: &ComputerKey| view.roster.member(key).map_or(Value::Null, |member|
+            json!({"key":kuvo_wire::keys::encode(key),"name":member.name,"kind":member.kind}));
+        if let Some((key, answer)) = refused {
             let mut value = if answer.value.is_object() { answer.value } else { json!({}) };
-            value["computer"] = computer;
+            value["computer"] = named(&key);
             return Err(Refusal::json(StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY), value));
         }
-        let parts = answer.value["type"].as_str().zip(answer.value["data"].as_str());
-        parts
-            .and_then(|(media_type, data)| Some(attachments::Download { media_type: media_type.to_owned(), bytes: STANDARD.decode(data).ok()? }))
-            .ok_or_else(|| failed(StatusCode::BAD_GATEWAY, format!("{display} answered something this computer can't read.")))
+        let unavailable = |computer: Value, message: String|
+            Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":message,"computer":computer})));
+        if let Some((_, computer)) = main.filter(|(key, _)| away.contains(key)) {
+            let display = computer["name"].as_str().unwrap_or_default().to_owned();
+            return unavailable(computer,
+                format!("{display} keeps the Work Queue and isn't answering now (it may be asleep, off or offline). Try again once it's back."));
+        }
+        // (Nobody asked has it. One that didn't answer may.)
+        if let Some(first) = away.first() {
+            let names: Vec<_> = away.iter().filter_map(|key| Some(view.roster.member(key)?.name.as_str())).collect();
+            let (names, are) = (kuvo_protocol::display_words::listed(&names), if away.len() == 1 { "isn't" } else { "aren't" });
+            return unavailable(named(first), format!(
+                "This file isn't on the computers that answer now. It may be on {names}, which {are} answering (asleep, off or offline). Try again later."));
+        }
+        Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such file."))
     }
 
     /// The main computer, where it's another: its key and how it's named.

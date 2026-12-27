@@ -140,7 +140,7 @@ impl Copies {
             let before = main.older.sent.insert(key, now.clone());
             if before.as_ref() == Some(&now) && !every { continue; }
             let change = match before.filter(|before| *before != now) {
-                Some((base, was)) => self.changes(setup, was).await?.filter(|(_, last)| *last == check).map(|(steps, _)| {
+                Some((base, was)) => self.changes(setup, was, false).await?.filter(|(_, last)| *last == check).map(|(steps, _)| {
                     let changed: HashSet<&str> = steps.iter().flat_map(|step| step["items"].as_array().into_iter().flatten())
                         .filter_map(|part| part[0].as_str()).collect();
                     let there: Vec<_> = items.iter().filter(|item| changed.contains(item.id.as_str())).cloned().collect();
@@ -268,7 +268,7 @@ impl Copies {
         let rows = rows_of(&copy["rows"])?;
         let whole = match (copy["page"].as_u64(), copy["of"].as_u64()) {
             (Some(page), Some(of)) => {
-                let Some(rows) = member.page(at, page as usize, of as usize, rows) else { return Ok(()) };
+                let Some(rows) = member.page(main, &Holds { at, check: String::new() }, page as usize, of as usize, rows) else { return Ok(()) };
                 Ok(rows)
             }
             _ => Err((copy["base"].as_u64().unwrap_or_default(), rows, serde_json::from_value::<Vec<String>>(copy["gone"].clone()).unwrap_or_default())),

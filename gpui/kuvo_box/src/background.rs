@@ -245,7 +245,7 @@ impl BoxClient {
     /// the counts' limit included).
     pub fn follow_session_background(&self, session: &str) -> Follow<Followed<Background>> {
         let route = format!("kuvo/work/background/{}", paths::segment(session));
-        follow_lines(self, format!("{route}/events"))
+        follow_lines(self, format!("{route}/events?changes=fields"))
     }
 
     /// The next of `session`'s bot's ended sessions after `last`, only those with `find` in their

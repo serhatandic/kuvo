@@ -18,6 +18,7 @@ pub(super) struct Inner {
     pub native: Option<Arc<resident::Native>>,
     pub network: peer::Network,
     pub news: news::News,
+    pub begins: begins::Begins,
     watching: Mutex<HashSet<GroupChatRef>>,
 }
 
@@ -114,6 +115,7 @@ impl GroupChats {
                 actor,
                 network: peer::Network::new(relay, journals),
                 news: news::News::default(),
+                begins: Default::default(),
                 watching: Mutex::default(),
             }
         }));
@@ -125,6 +127,9 @@ impl GroupChats {
         let (group_chats, mut unopened) = (self, 0);
         let ids = group_chats.0.store.list()?;
         group_chats.listen();
+        if let Some(native) = &group_chats.0.native {
+            native.follow_link(group_chats).await;
+        }
         let mut deleted = std::collections::HashSet::new();
         for id in ids {
             let group_chat = GroupChatRef {
@@ -174,7 +179,11 @@ impl GroupChats {
             return Err(GroupChatError::Missing);
         }
         let _verified = self.prepare_work(&group_chat, &c).await?;
+        let ends = matches!(&c, Command::Tool(ToolCall { tool: GroupChatTool::GroupChatPart(_), .. }) | Command::Client { command: ClientCommand::Stop(_), .. });
         let outcome = self.0.actor.submit(group_chat.clone(), c, self.now()).await?;
+        if ends {
+            self.call_off_parts(&group_chat);
+        }
         let mut watching = self.0.watching.lock().unwrap();
         if !watching.contains(&group_chat) {
             match self.0.actor.watch(&group_chat) {

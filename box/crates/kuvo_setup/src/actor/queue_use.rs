@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{Owner, Response, SetupHandle, computer_requests::ComputerRequest};
+use super::{changes, Owner, Response, SetupHandle, computer_requests::ComputerRequest};
 use crate::{
     Error, SharedKind,
     edits::Submitter,
@@ -105,6 +105,7 @@ impl Owner {
     pub(super) async fn queue_use(
         &mut self,
         enabled: bool,
+        seen: Option<u64>,
         reply: tokio::sync::oneshot::Sender<Result<Response, Error>>,
     ) {
         let answer = match self
@@ -113,7 +114,7 @@ impl Owner {
             .map(|setup| (setup.role, setup.position.primary.clone()))
         {
             Err(_) => write(&self.files, enabled).map(|()| Response::ok(json!({}))),
-            Ok((Role::Primary, _)) => self.keep_queue_use(enabled).await,
+            Ok((Role::Primary, _)) => self.keep_queue_use(enabled, seen).await,
             Ok((Role::Member, primary)) => {
                 if kuvo_wire::keys::decode_exact::<32>(&primary)
                     .is_some_and(|key| self.lacks_feature(&key, FEATURE))
@@ -125,7 +126,7 @@ impl Owner {
                 } else {
                     if let Err(error) = self
                         .begin_computer_request(
-                            ComputerRequest::QueueUse { enabled },
+                            ComputerRequest::QueueUse { enabled, seen },
                             Submitter::Computer,
                             reply,
                         )
@@ -142,8 +143,12 @@ impl Owner {
         let _ = reply.send(answer);
     }
 
-    pub(super) async fn keep_queue_use(&mut self, enabled: bool) -> Result<Response, Error> {
+    /// (With `seen`, only in the place of that change of it.)
+    pub(super) async fn keep_queue_use(&mut self, enabled: bool, seen: Option<u64>) -> Result<Response, Error> {
         if kept(&self.link) != Some(enabled) {
+            if changes::since(&self.link, SharedKind::SetupQueueUse, seen) {
+                return Ok(changes::outrun());
+            }
             self.save(
                 SharedKind::SetupQueueUse,
                 json!({"enabled": enabled}),

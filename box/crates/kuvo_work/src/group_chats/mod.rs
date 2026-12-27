@@ -137,11 +137,18 @@ pub enum Command {
     },
     Delivery(Delivery),
     Task(Task),
-    /// `part` can't start where it was handed to. `on_its_way`: its start has left already.
+    /// `part` can't start where it was handed to, or can't go on there. `on_its_way`: its start has
+    /// left already.
     Stuck {
         part: String,
         why: Why,
         on_its_way: bool,
+        /// Since when its computer is away, where it had begun.
+        since: Option<u64>,
+    },
+    /// Its computer is there again and goes on with it. Refused where it isn't its part any more.
+    Back {
+        part: String,
     },
     Resume,
 }
@@ -235,6 +242,7 @@ fn renamed(value: serde_json::Value, name: &dyn Fn(&str) -> String) -> serde_jso
 
 pub mod discussion;
 mod asks;
+mod begins;
 pub use asks::{OpenAsk, OpenAsks};
 mod old_groups;
 pub(crate) mod files;

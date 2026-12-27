@@ -70,3 +70,6 @@ export function seedEarlierSetup(file, link) {
     fs.rmSync(path.join(path.dirname(file), name), { force: true });
   }
 }
+
+/** Has `home` keep its setup where beta 104 does, in one file, for that to run on it. */
+export const leaveToEarlier = home => seedEarlierSetup(path.join(home, "run/link.json"), readSetup(path.join(home, "run/link.json")));

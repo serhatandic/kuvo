@@ -50,6 +50,8 @@ pub struct Refusal {
     /// When it can go on (`{"until"}`, milliseconds since 1970), where the box knows: GitHub's
     /// limit (`githubLimit`). None from a box that doesn't say.
     pub until: Option<i64>,
+    /// In how many seconds to ask again (`{"retryAfterSeconds"}`), where it says: asked too often (429).
+    pub retry_after: Option<u64>,
 }
 
 /// Something a box offers to do about what it refused: the button's words, and the route it posts.
@@ -90,6 +92,7 @@ impl Refusal {
         let field = object.and_then(|o| o.get("field")).and_then(|f| f.as_str()).map(str::to_owned);
         let action = object.and_then(|o| o.get("action")).and_then(|a| serde_json::from_value::<Offered>(a.clone()).ok()).filter(|a| !a.label.is_empty() && !a.route.is_empty());
         let until = object.and_then(|o| o.get("until")).and_then(serde_json::Value::as_i64).filter(|until| *until > 0);
+        let retry_after = object.and_then(|o| o.get("retryAfterSeconds")).and_then(serde_json::Value::as_u64);
         let older_box = status == 404 && message.is_none();
         let plain = if said.is_none() && (400..500).contains(&status) {
             std::str::from_utf8(body)
@@ -103,7 +106,7 @@ impl Refusal {
         let message = message
             .or(plain)
             .unwrap_or_else(|| UNSAID.to_owned());
-        Refusal { status, message, title, reason, field, older_box, action, until }
+        Refusal { status, message, title, reason, field, older_box, action, until, retry_after }
     }
 
     /// The action is carried as a route identifier. Only the app runs the existing Pair Again flow.

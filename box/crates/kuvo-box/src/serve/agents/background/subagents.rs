@@ -223,12 +223,12 @@ impl Row {
 }
 impl Listed {
     /// `session`'s subagents, and when that list next changes by itself (a helper stops counting).
-    pub(super) fn subagents(&self, kept_in: &Path, session: &str) -> io::Result<(panel::Status200, Option<u64>)> {
+    pub(super) fn subagents(&self, kept_in: &Path, session: &str, raw: bool) -> io::Result<(panel::Status200, Option<u64>)> {
         let list = self.sessions.catalog();
         let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
         let now = super::now();
         let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(kept_in), now, None);
-        Ok(worded(found.panel, found.all_done, found.due, now))
+        Ok(worded(found.panel, found.all_done, found.due, if raw { 0 } else { now }))
     }
 
     /// Those of `session`'s subagents done before `before` (when it ended, and its id): the next of

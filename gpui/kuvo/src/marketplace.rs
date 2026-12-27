@@ -208,6 +208,7 @@ pub struct MarketplaceView {
     /// top, and the Marketplace's home keeps its own place under it.
     sheet_scroll: gpui::ScrollHandle,
     visible: bool,
+    covered: bool,
     home: Home,
     search: Entity<TextField>,
     words: String,
@@ -275,6 +276,7 @@ impl MarketplaceView {
             page_scroll: gpui::ScrollHandle::new(),
             client,
             visible: false,
+            covered: false,
             home: Home::new(cx),
             search,
             words: String::new(),
@@ -327,8 +329,21 @@ impl MarketplaceView {
             }
         } else {
             // (What was just added is where it belongs when the page is opened again.)
+            self.follows = None;
             self.home.settle();
             self.leave_add(cx);
+        }
+    }
+
+    /// Covering the window pauses live changes without leaving a half-filled
+    /// form or cancelling a sign-in.
+    pub(crate) fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.covered == covered { return; }
+        self.covered = covered;
+        if covered {
+            self.follows = None;
+        } else if self.visible {
+            self.read_now(cx);
         }
     }
 
@@ -473,7 +488,7 @@ impl MarketplaceView {
     /// Follows what's turned off or on by an agent here or in another window: an open page says it
     /// at once, and nothing is asked of another computer for it.
     fn follow_turned(&mut self, cx: &mut Context<Self>) {
-        if !self.live || self.follows.is_some() || !self.client.advertises(TURN_OFF) {
+        if !self.live || !self.visible || self.covered || self.follows.is_some() || !self.client.advertises(TURN_OFF) {
             return;
         }
         let (tell, heard) = async_channel::unbounded();

@@ -1633,6 +1633,18 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // run/group-chats-away.json: when this computer last reached the others, while it has a part of a
+    // group chat on another.
+    DataDeclaration {
+        kind: "groupChatAway",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Last online with a group chat’s part"],
+        shared: None,
+        external: None,
+    },
     // The daily skill update check keeps run/skill-updates.json: when it last ran and which
     // versions the bell has told. Only the computer that keeps the skill list writes it.
     DataDeclaration {

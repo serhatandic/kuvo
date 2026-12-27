@@ -18,6 +18,7 @@ mod file_previews;
 mod message_files;
 mod model_look;
 mod finished_pages;
+mod free_model;
 mod generate;
 mod installed_app;
 mod pins;
@@ -60,7 +61,7 @@ struct Answers {
     routes: Vec<Route>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Route {
     route: String,
     feature: String,
@@ -127,12 +128,13 @@ fn extend_primary_bot(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             name: "primaryComing".into(), optional: true, shape: serde_json::from_str(r#"{"literal":true}"#)?,
         });
         // What a client draws around Chief's conversation: the sign-in in its composer's place
-        // (before any coding agent is), its starter words and getting-started checklist.
+        // (before any coding agent is), the free model he can start on instead, and what his first
+        // answer waits for.
         fields.0.to_mut().push(shape::Field {
             name: "primaryGuide".into(), optional: true, shape: serde_json::from_str(r#"{"object":{
                 "signIn?":{"object":{"words":"string","agents":{"list":{"object":{"account":"string","name":"string"}}},"more":"string","computer?":"string"}},
-                "starters?":{"list":"string"},
-                "checklist?":{"object":{"title":"string","ready?":{"literal":true},"complete?":{"literal":true},"items":{"list":{"object":{"id":"string","title":"string","state":{"oneOf":[{"literal":"toDo"},{"literal":"underWay"},{"literal":"done"}]},"optional":"bool","opens":"string"}}}}}
+                "free?":{"object":{"state":{"oneOf":[{"literal":"offered"},{"literal":"coming"},{"literal":"failed"},{"literal":"learns"},{"literal":"none"},{"literal":"given"}]},"words?":"string","now?":"string","label?":"string","model?":"string"}},
+                "comes?":{"object":{"name":"string","words":"string"}}
             }}"#)?,
         });
     }
@@ -382,6 +384,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     app_settings::extend(&mut answers)?;
     at_computer::extend(&mut answers)?;
     finished_pages::extend(&mut answers)?;
+    free_model::extend(&mut answers)?;
     worded_facts::extend(&mut answers)?;
 
     let required = read(&protocol.join("gate-required.txt"), false)?;

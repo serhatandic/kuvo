@@ -1,4 +1,4 @@
-//! Reading the box and the session lists as they come, and the first run.
+//! Reading the box and the session lists as they come, and whether the app's first minutes were had.
 
 use super::*;
 
@@ -52,7 +52,7 @@ impl Workspace {
         }
         self.rings.update(cx, |rings, cx| rings.read_at_once(cx));
         self.read_computers(cx);
-        if matches!(self.welcome, Welcome::Had | Welcome::Unknown) {
+        if self.opening.is_none() {
             self.welcome = Welcome::Unknown;
             self.ask_welcomed(cx);
         }
@@ -84,7 +84,7 @@ impl Workspace {
     /// Reads the conversation open again at once, into the same view (shots: one that's changed).
     #[cfg(feature = "stand-in")]
     pub fn read_open_at_once(&mut self, session: &str, cx: &mut Context<Self>) {
-        if let Some(view) = self.conversation().cloned() {
+        if let Some(view) = self.conversation().cloned().or_else(|| self.bot_chat().map(|(_, view)| view.clone())) {
             self.read_conversation_at_once(&view, session, cx);
         }
     }
@@ -187,23 +187,15 @@ impl Workspace {
         }
     }
 
-    // MARK: The first run
+    // MARK: Whether the first minutes were had
 
-    /// The first run, while the box says it hasn't been had.
-    pub fn first_run(&self) -> Option<&Entity<FirstRun>> {
-        match &self.welcome {
-            Welcome::FirstRun { run, .. } => Some(run),
-            _ => None,
-        }
-    }
-
-    /// How the box stands changed: the first run is told, and a box just reached is asked whether
+    /// How the box stands changed: the opening is told, and a box just reached is asked whether
     /// it's been had, where that isn't known yet.
     fn box_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(run) = self.first_run().cloned() {
-            let (state, name, words) = (self.box_state.clone(), self.box_name(), self.this_computer());
-            run.update(cx, |run, cx| run.set_box(state, name, words, cx));
+        if self.box_state == BoxState::Held {
+            self.opening_is_held(cx);
         }
+        self.tell_opening(cx);
         if self.box_state == BoxState::Connected {
             self.ask_welcomed(cx);
             self.ask_help(cx);
@@ -212,8 +204,8 @@ impl Workspace {
         }
     }
 
-    /// As the app's window starts: the box not reached yet, and not asked whether the first run's
-    /// been had (tests, which otherwise start on a box that has).
+    /// As the app's window starts: the box not reached yet, and not asked whether the first minutes
+    /// were had (tests, which otherwise start on a box that says so).
     #[cfg(feature = "stand-in")]
     pub fn await_box(&mut self, cx: &mut Context<Self>) {
         self.welcome = Welcome::Unknown;
@@ -223,19 +215,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the window still waits to hear if the first run's been had: the box hasn't
-    /// answered that yet. One held for its update can't say: the window shows that instead.
+    /// Whether the window still waits to hear if the first minutes were had: the box hasn't answered
+    /// that yet, and they aren't over it already. One held for its update can't say: the window shows
+    /// that instead.
     pub fn awaits_box(&self) -> bool {
-        !self.welcome_answered && matches!(self.welcome, Welcome::Unknown | Welcome::Asking) && self.box_state != BoxState::Held
-    }
-
-    /// Opens a selected computer directly in the app, including computers with no projects.
-    pub fn skip_first_run(&mut self, cx: &mut Context<Self>) {
-        self.onboarding_suppressed = true;
-        self.welcome = Welcome::Had;
-        self.welcome_answered = true;
-        self.welcome_why = None;
-        cx.notify();
+        self.opening.is_none() && !self.welcome_answered && matches!(self.welcome, Welcome::Unknown | Welcome::Asking) && self.box_state != BoxState::Held
     }
 
     /// Asks the initial box for migration from older desktop releases, once.
@@ -243,7 +227,7 @@ impl Workspace {
     // update from one doesn't welcome them again. Goes once none is updated from.
     fn ask_welcomed(&mut self, cx: &mut Context<Self>) {
         if self.onboarding_suppressed || crate::yours::now(cx).welcomed {
-            self.welcome = Welcome::Had;
+            self.welcome = Welcome::Known;
             self.welcome_answered = true;
             return;
         }
@@ -263,19 +247,19 @@ impl Workspace {
         }));
     }
 
-    /// What the box said: not had yet, the window shows the first run. A box that couldn't say
-    /// (held for its update, or not answering) is asked again once it's reached; until then the
-    /// window is as it would be, saying how the box stands.
+    /// What the box said: not had yet, they're over the window from here on (unless whoever opened it
+    /// had them there before). A box that couldn't say (held for its update, or not answering) is asked
+    /// again once it's reached; until then the window is as it would be, saying how the box stands.
     fn take_welcomed(&mut self, said: kuvo_box::Result<bool>, cx: &mut Context<Self>) {
         if self.onboarding_suppressed || crate::yours::now(cx).welcomed {
-            self.welcome = Welcome::Had;
+            self.welcome = Welcome::Known;
             self.welcome_answered = true;
             cx.notify();
             return;
         }
         // Only its word counts as an answer: a box that couldn't say (not answering just now, or
         // held for its update, which never got the question) is asked again, the window still
-        // waiting, saying why, rather than showing the app a first run would then take away.
+        // waiting, saying why, rather than showing the app its first minutes would then cover.
         self.welcome_answered |= said.is_ok();
         self.welcome_why = match &said {
             Err(kuvo_box::Error::NeedsUpdating { .. }) | Ok(_) => None,
@@ -289,68 +273,22 @@ impl Workspace {
         }
         match said {
             Ok(false) => {
-                let (client, live, state, name, words) = (self.client.clone(), self.live, self.box_state.clone(), self.box_name(), self.this_computer());
-                let permissions = self.permissions.clone();
-                let run = cx.new(|cx| {
-                    let mut run = FirstRun::new(client, live, state, name, words, cx);
-                    run.set_permissions(permissions, cx);
-                    run
-                });
-                let finished = cx.subscribe(&run, |this: &mut Workspace, _, _: &Finished, cx| this.finish_first_run(cx));
-                // (Its row for this computer's Kuvo that couldn't start offers Try Again: reached again.)
-                let again = cx.subscribe(&run, |this: &mut Workspace, _, _: &crate::first_run::TryAgain, cx| this.reach_again_now(cx));
-                self.welcome = Welcome::FirstRun { run, _finished: finished, _again: again };
+                self.welcome = Welcome::Known;
+                if self.opening.is_none() {
+                    let (live, at) = (self.live, crate::yours::now(cx).first_minutes.unwrap_or(crate::yours::FirstMinutes::Hello));
+                    let view = cx.new(|cx| crate::opening::Opening::left_at(at, live, cx));
+                    self.take_opening(view, cx);
+                }
             }
             Ok(true) => {
-                self.welcome = Welcome::Had;
-                crate::yours::change(crate::yours::Change::Welcomed, cx);
-            },
-            Err(_) => self.welcome = Welcome::Unknown,
-        }
-        cx.notify();
-    }
-
-    /// Tell the box and open Chief when available. The landing composer keeps the ordinary
-    /// session default from the list. No project has been picked during setup.
-    fn finish_first_run(&mut self, cx: &mut Context<Self>) {
-        crate::yours::change(crate::yours::Change::Welcomed, cx);
-        // (An install or a sign-in under way there goes on to its end.)
-        if let Some(run) = self.first_run().filter(|run| run.read(cx).under_way(cx)).cloned() {
-            let ends = cx.observe(&run, |this: &mut Workspace, run, cx| {
-                if !run.read(cx).under_way(cx) {
-                    this.first_run_left = None;
+                self.welcome = Welcome::Known;
+                // (Kept on this device as whoever's there goes on to the app.)
+                match self.opening().cloned() {
+                    Some(opening) => opening.update(cx, |opening, cx| opening.they_know_app(cx)),
+                    None => crate::yours::change(crate::yours::Change::Welcomed, cx),
                 }
-            });
-            self.first_run_left = Some((run, ends));
-        }
-        self.welcome = Welcome::Had;
-        let client = self.client.clone();
-        if self.live {
-            // (Nothing waits on its answer: a box that didn't take it welcomes you once more.)
-            self.tasks.push(cx.background_executor().spawn(async move {
-                client.set_welcomed(true).ok();
-            }));
-        } else {
-            client.set_welcomed(true).ok();
-        }
-        self.area = Area::Sessions;
-        self.open = Open::Landing;
-        self.restoring = Restoring::default();
-        self.landing.update(cx, |composer, cx| composer.read_models(cx));
-        let landing = self.landing.clone();
-        self.show_composer(Some(&landing), cx);
-        // (What was signed in to on the way: the rings' accounts are read again.)
-        if self.live {
-            self.rings.update(cx, |rings, cx| rings.read_again(cx));
-        }
-        self.focus_landing = true;
-        // (Its bots are read now where they weren't yet.)
-        self.chief_first = true;
-        self.chief_waits = None;
-        if let Some(bots) = self.area_view(Area::Bots).cloned()
-            && !matches!(bots.read(cx).bots(), Reading::Ready(_))
-        {
-            bots.update(cx, |view, cx| view.read_list(cx));
+            }
+            Err(_) => self.welcome = Welcome::Unknown,
         }
         cx.notify();
     }
@@ -412,6 +350,10 @@ impl Workspace {
                     self.landing.update(cx, |composer, cx| composer.set_start(place, cx));
                 }
                 self.show_refuses(cx);
+                // (A session Chief started for one of the first jobs says how that stands.)
+                if self.first_jobs().is_some() {
+                    self.follow_first_jobs(cx);
+                }
                 // The conversation open is a bot's, as the list says now (it may not have known it
                 // as the conversation opened): its sessions' bar follows the bot's work.
                 if let Open::Conversation { view, session } = &self.open {

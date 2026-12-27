@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kuvo_log = { path = "../kuvo_log" }
 aes = "0.8"
 ghash = "0.5"
 async-stream = "0.3"

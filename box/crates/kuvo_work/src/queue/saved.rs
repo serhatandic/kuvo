@@ -6,6 +6,7 @@
 
 use super::{
     copies::{older, files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
+    items::has_deleted_receipt,
     store::{self, Error, Item, Items, Store},
 };
 use kuvo_store::{
@@ -20,7 +21,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak},
+    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak, atomic::{AtomicBool, Ordering}},
 };
 
 /// Whose items they are.
@@ -82,7 +83,7 @@ impl View {
     pub fn shown(&self) -> Shown {
         let merges = self.merges.iter().map(|(setup, items)| (Some(setup.clone()), Arc::downgrade(items)));
         let shows = |name: &str| name.starts_with(state::PEER)
-            || [state::MOVED, state::TAKEN, state::LABELS, state::GITHUB, state::OPENED].contains(&name);
+            || [state::MOVED, state::TAKEN, state::LABELS, state::GITHUB, state::OPENED, state::KEPT].contains(&name);
         Shown {
             items: [(None, Arc::downgrade(&self.own)), (None, Arc::downgrade(&self.copy))].into_iter().chain(merges).collect(),
             waiting: Arc::downgrade(&self.waiting),
@@ -90,6 +91,11 @@ impl View {
             states: self.states.iter().filter(|(name, _)| shows(name)).map(|(name, kept)| (name.clone(), kept.clone())).collect(),
             copied: self.states.get(state::COPY).map(|mark| (mark["setup"].clone(), mark["main"].clone())),
         }
+    }
+
+    /// The items that are here in any place.
+    pub fn listed(&self) -> HashSet<String> {
+        [&self.own, &self.copy].into_iter().chain(self.merges.values()).flat_map(|items| items.iter()).map(|item| item.id.clone()).collect()
     }
 
     /// In their queues' order, and in each by ID.
@@ -180,16 +186,34 @@ fn items_of(tables: &Tables<'_>, place: &Place) -> Result<Items, Error> {
 /// What saves these items in a place that has `kept`: what others asked for in them, and those that
 /// aren't there as they are already. Every item goes through here, so none is kept with what an
 /// earlier version kept in it.
-fn items_steps(kept: &Items, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<Vec<Step>, Error> {
+fn items_steps(view: &View, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<Vec<Step>, Error> {
+    let kept = view.items(&place);
     let put: Vec<_> = put.into_iter().map(older::read).collect();
     let now = kuvo_store::now_ms();
     let mut steps: Vec<_> = put.iter().flat_map(|row| {
         row.made.iter().map(|id| Step::Made { id: id.clone(), made: Made { item: row.id().unwrap_or_default().into(), answer: None, at: now } })
     }).collect();
-    let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
-        .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
+    let found = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
+        .ok().map(|at| &kept[at]);
+    let same = |row: &Row| found(row).is_some_and(|item| row.item.as_object() == Some(&*item.saved));
     let put = put.into_iter().filter(|row| !same(row)).map(|row| {
-        Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
+        Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|mut item| {
+            // Follow the same hold across promotion and demotion. The remote
+            // timestamp identifies the choice. Only local time orders turns.
+            for link in &item.sessions {
+                let Some(session) = link["session"].as_str() else { continue };
+                let Some(at) = link["held"].as_i64() else { continue };
+                let seen = [&view.copy, &view.own, &kept].into_iter().filter_map(|items| {
+                    let index = items.binary_search_by(|old|
+                        (&old.owner, &old.id).cmp(&(&item.owner, &item.id))).ok()?;
+                    let old = &items[index];
+                    old.sessions.iter().any(|prior| prior["session"] == session && prior["held"] == at)
+                        .then(|| old.hold_seen(session))
+                }).min().unwrap_or(now);
+                item.seen_holds.push((session.into(), seen));
+            }
+            Arc::new(shown_at(&place, item))
+        })
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
     }).collect::<Result<Vec<_>, _>>()?;
     if !put.is_empty() || !gone.is_empty() {
@@ -271,6 +295,12 @@ impl Step {
     }
 }
 
+/// Whether this database is the one the receipt beside it is of.
+fn kept_step(missing: bool) -> Step {
+    let value = if missing { serde_json::json!({"missing":true}) } else { serde_json::json!({}) };
+    Step::State { name: state::KEPT.into(), value: Some(Arc::new(value)) }
+}
+
 /// An agent's call of a queue tool.
 pub(super) const TOOL: &str = "tool";
 /// A request another computer sent here to be made. Kept while it can still come again: one sent
@@ -282,12 +312,17 @@ pub(super) const ADDED: &str = "added";
 pub(super) struct Saved {
     database: Arc<Database>,
     view: RwLock<Option<Arc<View>>>,
+    /// The database was here and isn't any more: what's read is empty, and says nothing of the list.
+    missing: AtomicBool,
     /// Changes go to disk, and then into the view, one after another.
     saving: Mutex<()>,
     removing_labels: tokio::sync::Mutex<()>,
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Saved>>>> = LazyLock::new(Default::default);
+
+/// Beside the database once there was one: it tells one that went missing from one that never was.
+const RECEIPT: &str = "queue.kept";
 
 /// The change this thread is putting together.
 struct Making {
@@ -313,6 +348,7 @@ impl Saved {
         let saved = Arc::new(Self {
             database: Database::at(root.join("queue.db")),
             view: RwLock::new(None),
+            missing: AtomicBool::new(false),
             saving: Mutex::new(()),
             removing_labels: Default::default(),
         });
@@ -331,9 +367,45 @@ impl Saved {
         if let Some(view) = kept() {
             return Ok(view);
         }
-        let view = Arc::new(self.database.read(View::load)?);
+        let mut view = self.database.read(View::load)?;
+        self.compare(&mut view)?;
+        let view = Arc::new(view);
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(view.clone());
         Ok(view)
+    }
+
+    /// Whether the list went missing, and no other computer gave it back yet (`commit`).
+    pub(super) fn missing(&self) -> bool {
+        self.missing.load(Ordering::Acquire)
+    }
+
+    /// Compares the database with its receipt, as it's first read. An empty one that isn't what the
+    /// receipt is of is a new one in place of what was here, also after a restart.
+    fn compare(&self, view: &mut View) -> Result<(), Error> {
+        let root = self.database.folder();
+        let receipt = root.join(RECEIPT);
+        let had = receipt.try_exists()?;
+        let kept = view.states.get(state::KEPT);
+        let missing = had && kept.map_or_else(
+            || view.own.is_empty() && !view.states.contains_key(state::MAIN) && !view.states.contains_key(state::COPY),
+            |kept| kept["missing"] == true);
+        let says = kept.is_some_and(|kept| (kept["missing"] == true) == missing);
+        if missing {
+            eprintln!("Work Queue: queue.db was in {} and is missing. That isn't an empty list: Kuvo waits for your other computers to give it back. To start an empty one instead, stop Kuvo, delete {RECEIPT} there and start it again.", root.display());
+            self.missing.store(true, Ordering::Release);
+        }
+        // (Where it can't be saved now, the list is as readable as before. The next start does it.)
+        let saved = (|| {
+            if !says {
+                let step = kept_step(missing);
+                self.database.write(|tables| step.save(tables))?;
+                view.apply(&step)?;
+            }
+            if !had { kuvo_store::files::write_atomic(&receipt, b"1")?; }
+            Ok::<_, Error>(())
+        })();
+        if let Err(error) = saved { eprintln!("Work Queue: {RECEIPT} wasn't saved: {error}"); }
+        Ok(())
     }
 
     fn commit(&self, mut steps: Vec<Step>) -> Result<(), Error> {
@@ -344,11 +416,34 @@ impl Saved {
         for step in &steps {
             view.apply(step)?;
         }
+        // A receipt can remove a row without a new copy arriving. Older row
+        // normalization can also change a copy on opening. Neither operation
+        // has a sender's check for the resulting rows.
+        if steps.iter().rev().find_map(|step| match step {
+            Step::State { name, .. } if name == state::COPY => Some(false),
+            Step::Items { place: Place::Copy, .. } => Some(true),
+            _ => None,
+        }) == Some(true) && let Some(mut mark) = view.state::<Mark>(state::COPY)?.filter(|m| !m.check.is_empty()) {
+            mark.check.clear();
+            let value = serde_json::to_value(mark).map_err(io::Error::other)?;
+            let invalidate = Step::State { name: state::COPY.into(), value: Some(Arc::new(value)) };
+            view.apply(&invalidate)?;
+            steps.push(invalidate);
+        }
         for step in counted(&before, &view, &steps, |id| Ok(self.database.read(|tables| tables.made(id))?.is_some()))? {
             view.apply(&step)?;
             steps.push(step);
         }
+        // The main's list, or the one another computer gave this one as the main.
+        let given = self.missing() && (view.states.contains_key(state::COPY)
+            || view.state::<MainMark>(state::MAIN)?.is_some_and(|mark| mark.ready));
+        if given {
+            let step = kept_step(false);
+            view.apply(&step)?;
+            steps.push(step);
+        }
         self.database.write(|tables| steps.iter().try_for_each(|step| step.save(tables)))?;
+        if given { self.missing.store(false, Ordering::Release); }
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
         if steps.iter().any(Step::told) {
             store::notify_readers();
@@ -364,7 +459,7 @@ impl Saved {
 /// it changed, and what others asked for by it that isn't `known` yet. So is another computer taking
 /// the queue over, from what the others hold: its copy, or its own from before.
 fn counted(before: &View, after: &View, steps: &[Step], known: impl Fn(&str) -> Result<bool, Error>) -> Result<Vec<Step>, Error> {
-    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, .. } | Step::Made { .. }));
+    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, .. } | Step::Made { .. } | Step::Fence { kind: Fence::Deleted, .. }));
     let marks = steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN));
     if !changes && !marks {
         return Ok(Vec::new());
@@ -390,6 +485,12 @@ fn counted(before: &View, after: &View, steps: &[Step], known: impl Fn(&str) -> 
     };
     let mut made = BTreeMap::<String, Vec<String>>::new();
     for step in steps {
+        // A permanent removal is distinct from an item moving away. A reserved receipt in
+        // the checked part survives even a beta 104 computer relaying the change.
+        if let Step::Fence { kind: Fence::Deleted, id, value } = step {
+            let at = value["at"].as_f64().unwrap_or_default() as i64;
+            made.entry(id.clone()).or_default().push(steps::deletion(id, at));
+        }
         if let Step::Made { id, made: Made { item, .. } } = step
             && !known(id)? && !made.get(item).is_some_and(|all| all.contains(id))
         {
@@ -512,11 +613,24 @@ impl Store {
     pub(super) fn open(&self) -> Result<(), Error> {
         let left = self.left_in_files();
         let view = self.saved.view()?;
+        // A computer running beta 104 understood the removal and kept its receipt
+        // with ordinary operations. Give it the same lifetime as a local deletion.
+        let markers = self.saved.database.read(|tables| tables.deletion_markers())?;
+        if !markers.is_empty() {
+            let setup = view.state::<Mark>(state::COPY)?.map(|mark| mark.setup)
+                .or(view.state::<MainMark>(state::MAIN)?.map(|mark| mark.setup));
+            let fences: Vec<_> = markers.into_iter().filter_map(|(marker, id)| {
+                let at = steps::deleted_at(&id, &marker)?;
+                let value = serde_json::json!({"id":id,"setup":setup,"at":at});
+                Some(Step::Fence { kind: Fence::Deleted, id, value })
+            }).collect();
+            if !fences.is_empty() { self.saved.commit(fences)?; }
+        }
         let places = [Place::Own, Place::Copy].into_iter().chain(view.merges.keys().map(|setup| Place::Merge(setup.clone())));
         for place in places {
             let kept: Vec<_> = view.items(&place).iter().filter(|item| older::kept_more(&item.saved))
                 .map(|item| Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))).collect();
-            if !kept.is_empty() { self.saved.commit(items_steps(&view.items(&place), place, kept, Vec::new())?)?; }
+            if !kept.is_empty() { self.saved.commit(items_steps(&view, place, kept, Vec::new())?)?; }
         }
         if left {
             eprintln!("Work Queue: the list an earlier version kept in files here was never moved into queue.db, so this computer starts with an empty one. The files in {} are as they were.", self.root.display());
@@ -537,11 +651,88 @@ impl Store {
     /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
     /// there as it is already isn't saved again.) With each, what other computers asked for in it.
     pub(super) fn save_items(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
-        let steps = items_steps(&self.view()?.items(&place), place, put, gone)?;
-        self.change(|| steps.into_iter().try_for_each(|step| match step {
-            Step::Made { id, made } => self.put_made(&id, made),
-            step => self.step(step),
-        }))
+        let mut put = put;
+        if place == Place::Own && !put.is_empty() {
+            let own = self.view()?.items(&place);
+            let now = kuvo_store::now_ms();
+            for row in &mut put {
+                let id = row.id().unwrap_or_default();
+                let old = own.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, id)))
+                    .ok().map(|index| &own[index])
+                    .or_else(|| row.item.get("handedBy").and_then(|_| own.iter().find(|item| item.id == id)));
+                if let Some(old) = old {
+                    let old = &old.saved;
+                    if row.item.as_object() != Some(old) {
+                        super::copies::reconcile::record(&Value::Object((**old).clone()), &mut row.item, &self.computer, now);
+                    }
+                }
+            }
+        }
+        self.adopt(place, put, gone)
+    }
+
+    /// A copy or a merge carries its own stamps. Receiving it isn't an edit.
+    pub(super) fn adopt(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
+        let setup = match &place {
+            Place::Merge(setup) => Some(setup.clone()),
+            _ => self.state::<Mark>(state::COPY)?.map(|mark| mark.setup),
+        };
+        self.adopt_rows(place, put, gone, Some(setup.as_deref())).map(drop)
+    }
+
+    /// The position still belongs to this delivery when a local receipt
+    /// withholds a row. Its check and any steps leading to it no longer do.
+    /// An empty check is the existing instruction to count the actual rows.
+    /// `withholds`: the main can be told of what was removed for good. A copy of one that can't
+    /// (beta 104) is what that main has: without a row of its, the copy would never be at its check,
+    /// and the whole queue would come again for each change and each minute.
+    pub(super) fn adopt_copy(&self, mut mark: Mark, put: Vec<Row>, gone: Vec<String>, withholds: bool) -> Result<bool, Error> {
+        self.change(|| {
+            let exact = self.adopt_rows(Place::Copy, put, gone, withholds.then_some(Some(mark.setup.as_str())))?;
+            if !exact { mark.check.clear(); }
+            self.put_state(state::COPY, &mark)?;
+            Ok(exact)
+        })
+    }
+
+    /// `withholds`: rows removed for good in this setup are left out.
+    fn adopt_rows(&self, place: Place, put: Vec<Row>, mut gone: Vec<String>, withholds: Option<Option<&str>>) -> Result<bool, Error> {
+        let mut exact = true;
+        // Copies, checked steps and pending returns can race a permanent
+        // removal. Reject the ID even if the sender lost its own receipt.
+        let put = if place == Place::Own || put.is_empty() {
+            put
+        } else {
+            let mut live = Vec::with_capacity(put.len());
+            for row in put {
+                if let Some(id) = row.id() && let Some(setup) = withholds && has_deleted_receipt(self, setup, id)? {
+                    exact = false;
+                    gone.push(id.into());
+                } else {
+                    exact &= !row.item.as_object().is_some_and(older::kept_more);
+                    live.push(row);
+                }
+            }
+            live
+        };
+        let steps = items_steps(&*self.view()?, place, put, gone)?;
+        self.change(|| {
+            for step in steps {
+                if let Step::Items { place: Place::Merge(setup), gone, .. } = &step {
+                    for id in gone {
+                        let key = format!("{setup} {id}");
+                        if self.kept_change(change::MERGE_MADE, &key)?.is_some() {
+                            self.remove_change(change::MERGE_MADE, &key)?;
+                        }
+                    }
+                }
+                match step {
+                    Step::Made { id, made } => self.put_made(&id, made)?,
+                    step => self.step(step)?,
+                }
+            }
+            Ok(exact)
+        })
     }
 
     pub(super) fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
@@ -589,6 +780,19 @@ impl Store {
         self.step(Step::Change { kind, id: id.into(), value: None })
     }
 
+    /// How many items are known to be deleted for good.
+    pub(super) fn deletions(&self) -> Result<u64, Error> {
+        Ok(self.saved.database.read(|tables| tables.deletions())?)
+    }
+
+    pub(super) fn deleted(&self, setup: &str) -> Result<Vec<(String, i64)>, Error> {
+        let all = self.saved.database.read(|tables| tables.deleted())?;
+        let mut deleted: Vec<_> = all.into_iter().filter(|(_, v)| v["setup"].as_str().is_none_or(|id| id == setup))
+            .map(|(id, v)| (id, v["at"].as_f64().unwrap_or_default() as i64)).collect();
+        deleted.sort_unstable_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        Ok(deleted)
+    }
+
     pub(super) fn fence(&self, kind: Fence, id: &str) -> Result<Option<Value>, Error> {
         self.latest(
             |step| match step {
@@ -631,7 +835,9 @@ impl Store {
         let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
         let mut by_item = HashMap::<String, Vec<String>>::new();
         for (id, item) in self.saved.database.read(|tables| tables.all_made())? {
-            by_item.entry(item).or_default().push(id);
+            if !id.starts_with('!') {
+                by_item.entry(item).or_default().push(id);
+            }
         }
         Ok((view, by_item))
     }
@@ -722,6 +928,81 @@ mod tests {
         assert!(titles(&store).is_empty());
     }
 
+    fn removed_database(home: &Path) -> Store {
+        // (No other store of the home is open here any more.)
+        let root = home.join("run/work-queue");
+        for name in ["queue.db", "queue.db-wal", "queue.db-shm"] {
+            let _ = std::fs::remove_file(root.join(name));
+        }
+        let store = Store::new(home);
+        store.open().unwrap();
+        store
+    }
+
+    #[test]
+    fn a_missing_database_is_never_an_empty_list() {
+        let home = tempfile::tempdir().unwrap();
+        {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.available().unwrap();
+            store.save_items(Place::Own, vec![row("one")], Vec::new()).unwrap();
+        }
+        {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.available().unwrap();
+            assert_eq!(titles(&store).len(), 1);
+        }
+        assert!(matches!(removed_database(home.path()).available(), Err(Error::Missing)));
+        // Also after another start, with something of its own in the new one.
+        {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.put_state(state::OPENED, &json!({"at":1})).unwrap();
+            assert!(matches!(store.available(), Err(Error::Missing)));
+        }
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        assert!(matches!(store.available(), Err(Error::Missing)));
+        // The main gives its list: it's that one from then on.
+        let mark = Mark { setup: "lab".into(), main: "main".into(), term: 2, seq: 1, check: "given".into() };
+        store.put_state(state::COPY, &mark).unwrap();
+        store.available().unwrap();
+        drop(store);
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        store.available().unwrap();
+        drop(store);
+        // One who wants to begin again takes the receipt away too.
+        std::fs::remove_file(home.path().join("run/work-queue").join(RECEIPT)).unwrap();
+        removed_database(home.path()).available().unwrap();
+    }
+
+    #[test]
+    fn an_empty_list_and_one_an_earlier_version_kept_are_never_called_missing() {
+        let home = tempfile::tempdir().unwrap();
+        for _ in 0..3 {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.available().unwrap();
+        }
+        // Beta 104 saves no receipt, and its list has nothing about one.
+        let home = tempfile::tempdir().unwrap();
+        for receipt in [false, true] {
+            let store = Store::new(home.path());
+            let one = row("one");
+            store.saved.database.write(|tables| {
+                tables.remove_state(state::KEPT)?;
+                tables.put_item(OWN, &one.owner, one.item.as_object().unwrap())
+            }).unwrap();
+            assert_eq!(store.root.join(RECEIPT).exists(), receipt);
+            store.open().unwrap();
+            store.available().unwrap();
+            assert_eq!(titles(&store).len(), 1);
+        }
+    }
+
     /// What an earlier version kept in an item is never in one here, whoever it comes from and also
     /// where it was saved with it: a change of it is as small as any, and others get there by it.
     #[test]
@@ -765,7 +1046,10 @@ mod tests {
         let before = was.state::<MainMark>(state::MAIN).unwrap().unwrap();
         let steps = store.steps_since(&before.check).unwrap().unwrap();
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0]["items"][0][1], json!({"title":"Reaped"}));
+        let patch = &steps[0]["items"][0][1];
+        assert_eq!(patch["title"], "Reaped");
+        assert_eq!(patch.as_object().unwrap().len(), 2);
+        assert!(patch["revisions"][1]["title"].is_array());
         let diff = serde_json::from_value(steps[0].clone()).unwrap();
         assert!(steps::Applying::new(&was.items(&Place::Own), before.position(), before.check).take(&diff));
     }

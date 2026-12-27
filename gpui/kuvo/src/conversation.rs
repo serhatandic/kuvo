@@ -15,7 +15,7 @@ mod stretch;
 pub(crate) use sign_ins::OpenIntegration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::asks::Asks;
@@ -31,6 +31,7 @@ use kuvo_ui::{
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionState},
+    stage::{arrives, ease_out, ramp},
     theme::{radius, space},
 };
 
@@ -41,7 +42,10 @@ use kuvo_box::messages::{Content, Message};
 use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
 use crate::entries::{self, BotRow, Entry, Fold};
+use crate::first_jobs::FirstJobs;
 use crate::work_bars::WorkBars;
+
+pub(crate) const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 const QUEUE_ROW_HEIGHT: gpui::Pixels = kuvo_ui::on_box::ROW;
 
@@ -179,6 +183,32 @@ pub struct JobChange {
     pub failed: Option<String>,
 }
 
+/// One of yours on its way down to its place.
+struct Flight {
+    id: String,
+    /// Where on the window it leaves.
+    from: Pixels,
+    since: std::time::Instant,
+}
+
+impl Flight {
+    /// How long it takes, from a moment after the press.
+    const FROM: f32 = 0.04;
+    const TAKES: f32 = 0.5;
+
+    /// How far it is.
+    fn p(&self, cx: &App) -> f32 {
+        let t = cx.background_executor().now().saturating_duration_since(self.since).as_secs_f32();
+        ease_out(ramp(t, Self::FROM, Self::TAKES))
+    }
+
+    /// Its `row`, where it is by now.
+    fn drawn(&self, row: AnyElement, cx: &App) -> AnyElement {
+        let p = self.p(cx);
+        arrives(self.from, px(-60.), p, div().opacity(ramp(p, 0.1, 0.5)).child(row)).into_any_element()
+    }
+}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -248,9 +278,11 @@ pub struct ConversationView {
     /// A subagent that takes no messages, as its box says: why, and the conversation that started
     /// it (its id and title), in the composer's place.
     refuses: Option<Refuses>,
-    /// Chief's greeting, checklist, sign-in and starters, as its box says them; none for any
-    /// other conversation.
+    /// Chief's guide, as his box says it; none for any other conversation.
     chief: Option<crate::chief::Shown>,
+    /// What Chief asks first, in his greeting's place.
+    first_jobs: Option<Entity<FirstJobs>>,
+    flight: Option<Flight>,
     follow: Option<Rc<Follow<ConversationUpdate>>>,
     _follow_task: Option<Task<()>>,
     _asks_follow: Option<Follow<Followed<Asks>>>,
@@ -280,6 +312,9 @@ pub struct ConversationView {
     beside: crate::ask_card::Beside,
     /// The whole conversation's, so the card can tell the keyboard is somewhere in it.
     focus: FocusHandle,
+    /// What stands in the composer's place, and whether the composer was there as last drawn.
+    in_place: FocusHandle,
+    had_composer: bool,
     /// What's selected in its messages, and the keyboard for it (⌘C, ⌘A) once you select there.
     selection: SelectionState,
     search: Option<find::Search>,
@@ -292,6 +327,9 @@ pub struct ConversationView {
     nearest: BoxClient,
     account_sheet: Option<(Entity<SignIn>, Subscription)>,
     live: bool,
+    hide: Option<Task<()>>,
+    paused: bool,
+    _queue_task: Option<Task<()>>,
     _queue_follow: Option<Follow<Followed<Queue>>>,
     tasks: Vec<Task<()>>,
     /// Yours on its way, drawn again as the composer says it changed.
@@ -380,7 +418,7 @@ pub fn bind_keys(cx: &mut App) {
 
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
+        if self.has_composer() { self.composer.focus_handle(cx) } else { self.focus.clone() }
     }
 }
 
@@ -455,6 +493,8 @@ impl ConversationView {
             composer,
             refuses: None,
             chief: None,
+            first_jobs: None,
+            flight: None,
             follow: None,
             _follow_task: None,
             _asks_follow: None,
@@ -481,6 +521,8 @@ impl ConversationView {
             asks_failed: None,
             beside: Default::default(),
             focus: cx.focus_handle(),
+            in_place: cx.focus_handle(),
+            had_composer: true,
             selection: SelectionState::new(),
             search: None,
             transcript: cx.focus_handle(),
@@ -489,6 +531,9 @@ impl ConversationView {
             nearest: nearest.clone(),
             account_sheet: None,
             live,
+            hide: None,
+            paused: false,
+            _queue_task: None,
             _queue_follow: None,
             tasks: Vec::new(),
             _outgoing: outgoing,
@@ -551,49 +596,86 @@ impl ConversationView {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
             view.follow_messages(cx);
-            view.follow_project(cx);
-            // What it asks, as the box words it, now and as it changes.
-            let asks = computer.map_or_else(|| client.follow_asks(&session), |computer| nearest.follow_peer_asks(&session, computer));
-            let updates = asks.updates().clone();
-            view._asks_follow = Some(asks);
-            // What waits its turn, now and as it changes.
-            let queue = view.composer.read(cx).delivery_box().follow_queue(&session);
-            let queued = queue.updates().clone();
-            view._queue_follow = Some(queue);
-            view.tasks.push(cx.spawn(async move |this, cx| {
-                while let Ok(update) = queued.recv().await {
-                    let taken = match update {
-                        Followed::Now(queue) => this.update(cx, |this, cx| this.take_queue(queue, cx)),
-                        // What it said last stays, saying it couldn't be read now.
-                        // (Not for the coding agents' state: the line over the composer says it.)
-                        Followed::Failed(error) if about_agents(&error) => Ok(()),
-                        Followed::Failed(error) => this.update(cx, |this, cx| {
-                            this.queue_failed = Some(format!("The queue couldn’t be read: {error}"));
-                            cx.notify();
-                        }),
-                    };
-                    if taken.is_err() {
-                        break;
-                    }
-                }
-            }));
-            view._asks_task = Some(cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
-                    let taken = match update {
-                        Followed::Now(asks) => this.update(cx, |this, cx| this.take_asks(asks, cx)),
-                        Followed::Failed(error) if about_agents(&error) => Ok(()),
-                        Followed::Failed(error) => this.update(cx, |this, cx| {
-                            this.asks_failed = Some(format!("What it asks you couldn’t be read: {error}"));
-                            cx.notify();
-                        }),
-                    };
-                    if taken.is_err() {
-                        break;
-                    }
-                }
-            }));
+            view.follow_details(cx);
         }
         view
+    }
+
+    /// A quick switch of pages leaves every feed in place. Once hidden, keep
+    /// what was drawn, the list position and the reader's own revision.
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !self.live { return; }
+        if visible {
+            self.hide = None;
+            if std::mem::take(&mut self.paused) {
+                if let Some(follow) = &self.follow { follow.set_visible(true); }
+                self.bars.update(cx, |bars, cx| bars.follow_background(cx));
+                self.follow_details(cx);
+            }
+        } else if !self.paused && self.hide.is_none() {
+            let wait = cx.background_executor().timer(HIDE_AFTER);
+            self.hide = Some(cx.spawn(async move |this, cx| {
+                wait.await;
+                this.update(cx, |this, cx| {
+                    this.paused = true;
+                    if let Some(follow) = &this.follow { follow.set_visible(false); }
+                    this.stop_details();
+                    this.composer.update(cx, |composer, cx| composer.set_shown(false, cx));
+                    this.bars.update(cx, |bars, _| bars.pause_background());
+                }).ok();
+            }));
+        }
+    }
+
+    fn stop_details(&mut self) {
+        self._queue_follow = None;
+        self._queue_task = None;
+        self._asks_follow = None;
+        self._asks_task = None;
+    }
+
+    fn follow_details(&mut self, cx: &mut Context<Self>) {
+        self.follow_project(cx);
+        // What it asks, as the box words it, now and as it changes.
+        let asks = self.edit_computer.as_deref().map_or_else(|| self.client.follow_asks(&self.session), |computer| self.nearest.follow_peer_asks(&self.session, computer));
+        let updates = asks.updates().clone();
+        self._asks_follow = Some(asks);
+        // What waits its turn, now and as it changes.
+        let queue = self.composer.read(cx).delivery_box().follow_queue(&self.session);
+        let queued = queue.updates().clone();
+        self._queue_follow = Some(queue);
+        self._queue_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(update) = queued.recv().await {
+                let taken = match update {
+                    Followed::Now(queue) => this.update(cx, |this, cx| this.take_queue(queue, cx)),
+                    // What it said last stays, saying it couldn't be read now.
+                    // (Not for the coding agents' state: the line over the composer says it.)
+                    Followed::Failed(error) if about_agents(&error) => Ok(()),
+                    Followed::Failed(error) => this.update(cx, |this, cx| {
+                        this.queue_failed = Some(format!("The queue couldn’t be read: {error}"));
+                        cx.notify();
+                    }),
+                };
+                if taken.is_err() {
+                    break;
+                }
+            }
+        }));
+        self._asks_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                let taken = match update {
+                    Followed::Now(asks) => this.update(cx, |this, cx| this.take_asks(asks, cx)),
+                    Followed::Failed(error) if about_agents(&error) => Ok(()),
+                    Followed::Failed(error) => this.update(cx, |this, cx| {
+                        this.asks_failed = Some(format!("What it asks you couldn’t be read: {error}"));
+                        cx.notify();
+                    }),
+                };
+                if taken.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     pub fn session(&self) -> &str {
@@ -916,17 +998,13 @@ impl ConversationView {
         }
     }
 
-    /// Chief's guide (its greeting, checklist, sign-in and starters), as its box says it; none
-    /// for any other conversation. While no agent is signed in, the sign-in takes the composer's
-    /// place and nothing is sent.
+    /// Chief's guide, as its box says it; none for any other conversation. While nothing answers him
+    /// and nothing that will is on its way, the sign-in takes the composer's place and nothing is
+    /// sent.
     pub fn set_chief(&mut self, chief: Option<crate::chief::Shown>, cx: &mut Context<Self>) {
         let read_only = self.refuses.is_some() || chief.as_ref().is_some_and(|chief| chief.signing_in());
         self.composer.update(cx, |composer, cx| composer.set_read_only(read_only, cx));
         self.chief = chief;
-        // (Its greeting's row, its checklist under it, drawn again.)
-        if !self.entries.is_empty() {
-            self.list.changed(0);
-        }
         cx.notify();
     }
 
@@ -934,10 +1012,76 @@ impl ConversationView {
         self.chief.as_ref()
     }
 
-    /// Whether you've written here: anything of yours in it, sent or on its way.
-    fn has_written(&self, cx: &App) -> bool {
-        self.entries.iter().any(|entry| matches!(entry, Entry::Outgoing { .. }) || matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if !user.is_box_note())))
-            || !self.composer.read(cx).outgoing().is_empty()
+    /// Whether there's a composer to write in: nothing stands in its place.
+    fn has_composer(&self) -> bool {
+        self.refuses.is_none() && !self.chief.as_ref().is_some_and(crate::chief::Shown::signing_in)
+    }
+
+    /// The keyboard goes with what's there to use: to the page as something takes the composer's
+    /// place, where the composer had it, and to the composer once it's back.
+    fn keyboard_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has = self.has_composer();
+        if std::mem::replace(&mut self.had_composer, has) == has {
+            return;
+        }
+        let at = if has { self.focus.is_focused(window) || self.in_place.contains_focused(window, cx) } else { self.composer.focus_handle(cx).contains_focused(window, cx) };
+        if at {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+    }
+
+    /// Whether the message `id` was taken back from here before it went, or couldn't go.
+    pub(crate) fn never_went(&self, id: &str, cx: &App) -> bool {
+        self.composer.read(cx).took_back(id)
+    }
+
+    pub(crate) fn couldnt_go(&self, id: &str, cx: &App) -> bool {
+        self.composer.read(cx).outgoing().iter().any(|outgoing| outgoing.id == id && outgoing.failed.is_some())
+    }
+
+    /// What Chief asks first, which his chat shows in his greeting's place from then on.
+    pub fn set_first_jobs(&mut self, jobs: Option<Entity<FirstJobs>>, cx: &mut Context<Self>) {
+        if self.first_jobs != jobs {
+            self.first_jobs = jobs;
+            if !self.entries.is_empty() {
+                self.list.changed(0);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Whether it was read and holds only its bot's greeting: nothing was said since.
+    pub fn only_greets(&self) -> bool {
+        self.has_answered() && self.entries.len() == 1 && self.greeting().is_some()
+    }
+
+    /// Whether its bot has said nothing after its greeting yet, or is still at it.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        let answers = |entry: &Entry| matches!(entry, Entry::Words { .. } | Entry::Steps { .. } | Entry::Proposed { .. });
+        self.running || !self.entries.iter().skip(1).any(answers)
+    }
+
+    /// Its bot's greeting, where that's among what's shown: what it says first, before anyone wrote.
+    fn greeting(&self) -> Option<&Entry> {
+        self.entries.first().filter(|entry| matches!(entry, Entry::Words { .. } | Entry::Steps { .. }))
+    }
+
+    /// Whether what was said with the message `id` of yours has its answer: its agent is done with it.
+    pub(crate) fn was_answered(&self, id: &str) -> bool {
+        let Some(at) = self.entries.iter().position(|entry| entry.key() == id && !matches!(entry, Entry::Outgoing { .. })) else { return false };
+        let since = &self.entries[at + 1..];
+        let next = since.iter().position(|entry| matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if !user.is_box_note())));
+        (next.is_some() || !self.running) && since[..next.unwrap_or(since.len())].iter().any(|entry| matches!(entry, Entry::Words { .. } | Entry::Steps { .. } | Entry::Proposed { .. }))
+    }
+
+    /// The message `id` of yours comes down to its place from where its words were pressed (`from`,
+    /// on the window, where that's known).
+    pub(crate) fn comes_from(&mut self, id: String, from: Option<Pixels>, cx: &mut Context<Self>) {
+        self.show_newest(cx);
+        if let Some(from) = from.filter(|_| !cx.reduce_motion()) {
+            self.flight = Some(Flight { id, from, since: cx.background_executor().now() });
+        }
+        cx.notify();
     }
 
     pub fn refuses(&self) -> Option<&Refuses> {
@@ -1508,6 +1652,13 @@ impl ConversationView {
                 }
             }
         }
+        // (Waiting for what its box says under it, nothing running: Edit and Remove, as for one
+        // that's still here.)
+        for (entry, _) in &mut drawn {
+            if let Entry::Outgoing { id, failed: None, held, .. } = entry && !running && listed.get(id.as_str()).is_some_and(|item| item.goes_by_itself()) {
+                *held = true;
+            }
+        }
         // (Its agent has it: drawn again, without what was offered on it.)
         for (entry, revision) in &mut drawn {
             if let Entry::Outgoing { id, .. } = entry && listed.get(id.as_str()).is_some_and(|item| item.handed_over()) {
@@ -1646,6 +1797,7 @@ impl ConversationView {
                 // The composer lives in the workspace even when the conversation view has closed.
                 cx.update(|cx| composer.update(cx, |composer, cx| {
                     composer.let_go(&item, cx);
+                    composer.take_back(&item, cx);
                     if let (true, Some(removed)) = (pending.removal.edit, removed) {
                         composer.restore_queue_removal(removed, cx);
                     }
@@ -1816,7 +1968,8 @@ impl ConversationView {
 
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         if !self.live { return; }
-        let folder = self.composer.read(cx).folder_on_screen();
+        // Losing the folder releases both the watch and the question it supplied.
+        let folder = self.composer.read(cx).folder_on_screen().filter(|_| !self.paused);
         if self.asks.read(cx).project_folder() != folder {
             let folder = folder.map(str::to_owned);
             self.asks.update(cx, |card, cx| card.follow_project(folder, false, cx));
@@ -1858,7 +2011,6 @@ impl ConversationView {
         for (ix, entry) in self.entries.iter().enumerate() {
             if matches!(entry, Entry::Proposed { .. } | Entry::Changed { .. }) { self.list.changed(ix); }
         }
-        self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows while it does: the newest steps drawn again.
         if let Some(ix) = self.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) {
             self.list.changed(ix);
@@ -2171,9 +2323,9 @@ impl ConversationView {
     pub(crate) fn stay_as_shown(&mut self) {
         self.follow = None;
         self._follow_task = None;
-        self._queue_follow = None;
-        self._asks_follow = None;
-        self._asks_task = None;
+        self.live = false;
+        self.hide = None;
+        self.stop_details();
     }
 
     /// Where it's read up to (none: at its latest, following it), as the window keeps it to open
@@ -2869,31 +3021,35 @@ impl ConversationView {
             .collect()
     }
 
-    /// Under one of yours waiting for the agent's next step (its box holds it): Edit takes it back to
-    /// the composer, Remove takes it back for good, as the queue offers them.
+    /// Under one of yours its box holds, for the agent's next step (or until there's a model to
+    /// answer it: then nothing sends it now): Edit takes it back to the composer, Remove takes it
+    /// back for good, as the queue offers them.
     fn waiting_actions(&self, id: &str, view: &Entity<ConversationView>) -> AnyElement {
+        let listed = self.queued().iter().find(|item| item.id == id);
         // (The agent has it: nothing takes it back any more.)
-        if self.queued().iter().any(|item| item.id == id && item.handed_over()) {
+        if listed.is_some_and(Item::handed_over) {
             return div().into_any_element();
         }
+        let sends = !listed.is_some_and(Item::goes_by_itself);
         let (now, edit, remove) = (view.clone(), view.clone(), view.clone());
         let (now_id, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
         let (now_selector, edit_selector, remove_selector) = (format!("now-waiting-{id}"), format!("edit-waiting-{id}"), format!("remove-waiting-{id}"));
         div()
             .flex()
             .gap(space::S1)
-            .child(div().debug_selector(move || now_selector).child(Button::new(SharedString::from(format!("now-waiting-{id}")), "Send Now").ghost().size(ButtonSize::Small)
+            .when(sends, |d| d.child(div().debug_selector(move || now_selector).child(Button::new(SharedString::from(format!("now-waiting-{id}")), "Send Now").ghost().size(ButtonSize::Small)
                 .tooltip("Send Now: stops the agent's current step and gives it this")
                 .on_click(move |_, _, cx| {
                     now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), None, cx));
-                })))
-            .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+                }))))
+            // (It's written in the composer: not while there's none.)
+            .when(self.has_composer(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |this, cx| {
                     this.edit_waiting(edit_id.clone(), false, cx);
                     let focus = this.composer.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
                 });
-            })))
+            }))))
             .child(div().debug_selector(move || remove_selector).child(Button::new(SharedString::from(format!("remove-waiting-{id}")), "Remove").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                 remove.update(cx, |this, cx| this.unqueue(remove_id.clone(), false, cx));
             })))
@@ -2910,11 +3066,11 @@ impl ConversationView {
         div()
             .flex()
             .gap(space::S1)
-            .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-unsent-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+            .when(self.has_composer(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-unsent-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |composer, cx| composer.edit_unsent(&edit_id, cx));
                 let focus = edit.focus_handle(cx);
                 window.focus(&focus, cx);
-            })))
+            }))))
             .child(div().debug_selector(move || remove_selector).child(Button::new(SharedString::from(format!("remove-unsent-{id}")), "Remove").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                 remove.update(cx, |composer, cx| composer.remove_unsent(&remove_id, cx));
             })))
@@ -3246,9 +3402,17 @@ impl Render for ConversationView {
         self.wire_asks(cx);
         self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         self.give_back_keys(window, cx);
+        self.keyboard_follows(window, cx);
         // (↓ was pressed over a stretch.)
         if self.back.is_some() && !self.list.is_apart() {
             self.show_newest(cx);
+        }
+        if let Some(flight) = &self.flight {
+            if flight.p(cx) < 1. {
+                window.request_animation_frame();
+            } else {
+                self.flight = None;
+            }
         }
         let find = self.find_bar(cx);
         let view = cx.entity();
@@ -3306,7 +3470,13 @@ impl Render for ConversationView {
             };
             let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(&end_of);
             let items = self.chat_references.items();
-            let list = chat_list(&self.list, move |ix, _window, cx| {
+            let first = self.first_jobs.clone().filter(|_| self.greeting().is_some());
+            self.list.fill_first(first.is_some());
+            let (rows, reach_job) = (self.list.clone(), reach.clone());
+            let list = chat_list(&self.list, move |ix, window, cx| {
+                if ix == 0 && let Some(jobs) = &first {
+                    return crate::first_jobs::row(jobs, rows.first_room(), reach_job.clone(), window, cx).into_any_element();
+                }
                 let cx: &App = cx;
                 let this = list_view.read(cx);
                 let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
@@ -3338,6 +3508,8 @@ impl Render for ConversationView {
                     }
                     Entry::Earlier => this.earlier_row(&list_view, cx),
                     Entry::Later => this.later_row(&list_view),
+                    // (Its box has it, or it's still here.)
+                    Entry::Outgoing { id, failed: None, held: true, .. } if this.queued().iter().any(|item| item.id == *id) => this.waiting_actions(id, &list_view),
                     Entry::Outgoing { id, failed: Some(_), .. } | Entry::Outgoing { id, held: true, .. } => this.unsent_actions(id),
                     Entry::Outgoing { id, waits: true, .. } => this.waiting_actions(id, &list_view),
                     _ => div().into_any_element(),
@@ -3479,19 +3651,10 @@ impl Render for ConversationView {
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });
-                // Chief's greeting, its first words: as a message of its own, with its checklist
-                // right under them.
-                let greeting = this.chief.as_ref().filter(|_| ix == 0).and_then(|chief| Some((chief, entries::agent_words(entry, &this.selection, &looks)?)));
-                let row = match greeting {
-                    Some((chief, words)) => {
-                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
-                        let greeting = crate::chief::greeting(chief, words, cx);
-                        match bot {
-                            Some(row) => entries::frame_for_bot(ix, entry, greeting, space::S5, actions, row, &around, &looks),
-                            None => entries::frame_with(ix, entry.key(), greeting, false, actions),
-                        }
-                    }
-                    None => entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx),
+                let row = entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx);
+                let row = match this.flight.as_ref().filter(|flight| flight.id == entry.key()) {
+                    Some(flight) => flight.drawn(row, cx),
+                    None => row,
                 };
                 match reply {
                     Some(_) => {
@@ -3696,14 +3859,11 @@ impl ConversationView {
         } else {
             let asking = self.asks.read(cx).is_asking();
             self.composer.update(cx, |composer, cx| composer.set_asking(asking, cx));
-            // Chief, before any coding agent is signed in: what to sign in to, in the composer's
-            // place; once one is, a few starters over it until you've written.
-            let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
-            // (Before any agent is signed in there's no model to say: the row says its notices alone.)
+            // Chief, with nothing to think with and nothing on its way: the sign-in, in the
+            // composer's place.
+            let chief_sign_in = self.chief.as_ref().and_then(|chief| crate::chief::sign_in(chief, cx));
+            // (There's no model to say then: the row says its notices alone.)
             let bare_row = chief_sign_in.is_some() && self.refuses.is_none();
-            if chief_sign_in.is_none() && let Some(chief) = &self.chief && !chief.guide.starters.is_empty() && !self.has_written(cx) {
-                over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
-            }
             let in_place = self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in);
             // What takes more than a line is a card; every line stands in one block on the box.
             over.extend(crate::ask_card::open_over(&self.asks, cx));
@@ -3717,7 +3877,7 @@ impl ConversationView {
                     } else {
                         self.composer.update(cx, |composer, cx| composer.row(notices, window, cx))
                     };
-                    div().debug_selector(|| "composer-in-place".into()).w_full().min_h_0().flex().flex_col().child(in_place).child(row).into_any_element()
+                    div().debug_selector(|| "composer-in-place".into()).track_focus(&self.in_place).w_full().min_h_0().flex().flex_col().child(in_place).child(row).into_any_element()
                 }
                 None => {
                     let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));

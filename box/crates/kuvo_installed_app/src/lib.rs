@@ -17,6 +17,11 @@
 //! A Mac's app (`mac`) keeps the same folder in Kuvo's home, and its bundle where the person put it: the
 //! version that's chosen is swapped in there while the app is closed.
 
+// (Only a Mac's part of it prints so far.)
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[macro_use]
+extern crate kuvo_log;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

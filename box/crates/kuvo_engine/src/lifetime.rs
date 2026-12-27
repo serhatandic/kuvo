@@ -63,6 +63,8 @@ pub struct Engine {
     /// What was said in the conversations, as the search reads it.
     pub(crate) search_words: std::sync::Arc<crate::search_words::SearchWords>,
     pub(crate) message_clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// When this box started, in ms.
+    pub(crate) opened: u64,
     turns: Turns,
     pub(crate) submission_turns: Turns,
     pub(crate) draft_turns: Turns,
@@ -85,6 +87,11 @@ pub struct Engine {
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::ProjectPlaces>>>,
     /// Sessions held as the box starts, until `project_places` is attached.
     pub(crate) project_held_early: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Conversations no agent can run yet ([`Engine::wait_for_model`]), each with what's said under
+    /// what waits there.
+    pub(crate) awaits_model: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>>,
+    /// Those that have one since, while something from then still waits.
+    pub(crate) awaited_model: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
 }
@@ -147,6 +154,8 @@ impl Engine {
             queue_items: std::sync::Arc::default(),
             project_places: std::sync::Arc::default(),
             project_held_early: std::sync::Arc::default(),
+            awaits_model: std::sync::Arc::default(),
+            awaited_model: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
             queues: crate::queue::QueueStore::open(&home),
@@ -173,6 +182,7 @@ impl Engine {
             finds: Default::default(),
             search_words: std::sync::Arc::new(crate::search_words::SearchWords::at(&home)),
             message_clock: Default::default(),
+            opened: kuvo_store::now_ms_u64(),
             home,
             account_home,
             state: watch::channel(initial).0,
@@ -181,6 +191,11 @@ impl Engine {
 
     pub(crate) async fn turn(&self, session: &str) -> crate::turns::Turn {
         self.turns.acquire(session).await
+    }
+
+    /// How long ago this box started, in ms.
+    pub fn up_for(&self) -> u64 {
+        kuvo_store::now_ms_u64().saturating_sub(self.opened)
     }
 
     /// The engine's state as it changes.

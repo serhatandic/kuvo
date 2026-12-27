@@ -5,21 +5,20 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
-use futures_util::StreamExt;
 use kuvo_os::platform::{Environment, Platform, env_value};
 use sha2::{Digest, Sha256};
 
-use crate::program_updates::store::{self, Staged};
+use crate::{program_updates::store::{self, Staged}, why::Why};
 
 pub const BUN_VERSION: &str = "1.4.5";
 
 const PROGRAM: &str = "bun";
+/// What was loaded of its archive, until all of it is and it's unpacked: the next try goes on from it.
+const PART: &str = ".bun-download-";
 const MAX_ARCHIVE_BYTES: u64 = 160 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BunAsset {
@@ -194,70 +193,47 @@ pub(crate) async fn ensure_from(
         .map_err(io::Error::other)??;
         return Ok(Resolved::Staged(staged));
     }
+    crate::sign_in::starting::loading(fetch(home, version, url, expected_sha, binary)).await
+}
+
+async fn fetch(home: PathBuf, version: String, url: &str, expected_sha: &str, binary: String) -> io::Result<Resolved> {
     let parent = home.join("run/agents/programs").join(PROGRAM);
     kuvo_store::files::create_private_dirs(&parent)?;
-    let archive = tempfile::Builder::new()
-        .prefix(".bun-download-")
-        .suffix(".zip")
-        .tempfile_in(&parent)?;
-    let archive_path = archive.path().to_owned();
-    download_and_verify(url, &expected_sha.to_ascii_lowercase(), &archive_path).await?;
+    let archive = parent.join(format!("{PART}{version}.zip"));
+    let turn = crate::download::turn(&archive).await;
+    // (Another use of it may have loaded it meanwhile.)
+    if store::ready_version(&home, PROGRAM, &version, Path::new(&binary)).is_none() {
+        for older in std::fs::read_dir(&parent)?.flatten().filter(|file| file.path() != archive && file.file_name().to_string_lossy().starts_with(PART)) {
+            let _ = std::fs::remove_file(older.path());
+        }
+        download_and_verify(url, &expected_sha.to_ascii_lowercase(), &archive).await?;
+    }
     let staged = tokio::task::spawn_blocking(move || {
-        let _keep = archive;
-        store::install_version(&home, PROGRAM, &version, Path::new(&binary), |dir| {
-            extract_bun_binary(&archive_path, dir, &binary)
-        })
+        let _turn = turn;
+        let staged = store::install_version(&home, PROGRAM, &version, Path::new(&binary), |dir| {
+            extract_bun_binary(&archive, dir, &binary)
+        });
+        let _ = std::fs::remove_file(&archive);
+        staged
     })
     .await
     .map_err(io::Error::other)??;
     Ok(Resolved::Staged(staged))
 }
 
-async fn download_and_verify(url: &str, expected_sha: &str, dest: &Path) -> io::Result<()> {
-    let res = reqwest::Client::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .build()
-        .map_err(io::Error::other)?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| io::Error::other(format!("Couldn't download Grok Build's runtime: {e}")))?;
-    if !res.status().is_success() {
-        return Err(io::Error::other(format!(
-            "Couldn't download Grok Build's runtime (HTTP {}).",
-            res.status().as_u16()
-        )));
-    }
-    if res.content_length().is_some_and(|n| n > MAX_ARCHIVE_BYTES) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Grok Build's runtime download is larger than expected.",
-        ));
-    }
-    let (mut file, mut hasher, mut total) = (File::create(dest)?, Sha256::new(), 0u64);
-    let mut stream = res.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk
-            .map_err(|e| io::Error::other(format!("Grok Build's runtime download failed: {e}")))?;
-        total = total
-            .checked_add(chunk.len() as u64)
-            .filter(|n| *n <= MAX_ARCHIVE_BYTES)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Grok Build's runtime download is too large.",
-                )
-            })?;
-        hasher.update(&chunk);
-        file.write_all(&chunk)?;
-    }
-    file.flush()?;
-    let actual = hex::encode(hasher.finalize());
+async fn download_and_verify(url: &str, expected_sha: &str, part: &Path) -> io::Result<()> {
+    crate::download::load(url, part, MAX_ARCHIVE_BYTES).await?;
+    let read = part.to_owned();
+    let actual = tokio::task::spawn_blocking(move || {
+        let mut hasher = Sha256::new();
+        io::copy(&mut File::open(read)?, &mut hasher)?;
+        io::Result::Ok(hex::encode(hasher.finalize()))
+    })
+    .await
+    .map_err(io::Error::other)??;
     if actual != expected_sha {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Grok Build's runtime checksum mismatch (expected {expected_sha}, got {actual})."),
-        ));
+        let _ = std::fs::remove_file(part);
+        return Err(Why::Damaged.error(format!("Grok Build's runtime checksum mismatch (expected {expected_sha}, got {actual}).")));
     }
     Ok(())
 }

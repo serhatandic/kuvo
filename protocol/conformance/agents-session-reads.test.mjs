@@ -220,6 +220,101 @@ test("archiving a bot's work session, and bringing it back, changes the bot's wo
     }
   }));
 
+test("a bot's command reaches Activity and its live line without separate background notices on the append transcript", { timeout: 60000 }, () =>
+  withCodex(codex => {
+    codex.seed("ses_botCommand", { metadata: { kuvo: { bot: "bot_scout" } } });
+    const item = { type: "commandExecution", id: "cmd", command: "ls" };
+    codex.script("Look around", [
+      ["item/started", { item }], { until: "command-done" },
+      ["item/completed", { item: { ...item, status: "completed", exitCode: 0, aggregatedOutput: "src" } }],
+    ]);
+  }, async (codex, ask) => {
+    const session = "ses_botCommand";
+    const legacy = "kuvo/agents/api/event", ordinary = legacy + "?session=" + session;
+    const watch = Buffer.from(JSON.stringify({
+      legacy, ordinary, transcript: ordinary + "&changes=append", activity: `kuvo/work/background/${session}/events`,
+    })).toString("base64url");
+    const line = await openLine(codex.listener, "?watch=" + watch, "kuvo/line", headers, 50000);
+    const frames = line.frames();
+    const seen = { legacy: [], ordinary: [], transcript: [], activity: [] };
+    const allHear = type => ["legacy", "ordinary", "transcript"].every(key => seen[key].some(e => e.type === type));
+    const through = async ready => {
+      while (!ready()) {
+        const { value, done } = await frames.next();
+        assert.equal(done, false);
+        if (value.d) seen[value.t].push(value.d);
+      }
+    };
+    try {
+      await through(() => allHear("server.connected") && seen.activity.length);
+      await codex.prompt(session, "Look around");
+      await through(() => seen.activity.some(page => page.commands.some(c => c.command === "ls"))
+        && seen.transcript.some(e => e.type === "session.activity.updated" && e.data.activity?.phase === "running"));
+      codex.go("command-done");
+      await codex.idles(session);
+      // All three subscriptions see this later event on the same feed.
+      const added = await ask("POST", "kuvo/agents/api/kuvo/accounts", { agent: "codex", label: "Work" });
+      assert.equal(added.status, 200, added.text);
+      await through(() => allHear("integration.updated") && !seen.activity.at(-1).commands.length);
+      assert.ok(seen.transcript.some(e => e.type === "session.tool.success" && e.data.tool?.state.status === "completed"));
+      const notices = key => seen[key].filter(e => e.type === "session.background.updated" && e.data.sessionID === session);
+      assert.ok(notices("legacy").length);
+      assert.ok(notices("ordinary").length);
+      assert.equal(notices("transcript").length, 0);
+    } finally {
+      line.close();
+    }
+  }));
+
+test("a direct conversation and the model picker hear none of three other agents' work", { timeout: 90000 }, () =>
+  withCodex(codex => {
+    for (let i = 0; i < 4; i++) {
+      codex.seed(`ses_scope${i}`);
+      codex.script(`write ${i}`, [["item/completed", { item: { type: "agentMessage", id: "answer", text: String(i).repeat(16000) } }]]);
+    }
+  }, async (codex, ask) => {
+    const route = "kuvo/agents/api/event";
+    const watch = Buffer.from(JSON.stringify({
+      legacy: route, transcript: route + "?session=ses_scope0&changes=append", picker: route + "?models=1",
+    })).toString("base64url");
+    const line = await openLine(codex.listener, "?watch=" + watch, "kuvo/line", headers, 80000);
+    const frames = line.frames();
+    const seen = { legacy: [], transcript: [], picker: [] };
+    const through = async kind => {
+      const waiting = new Set(Object.keys(seen));
+      while (waiting.size) {
+        const { value, done } = await frames.next();
+        assert.equal(done, false);
+        if (!value.d) continue;
+        if (value.d.type === kind) waiting.delete(value.t);
+        if (value.d.data?.sessionID) seen[value.t].push(value.d);
+      }
+    };
+    try {
+      await through("server.connected");
+      for (let i = 0; i < 4; i++) {
+        await codex.prompt(`ses_scope${i}`, `write ${i}`);
+        await codex.idles(`ses_scope${i}`);
+      }
+      // Every subscriber hears the account change after the turns.
+      const added = await ask("POST", "kuvo/agents/api/kuvo/accounts", { agent: "codex", label: "Work" });
+      assert.equal(added.status, 200, added.text);
+      await through("integration.updated");
+      const ends = topic => seen[topic].filter(event => event.type === "session.text.ended").map(event => event.data);
+      assert.deepEqual(ends("legacy").map(data => data.text), [0,1,2,3].map(i => String(i).repeat(16000)));
+      assert.equal(ends("transcript").length, 1);
+      assert.equal(typeof ends("transcript")[0].textCheck, "string");
+      assert.equal(ends("transcript")[0].text, undefined);
+      const unrelated = topic => seen[topic].filter(event => event.data.sessionID !== "ses_scope0")
+        .reduce((bytes, event) => bytes + Buffer.byteLength(JSON.stringify(event)), 0);
+      console.log("Other conversations, event bytes", unrelated("legacy"), unrelated("transcript"), unrelated("picker"));
+      assert.equal(unrelated("transcript"), 0);
+      assert.equal(seen.picker.length, 0);
+    } finally {
+      line.close();
+    }
+  }));
+
 test("an account added, renamed or removed is told on the agents' feed, for every client to read its accounts and models again", { timeout: 60000 }, () =>
   withCodex(() => {}, async (codex, ask) => {
     const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");

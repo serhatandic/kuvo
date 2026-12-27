@@ -1,5 +1,8 @@
 //! Agent holders, accounts, sign-in, tools and handover.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod account_check;
 pub mod acp;
 pub mod account_rows;
@@ -14,6 +17,7 @@ pub mod cursor;
 pub mod custom_subagents;
 pub mod feed;
 pub mod file_change;
+mod download;
 mod foreground;
 pub mod generate;
 pub mod hold;
@@ -23,6 +27,7 @@ pub mod inbox;
 pub mod live_asks;
 pub mod login_path;
 mod saved_outputs;
+mod moving;
 pub mod opencode;
 pub(crate) mod output_tail;
 pub mod permissions;
@@ -60,5 +65,6 @@ pub mod turn_runtime;
 pub mod turn_setup;
 pub mod turn_sink;
 pub mod turn_told;
+pub mod why;
 
 pub(crate) mod skills;

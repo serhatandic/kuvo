@@ -10,6 +10,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
+import { post } from "./outbox.ts";
 import { salesAudience } from "./owner-settings.ts";
 import type { KeyAlarm, ProviderAlarm, ProviderPauseKind } from "./providers.ts";
 import { clearAlert, raiseAlert } from "./spikes.ts";
@@ -90,7 +91,7 @@ export async function pauseProvider(deps: Deps, provider: string, kind: Exclude<
   const text = [`New sandboxes are no longer sold at ${provider} (${kind}): ${reason}`.replace(/\.?$/, "."),
     cause ? "It ends by itself once its cause has passed." : `Only you end it: fix the cause, then end ${provider}'s pause on the overview.`,
     "Sandboxes already sold keep running."].join("\n\n");
-  await raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? (opened ? HOUR : DAY) : 0, cause ? [`${provider}:${kind}:${cause}`] : []);
+  raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? (opened ? HOUR : DAY) : 0, cause ? [`${provider}:${kind}:${cause}`] : []);
   return opened;
 }
 
@@ -127,8 +128,7 @@ export async function checkFailureRun(deps: Deps): Promise<boolean> {
       ...failed.map((f) => `- ${f.sandbox_id} (account ${f.account_id}, at ${f.provider}, ${iso(f.failed_at)}): ${f.failure}${f.detail ? `: ${f.detail}` : ""}`),
       "Find out why (a provider that can't make machines, or a fault of ours), fix it, then end the pause.",
     ].join("\n\n");
-    try { await deps.mailer.send(adminAlertMail(to, "Sandbox sales are paused: a run of failures", text)); }
-    catch { console.error("The admin couldn't be mailed that sandbox sales paused for a run of failures"); }
+    post(deps, randomId("alert"), adminAlertMail(to, "Sandbox sales are paused: a run of failures", text));
   }
   return true;
 }
@@ -144,7 +144,7 @@ export async function endPause(deps: Deps, pauseId: string): Promise<void> {
     throw new ApiError(exists ? "pause_ended" : "not_found");
   }
   // With the last pause gone, the people waiting may fit again.
-  await notifyWaitlist(deps);
+  notifyWaitlist(deps);
 }
 
 export function listPauses(deps: Deps, limit = 50): PauseView[] {
@@ -216,7 +216,7 @@ async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[])
   const felt = scope.find((alarm) => !alarm.checksOnly);
   const mailed = felt !== undefined || selling || deps.db.get(
     "SELECT 1 FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE s.state = 'live' AND h.provider = ?", provider) !== undefined;
-  await raiseAlert(deps, "provider_scope", (felt ?? scope[0]!).summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause}`), mailed);
+  raiseAlert(deps, "provider_scope", (felt ?? scope[0]!).summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause}`), mailed);
   return true;
 }
 
@@ -230,5 +230,5 @@ async function endPassed(deps: Deps, provider: string, raised: Set<string>): Pro
     console.warn(`provider ${provider}'s pause (${pause.kind}) ended by itself: its cause (${pause.cause}) has passed`);
   }
   // With the last pause gone, the people waiting may fit again.
-  if (passed.length) await notifyWaitlist(deps);
+  if (passed.length) notifyWaitlist(deps);
 }

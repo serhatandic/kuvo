@@ -1,5 +1,8 @@
 //! The resident's on-demand OpenCode and its API passthrough.
 
+#[macro_use]
+extern crate kuvo_log;
+
 mod active_tool;
 mod agent_models;
 mod agent_sessions;
@@ -108,7 +111,7 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, MessageScan, MessageVisitor, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageScan, MessageVisitor, PartGate, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use find::{Finding, Found, Place};
 pub use sessions::SIDE_OF;

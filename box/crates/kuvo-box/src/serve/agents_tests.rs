@@ -141,7 +141,7 @@ impl Attempt for FixtureAttempt {
                 instructions: "Enter the code.".into(),
                 mode: Mode::Code,
                 accepts_code: true,
-                user_code: None,
+                user_code: None, message: None,
             },
         }
     }

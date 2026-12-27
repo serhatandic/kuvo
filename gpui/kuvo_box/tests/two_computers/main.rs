@@ -4,8 +4,10 @@
 //! relay server and its leases, and each computer's coding agent (the scripted Antigravity, `acp.mjs`).
 
 mod harness;
+mod traffic;
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use harness::{TwoComputers, until};
 use kuvo_box::approval::Approval;
@@ -1031,9 +1033,130 @@ fn signing_in_to_codex_on_b_from_a_finishes_without_a_paste() {
     let (head, _) = get(&format!("{local}?state=fixture-state&code=fixture-code"));
     assert!(head.starts_with("HTTP/1.1 200"), "A's return page did not load: {head}");
     until("B to finish the sign-in", Duration::from_secs(20), || {
-        let status = b.sign_in_status(Side::Agents, "codex-cli", &attempt.id).ok()?;
+        let status = b.sign_in_status(Side::Agents, "codex-cli", &attempt.id, None).ok()?;
         status.is_complete().then_some(())
     });
+}
+
+/// While the person is on Codex's page, the two say little to each other: B answers once there's
+/// news, and that A's own wait for the page came to nothing is said on A at once.
+#[test]
+fn signing_in_to_codex_on_b_from_a_asks_b_only_for_news() {
+    use kuvo_box::accounts::{BrowserReturn, Side};
+    // (Longer to measure what goes between them.)
+    let person = std::env::var("KUVO_TEST_CODEX_PERSON").ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(12);
+    let earlier = std::env::var_os("KUVO_TEST_BOX_B").is_some();
+    let two = TwoComputers::start();
+    two.agents("B", "agents.browserSignIn", json!([]));
+    let b = two.b_from_a();
+    let follow = |attempt: &str, sent: Arc<std::sync::Mutex<Option<Instant>>>| {
+        let (b, attempt) = (b.clone(), attempt.to_owned());
+        std::thread::spawn(move || {
+            let (mut heard, mut polls) = (None, 0);
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                polls += 1;
+                let status = b.sign_in_status(Side::Agents, "codex-cli", &attempt, heard.as_ref()).expect("its status");
+                if !status.is_pending() || status.browser_return != Some(BrowserReturn::Waiting) {
+                    let sent = sent.lock().unwrap().expect("it ended with nothing sent");
+                    return (status, polls, sent.elapsed());
+                }
+                heard = Some(status);
+            }
+        })
+    };
+    let back = |callback: &str, code: &str| get(&format!("{}?state=fixture-state&code={code}", callback.replace("http://localhost:", "http://127.0.0.1:"))).0;
+
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("native sign-in on B");
+    let sent = Arc::default();
+    let followed = follow(&attempt.id, Arc::clone(&sent));
+    std::thread::sleep(Duration::from_secs(4));
+    *sent.lock().unwrap() = Some(Instant::now());
+    assert!(back(attempt.return_to_box.as_deref().unwrap(), "refused").starts_with("HTTP/1.1 400"));
+    let (status, _, after) = followed.join().unwrap();
+    assert_eq!((status.is_pending(), status.browser_return), (true, Some(BrowserReturn::NotTaken)));
+    assert!(status.paste_address, "The rest of what it said last stays.");
+    assert!(after < Duration::from_secs(3), "said after {after:?}");
+    // Also where it came to nothing between two asks.
+    let heard = kuvo_box::accounts::Status { browser_return: Some(BrowserReturn::Waiting), ..status.clone() };
+    let asked = Instant::now();
+    assert_eq!(b.sign_in_status(Side::Agents, "codex-cli", &attempt.id, Some(&heard)).expect("its status"), status);
+    assert!(asked.elapsed() < Duration::from_secs(1), "said after {:?}", asked.elapsed());
+    b.cancel_sign_in(Side::Agents, "codex-cli", &attempt.id).expect("given up");
+
+    let mut before = 0;
+    until("the two to fall quiet", Duration::from_secs(60), || {
+        let now = two.carried_messages("B");
+        std::thread::sleep(Duration::from_secs(3));
+        before = now;
+        (two.carried_messages("B") == now).then_some(())
+    });
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("started again");
+    let sent = Arc::default();
+    let followed = follow(&attempt.id, Arc::clone(&sent));
+    std::thread::sleep(Duration::from_secs(person));
+    *sent.lock().unwrap() = Some(Instant::now());
+    assert!(back(attempt.return_to_box.as_deref().unwrap(), "fixture-code").starts_with("HTTP/1.1 200"));
+    let (status, polls, after) = followed.join().unwrap();
+    assert!(status.is_complete(), "{status:?}");
+    let messages = two.carried_messages("B") - before;
+    eprintln!("Codex's sign-in on B, {person} s on its page: {polls} status reads, {messages} messages from B, done {after:?} after the page came back");
+    assert!(after < Duration::from_secs(4), "said after {after:?}");
+    if !earlier {
+        assert!(polls <= 3 + person / 20, "{polls} status reads");
+    }
+}
+
+/// Grok Build on B, never used there: what it needs first takes longer than an answer may. The
+/// sign-in is there at once, says what it waits for and opens its page when that comes, with few
+/// messages between the computers. Either may be on the release before, whose app polls instead.
+#[test]
+fn signing_in_to_grok_build_on_b_from_a_while_what_it_needs_still_downloads() {
+    use kuvo_box::accounts::Side;
+    // (Longer ones to measure what goes between them.)
+    let seconds = |name: &str, usual: u64| std::env::var(name).ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(usual);
+    let (lasts, person) = (seconds("KUVO_TEST_GROK_LASTS", 10), seconds("KUVO_TEST_GROK_PERSON", 3));
+    let earlier = std::env::var_os("KUVO_TEST_BOX_A").is_some() || std::env::var_os("KUVO_TEST_BOX_B").is_some();
+    let two = TwoComputers::start();
+    two.agents("B", "agents.grokBuild", json!([lasts, person]));
+    two.stop_box("B");
+    two.start_box("B");
+    let b = two.b_from_a();
+    until("B to answer again", Duration::from_secs(60), || b.sign_in_accounts().ok());
+    // (Until what the two say to each other as they meet is over.)
+    let mut before = 0;
+    until("the two to fall quiet", Duration::from_secs(60), || {
+        let now = two.carried_messages("B");
+        std::thread::sleep(Duration::from_secs(3));
+        let quiet = two.carried_messages("B") == now;
+        before = now;
+        quiet.then_some(())
+    });
+    let asked = std::time::Instant::now();
+    let attempt = b.start_sign_in(Side::Agents, "cursor", "browser", None).expect("started on B");
+    let answered = asked.elapsed();
+    let (mut said, mut page, mut polls) = (Vec::new(), attempt.url.clone(), 0);
+    let done = until("B to finish the sign-in", Duration::from_secs(lasts + person + 60), || {
+        std::thread::sleep(Duration::from_secs(1));
+        polls += 1;
+        let status = b.sign_in_status(Side::Agents, "cursor", &attempt.id, None).expect("its status");
+        if let Some(message) = status.message.clone().filter(|message| said.last() != Some(message)) {
+            said.push(message);
+        }
+        if page.is_empty() && let Some(url) = status.url.clone().filter(|url| !url.is_empty()) {
+            page = url;
+        }
+        (!status.is_pending()).then_some(status)
+    });
+    assert!(done.is_complete(), "{done:?}");
+    assert_eq!(page, "https://cursor.example.test/login?kuvo=1");
+    let messages = two.carried_messages("B") - before;
+    eprintln!("Grok Build's sign-in on B, {lasts} s of download and {person} s on its page: answered after {answered:?}, {polls} status reads, {messages} messages from B; said {said:?}");
+    if !earlier {
+        assert!(answered < Duration::from_secs(8), "answered after {answered:?}");
+        assert_eq!(said.first().map(String::as_str), Some("Downloading what Grok Build needs…"));
+        assert!(polls <= 6, "{polls} status reads");
+    }
 }
 
 /// #991: B has no OpenCode (the fixture installs none). The server's sign-in is B's box's own: its page opens on A, the address

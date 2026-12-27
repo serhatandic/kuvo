@@ -111,6 +111,17 @@ pub(super) fn waiting(row: &mut Value, line: &str, turn: &str, commands: &[Strin
     row["actions"] = json!({ "idle": offer, "running": offer });
 }
 
+/// One that waits until there's a model to answer it goes by itself then, never before: it's in the
+/// conversation as sent, with what it waits for (`line`) under it, to change or take back.
+pub(super) fn for_a_model(row: &mut Value, line: Option<&str>) {
+    let offer = json!({ "menu": menu(row["from"].is_null(), false, None) });
+    row["shownIn"] = json!("conversation");
+    row["actions"] = json!({ "running": offer, "idle": offer });
+    if let Some(line) = line {
+        row["deliveryLine"] = json!(line);
+    }
+}
+
 /// What's offered on a message of yours on its way, before any list has it: what its row will offer
 /// and where it'll be drawn, for a client to draw meanwhile. A client reads it beforehand
 /// (`kuvo/info`'s `sendingOffer`), so nothing is asked as a message is sent.

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { boxBinary, readJSON, until, write, openLine } from "./adapter.mjs";
 import { bench, setEngineCredentials } from "./bench.mjs";
 import { wakesOf } from "./wakes.mjs";
@@ -161,6 +162,186 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
 });
 
+// What's drawn around Chief's conversation, once `there` holds.
+async function guide(ask, there, why) {
+  let said;
+  return until(async () => {
+    said = (await ask("GET", "kuvo/bots")).json?.primaryGuide;
+    return said && there(said) && said;
+  }, () => `${why} ${JSON.stringify(said)}`, 30000, 100);
+}
+
+const signIn = {
+  words: "I need one agent to start.",
+  agents: [{ account: "claude-code", name: "Claude Code" }, { account: "codex-cli", name: "Codex" }],
+  more: "More agents…",
+};
+
+test("what's sent to Chief before anyone is signed in waits for an agent, and goes in order", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  a.agents.signOut();
+  installKit(a, true);
+  let process = a.start(), ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  assert.deepEqual(await guide(ask, said => said.signIn, "Nobody is signed in."), { signIn, free: { state: "offered", label: "Use a Free Model" } });
+  const send = async (id, words) => {
+    const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id, words, delivery: "steer" }, headers);
+    assert.equal(sent.status, 200, sent.text);
+  };
+  const waits = async (...ids) => {
+    let items;
+    await until(async () => {
+      items = (await ask("GET", `kuvo/sessions/${bot.session}/queue?items=1`, undefined, headers)).json.items;
+      return JSON.stringify(items?.map(item => item.id)) === JSON.stringify(ids);
+    }, () => `${ids} should wait: ${JSON.stringify(items)}`);
+    return items;
+  };
+  await send("msg_first", "Look at my changes.");
+  await send("msg_second", "What’s missing?");
+  // (They're in the conversation as sent, to change or take back; nothing is on its way yet.)
+  for (const item of await waits("msg_first", "msg_second")) {
+    assert.deepEqual([item.shownIn, item.deliveryLine, item.actions.idle], ["conversation", undefined,
+      { menu: [{ id: "edit", title: "Edit" }, { id: "remove", title: "Remove" }] }]);
+  }
+
+  // A box that starts over keeps them, and still sends none.
+  await process.stop();
+  process = a.start();
+  ask = a.connect(await process.ready());
+  await guide(ask, said => said.signIn, "Nobody is signed in after the restart.");
+  await waits("msg_first", "msg_second");
+  await send("msg_third", "And how long will it take?");
+  await waits("msg_first", "msg_second", "msg_third");
+  assert.deepEqual(a.agents.prompts(), []);
+
+  a.agents.signIn();
+  assert.equal((await ask("GET", "kuvo/agents/api/integration?fresh=1", undefined, headers)).status, 200);
+  // (One sent as they go stays behind them.)
+  await until(() => a.agents.inputs().length > 0, "None of them went.", 60000);
+  await send("msg_fourth", "Then do it.");
+  await until(() => a.agents.inputs().length === 4, () => `They never went: ${JSON.stringify(a.agents.inputs())}`, 60000);
+  assert.deepEqual(a.agents.inputs().map(text => text.split("\n").at(-1)), ["Look at my changes.", "What’s missing?", "And how long will it take?", "Then do it."]);
+  await waits();
+  assert.equal((await primary(ask)).model.providerID, "antigravity");
+  assert.deepEqual(await guide(ask, said => !said.signIn, "An agent is signed in."), {});
+});
+
+/**
+ * No OpenCode in this account, and its maker's installer made up: it waits for the file
+ * `opencode-ends` there, then puts the made-up OpenCode where a terminal finds it. What that
+ * OpenCode hears goes to `opencode-heard.jsonl`, and it lists what's in `opencode-heard.jsonl.lists`.
+ */
+function installsOpenCode(folder) {
+  const account = path.join(folder, "account"), local = path.join(account, ".local", "bin"), shell = path.join(account, "login-shell");
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const standIn = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+  write(path.join(account, "opencode"), `#!/bin/sh\nexec ${[process.execPath, standIn, path.join(account, "opencode-heard.jsonl")].map(quote).join(" ")} "$@"\n`, { mode: 0o755 });
+  write(path.join(local, "curl"), `#!/bin/sh
+[ "$2" = https://opencode.ai/v2/install ] || exit 2
+cat <<'INSTALL'
+echo $$ >>"$HOME/opencode-runs"
+while [ ! -f "$HOME/opencode-ends" ]; do sleep 0.05; done
+mkdir -p "$HOME/.opencode/bin"
+cp "$HOME/opencode" "$HOME/.opencode/bin/opencode"
+INSTALL
+`, { mode: 0o755 });
+  // (The box takes its PATH from the person's shell, so the made-up curl is there: never the real one.)
+  write(shell, `#!/bin/sh\nexport PATH="$HOME/.local/bin:$HOME/.opencode/bin:/usr/bin:/bin"\nexec /bin/sh -c "$2"\n`, { mode: 0o755 });
+  return { SHELL: shell, PATH: `${local}:/usr/bin:/bin` };
+}
+
+test("Chief starts on a free model without an account, and goes on with an agent's once one is signed in", {
+  skip: process.platform === "win32", timeout: 180000,
+}, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio", undefined, installsOpenCode);
+  const account = name => path.join(a.env.HOME, name);
+  const free = (id, name) => write(account("opencode-heard.jsonl.lists"), JSON.stringify({
+    provider: [{ id: "opencode" }], integration: [{ id: "opencode", methods: [{ type: "key" }], connections: [] }],
+    model: [{ providerID: "opencode", id, name, cost: [{ input: 0, output: 0 }] }],
+  }));
+  const heard = () => fs.existsSync(account("opencode-heard.jsonl"))
+    ? fs.readFileSync(account("opencode-heard.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.kind === "prompt") : [];
+  const runs = () => fs.existsSync(account("opencode-runs")) ? fs.readFileSync(account("opencode-runs"), "utf8").trim().split("\n").length : 0;
+  a.agents.signOut();
+  installKit(a, true);
+  const running = a.start(), ask = a.connect(await running.ready());
+  const bot = await primary(ask);
+  await guide(ask, said => said.free?.state === "offered", "A free model wasn't offered.");
+  const want = async (body = {}) => {
+    const asked = await ask("POST", "kuvo/free-model", body, headers);
+    assert.equal(asked.status, 200, asked.text);
+  };
+
+  // Called off, its install stops with it.
+  await want();
+  const coming = {
+    state: "coming", now: "Installing OpenCode, which runs them",
+    words: "Free models need no account. I’ll start on one that doesn’t learn from what you send.",
+  };
+  assert.deepEqual((await guide(ask, said => said.free.state !== "offered", "It isn't on its way.")).free, coming);
+  await until(() => runs() === 1, "OpenCode's installer never ran.");
+  const dropped = ask("DELETE", "kuvo/free-model", undefined, headers);
+  assert.deepEqual((await guide(ask, said => said.free.state === "offered", "It's still wanted.")).free, { state: "offered", label: "Use a Free Model" });
+
+  // Asked for again at once (the first may still be stopping), with only one free that may learn:
+  // Chief isn't on it unasked.
+  free("big-pickle", "Big Pickle");
+  await want();
+  const comes = { words: "Goes to a free model as soon as it’s ready", name: "a free model" };
+  assert.deepEqual((await guide(ask, said => said.comes, "Nothing is said to be on its way.")).comes, comes);
+  assert.equal((await dropped).status, 200);
+  await until(() => runs() === 2, "OpenCode's installer didn't run again.");
+  const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_first", words: "What’s in this folder?", delivery: "steer" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  const line = async (wanted, why) => {
+    let item;
+    await until(async () => {
+      [item] = (await ask("GET", `kuvo/sessions/${bot.session}/queue?items=1`, undefined, headers)).json.items ?? [];
+      return item && item.deliveryLine === wanted;
+    }, () => `${why} ${JSON.stringify(item)}`);
+  };
+  await line(comes.words, "It isn't said what the message waits for.");
+  write(account("opencode-ends"), "");
+  const learns = await guide(ask, said => said.free.state !== "coming", "OpenCode never came.");
+  assert.deepEqual(learns.free, {
+    state: "learns", model: "Big Pickle", label: "Use It Anyway",
+    words: "Every model that’s free right now may learn from what you send. This would be Big Pickle.",
+  });
+  assert.deepEqual([learns.comes, heard()], [undefined, []]);
+  await line(undefined, "It's still said to go to a free model.");
+
+  // The person takes it, knowing that.
+  await want({ learns: true });
+  const given = await guide(ask, said => said.free.state === "given", "Chief wasn't put on it.");
+  assert.deepEqual(given, { free: {
+    state: "given", model: "Big Pickle", words: "I’m on Big Pickle. It’s free, and may learn from what you send.",
+  } });
+  await until(() => heard().length === 1, "What waited never went to it.");
+  assert.match(heard()[0].text, /What’s in this folder\?$/);
+  assert.deepEqual((await primary(ask)).model, { providerID: "opencode", id: "big-pickle" });
+  assert.equal(runs(), 2);
+
+  // Put on another of them by the person: he works with that, and nothing is asked of them.
+  const put = async id => {
+    const said = await ask("PATCH", `kuvo/bots/${bot.id}`, { model: { providerID: "opencode", id } }, headers);
+    assert.equal(said.status, 200, said.text);
+  };
+  free("hy4-flash-free", "Hy4 Flash Free");
+  await put("hy4-flash-free");
+  assert.deepEqual(await guide(ask, said => !said.free, "He's still said to be on the one before."), {});
+  await put("big-pickle");
+  assert.deepEqual(await guide(ask, said => said.free, "He's back on it, and doesn't say so."), given);
+
+  // Signed in to an agent since: Chief goes on with that one.
+  a.agents.signIn();
+  assert.equal((await ask("GET", "kuvo/agents/api/integration?fresh=1", undefined, headers)).status, 200);
+  assert.deepEqual(await guide(ask, said => !said.free, "He's still said to be on a free model."), {});
+  await until(async () => (await primary(ask)).model.providerID === "antigravity", "He's still on the free model.");
+  assert.equal(readJSON(path.join(a.home, "bots", bot.id, "bot.json")).freeModel, undefined);
+});
+
 test("an existing setup gets one Chief on update, ready past getting started", { timeout: 180000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const a = await computer("Studio");
@@ -173,9 +354,7 @@ test("an existing setup gets one Chief on update, ready past getting started", {
   assert.equal(listed.bots.length, 1);
   assert.equal(listed.primaryBot, bot.id);
   assert.equal(listed.primaryOnboardingDone, true);
-  assert.equal(listed.primaryGuide.starters, undefined);
-  assert.equal(listed.primaryGuide.checklist.title, "Ready to go");
-  assert.equal(listed.primaryGuide.checklist.ready, true);
+  assert.equal(listed.primaryGuide.signIn, undefined);
   // (Chief is listed as it's made; its kept checklist follows.)
   const kept = path.join(a.home, "bots", bot.id, "setup-state.json");
   await until(() => fs.existsSync(kept), "Chief's checklist was never kept.");
@@ -584,6 +763,9 @@ test("joining a second computer shares the existing welcome bot and advances its
   await until(() => readJSON(checklist).computerAdded && readJSON(checklist).agentSignedIn, "Setup facts did not reach the guide.");
   assert.equal(readJSON(checklist).firstSessionRun, false);
   assert.equal(readJSON(checklist).firstBotMade, false);
+  // Nobody is signed in where Chief is: it's said here too, with where that is.
+  const asked = await guide(member, said => said.signIn, "Nothing asks for an agent on Chief's computer.");
+  assert.equal(asked.signIn.computer, listed.elsewhere[0].box);
   // The sign-in fact updates on the merged list, including a false delta.
   b.agents.signOut();
   await until(() => !readJSON(checklist).agentSignedIn, "A signed-out computer's old sign-in stayed.", 30000, 100);

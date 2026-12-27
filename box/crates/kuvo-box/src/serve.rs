@@ -238,6 +238,9 @@ pub async fn run(
     let feed = kuvo_agents::feed::Feed::default();
     // (What waited for a project put here keeps waiting until the placements run.)
     engine.hold_until_placed(kuvo_work::work::placements::held_sessions(home));
+    for session in kuvo_work::bots::without_model(home) {
+        engine.wait_for_model(&session, None);
+    }
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     if let Some(server) = &opencode { tool_engine.attach(server); }
     // Read the existing OpenCode server only if there is one; otherwise import the file.
@@ -770,6 +773,7 @@ pub async fn run(
         .with_signing_in(signing_in.clone())
         .with_engine(engine.clone())
         .with_limits(limits.clone())
+        .with_first_jobs(kuvo_services::first_jobs::FirstJobs::new(&account, home, sessions.clone()))
         .with_name({
             let peers = peers.reader();
             move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)

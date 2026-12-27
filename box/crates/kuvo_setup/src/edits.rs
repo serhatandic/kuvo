@@ -129,6 +129,10 @@ pub(crate) struct Envelope {
     submitter: Submitter,
     #[serde(default, skip_serializing_if = "is_false")]
     pub replay_only: bool,
+    /// For one made earlier: which change of the setup's value it's for. One that was changed since and
+    /// put back looks the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u64>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -284,12 +288,18 @@ impl Outgoing {
         (self.at, self.receipt["operation"].as_str().unwrap_or_default().to_owned())
     }
 
-    pub fn stage(
+    pub fn stage(files: &Files, link: &Link, own: &str, edit: Edit, submitter: Submitter) -> Result<Self, Error> {
+        Self::stage_for(files, link, own, edit, submitter, None)
+    }
+
+    /// `seen`: as the envelope says it.
+    pub fn stage_for(
         files: &Files,
         link: &Link,
         own: &str,
         mut edit: Edit,
         submitter: Submitter,
+        seen: Option<u64>,
     ) -> Result<Self, Error> {
         edit.validate()?;
         let setup = &link.setup()?.position;
@@ -328,6 +338,7 @@ impl Outgoing {
                 edit,
                 submitter: submitter.clone(),
                 replay_only: false,
+                seen,
             }),
             submitter,
             recovery: Map::new(),
@@ -887,6 +898,9 @@ pub(crate) fn apply(
     else {
         return Ok((None, decision(&edit.operation, "refresh", &revision, &[])));
     };
+    if envelope.seen.is_some_and(|seen| link.shared.get(&kind).map_or(0, |entry| entry.sequence) != seen) {
+        return Ok((None, decision(&edit.operation, "refresh", &revision, &[])));
+    }
     let mut changes = Map::new();
     let mut added = vec![];
     if let Some(resolution) = &edit.resolve {
@@ -937,7 +951,7 @@ pub(crate) fn apply(
     }
     // (A name another computer has is refused here too, and the old one stays.)
     if kind == SharedKind::SetupNames
-        && let Some(taken) = changes.iter().find_map(|(key, name)| crate::names::in_use(link, key, name.as_str()?))
+        && let Some(taken) = changes.iter().find_map(|(key, name)| crate::names::in_use(link, key, name.as_str()?, &changes))
     {
         return Ok((None, interrupted(&edit.operation, &taken)));
     }

@@ -5,7 +5,10 @@
 use super::{account_facts, first_run_agents, provider_reads::{Known, ProviderReads}, providers, returns};
 use crate::queue::{GitHubSignIn, local_work_queue_app};
 use http::{HeaderMap, StatusCode};
+use kuvo_agents::accounts::{AgentKind, Provider};
+use kuvo_agents::sign_in::keys::Keys;
 use kuvo_server::{Caller, Refusal};
+use kuvo_services::first_jobs::{Agent, FirstJobs};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout};
@@ -28,8 +31,12 @@ pub struct SignIn {
     /// An explicit Accounts read can take longer than a client's request: shared by every request,
     /// with the list last confirmed, in memory only, never a provider catalogue on disk.
     provider_reads: ProviderReads,
-    /// The sign-ins under way here, for Chief's getting-started checklist.
+    /// The sign-ins under way here, for what Chief's first message waits for.
     signing_in: super::SigningIn,
+    /// What to do first in the projects here, for the agents these accounts are.
+    first_jobs: Option<FirstJobs>,
+    /// The keys being added to OpenCode's providers.
+    adding_keys: Keys,
 }
 
 impl SignIn {
@@ -75,6 +82,17 @@ impl SignIn {
             let service = service.clone();
             async move { typed(service.first_run(&call.request, call.dispatcher()).await?) }
         });
+
+        if let Some(jobs) = self.first_jobs.clone() {
+            let service = self.clone();
+            registry.register::<get_kuvo_first_jobs::Spec, _, _>(Access::Any, move |call| {
+                let (service, jobs) = (service.clone(), jobs.clone());
+                async move {
+                    let agents = service.job_takers(&call.request, call.dispatcher());
+                    typed(jobs.answer(agents, &service.computer(&call.request.caller)).await)
+                }
+            });
+        }
 
         // (For clients from before the catalog: one side's accounts, each with its facts.)
         let service = self.clone();
@@ -191,16 +209,26 @@ impl SignIn {
                     return Err(Refusal::new(StatusCode::BAD_REQUEST, "Name the account and what to do."));
                 }
                 if let Some(provider) = provider(&call.request.path) {
-                    let action = Action::parse(&body).ok_or_else(|| {
+                    let mut action = Action::parse(&body).ok_or_else(|| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
                     let side = service.side(&call.request, call.dispatcher())?;
                     let added_key = matches!(&action, Action::AddKey { .. });
                     let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
+                    // (OpenCode knows no key's name: its providers' are given up here.)
+                    let adding = match &mut action {
+                        Action::AddKey { attempt, .. } if !side.agents() => Some(service.adding_keys.begin(&provider, attempt.take())),
+                        Action::Cancel { attempt } if !side.agents() && Keys::named(attempt) => {
+                            service.adding_keys.cancel(&provider, attempt);
+                            return typed(json!({}));
+                        }
+                        _ => None,
+                    };
+                    let stop = adding.as_ref().map(|adding| adding.stop().clone()).unwrap_or_default();
                     let (method, path, body) = action.request(&provider);
-                    // (A coding agent's may download its program first.)
-                    let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
-                    let answer = side.call(method, &path, body.as_ref(), wait).await.map_err(|why| {
+                    // (An agent's key may wait for what the agent needs, which ends by itself.)
+                    let wait = Duration::from_secs(if side.agents() && added_key { 30 * 60 } else { 60 });
+                    let answer = side.call_until(method, &path, body.as_ref(), wait, &stop).await.map_err(|why| {
                         // Never surface an upstream error that might echo the pasted key.
                         if !side.agents() && added_key {
                             let words = if why.status() == StatusCode::GATEWAY_TIMEOUT {
@@ -273,6 +301,8 @@ impl SignIn {
             github,
             provider_reads: ProviderReads::default(),
             signing_in: super::SigningIn::default(),
+            first_jobs: None,
+            adding_keys: Keys::default(),
         }
     }
 
@@ -290,6 +320,11 @@ impl SignIn {
 
     pub fn with_limits(mut self, limits: kuvo_services::usage::limits::Service) -> Self {
         self.limits = Some(limits);
+        self
+    }
+
+    pub fn with_first_jobs(mut self, jobs: FirstJobs) -> Self {
+        self.first_jobs = Some(jobs);
         self
     }
 
@@ -397,6 +432,14 @@ impl SignIn {
         } else {
             self.sides(asked, dispatcher, agents_only).await
         };
+        // (Nobody's listed where OpenCode isn't installed: who will be, once it is.)
+        if query(&asked.path, "ahead").as_deref() == Some("1")
+            && !agents_only
+            && let Ok(listed) = &mut engine
+            && listed.iter().all(|account| account["id"] == account_facts::WORK_QUEUE)
+        {
+            listed.splice(..0, super::ahead::providers());
+        }
         // Those last confirmed, while they're read again: shown as that, with nothing to do to them.
         let mut reading = None;
         let refreshing = known.is_some();
@@ -467,6 +510,7 @@ impl SignIn {
     }
 
     /// Whether first run can go straight to choosing a project. Unknown lists never count as ready.
+    // COMPAT(2027-06-27): asked by an app up to 0.8.0-beta.104 (`GET kuvo/setup/ready`); goes with them.
     async fn first_run(
         &self,
         asked: &kuvo_server::DispatchRequest,
@@ -519,6 +563,28 @@ impl SignIn {
             answer["welcome"] = welcome;
         }
         Ok(answer)
+    }
+
+    /// The coding agents a first job can go to now. OpenCode is never started to say whether it can,
+    /// and nobody can where the accounts take longer than the jobs do.
+    async fn job_takers(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Vec<Agent> {
+        // (Their versions aren't waited for either.)
+        let asked = kuvo_server::DispatchRequest { path: "kuvo/first-jobs?versions=known".into(), ..asked.clone() };
+        let computer = self.computer(&asked.caller);
+        let described = |listed: &[Value], agents: bool, ended: &serde_json::Map<String, Value>| {
+            account_facts::describe_on(&self.run, listed, agents, ended, &computer, &Default::default())
+        };
+        let opencode = async {
+            let (providers, ended) = (self.engine.as_ref()?.opencode_accounts_known().await, self.ended_sign_ins().await.ok()?);
+            Some(first_run_agents::engine_ready(&described(&providers, false, &ended)))
+        };
+        let (agents, opencode) = tokio::join!(
+            timeout(Duration::from_millis(1500), agents_accounts(&asked, dispatcher)),
+            timeout(Duration::from_millis(1000), opencode),
+        );
+        let Ok(Ok(agents)) = agents else { return Vec::new() };
+        let signing_in = self.signing_in.last(kuvo_store::now_ms_u64()).map(|(account, _)| account);
+        job_takers(&described(&agents, true, &Default::default()), opencode == Ok(Some(true)), signing_in.as_deref())
     }
 
     async fn ended_sign_ins(&self) -> Result<serde_json::Map<String, Value>, Refusal> {
@@ -691,7 +757,7 @@ pub(crate) fn owner(caller: &Caller, headers: &HeaderMap) -> Option<String> {
 }
 
 /// What a reply said: its status and its JSON.
-async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
+pub(crate) async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
     use http_body_util::BodyExt;
     let status = reply.status;
     let bytes = reply.body.collect().await.map(|body| body.to_bytes()).unwrap_or_default();
@@ -711,7 +777,11 @@ enum Asking {
 /// One of the accounts' rows as another computer is told it: what Accounts draws, nothing else.
 fn told_row(row: Value) -> Value {
     const SHOWN: [&str; 10] = ["id", "name", "side", "service", "state", "line", "section", "added", "actions", "metadata"];
-    let Value::Object(row) = row else { return Value::Null };
+    let Value::Object(mut row) = row else { return Value::Null };
+    // (What an installer printed is for whoever looks at that computer.)
+    if let Some(install) = row.get_mut("metadata").and_then(|metadata| metadata.get_mut("programInstall")).and_then(Value::as_object_mut) {
+        install.remove("details");
+    }
     Value::Object(row.into_iter().filter(|(key, value)| SHOWN.contains(&key.as_str()) && !value.is_null()).collect())
 }
 
@@ -748,6 +818,26 @@ async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_
     }
 }
 
+/// The coding agents a first job can go to, by their accounts as described: those signed in (with an
+/// account added beside their own too), and those being installed or signed in to now. `opencode`:
+/// whether one of its providers is signed in; `signing_in`: the account whose sign-in is under way.
+fn job_takers(described: &[(Value, Value)], opencode: bool, signing_in: Option<&str>) -> Vec<Agent> {
+    let kind_of = |account: &str| Provider::parse(account).map(|provider| provider.kind);
+    // (An account that's no agent's own is one of OpenCode's providers.)
+    let signing_in = signing_in.map(|account| kind_of(account).unwrap_or(AgentKind::OpenCode));
+    let is_in = |facts: &Value| facts["state"] == "signedIn";
+    let own = described.iter().filter(|(account, facts)| facts["added"] != true && account["metadata"]["removed"] != true);
+    own.filter_map(|(account, facts)| {
+        let kind = kind_of(facts["id"].as_str()?)?;
+        let added_in = || described.iter().any(|(_, each)| each["added"] == true && each["service"] == facts["service"] && is_in(each));
+        // (Signed in to once, its program can be gone since.)
+        let signed_in = account["metadata"]["installed"] != false && if kind == AgentKind::OpenCode { opencode } else { is_in(facts) || added_in() };
+        let coming = account["metadata"]["programInstall"]["state"] == "installing" || signing_in == Some(kind);
+        (signed_in || coming).then(|| Agent { kind, service: facts["service"].as_str().map(str::to_owned), signed_in })
+    })
+    .collect()
+}
+
 fn query(url: &str, field: &str) -> Option<String> {
     let (_, input) = url.split_once('?')?;
     url::form_urlencoded::parse(input.as_bytes())
@@ -763,7 +853,7 @@ fn provider(path: &str) -> Option<String> {
 enum Action {
     Cancel { attempt: String },
     Complete { attempt: String, code: String },
-    AddKey { key: String, answer: Option<Value> },
+    AddKey { key: String, answer: Option<Value>, attempt: Option<String> },
     External { method: String, answer: Option<Value> },
 }
 
@@ -774,7 +864,7 @@ impl Action {
         Some(match body["action"].as_str()? {
             "cancel" => Self::Cancel { attempt: text("attempt")? },
             "complete" => Self::Complete { attempt: text("attempt")?, code: body["code"].as_str()?.to_owned() },
-            "addKey" => Self::AddKey { key: body["key"].as_str()?.to_owned(), answer },
+            "addKey" => Self::AddKey { key: body["key"].as_str()?.to_owned(), answer, attempt: text("attempt") },
             "external" => Self::External { method: text("methodID")?, answer },
             _ => return None,
         })
@@ -792,7 +882,11 @@ impl Action {
         match self {
             Self::Cancel { attempt } => (http::Method::DELETE, format!("{base}/oauth/{}", providers::segment(&attempt)), None),
             Self::Complete { attempt, code } => (http::Method::POST, format!("{base}/oauth/{}/complete", providers::segment(&attempt)), Some(json!({"code": code}))),
-            Self::AddKey { key, answer } => (http::Method::POST, format!("{base}/key"), with(json!({"key": key}), answer)),
+            Self::AddKey { key, answer, attempt } => {
+                let mut body = json!({"key": key});
+                if let Some(attempt) = attempt { body["attempt"] = attempt.into(); }
+                (http::Method::POST, format!("{base}/key"), with(body, answer))
+            }
             Self::External { method, answer } => (http::Method::POST, format!("{base}/external"), with(json!({"methodID": method}), answer)),
         }
     }
@@ -807,5 +901,44 @@ fn require_integration(path: &str) -> Result<(), Refusal> {
             StatusCode::BAD_REQUEST,
             "Say which account (integration).",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// By the agents' accounts as they're listed: who's signed in, whose program is being installed
+    /// and whose sign-in is open. Never one that can't be asked, whatever it was signed in to.
+    #[test]
+    fn a_first_job_goes_to_agents_signed_in_or_on_their_way() {
+        let account = |id: &str, signed_in: bool, metadata: Value| {
+            let connections = if signed_in { json!([{ "type": "credential", "id": "c1", "label": "sam@example.com", "method": "oauth" }]) } else { json!([]) };
+            json!({ "id": id, "name": id, "connections": connections, "metadata": metadata, "methods": [{ "type": "oauth", "id": "browser", "label": "Sign in" }] })
+        };
+        let listed = [
+            account("claude-code", false, json!({ "agent": "claude", "installed": true })),
+            account("claude-code@w0rk", true, json!({ "agent": "claude", "installed": true, "accountID": "w0rk" })),
+            account("codex-cli", false, json!({ "agent": "codex", "installed": true })),
+            account("cursor", true, json!({ "agent": "cursor", "installed": true, "removed": true })),
+            account("antigravity", true, json!({ "agent": "antigravity", "installed": false, "programInstall": { "state": "failed" } })),
+            account("opencode-agent", false, json!({ "agent": "opencode", "programOnly": true, "installed": true })),
+        ];
+        let takers = |listed: &[Value], opencode: bool, signing_in: Option<&str>| -> Vec<(AgentKind, bool)> {
+            let described = account_facts::describe(listed, true, &Default::default(), "this Mac", &Default::default());
+            let takers = job_takers(&described, opencode, signing_in);
+            assert!(takers.iter().all(|agent| agent.service.as_deref() == Some(agent.kind.name())), "{takers:?}");
+            takers.into_iter().map(|agent| (agent.kind, agent.signed_in)).collect()
+        };
+        use AgentKind::{Antigravity, Claude, Codex, OpenCode};
+        // (Claude Code by the account added beside its own.)
+        assert_eq!(takers(&listed, false, None), [(Claude, true)]);
+        assert_eq!(takers(&listed, true, Some("codex-cli")), [(Claude, true), (Codex, false), (OpenCode, true)]);
+        // A provider's sign-in is OpenCode's.
+        assert_eq!(takers(&listed, false, Some("openrouter")), [(Claude, true), (OpenCode, false)]);
+        let mut installing = listed.clone();
+        installing[4]["metadata"]["programInstall"]["state"] = "installing".into();
+        assert_eq!(takers(&installing, false, None), [(Claude, true), (Antigravity, false)]);
+        assert_eq!(takers(&[], true, Some("codex-cli")), []);
     }
 }

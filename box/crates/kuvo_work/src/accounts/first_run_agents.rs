@@ -4,6 +4,9 @@
 //! while that goes); in order, ready first, every ready agent its own row (#5653); the words of
 //! the fold of agents to install, and the card's own title, line and
 //! way on. A client only draws them. Held to protocol/vectors/first-run-agents.json.
+//!
+//! COMPAT(2027-06-27): drawn by the first run of an app up to 0.8.0-beta.104; goes with them. A newer
+//! app's first minutes go by the account catalog (`kuvo_protocol::welcome`).
 
 use serde_json::{Value, json};
 

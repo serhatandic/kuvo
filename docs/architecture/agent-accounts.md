@@ -7,7 +7,7 @@ How a coding agent's sign-in is kept, renewed, read for usage and updated. Code:
 
 **An account is one coding agent, pointed at one folder, on one box.** Every account has the same
 controls (add, sign in, sign in again, remove) and the same paths for running, renewing and
-reading usage. The box owns the list; clients draw it (the account picker, first run).
+reading usage. The box owns the list; clients draw it (the account picker, the first minutes).
 
 - **The first account is the agent's own sign-in, in its own folder**, the one Terminal uses, on
   every box (Mac, Linux, hosted sandbox). The agent renews it itself. Kuvo never copies,
@@ -75,6 +75,41 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 `curl -fsSL https://antigravity.google/cli/install.sh | bash` (`~/.local/bin/agy`), updated with
 `agy update`.
 
+**An install or sign-in someone asked for always ends**, done or with why (`why.rs`), and never by
+a time limit:
+- **What counts is movement** (`moving.rs`, `ChildGroup::work`). The box adds up what the
+  installer's whole process group wrote to files and its processor time. 90 seconds with under 4 KB
+  written and under 0.2 s of processor time is standing still, and so is half an hour of processor
+  time alone. What it prints doesn't count, and time the computer slept doesn't either.
+- **One more try by itself:** an install that stood still or lost the connection runs once more, after
+  the installs beside it. They share the connection, and Codex's installer gives up after 5 minutes.
+  A maker's installer starts from nothing. What Kuvo loads itself (Grok Build's runtime and SDK,
+  OpenCode on Windows and rented computers) goes on from what's there (`download.rs`).
+- **The box starting over in the middle:** `run/agents/installs/<agent>.json` names the installer. The
+  next box stops it and installs again, once. What the program's files are isn't known until that install
+  has looked at them; then everyone finds them, before clients are told.
+- **A key given up is never saved** (`sign_in/keys.rs`). Its client names it as it adds it, and cancels it
+  by that name as it does a sign-in; a cancel that overtakes its key counts. Everything before the save is
+  dropped at once: the download, the program's start, the look-up of whose key it is. The adapter asks
+  (`saving`) right before it writes, and from there on it's too late. An added account's key is also taken
+  out of its folder until the account is made. OpenCode is handed no key given up while it starts.
+- **Half a program is no program** (`program_updates/whole.rs`). Antigravity's installer copies straight
+  to where `agy` goes, so a full disk, Cancel or a restart can leave half of it. After an installer ran,
+  however it ended, the program counts only once it says its version. A file that doesn't is kept by its
+  stamp in `run/agents/installs/halves.json` until it changes, and whatever looks for the program
+  passes over it: the row says it isn't installed, and Install runs the installer. One that somebody
+  else's installer left counts as half only where the system can't start it, tried twice. A slow
+  program, or one that fails for a reason of its own, stays. The system also kills a whole program when
+  memory runs out, so the same file is asked for its version again as the box starts, when someone
+  reads the accounts (once in 30 seconds at most, while there is such a file) and before a session
+  opens the agent. It counts again once it says it.
+- **A sign-in** (`sign_in/starting.rs`) is there from the moment it's asked for. Its start answers
+  within 5 seconds, and at once while something loads; its page comes with a later status. An agent
+  that gives no page in 90 seconds, not counting what it loads, is stopped. A new start takes over from one
+  still under way.
+- **Priority:** what a person waits for runs at normal priority and doesn't wait for memory to
+  free up. What Kuvo does by itself does both (`while_someone_waits`).
+
 - **Private home:** every account, the first too, has its own GEMINI_HOME in Kuvo's folder. `agy`
   1.5 keeps one keyring sign-in for every home unless it believes it runs over SSH, so Kuvo starts
   it with `SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0`: it then keeps the sign-in in a file of that home.
@@ -122,11 +157,10 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 See [Coding agents](../upstreams.md#coding-agents) for the pin of Grok Build's SDK and the programs
 Kuvo runs directly.
 
-## First run and existing sign-ins
+## The first minutes and existing sign-ins
 
-First run shows an agent already signed in natively as added, with its account name or email and
-plan; agents not signed in get the in-place sign-in. There is no step that copies a sign-in into
-Kuvo's folder.
+The first minutes show an agent already signed in natively as signed in; the others sign in there, in
+their own place. There is no step that copies a sign-in into Kuvo's folder.
 
 On update, once and automatically per box, an older layout is moved to the agent's own folder:
 - **Codex on a Mac:** already the agent's own folder. Nothing moves.

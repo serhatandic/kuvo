@@ -1202,6 +1202,15 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     assert.equal(change.status, 200, change.text);
   };
   const text = () => link(mac).shared?.setupInstructions?.value.text;
+  const subagents = box => Object.entries(JSON.parse(fs.readFileSync(path.join(box.home, "box/subagents-v1.json"), "utf8"))).map(([name, agent]) => `${name}: ${agent.description}`).sort();
+  const makes = async (ask, name, description) => {
+    const library = (await ask("GET", "kuvo/settings/agents")).json.groups.flatMap(group => group.rows).find(row => row.id === "agents");
+    const { form } = library.actions.find(action => action.id === "add");
+    const values = Object.fromEntries(form.fields.map(field => [field.id, field.value ?? ""]));
+    const made = await ask("POST", "kuvo/settings/agents/agents/add", { was: form.revision ?? library.revision, values: { ...values, name, description } }, { "x-kuvo-from": "app" });
+    assert.equal(made.status, 200, made.text);
+  };
+  const together = ["packer: The Mac's", "reviewer-2: The Mac's", "reviewer: Studio's"];
 
   const keys = [];
   for (const [n, off] of [false, true].entries()) {
@@ -1210,6 +1219,8 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     keys.push(key);
     await says(`before ${n}`);
     await until(() => text() === `before ${n}`, "the Mac never heard what the setup shares", 30000);
+    if (off) for (const box of [studio, mac])
+      await until(() => JSON.stringify(subagents(box)) === JSON.stringify(together), () => `its subagents are ${subagents(box)}`, 30000);
     if (off) await resident.stop();
     await post(main, `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 50 + n).toString("base64url") });
     await says(`after ${n}`);
@@ -1220,8 +1231,17 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     assert.deepEqual(await alone(), before);
     assert.ok(!text(), `it still has what the setup shares: ${text()}`);
     assert.equal((await post(app, "kuvo/computers/join", { action: "status" })).state, "ready");
+    // What it makes while it's alone comes along, beside what the setup has.
+    if (!off) {
+      await makes(app, "packer", "The Mac's");
+      await makes(app, "reviewer", "The Mac's");
+      await makes(main, "reviewer", "Studio's");
+    } else assert.deepEqual(subagents(mac), together, "it keeps the copy it had");
     for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);
   }
   await join();
+  // (The main says it again with its lease's renewal, every 40 s, once it knows what this one reads.)
+  await until(() => !fs.existsSync(path.join(mac.home, "run/subagents-import-v1.json")), "its subagents never reached the setup", 60000);
+  for (const box of [studio, mac]) assert.deepEqual(subagents(box), together);
   for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);
 });

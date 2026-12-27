@@ -1,13 +1,15 @@
 //! Accounts on all your computers, against the stand-in box: each account once, what's wrong with
 //! it named with its computer and put right there, and signing in somewhere without leaving.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::SettingsView;
+use kuvo::settings::sign_in::SignIn;
 use kuvo::stand_in::settings::every_account::{How, Own};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::accounts::{Method, Side};
 use kuvo_ui::{Appearance, Theme};
 
 const NOW: f64 = 1_794_650_000_000.0;
@@ -213,6 +215,114 @@ fn every_coding_agent_is_told_alike(cx: &mut TestAppContext) {
     for service in ["claude", "codex", "antigravity", "cursor"] {
         assert!(shown(cx, &format!("row-account-{service}-sam@example.com-plan-trouble-0-button")), "{service}: {}", words(&workspace, cx));
     }
+}
+
+/// A key takes a while where its agent's program is loaded first: Cancel gives it up on its computer
+/// too, by the name it was sent with.
+#[gpui::test]
+fn cancel_gives_up_a_key_being_added(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let mac = StandIn::at(Replies::Never, NOW);
+    let asked = |action: &str| -> Vec<String> {
+        let actions = mac.seen_at("POST", "kuvo/sign-in/action").into_iter().filter_map(|seen| seen.body);
+        actions.filter(|body| body["action"] == action).map(|body| body["attempt"].as_str().expect("its name").to_owned()).collect()
+    };
+    let client = BoxClient::new(mac.clone());
+    let sheet = cx.new(|cx| SignIn::new(client, true, Side::Agents, "cursor", "Grok Build", cx));
+    let key: Method = serde_json::from_value(serde_json::json!({ "id": "key", "type": "key", "label": "Use an API key" })).unwrap();
+    let paste = |cx: &mut TestAppContext| sheet.update(cx, |sheet, cx| {
+        sheet.pick(key.clone(), cx);
+        sheet.key_field().clone().update(cx, |field, cx| field.set_text("made-up", cx));
+        sheet.submit_key(cx);
+    });
+    // (Under way: nothing has answered yet, as nothing ran.)
+    paste(cx);
+    sheet.update(cx, |sheet, cx| sheet.close(cx));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while asked("cancel").is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(asked("cancel").len(), 1, "Cancel never reached its computer");
+    assert!(asked("cancel")[0].starts_with("key_"));
+
+    // The next one goes by another name, and once it's added there's nothing to cancel.
+    paste(cx);
+    cx.run_until_parked();
+    let added = asked("addKey");
+    assert!(added.len() == 1 && added[0] != asked("cancel")[0], "{added:?}");
+    sheet.update(cx, |sheet, cx| sheet.close(cx));
+    cx.run_until_parked();
+    assert_eq!(asked("cancel").len(), 1);
+}
+
+/// Pressed again while its first is on the way, however it's pressed: a key is added once, so that
+/// Cancel leaves none that can still be saved.
+#[gpui::test]
+fn cancel_leaves_no_key_of_one_pressed_twice(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    #[derive(Clone, Copy, Debug)]
+    enum Press { Button, Return, ReturnInItsForm }
+    let mut left = Vec::new();
+    for press in [Press::Button, Press::Return, Press::ReturnInItsForm] {
+        let mac = StandIn::at(Replies::Never, NOW);
+        let asked = |action: &str| -> Vec<String> {
+            let actions = mac.seen_at("POST", "kuvo/sign-in/action").into_iter().filter_map(|seen| seen.body);
+            actions.filter(|body| body["action"] == action).map(|body| body["attempt"].as_str().expect("its name").to_owned()).collect()
+        };
+        let client = BoxClient::new(mac.clone());
+        let window = cx.add_window(|_, cx| SignIn::new(client, true, Side::Engine, "openai", "OpenAI", cx).sheet_title("Sign in to OpenAI".into()));
+        let sheet = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(600.), px(500.)));
+        let form = serde_json::json!([{ "key": "region", "type": "string", "title": "Region", "default": "eu" }]);
+        let key: Method = serde_json::from_value(serde_json::json!({ "id": "key", "type": "key", "label": "Use an API key", "form": form })).unwrap();
+        sheet.update(cx, |sheet, cx| {
+            sheet.pick(key, cx);
+            sheet.key_field().clone().update(cx, |field, cx| field.set_text("made-up", cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        if let Press::ReturnInItsForm = press {
+            cx.simulate_keystrokes("tab");
+        }
+        // (Nothing else runs meanwhile, as `simulate_click` would have it.)
+        let at = bounds(cx, "sign-in-connect").expect("Connect").center();
+        let again = |cx: &mut VisualTestContext| cx.update(|window, cx| match press {
+            Press::Button => {
+                let button = gpui::MouseButton::Left;
+                window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button, position: at, click_count: 1, ..Default::default() }), cx);
+                window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button, position: at, click_count: 1, ..Default::default() }), cx);
+            }
+            Press::Return | Press::ReturnInItsForm => {
+                window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            }
+        });
+        again(cx);
+        // Sent, and its answer not heard yet.
+        for _ in 0..200 {
+            if !asked("addKey").is_empty() { break; }
+            cx.executor().tick();
+        }
+        assert_eq!(asked("addKey").len(), 1, "{press:?}: it was never sent");
+        again(cx);
+        sheet.update(cx, |sheet, cx| sheet.close(cx));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while asked("cancel").is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.run_until_parked();
+        if asked("cancel") != asked("addKey") { left.push(press); }
+    }
+    assert!(left.is_empty(), "one of its keys can still be saved: {left:?}");
 }
 
 /// One computer: nothing names it, and what's installed there says what to do first.

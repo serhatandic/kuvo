@@ -59,7 +59,9 @@ impl Workspace {
 
     fn show_current_panel(&mut self, cx: &mut Context<Self>) {
         let saved = self.panels.get(self.panel_key.as_deref().unwrap_or_default());
+        let visible = self.workspace_visible(cx) && self.panel_shown();
         self.panel.update(cx, |panel, cx| {
+            panel.set_visible(visible, cx);
             if self.panel_open && let Some(tab) = saved.and_then(|saved| saved.tab.as_ref()) {
                 panel.restore_selection(tab, cx);
             }
@@ -156,7 +158,7 @@ impl Workspace {
                 card
             }
         };
-        card.update(cx, |card, cx| card.set_shown(true, cx));
+        card.update(cx, |card, cx| card.set_shown(self.content_visible, cx));
         self.activity = Some((now, card));
     }
 
@@ -437,7 +439,7 @@ impl Workspace {
     /// its computer. (One whose Kuvo is too old for this app has an empty list there, and the way to
     /// everything else.)
     pub fn sidebar_available(&self) -> bool {
-        self.first_run().is_none() && !self.awaits_box()
+        !self.awaits_box()
     }
 
     pub(super) fn panel_shown(&self) -> bool {

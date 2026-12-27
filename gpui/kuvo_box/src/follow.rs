@@ -90,6 +90,13 @@ pub struct Follow<T> {
 }
 
 impl Follow<ConversationUpdate> {
+    /// Stop requesting content while retaining the exact page, parts and scrollback.
+    pub fn set_visible(&self, visible: bool) {
+        if let Some(wants) = &self.wants {
+            wants.change(|wanted| wanted.hidden = !visible);
+        }
+    }
+
     /// Reads the messages before those shown (as you scroll up), and puts them ahead of them: the
     /// conversation that follows has them, and `earlier` says whether there are more.
     pub fn load_earlier(&self) {
@@ -207,6 +214,7 @@ struct Wants {
 
 #[derive(Default)]
 struct Wanted {
+    hidden: bool,
     /// A stretch to go on from, the first message to keep those near of, and to say it all again.
     join: Option<Box<Conversation>>,
     keep: Option<String>,
@@ -224,6 +232,13 @@ impl Wants {
     fn change(&self, change: impl FnOnce(&mut Wanted)) {
         change(&mut self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         self.woken.notify_all();
+    }
+
+    fn visible(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wanted = self.woken.wait_while(state, |wanted| wanted.hidden && !wanted.closed)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !wanted.closed
     }
 
     fn again(&self) {
@@ -259,7 +274,7 @@ impl Wants {
     fn next(&self) -> Option<(bool, bool, bool)> {
         let mut wanted = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
-            if wanted.closed {
+            if wanted.closed || wanted.hidden {
                 return None;
             }
             let due = wanted.due.is_some_and(|due| Instant::now() >= due);
@@ -598,6 +613,8 @@ struct Shown {
     moved: bool,
     /// The newest page as last read, so its box sends only what changed since.
     page: Option<Arc<kuvo_wire::page::Page>>,
+    streamed: kuvo_wire::page::Turn,
+    finished: Option<kuvo_wire::page::Words>,
 }
 
 /// The transcript boundary at disconnect, before a new feed can add messages.
@@ -608,7 +625,7 @@ struct ReconnectAnchor {
 
 impl Shown {
     fn disconnected(&mut self) {
-        if !self.conversation.running || self.reconnecting.is_some() {
+        if self.reconnecting.is_some() {
             return;
         }
         let messages = &self.conversation.messages;
@@ -749,10 +766,10 @@ enum Opening {
 
 /// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
 fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>) -> Read {
-    let (session, place, known, moved, had) = {
+    let (session, place, known, moved, had, words) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
-        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved, now.page.clone())
+        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved, now.page.clone(), now.finished.take().unwrap_or_default())
     };
     // Where its box opens it in one answer, its page comes with whether it runs and its parts.
     // (One that moved since is read where it was, as before: its box there says where it went.)
@@ -762,7 +779,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     };
     let opened = match opened {
         Some(opened) => Some(Ok(opened)),
-        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation_on(&session, READ, computer, had.as_deref()) {
+        None if !moved && client.advertised(messages::OPEN) => match client.open_after_turn(&session, READ, computer, had.as_deref(), &words) {
             Ok(opened) if !opened.is_at(location, place) => {
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
@@ -1051,6 +1068,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     // The next read of a saved page leaves out the parts of unchanged messages too.
     let mut had: Option<(kuvo_wire::page::Page, ReadParts)> = None;
     let (location, place, opened) = loop {
+        if !wants.visible() { return; }
         let found = if opens {
             match client.open_conversation_on(&session, READ, computer, had.as_ref().map(|(page, _)| page)) {
                 Ok(mut opened) => match opened.found() {
@@ -1122,7 +1140,10 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         Some(Opening::Separate(page, _)) => parts.retain_for(&page.data),
         None => {}
     }
-    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts, live: false, unheard: false, moved: false, page: None }));
+    let shown = Arc::new(Mutex::new(Shown {
+        conversation, during: None, reconnecting: None, parts, live: false, unheard: false, moved: false, page: None,
+        streamed: Default::default(), finished: None,
+    }));
     let newest = shown.clone();
     *wants.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(messages::Reader {
         client: client.clone(),
@@ -1137,20 +1158,32 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         read_with(&client, &location, &shown, latest, Some(opened));
     }
 
-    if !client.streams() {
-        // Read now, then again on the timer, and earlier ones as asked.
+    let streaming = client.streams();
+    if !streaming {
         wants.read_every(timing.conversation_again);
+    }
+    while wants.visible() {
+        if streaming {
+            stop.keep(watch_conversation(&client, &location, &session, place, &shown, latest, wants));
+        }
         wants.again();
         reader(&client, &location, &shown, latest, stop, wants, timing);
-        return;
+        // A hidden reader parks here with no topics or timer reads. Catch up on
+        // return exactly as after a gap, including history loaded by scrolling.
+        stop.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+        shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).disconnected();
     }
+}
 
+fn watch_conversation(client: &BoxClient, location: &messages::Location, session: &str, place: Where,
+    shown: &Arc<Mutex<Shown>>, latest: &ConversationUpdates, wants: &Arc<Wants>) -> Watch {
     // Its events, on the line: applied as they come, and read again where they say to. Watched
     // before the first read, so what comes during it is applied on top.
     let wants_events = wants.clone();
     let (theirs, told) = (shown.clone(), latest.clone());
     let elsewhere = matches!(location, messages::Location::Peer { .. });
-    let watch = client.line().watch(location.read_route(&session, place.events_route(), "events"), move |said| {
+    let events = format!("{}?session={}&changes=append", place.events_route(), crate::paths::query_value(session));
+    client.line().watch(location.read_route(session, events, "events?changes=append"), move |said| {
         let again = match said {
             Said::Data(event) => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1159,6 +1192,11 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
                     wants_events.change(|wanted| wanted.check_turn = true);
                 }
                 let connected = event["type"] == "server.connected";
+                if event["data"]["sessionID"] == now.conversation.session
+                    && let Some(words) = now.streamed.event(&event)
+                {
+                    now.finished = Some(words);
+                }
                 let applied = now.conversation.apply(&event);
                 if applied != Applied::Nothing
                     && let Some(during) = now.during.as_mut()
@@ -1203,10 +1241,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         if again {
             wants_events.again();
         }
-    });
-    stop.keep(watch);
-    wants.again();
-    reader(&client, &location, &shown, latest, stop, wants, timing);
+    })
 }
 
 impl BoxClient {
@@ -1218,7 +1253,7 @@ impl BoxClient {
         let line = self.line();
         for place in [Where::Engine, Where::Agents] {
             let latest = latest.clone();
-            stop.keep(line.watch(place.events_route(), move |said| match said {
+            stop.keep(line.watch(format!("{}?models=1", place.events_route()), move |said| match said {
                 Said::Data(event) if event["type"].as_str().is_some_and(|kind| crate::messages::MODELS_CHANGED.contains(&kind)) => latest.put(()),
                 Said::Gap | Said::Fresh | Said::Refused(_) => latest.put(()),
                 _ => {}

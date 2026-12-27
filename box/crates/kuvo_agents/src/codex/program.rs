@@ -182,7 +182,7 @@ impl Program {
         {
             folders.extend(windows_folders(Path::new(app_data), user_home.as_deref()));
         }
-        which(OsStr::new("codex"), env, &folders)
+        crate::program_updates::whole::find("codex", env, &folders)
     }
 
     pub fn installed(&self) -> bool {

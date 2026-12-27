@@ -612,7 +612,7 @@ f="$D/said/$1.$n"
 [ -f "$f" ] || f="$D/said/$1"
 [ -f "$f.stderr" ] && cat "$f.stderr" >&2
 [ -f "$f" ] || { echo "Usage: sh kuvo-install status|new|move|fresh [--app <bundle>] [--root <name>]" >&2; exit 2; }
-cat "$f"
+if [ -f "$f.takes" ]; then while IFS= read -r line; do sleep "$(cat "$f.takes")"; printf '%s\n' "$line"; done <"$f"; else cat "$f"; fi
 exit "$(cat "$f.exit" 2>/dev/null || echo 0)"
 "#;
 
@@ -654,6 +654,12 @@ exit "$(cat "$f.exit" 2>/dev/null || echo 0)"
             let said = self.release().join("said");
             fs::write(said.join(&name), lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
             fs::write(said.join(format!("{name}.exit")), exit.to_string()).unwrap();
+            self
+        }
+
+        /// How long it takes for each line it says when asked `verb` (none: they're all there at once).
+        pub fn takes(&self, verb: &str, secs: f32) -> &Bundle {
+            fs::write(self.release().join("said").join(format!("{verb}.takes")), secs.to_string()).unwrap();
             self
         }
 

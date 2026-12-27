@@ -96,14 +96,16 @@ impl Render for Workspace {
         }
         self.narrow = narrow;
         self.layout = self.layout_widths(viewport, cx);
+        self.update_content_visibility(cx);
         let layout = self.layout;
         let compact = layout.compact;
         self.dismiss_hidden_quick_search(window, cx);
-        // The first run takes the whole window until it's done; while the box is first being
-        // asked whether it's been had, the window waits, empty, rather than show the app and
-        // take it away again.
-        if let Some(run) = self.first_run() {
-            return div().relative().size_full().child(run.clone());
+        // The app's first minutes take the whole window until it's there behind them; while the box is
+        // first being asked whether they were had, the window waits, empty, rather than show the app
+        // and take it away again.
+        if let Some(opening) = self.opening().filter(|_| self.is_covered(cx)).cloned() {
+            self.page_feeds(cx);
+            return div().relative().size_full().child(opening);
         }
         if self.awaits_box() {
             // How the box stands, in the window's middle: being reached, or why it can't be.
@@ -143,36 +145,15 @@ impl Render for Workspace {
                 view.update(cx, |view, cx| view.set_on_screen(groups_on_screen, cx));
             }
         }
-        let import_on_screen = self.import_page_shown(cx).is_some() && !self.client.gate().is_held();
-        if self.import_on_screen != import_on_screen {
-            self.import_on_screen = import_on_screen;
-            if let Some((page, ..)) = &self.bot_import {
-                page.update(cx, |page, cx| {
-                    if import_on_screen {
-                        page.shown(cx);
-                    } else {
-                        page.hidden();
-                    }
-                });
-            }
-        }
-        // The bot whose conversation shows: what it finished or stopped on is seen (the box's).
-        let chat_open = self.bot_chat().map(|(bot, _)| bot.to_owned());
-        if self.chat_open != chat_open {
-            self.chat_open = chat_open.clone();
-            if let Some(view) = self.area_view(Area::Bots).cloned() {
-                view.update(cx, |view, cx| view.set_chat_open(chat_open, cx));
-            }
-        }
+        self.tell_chat_open(cx);
         // The side panel shows the tabs of the conversation beside it: a bot's in Bots, the open
         // one in Sessions (nothing changes where it's that one's already).
         if self.panel_here() && (self.panel_open || self.panel_key.as_deref() != self.panel_session()) {
             self.place_panel(cx);
         }
+        self.page_feeds(cx);
         let in_insights = self.area == Area::Insights;
-        let show_insights = in_insights && self.client.drawn_gate().has("usage.insights");
         let insights = self.insights.clone();
-        insights.update(cx, |view, cx| view.shown(show_insights, cx));
         // The Library only where this computer's Kuvo has one: its place in ⋯, ⌃7 and View ›
         // Library are hidden elsewhere, and a window left on it goes back to Sessions.
         let library_here = self.client.drawn_gate().has("library");
@@ -200,8 +181,6 @@ impl Render for Workspace {
         marketplace.update(cx, |view, cx| view.shown(in_market, cx));
         let in_library = self.area == Area::Library && library_here;
         let library = self.library.clone();
-        let show_library = in_library;
-        library.update(cx, |view, cx| view.shown(show_library, cx));
         if in_library {
             let bots = self.library_bots(cx);
             library.update(cx, |view, cx| view.set_bots(bots, cx));
@@ -254,8 +233,15 @@ impl Render for Workspace {
         let sessions_visible = layout.sidebar.is_some() && !compact && !self.settings_in_column() && !self.client.gate().is_held();
         let opened_area = crate::usage_note::opened_area(self.area, self.is_landing(), in_library, in_market);
         crate::usage_note::workspace_frame(sessions_visible, matches!(self.lists, Lists::Ready), opened_area, cx);
-        let bar = title_bar::render(self, layout.sidebar, compact, window, cx);
-        let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
+        // (The column comes in from its side as the app closes around Chief: the page has its place
+        // from the start.)
+        let closed = self.opening().map_or(1., |opening| opening.read(cx).closed());
+        let slides = layout.sidebar.filter(|_| closed < 1.).map(|width| width * (closed - 1.));
+        let bar = title_bar::render(self, layout.sidebar, compact, slides, window, cx);
+        let column = layout.sidebar.map(|width| self.draw_column(width, window, cx)).map(|column| match slides {
+            Some(by) => div().relative().left(by).h_full().flex_none().child(column).into_any_element(),
+            None => column,
+        });
         // (What was just done to a row is said over the page where the column has no room for it.)
         let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
         let back = (!self.noted).then(|| crate::restart::card(self.composer_in_view(cx), cx)).flatten();
@@ -263,7 +249,13 @@ impl Render for Workspace {
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));
         let sheet = (self.panel_shown() && !docks).then(|| self.panel_sheet(viewport, window, cx));
-        div()
+        // (Beside the app, not in it: none of its keys act on what the plans cover, and Tab stays in
+        // them. As the app closes around Chief it has its keys already.)
+        let opening = self.opening().cloned().map(|opening| {
+            let covers = opening.read(cx).is_over_app().then(|| kuvo_ui::tab_order::layer("plans-over-app", true, window, cx));
+            div().absolute().inset_0().when_some(covers, |d, covers| d.track_focus(&covers)).child(opening)
+        });
+        let app = div()
             .relative()
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -414,7 +406,8 @@ impl Render for Workspace {
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(self.shortcuts().cloned())
-            .children(self.feedback.clone())
+            .children(self.feedback.clone());
+        div().relative().size_full().child(app).children(opening)
     }
 }
 

@@ -21,7 +21,7 @@ pub use progress::close_progress;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("opening SQLite at {}: {source}", path.display())]
+    #[error("opening SQLite at {}: {}", path.display(), said(source))]
     Open {
         path: std::path::PathBuf,
         source: rusqlite::Error,
@@ -30,7 +30,7 @@ pub enum Error {
     Retiring(PathBuf),
     #[error(transparent)]
     ReadLease(#[from] io::Error),
-    #[error(transparent)]
+    #[error("{}", said(.0))]
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
     Format(#[from] format::Error),
@@ -39,6 +39,19 @@ pub enum Error {
         path: std::path::PathBuf,
         mode: String,
     },
+}
+
+/// There was no room on the disk, also where SQLite says that of the memory its connections share: a
+/// file beside the database, which it makes as the first one opens it.
+fn no_room(error: &rusqlite::Error) -> bool {
+    error.sqlite_error().is_some_and(|error| {
+        error.code == rusqlite::ErrorCode::DiskFull || error.extended_code == ffi::SQLITE_IOERR_SHMSIZE
+    })
+}
+
+/// (SQLite's own words for the second are "disk I/O error".)
+fn said(error: &rusqlite::Error) -> String {
+    if no_room(error) { "this computer’s disk is full".into() } else { error.to_string() }
 }
 
 impl Error {
@@ -51,7 +64,7 @@ impl Error {
     /// There was no room on the disk.
     pub fn full(&self) -> bool {
         match self {
-            Self::Open { source, .. } | Self::Sql(source) => source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            Self::Open { source, .. } | Self::Sql(source) => no_room(source),
             Self::ReadLease(error) => error.kind() == io::ErrorKind::StorageFull,
             _ => false,
         }
@@ -67,7 +80,7 @@ impl From<Error> for io::Error {
         };
         let kind = match &error {
             Error::Sql(source) | Error::Open { source, .. } => match source.sqlite_error_code() {
-                Some(rusqlite::ErrorCode::DiskFull) => io::ErrorKind::StorageFull,
+                _ if no_room(source) => io::ErrorKind::StorageFull,
                 Some(rusqlite::ErrorCode::DatabaseBusy) => io::ErrorKind::WouldBlock,
                 _ if is_damaged(source) => io::ErrorKind::InvalidData,
                 _ => io::ErrorKind::Other,
@@ -103,8 +116,33 @@ pub fn counts_memory() -> Result<bool, Error> {
     Ok(unsafe { ffi::sqlite3_memory_used() } > 0)
 }
 
+/// Only reads, also where that means it can't be read (`open_saved`).
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
+}
+
+/// A database of Kuvo's own, to read what was last saved in it, its version first.
+///
+/// Where Kuvo was stopped in the middle of a save from before SQLite's log was on, as a database's
+/// first one is, SQLite's journal is still beside it. Until what that save had begun is taken back,
+/// the file is neither the old one nor the new one, and SQLite refuses to read it. Only a connection
+/// that may write can take it back: it's done here, so nobody has to open it for writing first.
+pub fn open_saved(path: &Path, busy: Duration) -> Result<Connection, Error> {
+    let first_read = |db: &Connection| db.pragma_query_value(None, "schema_version", |row| row.get::<_, i64>(0));
+    let reader = open_index(path, busy)?;
+    match first_read(&reader) {
+        Err(error) if error.sqlite_error().is_some_and(|error| error.extended_code == ffi::SQLITE_READONLY_ROLLBACK) => {}
+        read => return Ok(read.map(|_| reader)?),
+    }
+    drop(reader);
+    crate::fence::check()?;
+    // (One another Kuvo is still saving isn't meant: SQLite sees its lock, and reads what was before.
+    // Where the file can't be written either, this says so.)
+    let writer = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
+    settle_the_disk(&writer)?;
+    first_read(&writer)?;
+    drop(writer);
+    open_index(path, busy)
 }
 
 /// A transcript reader owns a shared lease for the lifetime of the connection.
@@ -186,24 +224,36 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
         let _ = restrict(path);
     }
     // The connection drops before the lease, including on error paths.
+    let connection = match reads(path, busy, false) {
+        // On a full disk a conversation can still be read: a connection that has the database to
+        // itself shares no memory, so it needs no file for that.
+        Err(error) if error.full() => reads(path, busy, true)?,
+        connection => connection?,
+    };
+    Ok(AgentIndex { connection: Some(connection), path: path.to_owned(), _lease: lease })
+}
+
+fn reads(path: &Path, busy: Duration, alone: bool) -> Result<Connection, Error> {
     let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
-    let index = AgentIndex { connection: Some(connection), path: path.to_owned(), _lease: lease };
+    if alone {
+        connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    }
     // It changes nothing itself. But only a connection that may write can fold and remove the log
     // as it closes: one opened to read alone left it, and SQLite's shared memory, beside every
     // conversation that was looked at.
-    index.pragma_update(None, "query_only", true)?;
-    settle_the_disk(&index)?;
-    Ok(index)
+    connection.pragma_update(None, "query_only", true)?;
+    settle_the_disk(&connection)?;
+    Ok(connection)
 }
 
-/// What's folded into a database is on the disk before its log goes.
+/// What's folded into a database, or taken back in it, is on the disk before its log or journal goes.
+/// (`synchronous` is last: it reads the file, and that's when SQLite takes back what was cut short.)
 fn settle_the_disk(connection: &Connection) -> rusqlite::Result<()> {
-    connection.pragma_update(None, "synchronous", "FULL")?;
     if cfg!(target_os = "macos") {
         connection.pragma_update(None, "fullfsync", true)?;
         connection.pragma_update(None, "checkpoint_fullfsync", true)?;
     }
-    Ok(())
+    connection.pragma_update(None, "synchronous", "FULL")
 }
 
 /// Its caller has fenced writes. Drain every reader, then hold exclusive access
@@ -557,6 +607,10 @@ impl<S: Schema> Database<S> {
         done
     }
 
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
     /// Release the owner's handle and prevent it reopening while moving
     /// a damaged database aside. The caller excludes other writers.
     pub(crate) fn while_closed<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -592,7 +646,7 @@ impl<S: Schema> Database<S> {
         if !path.try_exists().map_err(Error::from)? {
             return Ok(None);
         }
-        let connection = open_index(&path, SCHEMA_BUSY)?;
+        let connection = open_saved(&path, SCHEMA_BUSY)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(Error::from)?;
         if format::check_version(S::FAMILY, Some(&Value::from(version)), 1, S::STEPS.len() as u32).map_err(Error::from)? == 0 {
             return Ok(None);

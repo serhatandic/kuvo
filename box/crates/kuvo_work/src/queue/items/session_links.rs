@@ -288,7 +288,9 @@ impl StartLink {
             Ok(store.items()?.iter().flat_map(|item| {
                 item.sessions.iter().filter_map(move |link| {
                     let session = link["session"].as_str()?.to_owned();
-                    Some(Held { item: item.id.clone(), session, at: held(item, link)? })
+                    let at = held(item, link)?;
+                    let seen = item.hold_seen(&session);
+                    Some(Held { item: item.id.clone(), session, at, seen })
                 })
             }).collect())
         }).await.ok()
@@ -319,12 +321,13 @@ pub(crate) struct Held {
     item: String,
     session: String,
     at: i64,
+    seen: i64,
 }
 
 impl Held {
     /// Whether the turn of `session` that began at `began` shows from now on.
     fn is_over(&self, session: &str, began: i64) -> bool {
-        self.session == session && self.at < began
+        self.session == session && self.seen < began
     }
 }
 
@@ -425,7 +428,7 @@ mod tests {
     /// The start of a turn is looked at after it, so a status the turn chose already is there by then.
     #[test]
     fn a_turns_start_ends_only_what_was_chosen_before_it() {
-        let chosen = |at| Held { item: "wqi_one".into(), session: "ses_one".into(), at };
+        let chosen = |at| Held { item: "wqi_one".into(), session: "ses_one".into(), at, seen: at };
         assert!(chosen(9).is_over("ses_one", 10));
         assert!(!chosen(10).is_over("ses_one", 10));
         assert!(!chosen(11).is_over("ses_one", 10));

@@ -17,6 +17,10 @@ shares types, rules and test vectors with the desktop.
   Builds: `scripts/cargo-box.sh` ([build lanes](../../CONTRIBUTING.md#tests)).
 - `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks` are denied. The release profile is sized for
   the binary budget; unwinding stays on because supervision needs it.
+- `eprintln!` and `println!` are `kuvo_log`'s in every crate that prints, and in the desktop app (`#[macro_use] extern crate kuvo_log;`
+  in its root; a test fails where it's missing). The standard ones panic where the line can't be written, and
+  the logs lie on the same disk as all Kuvo keeps: on a full one, saying that something couldn't be saved
+  ended the task that said it. A command whose answer can't be written ends with a failure.
 - Crates are one per area so parallel sessions edit different ones. `kuvo_move` (the move from
   released versions, section 4) is its own crate so it can go whole. `kuvo_engine` holds sessions,
   queues, receipts, asks, delivery and search, plus OpenCode's `api/…` passthrough kept only for

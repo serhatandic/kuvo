@@ -10,15 +10,12 @@ use kuvo::activity_sections::Section;
 use kuvo::area::Area;
 use kuvo::panel::Kind;
 use kuvo_box::git::Group;
-use kuvo::first_run::FirstRun;
 use kuvo::this_kuvo::Stands;
 use kuvo::stand_in::areas::UsageSample;
-use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::moves::Scenario as MoveScenario;
 use kuvo::stand_in::settings::Storage;
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
 use kuvo::stand_in::{Replies, StandIn};
-use kuvo::workspace::BoxState;
 use kuvo::bots::{Act as BotAct, BotsView};
 use kuvo::queue::{Act as QueueAct, Field, Filter, QueueView, Target};
 use kuvo::settings::{SettingsView, sign_in::SignIn};
@@ -73,6 +70,8 @@ mod joined;
 
 #[path = "shots/accounts.rs"]
 mod every_account;
+#[path = "shots/first_minutes.rs"]
+mod first_minutes;
 #[path = "shots/everywhere.rs"]
 mod everywhere;
 #[path = "shots/updates.rs"]
@@ -1658,6 +1657,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1-own-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-own-licence-paying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1-change-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
+    buy_screen("p1-several-cancel", false, p1_several_cancel),
+    buy_screen("p1-several-cancelled", false, p1_several_page),
+    buy_screen("p1-several-change", false, p1_several_change),
+    buy_screen("p1-several-change-narrow", true, p1_several_change),
+    buy_screen("p1-change-billing", false, p1_change_billing),
+    buy_screen("p1-change-billing-narrow", true, p1_change_billing),
     // Add a Computer while computers from Kuvo are sold, and while they aren't.
     Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
     Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
@@ -2448,12 +2453,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "mode-full-access", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(full_access_question) },
     Screen { slug: "landing-worktree", width: 1280., height: 820., session: None, typed: Some("Make the footer links work on mobile"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(landing_worktree) },
     Screen { slug: "landing-worktree-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(landing_worktree) },
-    // Chief, the setup's main bot: a new user's first run with no coding agent signed in (the
-    // sign-in in the composer's place); its checklist partly done, its first session under way;
-    // the steps the setup needs done ("Ready to go"); and pinned on top of Bots.
-    Screen { slug: "chief-first-run-no-agent", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
-    Screen { slug: "chief-checklist-partly", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
-    Screen { slug: "chief-ready-to-go", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
+    // Chief, the setup's main bot: nothing answers him yet (the way to an agent in the composer's
+    // place); only a free model that learns from what's sent; one on its way, what was sent waiting
+    // for it; still being made, in a window that was nowhere yet; and pinned on top of Bots.
+    Screen { slug: "chief-needs-agent", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
+    Screen { slug: "chief-free-learns", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
+    Screen { slug: "chief-waits", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_waits) },
+    Screen { slug: "chief-coming", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_coming) },
     // Its Job: the role Kuvo gives it, and under it what the person added (none yet; some; being written).
     Screen { slug: "chief-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job) },
     Screen { slug: "chief-job-added", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job) },
@@ -3258,15 +3264,33 @@ fn chief_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     workspace.open_chief(window, cx);
 }
 
+/// Written to while the agent that's to answer him is on its way.
+fn chief_waits(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    chief_open(workspace, window, cx);
+    let Some(composer) = workspace.bot_chat().map(|(_, view)| view.read(cx).composer().clone()) else { return };
+    composer.update(cx, |composer, cx| {
+        composer.restore("Go through what I changed in the website and tell me what’s missing.", &[], cx);
+        composer.send(cx);
+    });
+    workspace.read_open_at_once("ses_chief", cx);
+}
+
+/// A window that was nowhere yet, whose box is still making him.
+fn chief_coming(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.restore("key".into(), window, cx);
+    // ("Loading…" is quiet its first moment, on the wall's clock: drawn past it.)
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
 /// How Chief stands for each of its screens, as a box would say it.
 fn chief_setup(stand_in: &StandIn, slug: &str) {
-    stand_in.with_chief(slug != "chief-first-run-no-agent");
+    if slug == "chief-coming" {
+        return stand_in.chief_coming();
+    }
+    stand_in.with_chief(!matches!(slug, "chief-needs-agent" | "chief-free-learns" | "chief-waits"));
     match slug {
-        "chief-checklist-partly" => stand_in.set_chief(|chief| {
-            chief.session_running = true;
-            chief.bot_made = true;
-        }),
-        "chief-ready-to-go" | "chief-bots-list" => stand_in.set_chief(|chief| chief.session_run = true),
+        "chief-free-learns" => stand_in.set_chief(|chief| chief.free = kuvo::stand_in::bots::Free::Learns),
+        "chief-waits" => stand_in.set_chief(|chief| chief.comes = Some("Claude Code".into())),
         "chief-job-added" | "chief-job-edit" => stand_in.set_bot_job(
             "bot_chief",
             "- Never more than two sessions at once.\n- Tell me every morning at nine what's red in CI.\n- Never push on Fridays.",
@@ -4197,6 +4221,29 @@ fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     workspace.show_in_computers("plans:sub_ci-runner", window, cx);
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.pick(Some(kuvo::plans::page::Choice::Plan("max".into())), cx));
+    }
+}
+/// One of three sandboxes bought together: its page, Cancel Sandbox… asked there, and Change Plan.
+fn p1_several_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_builder-2", window, cx);
+}
+fn p1_several_cancel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1_several_page(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.press_menu("action-cancel-sandbox", cx));
+    }
+}
+fn p1_several_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("plans:sub_builder-1", window, cx);
+}
+/// A sandbox's own size billed yearly instead of monthly.
+fn p1_change_billing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("plans:sub_ci-runner", window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.set_billing(kuvo_box::plans::Billing::Yearly, cx));
     }
 }
 /// Plans while sales are paused, signed in, having asked to be told when they're on sale.
@@ -5188,7 +5235,7 @@ fn kinds(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
 /// Signing in to `account`, its sheet open, as Accounts opens it.
 fn signing_in(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
     let view = settings(w, kuvo::settings::ACCOUNTS, window, cx);
-    view.update(cx, |view, cx| view.sign_in_to(account, None, cx));
+    view.update(cx, |view, cx| view.sign_in_to(account, cx));
     view.read(cx).sign_in().cloned().expect("the sheet")
 }
 /// Signing in to one of OpenCode's providers not signed in to: chosen in OpenCode's sheet.
@@ -6932,166 +6979,6 @@ fn mouse(window: &mut Window, cx: &mut gpui::App, event: gpui::PlatformInput) {
     window.dispatch_event(event, cx);
 }
 
-/// A screen of the first run: the box it meets, the window's size, and what's done in it first.
-struct FirstRunScreen {
-    slug: &'static str,
-    scenario: Scenario,
-    size: (f32, f32),
-    /// Changes what the box says before the window reads it.
-    before: fn(&StandIn),
-    /// What's done in the first run once it's read.
-    then: fn(&mut FirstRun, &mut Context<FirstRun>),
-    /// What happens to the box after, the window reading it again (an update gate that closes).
-    after: fn(&StandIn),
-}
-
-fn nothing_before(_: &StandIn) {}
-fn nothing_then(_: &mut FirstRun, _: &mut Context<FirstRun>) {}
-
-/// A Mac's own Kuvo whose helper says neither permission is allowed.
-fn nothing_allowed(stand_in: &StandIn) {
-    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
-}
-
-fn past_welcome(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
-    run.go_on(cx);
-}
-
-fn screen_allowed(stand_in: &StandIn) {
-    nothing_allowed(stand_in);
-    stand_in.set_permissions(|permissions| permissions.screen_recording = true);
-}
-
-/// The step with System Settings opened on one permission's list.
-fn waits_for(run: &mut FirstRun, cx: &mut Context<FirstRun>, permission: &str) {
-    past_welcome(run, cx);
-    if let Some(permissions) = run.permissions().cloned() {
-        permissions.update(cx, |permissions, cx| permissions.open_settings(permission, cx));
-    }
-}
-
-const FIRST_RUN: &[FirstRunScreen] = &[
-    FirstRunScreen { slug: "first-run-welcome", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // Other bot apps found here (#831): offer, choose, bringing over, and done inside the Welcome card.
-    FirstRunScreen { slug: "first-run-import-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "first-run-09a-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "first-run-09b-choose", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: |run, cx| run.take_offer(cx), after: nothing_before },
-    FirstRunScreen { slug: "first-run-09c-bringing-over", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); stand_in.bot_import_hold(Some(3)); }, then: |run, cx| { run.take_offer(cx); run.start_import(cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-09d-done", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: |run, cx| { run.take_offer(cx); run.start_import(cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-welcome-ready", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // Before the box has said whether the first run's been had: being reached, and not answering.
-    FirstRunScreen { slug: "first-run-starting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "first-run-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // The box stops answering mid-way.
-    FirstRunScreen { slug: "first-run-welcome-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Unreachable("Kuvo isn’t answering on this Mac.".into()), "This Mac".into(), None, cx), after: nothing_before },
-    FirstRunScreen { slug: "first-run-more", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: FirstRun::toggle_more, after: nothing_before },
-    FirstRunScreen { slug: "first-run-waiting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| run.act("agent-codex-cli", cx), after: nothing_before },
-    FirstRunScreen { slug: "first-run-installing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_installing("agent-claude-code", cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-bridge-down", scenario: Scenario::Crowded, size: (1280., 820.), before: |stand_in| stand_in.agents_running(false), then: nothing_then, after: nothing_before },
-    // A sign-in in the browser, in place, with the code its page asks for.
-    FirstRunScreen { slug: "first-run-signing-in", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("account-github-copilot", cx); if let Some(sheet) = run.sign_in("account-github-copilot") { sheet.clone().update(cx, |sheet, cx| sheet.submit_form(cx)); } }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-join", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.join_setup(cx); if let Some(form) = run.join_form().cloned() { form.update(cx, |form, cx| form.show_code("k7qf2m", cx)); } }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-provider-form", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-codex-cli", cx); run.act("account-github-copilot", cx); if let Some(sheet) = run.sign_in("account-github-copilot") { sheet.clone().update(cx, |sheet, cx| sheet.pick_option(0, 1, cx)); } }, after: nothing_before },
-    // An account with more than one way in: the box's ways, in place.
-    FirstRunScreen { slug: "first-run-signing-in-ways", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-cursor", cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-sign-in-failed", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.toggle_more(cx); run.act("account-poe", cx); if let Some(sheet) = run.sign_in("account-poe") { sheet.clone().update(cx, |sheet, cx| sheet.ask_now(cx)); } }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-keys", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_keys(cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-key-entry", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_keys(cx); run.act("account-openai", cx); }, after: nothing_before },
-    // The box turns out older than this app needs, mid-way.
-    FirstRunScreen { slug: "first-run-held", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: nothing_then, after: |stand_in| stand_in.set_older(true) },
-    FirstRunScreen { slug: "first-run-narrow", scenario: Scenario::Crowded, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper anything yet: a step of its own after the
-    // welcome; waiting for each, for someone who can't administer the Mac too; and all of it allowed.
-    FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-screen", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-control", scenario: Scenario::Nothing, size: (1280., 820.), before: screen_allowed, then: |run, cx| waits_for(run, cx, "accessibility"), after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-files", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { screen_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.accessibility = true); }, then: |run, cx| waits_for(run, cx, "fullDiskAccess"), after: nothing_before },
-    // Waited for a while: what to do where the list doesn't have Kuvo Helper.
-    FirstRunScreen { slug: "first-run-allow-missing", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { screen_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.missing = Some("accessibility".into())); }, then: |run, cx| waits_for(run, cx, "accessibility"), after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-missing-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| (permissions.missing, permissions.administrator) = (Some("screenRecording".into()), false)); }, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-administrator", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.administrator = false); }, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: nothing_allowed, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-unknown", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| permissions.known = false) },
-    FirstRunScreen { slug: "first-run-allowed", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| (permissions.screen_recording, permissions.accessibility, permissions.full_disk_access) = (true, true, true)) },
-    // Done: the window's own landing view, with its usual session default.
-    // Its end leads to Chief's conversation: still being made, then there.
-    FirstRunScreen { slug: "first-run-chief-coming", scenario: Scenario::Nothing, size: (1280., 820.), before: StandIn::chief_coming, then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-chief", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| stand_in.with_chief(false), then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-chief-coming-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: StandIn::chief_coming, then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
-];
-
-/// Renders the first run's screens (`screens-first-run-*`).
-fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    for screen in FIRST_RUN {
-        if !only.is_empty() && !only.iter().any(|slug| slug == screen.slug || slug == "first-run") {
-            continue;
-        }
-        for appearance in [Appearance::Light, Appearance::Dark] {
-            cx.update(|cx| {
-                // Each onboarding picture starts on a fresh desktop, even if an earlier
-                // picture marked the shared app context as welcomed.
-                kuvo::yours::init(None, cx);
-                Theme::set_appearance(appearance, cx);
-            });
-            let stand_in = StandIn::first_run(Replies::Never, NOW, screen.scenario);
-            (screen.before)(&stand_in);
-            let client = BoxClient::new(stand_in.clone());
-            let window = cx.open_window(size(px(screen.size.0), px(screen.size.1)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
-            let any = window.into();
-            cx.update_window(any, |root, _, cx| {
-                let workspace = root.downcast::<Workspace>().expect("the workspace");
-                workspace.update(cx, |workspace, cx| {
-                    workspace.set_now(NOW, cx);
-                    if matches!(screen.slug, "first-run-starting" | "first-run-unreachable") {
-                        workspace.await_box(cx);
-                        if screen.slug == "first-run-unreachable" {
-                            workspace.connected(Err(kuvo_box::Error::NotRunning("Kuvo isn’t answering on this Mac.".into())), cx);
-                        }
-                        return;
-                    }
-                    workspace.read_at_once(cx);
-                    let run = workspace.first_run().cloned().expect("the first run");
-                    run.update(cx, |run, cx| (screen.then)(run, cx));
-                });
-            })?;
-            cx.run_until_parked();
-            (screen.after)(&stand_in);
-            cx.update_window(any, |root, window, cx| {
-                let workspace = root.downcast::<Workspace>().expect("the workspace");
-                workspace.update(cx, |workspace, cx| {
-                    if workspace.first_run().is_some() && stand_in_changed(screen) {
-                        workspace.read_at_once(cx);
-                    }
-                });
-                window.refresh();
-            })?;
-            cx.run_until_parked();
-            cx.update_window(any, |_, window, _| window.refresh())?;
-            cx.run_until_parked();
-            if screen.slug.starts_with("first-run-chief-coming") {
-                // ("Loading…" is quiet its first moment, on the wall's clock: drawn past it.)
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-            }
-            let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
-            image.save(out.join(&name))?;
-            println!("{name}: {}x{}", image.width(), image.height());
-            cx.update_window(any, |_, window, _| window.remove_window())?;
-            cx.run_until_parked();
-        }
-    }
-    Ok(())
-}
-
-/// Whether a screen changes its box after the first run is read (the window reads it again).
-fn stand_in_changed(screen: &FirstRunScreen) -> bool {
-    matches!(screen.slug, "first-run-held" | "first-run-allow-unknown" | "first-run-allowed")
-}
-
 /// Where the Sessions sidebar's Projects heading is drawn in the stand-in (the add-project shot).
 const PROJECTS_Y: f32 = 237.;
 
@@ -7233,7 +7120,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1528 + project_starts::SCREENS.len());
+    assert_eq!(screens(&[]).count(), SCREENS.len() + project_starts::SCREENS.len());
     for screen in SCREENS.iter().chain(project_starts::SCREENS) {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -8342,6 +8229,14 @@ fn main() -> anyhow::Result<()> {
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
+                if screen.slug.starts_with("p1-several-") {
+                    let mut rented: Vec<Sandbox> = ["builder-1", "builder-2", "builder-3"].map(|name| Sandbox::new(name, "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z").with("builder-1")).into();
+                    rented[1].ends = screen.slug == "p1-several-cancelled";
+                    cloud = Cloud::signed_in(rented, Licence::Included);
+                }
+                if screen.slug.starts_with("p1-change-billing") {
+                    cloud = Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z")], Licence::Included);
+                }
                 if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
                     cloud = Cloud::signed_in(Vec::new(), Licence::None);
                     cloud.reservation = Some(match spot {
@@ -10233,8 +10128,10 @@ fn main() -> anyhow::Result<()> {
     }
     // (The screens after these are drawn in Kuvo Light and Dark.)
     cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks::default(), cx));
-    first_run_shots(&mut cx, &only, &out)?;
-    launch_shots(&mut cx, &only, &out)?;
+    // (The files #5269's composer shots attached.)
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
+    let _ = std::fs::remove_dir_all(sent_files_dir());
+    first_minutes::shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
     everywhere::shots(&mut cx, &only, &out)?;
@@ -10256,7 +10153,7 @@ fn main() -> anyhow::Result<()> {
     group_faces::shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {
-        drifted.push(("first run, launch, home, dots, pieces or group faces", later));
+        drifted.push(("first minutes, home, dots, pieces or group faces", later));
     }
     stopped_on_drift(&drifted)
 }
@@ -10356,144 +10253,6 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             cx.run_until_parked();
         }
     }
-    Ok(())
-}
-
-/// What a Mac's box asks before starting fresh, as it words it.
-fn fresh_offer() -> kuvo_box::install::StartFresh {
-    kuvo_box::install::StartFresh {
-        title: "Start fresh on this Mac?".into(),
-        says: vec![
-            "Kuvo opens empty, without your sessions, bots, group chats, projects and settings.".into(),
-            "Nothing is deleted: it all stays on this Mac, in ~/Library/Application Support/run.kuvo.code.".into(),
-            "Kuvo won’t bring them over later by itself. The computers you added join again on their own.".into(),
-        ],
-        confirm: "Start Fresh".into(),
-    }
-}
-
-/// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
-/// once it's ready, and where it stopped; the quiet middle for one that isn't running; after a move,
-/// what macOS allows Kuvo Helper, `launch-moved-allow`).
-fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    use kuvo::launch::{Launch, Moving, Opens, Said, Stage};
-    use kuvo::stand_in::permissions::Permissions;
-    use kuvo_box::install::{OnlyAttaches, Verb};
-    let wanted = |slug: &str, group: &str| only.is_empty() || only.iter().any(|only| only == slug || only == group);
-    let save = |cx: &mut HeadlessAppContext, any: gpui::AnyWindowHandle, slug: &str, appearance: Appearance| -> anyhow::Result<()> {
-        cx.run_until_parked();
-        cx.update_window(any, |_, window, _| window.refresh())?;
-        cx.run_until_parked();
-        let image = cx.capture_screenshot(any)?;
-        let name = format!("screens-{slug}-{}.png", appearance.slug());
-        image.save(out.join(&name))?;
-        println!("{name}: {}x{}", image.width(), image.height());
-        cx.update_window(any, |_, window, _| window.remove_window())?;
-        cx.run_until_parked();
-        Ok(())
-    };
-    let offline = "The engine couldn’t be downloaded. Check that this Mac is online, then try again.";
-    let not_yet = "This Mac has 2.1 GB free, and moving needs 6.4 GB. Free up some space, then try again.";
-    // A move's steps, as the box lists them (`kuvo/box/rehome`'s `steps`).
-    let steps: Vec<(String, gpui::SharedString)> = [
-        ("plan", "Checking this Mac"),
-        ("clone", "Copying your sessions and settings"),
-        ("upgrade", "Bringing your settings along"),
-        ("database", "Bringing your sessions up to date"),
-        ("rewrite", "Pointing everything at its new place"),
-        ("check", "Checking nothing is missing"),
-        ("install", "Getting ready"),
-        ("keys", "Handing over your keys"),
-        ("place", "Putting everything in place"),
-        ("fix", "Reconnecting your worktrees"),
-        ("clear", "Finishing up"),
-    ]
-    .into_iter()
-    .map(|(step, title)| (step.to_owned(), title.into()))
-    .collect();
-    let stuck = "Kuvo was moving your sessions to their new place on this Mac and stopped part way. Try again to finish.";
-    let two = "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet.";
-    let dropped = "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.";
-    for slug in [
-        "launch-reinstall", "launch-setting-up", "launch-setting-up-step", "launch-starting", "launch-done", "launch-failed", "launch-failed-narrow", "launch-not-running",
-        "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-move-asks", "launch-move-failed", "launch-move-failed-narrow", "launch-fresh-asked", "launch-fresh-asked-narrow", "launch-fresh-failed", "launch-fresh-failed-narrow", "launch-fresh-opened", "launch-fresh-opened-narrow", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
-    ] {
-        if !wanted(slug, "launch") {
-            continue;
-        }
-        for appearance in [Appearance::Light, Appearance::Dark] {
-            cx.update(|cx| Theme::set_appearance(appearance, cx));
-            // (No installer is run for a picture: each stage is shown as it stands.)
-            let box_here = (slug == "launch-done" || slug.starts_with("launch-fresh-opened")).then(|| StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
-            let attach: Arc<dyn Fn() -> kuvo::launch::Attached + Send + Sync> = Arc::new(move || match box_here.clone() {
-                Some(stand_in) => {
-                    let boxes = kuvo::home::stand_in_boxes(stand_in);
-                    let first = boxes.nearest().expect("the stand-in is the nearest box");
-                    Ok((boxes, first))
-                }
-                None => Err("Kuvo isn’t set up on this Mac.".into()),
-            });
-            let opens = Opens { waits_within: kuvo::launch::WAITS_WITHIN, installer: Err(OnlyAttaches("This build of Kuvo doesn’t set up a computer. It connects to Kuvo where it’s already set up.".into())), attach };
-            let (width, height) = if slug.ends_with("-narrow") { (720., 620.) } else { (1280., 820.) };
-            let steps = steps.clone();
-            let window = cx.open_window(size(px(width), px(height)), |window, cx| cx.new(|cx| Launch::new(opens, false, window, cx)))?;
-            let any = window.into();
-            cx.run_until_parked();
-            cx.update_window(any, |root, window, cx| {
-                let launch = root.downcast::<Launch>().expect("the launch");
-                launch.update(cx, |launch, cx| match slug {
-                    "launch-reinstall" => launch.show(Stage::ReinstallOffered, false, cx),
-                    "launch-setting-up" => launch.show(Stage::SettingUp { verb: Verb::New, title: None, at: None }, true, cx),
-                    "launch-setting-up-step" => launch.show(Stage::SettingUp { verb: Verb::New, title: Some("Downloading the engine".into()), at: None }, true, cx),
-                    "launch-moving" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Copying your sessions and settings".into()), at: Some((2, 11)) }, Moving { steps, at: Some(2), of: Some(11), ..Moving::default() }, None, cx),
-                    "launch-move-getting-ready" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: None, at: None }, Moving { steps, title: Some("Downloading the engine".into()), ..Moving::default() }, None, cx),
-                    "launch-move-starting" => launch.show_move(Stage::Starting, Moving { steps, at: Some(11), of: Some(11), title: Some("Starting Kuvo on this Mac".into()), finishing: true, ..Moving::default() }, None, cx),
-                    "launch-move-refused" | "launch-move-refused-narrow" => launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: not_yet.into(), note: None, download: None }, Moving { steps, at: Some(1), of: Some(11), stopped_at: Some(1), ..Moving::default() }, None, cx),
-                    "launch-move-refused-download" => {
-                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg".into() };
-                        launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.".into(), note: None, download: Some(download) }, Moving { steps, ..Moving::default() }, None, cx)
-                    }
-                    "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),
-                    "launch-move-waiting-long" => launch.show_move(Stage::Stopped { line: "Still moving your sessions".into(), message: "It’s taking longer than expected on this Mac. It goes on by itself. Try Again shows where it is.".into(), note: None, download: None }, Moving { steps, at: Some(6), of: Some(11), ..Moving::default() }, None, cx),
-                    "launch-move-asks" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Handing over your keys".into()), at: Some((8, 11)) }, Moving { steps, at: Some(8), of: Some(11), waits: Some("Kuvo is waiting for you: macOS asks whether it may use this Mac’s keys. Enter your Mac’s password and click Always Allow.".into()), ..Moving::default() }, None, cx),
-                    "launch-move-failed" | "launch-move-failed-narrow" | "launch-fresh-asked" | "launch-fresh-asked-narrow" => {
-                        launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "Kuvo couldn't move your sessions this time, and left everything as it was. Try again.".into(), note: None, download: None }, Moving { steps, at: Some(4), of: Some(11), stopped_at: Some(4), ..Moving::default() }, None, cx);
-                        launch.show_fresh(fresh_offer(), slug.starts_with("launch-fresh"), cx);
-                    }
-                    // (Begun, it isn't offered again: trying again goes on with it.)
-                    "launch-fresh-failed" | "launch-fresh-failed-narrow" => launch.show(Stage::Stopped { line: "Couldn’t start fresh".into(), message: "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.".into(), note: None, download: None }, true, cx),
-                    "launch-moved" | "launch-moved-dropped" | "launch-two" => {
-                        let boxes = kuvo::home::stand_in_boxes(StandIn::at(Replies::Never, NOW));
-                        let first = boxes.nearest().expect("the stand-in is the nearest box");
-                        let what = if slug == "launch-two" { Said::Left(two.into()) } else { Said::Moved };
-                        let dropped = if slug == "launch-moved-dropped" { vec![dropped.into(), "A bot on your machines was described only on this Mac by the earlier Kuvo Code, and may not show there. Its work is still on that machine: make it again if it's missing.".into()] } else { Vec::new() };
-                        launch.show_move(Stage::Said { what, boxes, first }, Moving { steps, finishing: true, dropped, ..Moving::default() }, (slug != "launch-two").then_some("Kuvo Helper"), cx)
-                    }
-                    "launch-moved-allow" => {
-                        let stand_in = StandIn::at(Replies::Never, NOW);
-                        stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, ..Permissions::nothing_allowed() });
-                        let boxes = kuvo::home::stand_in_boxes(stand_in);
-                        let first = boxes.nearest().expect("the stand-in is the nearest box");
-                        launch.show_allow(boxes, first, window, cx);
-                    }
-                    "launch-starting" => launch.show(Stage::Starting, true, cx),
-                    "launch-failed" | "launch-failed-narrow" => launch.show(Stage::Stopped { line: "Couldn’t set up Kuvo".into(), message: offline.into(), note: None, download: None }, true, cx),
-                    "launch-done" | "launch-fresh-opened" | "launch-fresh-opened-narrow" => {
-                        let home = launch.home().cloned().expect("the app, open");
-                        home.update(cx, |home, cx| {
-                            home.set_now(NOW, cx);
-                            home.read_at_once(cx);
-                        });
-                    }
-                    _ => {}
-                });
-            })?;
-            save(cx, any, slug, appearance)?;
-        }
-    }
-    // (The files #5269's composer shots attached.)
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
-    let _ = std::fs::remove_dir_all(sent_files_dir());
     Ok(())
 }
 

@@ -70,6 +70,9 @@
     "POST kuvo/account/subscriptions/:id/cancel": {
       "area": "account"
     },
+    "POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel": {
+      "area": "account"
+    },
     "POST kuvo/account/billing/portal": {
       "area": "account"
     },
@@ -168,6 +171,14 @@
     },
     "GET kuvo/bots/events": {
       "area": "bots"
+    },
+    "POST kuvo/free-model": {
+      "area": "bots",
+      "description": "Puts Chief on a model that needs no account, one that learns nothing from what it's sent, with OpenCode installed for it where it isn't. Answers at once: how it goes is `free` in `primaryGuide` (`kuvo/bots`). `learns: true` takes one that may learn too, after `free` said there's no other. 409 where Chief isn't on this computer, or someone is signed in to an agent already."
+    },
+    "DELETE kuvo/free-model": {
+      "area": "bots",
+      "description": "Calls that off, and OpenCode's install with it. `?install=keep` leaves the install to whoever else waits for it."
     },
     "PUT kuvo/pins/:id": {
       "area": "bots",
@@ -442,7 +453,11 @@
     },
     "GET kuvo/setup/ready": {
       "area": "box",
-      "description": "Whether a first run has anything to ask about your accounts here, or goes on to where to work; and the welcome's coding agents (`welcome`): one row each, ready first, with the folds' words and the card's title, line and way on."
+      "description": "For apps up to 0.8.0-beta.104: whether a first run has anything to ask about your accounts here, or goes on to where to work; and the welcome's coding agents (`welcome`): one row each, ready first, with the folds' words and the card's title, line and way on."
+    },
+    "GET kuvo/first-jobs": {
+      "area": "box",
+      "description": "Three things to do first, found in your own projects on this computer and worded for the agents signed in now: changes not committed, a branch to merge, where you left off; and other ways to begin where fewer are found. It only reads, answers within a few seconds, and what it found stands for a minute."
     },
     "POST kuvo/setup/welcomed": {
       "area": "box",
@@ -1011,11 +1026,11 @@
     },
     "GET kuvo/accounts/catalog": {
       "area": "misc",
-      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
+      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. ahead=1 lists OpenCode's providers also where it isn't installed yet, as a release knows them, each signed out. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
     },
     "POST kuvo/sign-in/action": {
       "area": "misc",
-      "description": "Complete or cancel a sign-in, add a key, or connect credentials the computer already has."
+      "description": "Complete or cancel a sign-in, add a key, or connect credentials the computer already has. A key added with an `attempt` (`key_…`, the client's own) is cancelled by that name until it's saved."
     },
     "GET kuvo/sign-in/status": {
       "area": "misc",
@@ -1039,7 +1054,8 @@
       "area": "misc"
     },
     "POST kuvo/agents/api/integration/:provider/connect/key": {
-      "area": "misc"
+      "area": "misc",
+      "description": "A key added to a coding-agent account. `attempt` (`key_…`, the client's own): cancelled by that name, as a sign-in is, until it's saved."
     },
     "POST kuvo/agents/api/integration/:provider/disconnect": {
       "area": "misc"
@@ -1053,7 +1069,7 @@
     },
     "POST kuvo/agents/api/integration/:provider/install": {
       "area": "misc",
-      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal. The install is the box's: it goes on when the asker stops waiting, asking again joins it, and the agent's row says how it stands (`metadata.programInstall`: `state` `installing`, or `failed` with its `message`). `join=1` only waits for the one under way. `cancelled`: it was given up."
+      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal. The install is the box's: it goes on when the asker stops waiting, asking again joins it, and the agent's row says how it stands (`metadata.programInstall`: `state` `installing`, with `step` `again` on its second try after one that got stuck or lost the connection; or `failed` with its `message`, `reason` (`noConnection`, `stalled`, `noRoom`, `damaged`, `installer`; none: only its message says) and `details`: how to install it by hand and what its installer printed). It has no time limit: it ends once nothing has moved for a while. `join=1` only waits for the one under way. `cancelled`: it was given up."
     },
     "DELETE kuvo/agents/api/integration/:provider/install": {
       "area": "misc",
@@ -1061,7 +1077,7 @@
     },
     "GET kuvo/agents/api/event": {
       "area": "misc",
-      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns. A tool step or thinking says the groups its row's steps are in as `data.stepGroups`, as the row's page does (PROTOCOL.md, “Words are the box's”); none from an older box, or where they couldn't be read in a moment. `session.activity.updated` says what a running turn is doing (`activity`), as it changes (PROTOCOL.md, “What a turn is doing”)."
+      "description": "The coding agents' events (`text/event-stream`). A reader can select one session with session=<id>, request checked text endings and tool changes with changes=append on that session, or follow only the model list with models=1. Without these options the feed carries all turns, programs and account changes. See PROTOCOL.md for data.stepGroups and session.activity.updated."
     },
     "POST kuvo/agents/check-updates": {
       "area": "misc",
@@ -1390,7 +1406,7 @@
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first; with `since`, only what changed since the `page` an answer named: PROTOCOL.md, “Reading its page again”), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first; with `since`, only what changed since the `page` an answer named, with optional `heard` to reuse checked text and tool blocks after a turn: PROTOCOL.md, “Reading its page again”), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
@@ -1406,7 +1422,7 @@
     },
     "GET kuvo/peer-session/:computer/:session/events": {
       "area": "sessions",
-      "description": "A session's live events from its owning computer, through this box."
+      "description": "A session's live events from its owning computer, through this box. With changes=append a supporting owner sends checked text endings and tool changes."
     },
     "GET kuvo/peer-session/:computer/:session/asks": {
       "area": "sessions",
@@ -1821,7 +1837,8 @@
       "description": "A conversation's schedule: wakes have dueWords and dueShort; watches have nextWords and nextShort when next is known (seconds), and `waits` while their check may not run: `words` say why, and `allow` is what to ask the person before they let it run."
     },
     "GET kuvo/wakes/:session/events": {
-      "area": "wakes"
+      "area": "wakes",
+      "description": "A whole page with ages by default. On kuvo/line, changes=fields asks for raw times and field changes after the first page. Pass since to resume a retained revision."
     },
     "POST kuvo/wakes/:session": {
       "area": "wakes",
@@ -1951,7 +1968,8 @@
       "description": "Activity's one feed for a conversation: each command it left running, each session at work under it (a bot's too), its bot's ended sessions (`finished`, as `kuvo/work?bot=` lists them, each with its `group`: `failed` where you haven't looked since, `new` since you last looked at the bot, or `earlier`; the 60 that ended last, those that failed longer ago ahead of them, `activity.line.count` counting all and `activity.endedSinceVisit` the `new` ones), and `atWork`: anything at work for it besides its own turn (a command listed here, or a subagent the Subagents tab lists at work that isn't waiting on you). Subagent and Activity rows carry optional provider, the resolved mark key. `activity.words` is the heading over its sessions (not its subagents), in pieces drawn one right after the other: each its `text`, `short` where there's little room, and `attention` where it waits on you (never cut); empty with none at work, absent from an older box."
     },
     "GET kuvo/work/background/:session/events": {
-      "area": "work"
+      "area": "work",
+      "description": "A whole page with ages by default. On kuvo/line, changes=fields asks for raw times and field changes after the first page. Pass since to resume a retained revision."
     },
     "GET kuvo/work/background/:session/finished": {
       "area": "work",
@@ -1970,7 +1988,8 @@
       "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100; `line.count` counts all). Each optionally carries provider, its resolved mark key. Active since and done started/ended (ms) have corresponding Words and Short fields. `words` is the heading over them and `rowWords` the one row that stands for them all, in pieces as Activity's `words`; absent from an older box."
     },
     "GET kuvo/work/subagents/:session/events": {
-      "area": "work"
+      "area": "work",
+      "description": "A whole page with ages by default. On kuvo/line, changes=fields asks for raw times and field changes after the first page. Pass since to resume a retained revision."
     },
     "GET kuvo/work/subagents/:session/done": {
       "area": "work",

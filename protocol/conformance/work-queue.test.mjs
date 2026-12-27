@@ -7,6 +7,7 @@ import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, 
 import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { boxBinary, isolatedEnv, localRelay, openLine, privateHome, queueOpening, queueReady, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
@@ -326,7 +327,8 @@ test("an agent's import Kuvo stopped in the middle of saving is made once when i
     let stops = 0;
     for (let saves = 0; ; saves++) {
       const label = `${point} ${saves}`;
-      number += 10;
+      // Stay beyond the block of 50 reserved for the preceding pair.
+      number += 100;
       // (Two entries ask for the same number: both are imported.)
       const args = { items: [{ number, title: "One " + label }, { number, title: "Two " + label }] };
       const call = async ask => {
@@ -361,6 +363,7 @@ test("an agent's import Kuvo stopped in the middle of saving is made once when i
       assert.deepEqual((await call(ask)).json, answer.json);
       await running.stop();
       assert.equal(rows().length, 2, JSON.stringify(rows().map(row => [row.title, row.number])));
+      assert.ok(rows().some(row => row.number === number), label + " lost the original number " + number);
     }
     assert.ok(stops > 0, `no save was stopped at ${point}`);
   }
@@ -1387,11 +1390,11 @@ const toMain = computer => savedChanges(queueRoot(computer), "to-main");
 
 /** Studio, the main, and Lab, joined to it; each has heard the other keeps the Work Queue on the
  * main, and Lab holds its copy of Studio's queue. */
-async function mainAndMember(t, { agents = false, handover = false, sessions = [] } = {}) {
+async function mainAndMember(t, { agents = false, handover = false, sessions = [], environment = {} } = {}) {
   const { computer, leases, relay } = await bench(t, { agents, handover });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
-  const primary = studio.start();
+  const primary = studio.start(undefined, environment);
   const main = await connectQueue(studio, await primary.ready());
   const setup = await main("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
@@ -1401,7 +1404,7 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
   seedSessions(lab, ...sessions);
-  const labProcess = lab.start();
+  const labProcess = lab.start(undefined, environment);
   const member = await connectQueue(lab, await labProcess.ready());
   const labSetup = await member("GET", "kuvo/setup");
   assert.equal(labSetup.status, 200, labSetup.text);
@@ -1894,6 +1897,107 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
   assert.equal(ownRows(studio).length, 0);
 });
 
+// An attachment is only on the computer that was the main as it was attached, and on a main it was
+// opened on since. After the main changes it's brought from there as someone opens it, and nothing
+// goes before. Once its item is deleted for good, no computer keeps it.
+test("an attachment opens after the main changes, and goes from every computer with its item", { timeout: 300000 }, async t => {
+  const { studio, lab, primary, main, member, labProcess, labKey, setup } = await mainAndMember(t, { handover: true, environment: { KUVO_TEST_RELAY_TRAFFIC: "1" } });
+  const app = { "x-kuvo-from": "app" }, items = "kuvo/work-queue/items", text = "Attached on Studio. ".repeat(500);
+  const added = await main("POST", items, { operation: "attached", title: "With a file",
+    files: [{ name: "spec.txt", uri: "data:text/plain;base64," + Buffer.from(text).toString("base64") }] }, app);
+  assert.equal(added.status, 200, added.text);
+  const { id } = added.json.item, folder = box => path.join(queueRoot(box), "files", id), route = `${items}/${id}/files/spec.txt`;
+  await until(() => readSetup(path.join(lab.home, "run", "link.json")).leadership?.[setup.epoch],
+    "Lab did not receive the current leadership certificate.", 20000, 100);
+  assert.equal((await main("POST", "kuvo/setup/handover", { primary: labKey, epoch: setup.epoch }, { "x-kuvo-from": "mac" }, 30000)).status, 202);
+  await until(() => savedState(queueRoot(lab), "main")?.ready === true, "Lab did not take over the Work Queue.", 60000, 100);
+  await until(() => ownRows(studio).length === 0 && copyRows(studio).some(row => row.id === id),
+    "Studio did not make its queue a copy of Lab's.", 60000, 100);
+  assert.equal(existsSync(folder(lab)), false, "a file goes only as someone opens it");
+  // (A request for a file and its answer have no name of their own among what's said of the queue.)
+  const said = { Studio: [], Lab: [] };
+  for (const [name, run] of [["Studio", primary], ["Lab", labProcess]]) createInterface({ input: run.child.stderr }).on("line", line => {
+    const [, kind, bytes] = line.match(/^relay-frame workQueue(\.\S+)? (\d+)/) ?? [];
+    if (bytes) said[name].push([kind ?? "file", Number(bytes)]);
+  });
+  const opened = await member("GET", route, undefined, app);
+  assert.equal(opened.status, 200, opened.text);
+  assert.equal(opened.text, text);
+  t.diagnostic(`Opening ${text.length} bytes that are on Studio: ${JSON.stringify(said)}`);
+  const acts = name => said[name].filter(([kind]) => kind === "file");
+  assert.deepEqual([acts("Lab").length, acts("Studio").length], [1, 1], JSON.stringify(said));
+  assert.ok(acts("Lab")[0][1] < 400, JSON.stringify(said));
+  // The main has it now: it isn't sent again, and opens with Studio off.
+  assert.equal((await member("GET", route, undefined, app)).text, text);
+  assert.equal(acts("Lab").length, 1);
+  const other = await main("POST", items, { operation: "attached-later", title: "Another",
+    files: [{ name: "note.txt", uri: "data:text/plain;base64,TGF0ZXI=" }] }, app);
+  assert.equal(other.status, 200, other.text);
+  await primary.stop();
+  assert.equal((await member("GET", route, undefined, app)).text, text);
+  // A file isn't said to be gone while a computer that may have it is off. (Lab's own is lost here.)
+  rmSync(path.join(queueRoot(lab), "files", other.json.item.id), { recursive: true });
+  await until(async () => (await member("GET", "kuvo/computers")).json.computers.some(row => row.name === "Studio" && row.reach !== "connected"),
+    "Lab never noticed that Studio is off.", 60000, 100);
+  const unknown = await member("GET", `${items}/${other.json.item.id}/files/note.txt`, undefined, app);
+  assert.equal(unknown.status, 503, unknown.text);
+  assert.match(unknown.json.message, /^This file isn't on the computers that answer now\. It may be on Studio, which isn't answering/);
+  // Deleted a month ago on Lab as it starts again: it goes for good there, and then on Studio.
+  assert.equal((await member("DELETE", `${items}/${id}`, undefined, app)).status, 200);
+  await labProcess.stop();
+  editItem(queueRoot(lab), id, row => { row.removed = { at: Date.now() - 31 * 86400000, by: { user: true } }; });
+  let again = lab.start();
+  const later = await connectQueue(lab, await again.ready());
+  assert.ok(existsSync(folder(studio)));
+  let back = studio.start();
+  await connectQueue(studio, await back.ready());
+  await until(async () => (await later("PATCH", `${items}/${other.json.item.id}`, { priority: "high" }, app)).status === 200,
+    "Lab takes no change.", 60000, 250);
+  await until(() => !existsSync(folder(lab)), "Lab kept the file of an item deleted for good.", 30000, 100);
+  await until(() => copyRows(studio).every(row => row.id !== id) && !existsSync(folder(studio)),
+    () => "Studio kept the file of an item deleted for good on Lab.\n" + back.log().slice(-1500), 90000, 100);
+  // What a power cut left goes at the next start.
+  await back.stop();
+  write(path.join(folder(studio), "spec.txt"), text);
+  back = studio.start();
+  await back.ready();
+  await until(() => !existsSync(folder(studio)), "Studio kept what a power cut left of it.", 60000, 100);
+});
+
+test("a new main shows the files both copies attached under one name, each as it is", { timeout: 120000 }, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const lab = await computer("Lab"), spare = await computer("Spare");
+  // Studio is gone, and each of the others was the main for a while without the other.
+  const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);
+  seedPeerSetup(spare.home, relay.url, 3, 3);
+  const { setup } = readSetup(path.join(lab.home, "run/link.json"));
+  leases.seed(setup, Object.fromEntries([main, member, other].map(row => [row.key, row.sign])), 500);
+  leases.disconnect(other.key); // Only Lab can claim the lease. Both can exchange mail.
+  const id = "wqi_abcdefghijklmnopqrst", stamp = at => ({ at, by: { user: true } });
+  for (const [peer, text, at] of [[lab, "Lab's file", 8], [spare, "Spare one.", 9]]) {
+    const file = { name: "spec.txt", size: text.length, sha256: createHash("sha256").update(text).digest("base64url"), type: "text/plain", at };
+    saveItems(queueRoot(peer), "usr_you", [{ id, owner: "usr_you", number: 1, title: "Sow", status: "todo", order: 1,
+      created: stamp(1), updated: stamp(at), files: [file] }], "copy");
+    saveState(queueRoot(peer), "copy", { setup: setup.id, main: main.key, term: 1, seq: 7 });
+    write(path.join(queueRoot(peer), "files", id, "spec.txt"), text);
+  }
+  const [local, remote] = await Promise.all([lab, spare].map(async peer => connectQueue(peer, await peer.start().ready())));
+  for (const [ask, key] of [[local, other.key], [remote, member.key]]) {
+    await until(async () => (await ask("GET", "kuvo/computers")).json.computers
+      .some(row => row.key === key && row.features?.includes("work-queue.main")), "The two copies did not connect.", 30000);
+  }
+  leases.advance(125000);
+  await until(() => savedState(queueRoot(lab), "main")?.ready, "Lab did not take over.", 75000, 50);
+  assert.deepEqual(ownRows(lab).find(row => row.id === id)?.files.map(file => file.name), ["spec.txt", "spec 2.txt"]);
+  const texts = [];
+  for (const file of ["spec.txt", "spec%202.txt"]) {
+    const opened = await local("GET", `kuvo/work-queue/items/${id}/files/${file}`, undefined, { "x-kuvo-from": "app" });
+    assert.equal(opened.status, 200, file + ": " + opened.text);
+    texts.push(opened.text);
+  }
+  assert.deepEqual(texts, ["Spare one.", "Lab's file"]);
+});
+
 // A member may hold a queue the main never had, further on in its count (an earlier release's main
 // counted from 0 again as it took the queue over a second time in its term). It gets the whole
 // queue, and the main's changes after. (One on the release before: work-queue-traffic.test.mjs, "a
@@ -2135,7 +2239,6 @@ test("edits with empty file lists cannot overtake a queued comment", { timeout: 
   // Only the first delivery is blocked. Nine later writes would push it past
   // the receipt cutoff if they reached Studio ahead of it.
   const act = first.id.replace(/^wqm_/, "wqa_");
-  available();
   available = refuseSaves(queueRoot(studio), "receipt", `NEW.id = '${labKey} ${act}'`);
   const later = Array.from({ length: 9 }, (_, index) => String(index + 2));
   for (const text of later) await comment(text, { files: [] });
@@ -3195,11 +3298,11 @@ for (const remote of [false, true]) {
     const tools = await ask("GET", "kuvo/work-queue/tools");
     assert.equal(tools.json.tools.find(tool => tool.name === "queue_show").inputSchema.properties.file.type, "string");
     const originals = path.join(studio.home, "run", "work-queue", "files", item);
-    // A saved file can grow beyond the local upload limit after it was listed.
+    // One that changed on the disk since isn't the file that was attached.
     if (!remote) await fsPromises.truncate(path.join(originals, "large.txt"), 25_000_001);
     const tooBig = await show({ item, file: "large.txt" });
     assert.equal(tooBig.isError, true);
-    assert.match(tooBig.text, remote ? /too big.*Studio.*4 MB/ : /25 MB/);
+    assert.match(tooBig.text, remote ? /too big.*Studio.*4 MB/ : /no such file/);
     rmSync(path.join(originals, file));
     const missing = await show({ item, file });
     assert.equal(missing.isError, true);
@@ -6757,4 +6860,33 @@ test("signed label IDs survive a member restore, concurrent edits and a change o
   await add(restored, "After");
   relay.drop();
   for (const ask of [main, restored]) await check(ask, ["lbl_after", ...expected]);
+});
+
+test("one worker stopping respects Todo even while another worker covers it", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const first = "ses_EarlierWorker", second = "ses_LaterWorker";
+  for (const id of [first, second]) lab.agents.seed(id, { title: id, directory: lab.home });
+  const stamp = { at: 1, by: { user: true } }, id = "wqi_" + "s".repeat(20);
+  saveItems(queueRoot(lab), "usr_you", [{
+    id, owner: "usr_you", title: "Shared", number: 1, status: "todo", order: 0, created: stamp, updated: stamp,
+    sessions: [first, second].map(session => ({ session, since: 1, onIt: true })),
+  }]);
+  const ask = await connectQueue(lab, await lab.start().ready());
+  const route = "kuvo/work-queue/items/" + id;
+  const shows = status => until(async () => (await ask("GET", route)).json.item.status === status, "Expected " + status);
+  const args = { item: id, working: false };
+  await lab.agents.holdTurn(first, { name: "queue_update", args });
+  await shows("in-progress");
+  const choice = await ask("PATCH", route, { status: "todo" }, { "x-kuvo-from": "app" });
+  assert.equal(choice.status, 200, choice.text);
+  await shows("todo");
+  await lab.agents.holdTurn(second);
+  await shows("in-progress");
+  const stopped = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", session: first, arguments: args });
+  assert.equal(stopped.json.isError, false, stopped.text);
+  assert.equal(savedItem(queueRoot(lab), id).status, "todo");
+  await lab.agents.finishTurn(first);
+  await lab.agents.finishTurn(second);
+  await shows("todo");
 });

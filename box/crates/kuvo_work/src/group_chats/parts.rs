@@ -37,7 +37,7 @@ impl Why {
         })
     }
 
-    /// As the leader is told.
+    /// As the leader is told of one that hasn't begun.
     fn told(&self, name: &str) -> String {
         match self {
             Self::Away(computer) => format!("{computer} is away and nobody knows for how long."),
@@ -93,10 +93,17 @@ impl GroupChat {
     }
 
     /// It can't start where it was handed to. Said again, that's nothing new.
-    pub(super) fn stuck(&mut self, attempt: &str, why: Why, on_its_way: bool) {
+    pub(super) fn stuck(&mut self, attempt: &str, why: Why, on_its_way: bool, since: Option<u64>) {
         let at = self.updated_at;
         let Some((r, p)) = self.part(attempt) else { return };
         let task = &mut self.results[r].tasks[p];
+        // It has begun, and stays so: once per time that its computer is away.
+        if task.status == TaskStatus::Started && matches!(why, Why::Away(_)) {
+            if task.stuck.is_none() {
+                task.stuck = Some(Stuck { why, at: since.unwrap_or(at), heard: Heard::No, on_its_way: false });
+            }
+            return;
+        }
         let same = task.stuck.as_ref().is_some_and(|s| s.why == why && s.on_its_way == on_its_way);
         // (Whoever has it can still say no once it reads what was asked.)
         let back = task.status == TaskStatus::Started && matches!(why, Why::Declined(_));
@@ -109,6 +116,31 @@ impl GroupChat {
         if over {
             self.call_off(attempt);
         }
+    }
+
+    /// The computer that has it is there again. Its word that it began can still be on its way, or
+    /// lost: that it's there with the part says so too.
+    pub(super) fn back(&mut self, attempt: &str) -> Reply<()> {
+        let task = self.part(attempt).map(|(r, p)| &mut self.results[r].tasks[p]).filter(|t| match t.status {
+            TaskStatus::Started => true,
+            TaskStatus::Pending => !t.stuck.as_ref().is_some_and(|s| matches!(s.why, Why::Declined(_))),
+            _ => false,
+        });
+        let task = task.ok_or_else(|| GroupChatError::Refused("This part isn’t yours any more.".into()))?;
+        task.stuck = None;
+        if task.status == TaskStatus::Pending {
+            task.status = TaskStatus::Started;
+            for d in self.outbox.iter_mut().filter(|d| matches!(&d.effect, Effect::Task(id) if id == attempt)) {
+                d.status = DeliveryStatus::Accepted;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether whoever began `attempt` has to stop: the leader gave it to someone else or dropped
+    /// it, or the person stopped the chat, while its computer was away.
+    pub(super) fn called_off(&self, attempt: &str) -> bool {
+        self.task(attempt).is_none_or(|(_, t)| t.attempt() != attempt || t.status == TaskStatus::Cancelled && t.stuck.as_ref().is_some_and(|s| !s.on_its_way))
     }
 
     /// Nothing starts it any more.
@@ -126,13 +158,14 @@ impl GroupChat {
         self.outbox.iter().find(of).map_or(work::Start::Automatic, work::start_mode)
     }
 
-    /// The leader says what becomes of a part that hasn't started.
+    /// The leader says what becomes of a part that hasn't started, or that can't go on.
     pub(super) fn decide(&mut self, host: &dyn Host, choice: HandOn) -> Reply<ToolOutcome> {
         let (r, p) = self.numbered(&choice.part).ok_or_else(|| GroupChatError::Refused("Name the part as Kuvo did, like 1.2.".into()))?;
         let task = self.results[r].tasks[p].clone();
         match task.status {
             TaskStatus::Pending => {}
             TaskStatus::Proposed => return Err(GroupChatError::Refused("The person hasn’t handed this out yet. Write another result to change it.".into())),
+            TaskStatus::Started if task.stuck.is_some() => {}
             TaskStatus::Started => return Err(GroupChatError::Refused("It has begun already, so it stays where it is.".into())),
             _ => return Err(GroupChatError::Refused("This part has ended.".into())),
         }
@@ -156,9 +189,17 @@ impl GroupChat {
         )?;
         let attempt = task.attempt();
         let name = self.name_of(&task.assignment.member).to_owned();
+        let begun = task.status == TaskStatus::Started;
+        let stops = begun && host.calls_off(&self.group_chat, &attempt);
+        if begun && !stops && choice.choice == PartChoice::Give {
+            let computer = self.member(&task.assignment.member).and_then(|m| m.computer_name.clone()).unwrap_or_else(|| "Its computer".into());
+            return Err(GroupChatError::Refused(format!(
+                "{computer} has an older Kuvo that can’t be told to stop, so it would be done twice. Let it wait: it goes on once {computer} is there. Or drop it."
+            )));
+        }
         let declined = gone.is_some_and(|s| matches!(s.why, Why::Declined(_)));
         // (Nothing after this can refuse: it's taken back.)
-        let free = host.withdraw(&self.group_chat, &attempt) || declined;
+        let free = begun || host.withdraw(&self.group_chat, &attempt) || declined;
         let left = !free && host.left(&self.group_chat, &attempt);
         if !free && !(choice.choice == PartChoice::Drop && (left || gone.is_some())) {
             let computer = self.member(&task.assignment.member).and_then(|m| m.computer_name.clone()).unwrap_or_else(|| "its computer".into());
@@ -177,11 +218,15 @@ impl GroupChat {
                 (false, why) => format!("{leader} gave {name}’s part to {}{}.", self.name_of(&to), why.map(|w| format!(": {w}")).unwrap_or_default()),
             };
             let task = &mut self.results[r].tasks[p];
+            task.status = TaskStatus::Pending;
             task.given.push(Given { member: std::mem::replace(&mut task.assignment.member, to.clone()), why });
             task.stuck = None;
             self.post(MessageKind::Notice, Some(to), text);
         } else {
-            if left {
+            if begun {
+                let how = if stops { "It stops once its computer is back." } else { "Its computer has an older Kuvo, so it may still be done there." };
+                self.drop_begun(r, p, !stops, format!("{leader} dropped it after it had begun. {how}"));
+            } else if left {
                 self.let_go(r, p, format!("{leader} dropped it after its start had left, so it may have begun."));
             } else {
                 self.give_up(r, p);
@@ -202,6 +247,15 @@ impl GroupChat {
         });
     }
 
+    /// It had begun. `may_end`: nothing stops it there, so what comes of it still counts.
+    fn drop_begun(&mut self, r: usize, p: usize, may_end: bool, report: String) {
+        let at = self.updated_at;
+        let task = &mut self.results[r].tasks[p];
+        task.status = TaskStatus::Cancelled;
+        task.stuck = Some(Stuck { why: Why::Chosen, at, heard: Heard::Yes, on_its_way: may_end });
+        task.report = Some(report);
+    }
+
     /// Its start isn't sent again. If it did arrive, its row says so once that computer tells.
     fn let_go(&mut self, r: usize, p: usize, report: String) {
         let at = self.updated_at;
@@ -212,7 +266,7 @@ impl GroupChat {
     }
 
     /// The person stopped the chat: what hasn't started doesn't. What has goes on, and is theirs to
-    /// stop where it runs. They see what comes of this now, so no turn begins to tell them.
+    /// stop where it runs, unless that computer is away: then it doesn't go on there. They see what comes of this now, so no turn begins to tell them.
     pub(super) fn stop_work(&mut self, host: &dyn Host) {
         let mut any = false;
         for r in 0..self.results.len() {
@@ -220,6 +274,11 @@ impl GroupChat {
             for p in 0..self.results[r].tasks.len() {
                 let task = &self.results[r].tasks[p];
                 let attempt = task.attempt();
+                if task.status == TaskStatus::Started && task.stuck.is_some() && host.calls_off(&self.group_chat, &attempt) {
+                    self.drop_begun(r, p, false, "You stopped the chat while its computer was away, after it had begun. It stops once that’s back.".into());
+                    stopped = true;
+                    continue;
+                }
                 if task.status != TaskStatus::Pending {
                     continue;
                 }
@@ -249,7 +308,7 @@ impl GroupChat {
             }
         }
         if any && self.state == GroupChatState::Resting {
-            self.post(MessageKind::Notice, None, "You stopped the work that hadn’t begun.".into());
+            self.post(MessageKind::Notice, None, "You stopped the work that wasn’t under way.".into());
         }
         self.say_endings(|heard| heard != Heard::Yes);
     }
@@ -304,9 +363,18 @@ impl GroupChat {
         let mut lines = vec![];
         for (r, recorded) in self.results.iter().enumerate() {
             for (p, task) in recorded.tasks.iter().enumerate() {
-                let Some(stuck) = task.stuck.as_ref().filter(|s| task.status == TaskStatus::Pending && s.heard != Heard::Yes) else { continue };
+                let Some(stuck) = task.stuck.as_ref().filter(|s| !task.ended() && s.heard != Heard::Yes) else { continue };
                 let name = self.name_of(&task.assignment.member);
-                let mut line = format!("- Part {}, {name}’s, can’t start. {}", label(r, p), stuck.why.told(name));
+                let mut line = match &stuck.why {
+                    Why::Away(computer) if task.status == TaskStatus::Started => {
+                        let since = kuvo_store::time_labels::card_moment(stuck.at, self.updated_at, &jiff::tz::TimeZone::system()).map(|t| t.words).unwrap_or_default();
+                        format!(
+                            "- Part {}, {name}’s, had begun, and {computer} has been away since {since}. If it only lost its network, {name} may still be working there and even finish. Otherwise the part goes on once {computer} is back. Given to someone else or dropped, it stops there by then, but what {name} changed until then stays.",
+                            label(r, p)
+                        )
+                    }
+                    why => format!("- Part {}, {name}’s, can’t start. {}", label(r, p), why.told(name)),
+                };
                 let after: Vec<_> = recorded.tasks.iter().enumerate()
                     .filter(|(_, t)| t.depends_on.contains(&task.id) && t.status == TaskStatus::Pending)
                     .map(|(n, t)| format!("{} ({})", label(r, n), self.name_of(&t.assignment.member)))
@@ -322,7 +390,7 @@ impl GroupChat {
             }
         }
         if !lines.is_empty() {
-            lines.insert(0, "Work you handed out can’t start. The person left it to you, so decide for each part with group_chat_part: give it to another member or do it yourself (to), let it wait if only its computer can do it, or drop it if nobody can.".into());
+            lines.insert(0, "Work you handed out can’t start or go on. The person left it to you, so decide for each part with group_chat_part: give it to another member or do it yourself (to), let it wait if only its computer can do it, or drop it if nobody can. You’re told of this once: tell the person with group_chat_say only what they’d want to know now.".into());
             return Some((News::Parts, lines.join("\n")));
         }
         let over: Vec<_> = self.results.iter().filter(|r| r.closed.is_some_and(|h| h != Heard::Yes)).collect();
@@ -412,7 +480,7 @@ impl GroupChat {
     }
 
     pub(super) fn undecided(&self) -> bool {
-        self.tasks().any(|t| t.status == TaskStatus::Pending && t.stuck.as_ref().is_some_and(|s| s.heard == Heard::Now))
+        self.tasks().any(|t| !t.ended() && t.stuck.as_ref().is_some_and(|s| s.heard == Heard::Now))
     }
 }
 
@@ -481,7 +549,7 @@ impl GroupChats {
                     let until = since.map(|since| since + Duration::from_millis(AWAY_FOR));
                     if until.is_some_and(|until| until <= instant) {
                         let on_its_way = self.left(key, attempt);
-                        self.submit(key.clone(), Command::Stuck { part: attempt.to_owned(), why: Why::Unable, on_its_way }).await?;
+                        self.submit(key.clone(), Command::Stuck { part: attempt.to_owned(), why: Why::Unable, on_its_way, since: None }).await?;
                         return Ok(());
                     }
                     tokio::select! {
@@ -528,40 +596,77 @@ impl GroupChats {
             let over = why.for_good();
             // Where it went is told of, but nobody there can begin it now.
             let on_its_way = !matches!(why, Why::Deleted) && self.left(key, attempt);
-            self.submit(key.clone(), Command::Stuck { part: attempt.to_owned(), why, on_its_way }).await?;
+            self.submit(key.clone(), Command::Stuck { part: attempt.to_owned(), why, on_its_way, since: None }).await?;
             if over {
                 return Ok(());
             }
         }
     }
 
-    /// A part that began on another computer is over once that one can't say any more how it went.
+    /// A part that began on another computer: the chat hears once while that's away for long, and
+    /// that it's back. It's over once that computer can't say any more how it went.
     pub(super) fn watch_far(&self, key: GroupChatRef, attempt: String, peer: String) {
         let weak = Arc::downgrade(&self.0);
+        let mut reader = self.0.reader.clone();
+        let Ok(mut saved) = self.0.actor.watch(&key) else { return };
         tokio::spawn(async move {
+            // Since when it's been away for long while this computer is awake.
+            let mut sure: Option<tokio::time::Instant> = None;
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 let chats = GroupChats(inner);
-                let Ok(chat) = chats.0.actor.watch(&key) else { return };
-                let chat = chat.borrow().clone();
+                let chat = saved.borrow_and_update().clone();
                 let Some((_, task)) = chat.task(&attempt).filter(|(_, t)| t.status == TaskStatus::Started && t.attempt() == attempt) else { return };
-                let why = match chats.place_of(&chat, &task.assignment.member, Some(&peer)) {
-                    Place::Gone(why @ Why::Left(_)) => Some(why),
-                    Place::Away { computer, since } if chats.now().saturating_sub(since) > LOST_AFTER => Some(Why::Lost(computer)),
-                    _ => None,
-                };
-                if let Some(why) = why {
+                let mut next = Duration::from_secs(3600);
+                let mut lost = None;
+                match chats.place_of(&chat, &task.assignment.member, Some(&peer)) {
+                    Place::Gone(why @ Why::Left(_)) => lost = Some(why),
+                    Place::Away { computer, since } => {
+                        let away = chats.now().saturating_sub(since);
+                        if away > LOST_AFTER {
+                            lost = Some(Why::Lost(computer));
+                        } else if task.stuck.is_some() {
+                            next = Duration::from_millis(LOST_AFTER - away + 1);
+                        } else if away < AWAY_FOR {
+                            sure = None;
+                            next = Duration::from_millis(AWAY_FOR - away);
+                        } else {
+                            let now = tokio::time::Instant::now();
+                            let due = *sure.get_or_insert(now) + SURE;
+                            if due <= now {
+                                let stuck = Command::Stuck { part: attempt.clone(), why: Why::Away(computer), on_its_way: false, since: Some(since) };
+                                if chats.submit(key.clone(), stuck).await.is_ok() {
+                                    continue;
+                                }
+                                next = SURE;
+                            } else {
+                                next = due - now;
+                            }
+                        }
+                    }
+                    _ => {
+                        sure = None;
+                        if task.stuck.is_some()
+                            && chats.computer(&peer).is_ok_and(|c| c.freshness == view::Freshness::Fresh)
+                            && chats.submit(key.clone(), Command::Back { part: attempt.clone() }).await.is_ok()
+                        {
+                            continue;
+                        }
+                    }
+                }
+                if let Some(why) = lost {
                     let mut task = task.clone();
                     task.status = TaskStatus::Failed;
+                    task.stuck = None;
                     task.report = why.words("").map(|w| format!("{w}, so nobody knows how it went."));
                     let _ = chats.submit(key, Command::Task(task)).await;
                     return;
                 }
-                let mut reader = chats.0.reader.clone();
                 drop(chats);
                 tokio::select! {
                     told = reader.changed() => if told.is_err() { return },
-                    _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
+                    told = saved.changed() => if told.is_err() { return },
+                    _ = tokio::time::sleep(next) => {}
                 }
             }
         });

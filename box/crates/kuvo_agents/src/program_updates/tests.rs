@@ -905,14 +905,14 @@ fn a_program_under_a_projects_node_modules_or_mise_is_told_by_its_folders() {
 // Windows and sandbox installs share this downloader. Serve real registry
 // metadata and the start of an archive, then stop sending bytes.
 #[tokio::test]
-async fn a_stalled_native_download_finishes_before_the_client_disconnects() {
+async fn a_native_download_that_stands_still_ends_with_why() {
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
     let home = tempfile::tempdir().unwrap();
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let registry = format!("http://{}", server.local_addr().unwrap());
     let root = home.path().to_owned();
     let install = tokio::spawn(async move {
-        releases::download_from(&root, "@opencode/cli-windows-x64", "2.4.6", Some(&registry)).await
+        releases::download_from(&root, &root, "@opencode/cli-windows-x64", "2.4.6", Some(&registry)).await
     });
     let mut buffer = [0; 2048];
     let (mut metadata, _) = server.accept().await.unwrap();
@@ -929,11 +929,41 @@ async fn a_stalled_native_download_finishes_before_the_client_disconnects() {
     let n = socket.read(&mut buffer).await.unwrap();
     assert!(buffer[..n].starts_with(b"GET /archive "));
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nx").await.unwrap();
+    let part = || std::fs::read_dir(home.path()).unwrap().filter_map(|file| std::fs::read(file.unwrap().path()).ok()).any(|bytes| bytes == b"x");
+    while !part() { tokio::time::sleep(Duration::from_millis(5)).await; }
+    // The clock moves only as it's told to (never while something blocks): the next try's connection
+    // takes real time, and mustn't run out of made-up time.
+    let (held, holds) = std::sync::mpsc::channel::<()>();
+    let _holds = tokio::task::spawn_blocking(move || holds.recv());
     tokio::time::pause();
-    let result = tokio::time::timeout(Duration::from_secs(80), install).await
-        .expect("the client disconnects after 90 seconds").unwrap();
-    assert!(result.unwrap_err().get_ref().unwrap().downcast_ref::<reqwest::Error>().unwrap().is_timeout());
-    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    tokio::time::advance(Duration::from_secs(31)).await;
+    let mut kept = Vec::new();
+    // Two more tries, each going on from what's there, that bring nothing.
+    for _ in 0..2 {
+        let (mut again, _) = loop {
+            tokio::select! {
+                biased;
+                next = server.accept() => break next.unwrap(),
+                () = tokio::task::yield_now() => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    tokio::time::advance(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        let n = again.read(&mut buffer).await.unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..n]).to_lowercase().contains("range: bytes=1-"));
+        kept.push(again);
+        tokio::time::advance(Duration::from_secs(31)).await;
+    }
+    let result = tokio::select! {
+        ended = install => ended.unwrap(),
+        () = async { loop { tokio::task::yield_now().await; tokio::time::advance(Duration::from_millis(50)).await; std::thread::sleep(Duration::from_millis(1)); } } => unreachable!(),
+    };
+    drop(held);
+    assert_eq!(crate::why::Why::of(&result.unwrap_err()), Some(crate::why::Why::Stalled));
+    // Only what it loaded stays, for the next try.
+    let left = std::fs::read_dir(home.path()).unwrap().map(|file| file.unwrap().path()).collect::<Vec<_>>();
+    assert_eq!(left.iter().map(|file| std::fs::read(file).unwrap()).collect::<Vec<_>>(), [b"x"]);
 }
 
 /// The three ways the agents pack a release: a program, a folder with its helpers, and a program
@@ -991,4 +1021,51 @@ fn a_release_is_unpacked_as_its_agent_packs_it() {
     assert!(climbing.is_err());
     assert!(!home.path().join("out").exists() && !home.path().parent().unwrap().join("out").exists());
     assert!(unpack("missing", &build("package/stand", "stand"), &[("package/else", b"no")]).is_err());
+}
+
+#[cfg(unix)]
+fn program_at(path: &std::path::Path, text: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, format!("#!/bin/sh\n{text}\n")).unwrap();
+    std::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}
+
+/// The system also kills a whole program, when memory runs out: found wanting then, it's there again
+/// once it says its version to whoever needs it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_killed_as_it_was_looked_at_counts_again_once_it_says_its_version() {
+    let home = tempfile::tempdir().unwrap();
+    let (program, short) = (home.path().join("agy"), home.path().join("memory-is-short"));
+    let counts = || whole::counts("agy", &program, &kuvo_os::platform::Environment::new());
+    std::fs::write(&short, "").unwrap();
+    program_at(&program, &format!("[ ! -f '{}' ] || kill -9 $$; echo 2.0.0", short.display()));
+    assert!(!whole::look(home.path(), &program).await);
+    assert!(whole::look_again(home.path(), None).await.is_empty() && !counts(), "Still killed.");
+    std::fs::remove_file(&short).unwrap();
+    assert!(whole::look_again(home.path(), Some(AgentKind::Codex)).await.is_empty() && !counts(), "Another agent's.");
+    assert_eq!(whole::look_again(home.path(), Some(AgentKind::Antigravity)).await, [AgentKind::Antigravity]);
+    assert!(counts());
+    assert!(!home.path().join("run/agents/installs/halves.json").exists());
+}
+
+/// What was found wanting is the file that ran, not a whole one put in its place meanwhile.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_replaced_as_it_was_looked_at_isnt_found_wanting() {
+    for asked in ["look", "version"] {
+        let home = tempfile::tempdir().unwrap();
+        let (program, better) = (home.path().join("agy"), home.path().join("better"));
+        let at = home.path().display();
+        let last = if asked == "look" { 2 } else { 1 };
+        program_at(&better, "echo 3.0.0");
+        program_at(&program, &format!("echo >>'{at}/tries'; [ $(wc -l <'{at}/tries') -lt {last} ] || mv '{at}/better' '{at}/agy'; kill -9 $$"));
+        match asked {
+            "look" => _ = whole::look(home.path(), &program).await,
+            _ => assert_eq!(whole::version(home.path(), &program, None).await, None),
+        }
+        assert!(!better.exists(), "{asked}: it was never replaced.");
+        assert!(whole::counts("agy", &program, &kuvo_os::platform::Environment::new()), "{asked}");
+    }
 }

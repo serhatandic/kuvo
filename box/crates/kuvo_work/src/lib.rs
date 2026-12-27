@@ -1,5 +1,8 @@
 //! Bots, wake-ups, Work Queue and group chats.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod accounts;
 pub mod approval;
 pub mod asks;

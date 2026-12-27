@@ -77,6 +77,7 @@ const areas = new Map([
   ["settings", "./settings.test.mjs"],
   ["settings-store", "./settings-store.test.mjs"],
   ["handover", "./handover.test.mjs"],
+  ["handover-removed", "./handover-removed.test.mjs"],
   ["engine-sessions", "./engine-sessions.test.mjs"],
   ["session-prs", "./session-prs.test.mjs"],
   ["terminals", "./terminals.test.mjs"],

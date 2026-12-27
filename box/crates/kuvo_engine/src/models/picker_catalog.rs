@@ -395,3 +395,73 @@ async fn fresh_setup_does_not_pin_an_engine_fallback_to_chief_before_sign_in() {
     assert_eq!(starting_here_with(&engine, None, "", StartFor::Welcome).await, None);
     assert_eq!(crate::start_session::starting_model(&engine).await, Some(fallback));
 }
+
+/// Codex as the accounts have it, its models not known yet.
+struct Codex { signed_in: bool }
+
+impl crate::AgentModelSource for Codex {
+    fn catalog(&self, _: bool) -> crate::CatalogRead<'_, crate::AgentCatalog> {
+        Box::pin(async {
+            Ok(crate::AgentCatalog {
+                accounts: vec![crate::ModelAccount {
+                    provider: "codex-cli".into(),
+                    kind: "codex".into(),
+                    id: "default".into(),
+                    name: "Codex".into(),
+                    short_name: "Codex".into(),
+                    label: None,
+                    signed_in_as: self.signed_in.then(|| "Codex".into()),
+                    plan: None,
+                    installed: true,
+                    signed_in: self.signed_in,
+                    complete: false,
+                    removed: false,
+                    state: None,
+                }],
+                models: vec![],
+                unavailable: vec![],
+                generations: Default::default(),
+            })
+        })
+    }
+
+    fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// Chief was there before anyone signed in. His model is one of the person's own plans or keys, also
+/// where OpenCode would start on one it gives away.
+#[tokio::test]
+async fn chief_gets_a_model_of_the_persons_own_plan_and_never_one_given_away() {
+    let model = |provider: &str, id: &str, price: f64, released: i64| json!({
+        "providerID": provider, "id": id, "name": id, "time": {"released": released},
+        "cost": [{"input": price, "output": price}],
+    });
+    let named = |provider: &str, id: &str| json!({"providerID": provider, "id": id});
+    let (free, copilot) = (named("opencode", "flash-free"), named("github-copilot", "gpt-6"));
+    for (codex, signed_in, default, starts) in [
+        (false, None, &free, None),
+        (false, Some("github-copilot"), &free, Some(copilot.clone())),
+        (false, Some("github-copilot"), &named("github-copilot", "gpt-5"), Some(named("github-copilot", "gpt-5"))),
+        (false, Some("opencode"), &free, Some(named("opencode", "big"))),
+        // Codex is signed in to too, and is about to say its models.
+        (true, Some("github-copilot"), &free, None),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_agent_model_source(std::sync::Arc::new(Codex { signed_in: codex }));
+        let account = |id: &str| json!({
+            "id": id, "methods": [{"type": "oauth"}],
+            "connections": if signed_in == Some(id) { json!([{"type": "credential"}]) } else { json!([]) },
+        });
+        kept::keep(home.path(), &kept::Raw {
+            providers: vec![json!({"id": "opencode"})],
+            accounts: vec![account("opencode"), account("github-copilot")],
+            models: vec![model("opencode", "flash-free", 0., 3), model("opencode", "big", 1., 2), model("github-copilot", "gpt-5", 0., 1), model("github-copilot", "gpt-6", 0., 2)],
+            fallback: Some(default.clone()),
+        });
+        let case = format!("{codex} {signed_in:?} {default}");
+        assert_eq!(starting_here_with(&engine, None, "", StartFor::Welcome).await, starts.map(Some), "{case}");
+    }
+}

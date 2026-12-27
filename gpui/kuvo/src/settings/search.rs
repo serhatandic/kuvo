@@ -281,11 +281,11 @@ impl SettingsView {
         }).collect()
     }
 
-    /// Accounts at the row of `account` (`account-agents-codex-cli`) on `computer` (its key; empty:
-    /// the window's), once it's read.
+    /// Accounts at the row of `account` (`account-agents-codex-cli`; empty: the first there) on
+    /// `computer` (its key; empty: the window's), once it's read.
     pub(crate) fn reveal_account(&mut self, account: &str, computer: &str, cx: &mut Context<Self>) {
         self.leave_search(cx);
-        self.asked_of_accounts = Some(super::AskedOfAccounts::Show { account: account.to_owned(), computer: computer.to_owned() });
+        self.asked_of_accounts = Some(super::AskedOfAccounts { account: account.to_owned(), computer: computer.to_owned() });
         self.do_asked_of_accounts(cx);
     }
 

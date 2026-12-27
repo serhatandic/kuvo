@@ -5,7 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { readJSON, until } from "./adapter.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
+import { readSetup } from "./setup-store.mjs";
 import { bench } from "./bench.mjs";
 import { choose as chooseBeside, chosen, saveSettings } from "./settings-store.mjs";
 
@@ -278,4 +281,66 @@ test("a computer that stops while it takes a choice has it whole or not at all, 
     await process.stop();
     before = later;
   }
+});
+
+test("two settings saved before the first receipt travel as changes and both arrive", { timeout: 150000 }, async t => {
+  const { computer, relay } = await bench(t, { presenceEvents: true });
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  // A large list from a newer Kuvo must survive every edit without travelling again.
+  const list = { sequence: 1, value: Array.from({ length: 2000 }, (_, i) => ({ id: "choice-" + i, name: "Unchanged project " + i })) };
+  const { main, member } = seedPeerSetup(a.home, relay.url, 1, 2, undefined, { anotherList: list });
+  seedPeerSetup(b.home, relay.url, 2, 2, undefined, { anotherList: list });
+  const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
+  const [studio, lab] = await Promise.all([a, b].map(async box => box.connect(await box.start().ready())));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
+  const replica = () => JSON.parse(Buffer.from(link(b).setupReplica.d, "base64url")).body.replica;
+  const prefix = value => choose(studio, "new-sessions", "branch-prefix", value);
+  const seen = value => has(lab, "new-sessions", "branch-prefix", value, "Lab never got the prefix.");
+  const bytes = () => relay.carried(from).bytes;
+  const settled = () => until(async () => {
+    const before = bytes();
+    await delay(500);
+    return before === bytes() && before;
+  }, "Studio kept publishing.", slow);
+
+  await prefix("before/");
+  await seen("before/");
+  const ready = await settled();
+  await prefix("first/");
+  await seen("first/");
+  const start = await settled();
+
+  // Keep the return path in order. Lab has the first edit on disk, but
+  // Studio can't know that yet when it saves the second edit.
+  const held = [];
+  const release = relay.intercept(to, from, packet => { held.push(packet); return true; });
+  await choose(studio, "instructions", "instructions", "Run the tests.");
+  await has(lab, "instructions", "instructions", "Run the tests.", "Lab never got the instructions.");
+  await until(() => held.length, "Lab never reported its copy.");
+  await prefix("second/");
+  release();
+  for (const packet of held) relay.replay(packet);
+  await seen("second/");
+  const cost = await settled() - start;
+  const saved = replica();
+  assert.deepEqual(saved.setupChoices, link(a).shared.setupChoices);
+  assert.deepEqual(saved.anotherList, list);
+  await has(lab, "instructions", "instructions", "Run the tests.", "The prefix displaced the instructions.");
+  t.diagnostic(`With 2,000 unchanged rows, one change took ${start - ready} B and the pair took ${cost} B.`);
+  assert.ok(cost < 4 * (start - ready), "The pair sent the setup again.");
+
+  // This time the first change itself goes missing. On reconnect Lab
+  // reports its old copy. Studio must still have both edits for it.
+  const resume = relay.pause(from, to);
+  const before = bytes();
+  await choose(studio, "instructions", "instructions", "Run the checks.");
+  await until(() => bytes() > before, "Studio never sent the update.");
+  await prefix("third/");
+  assert.deepEqual(replica(), saved);
+  const reconnect = relay.disconnect(to);
+  resume();
+  reconnect();
+  await seen("third/");
+  await has(lab, "instructions", "instructions", "Run the checks.", "Lab lost the first change.");
+  assert.deepEqual(replica().setupChoices, link(a).shared.setupChoices);
 });

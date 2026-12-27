@@ -312,10 +312,6 @@ pub struct Run {
     pub state: RunState,
     pub title: String,
     pub subtitle: String,
-    #[serde(default, rename = "firstRunSubtitle")]
-    pub first_run_subtitle: Option<String>,
-    #[serde(default, rename = "firstRunNote")]
-    pub first_run_note: Option<String>,
     #[serde(default, rename = "oneBot")]
     pub one_bot: bool,
     #[serde(default)]
@@ -442,16 +438,12 @@ impl BoxClient {
     }
 
     /// Starts a background import run from preview `token` with each bot's choice.
-    pub fn bot_import_apply(&self, token: &str, choices: &[Choice], first_run: bool) -> Result<Run> {
+    pub fn bot_import_apply(&self, token: &str, choices: &[Choice]) -> Result<Run> {
         let bots: Vec<Value> = choices
             .iter()
             .map(|choice| json!({ "key": choice.key, "decision": choice.decision.word() }))
             .collect();
-        let mut body = json!({ "token": token, "bots": bots });
-        if first_run {
-            body["firstRun"] = json!(true);
-        }
-        let said: RunEnvelope = self.value(&Request::post("kuvo/bot-import/apply", body))?;
+        let said: RunEnvelope = self.value(&Request::post("kuvo/bot-import/apply", json!({ "token": token, "bots": bots })))?;
         Ok(said.run)
     }
 

@@ -125,6 +125,7 @@ impl Account {
                                 .as_str()
                                 .unwrap_or("Signing in didn't work.")
                                 .to_owned(),
+                            reason: None,
                         }
                     };
                     if status == Status::Complete {
@@ -342,6 +343,7 @@ impl Account {
                 mode: Mode::Auto,
                 accepts_code: false,
                 user_code: Some(code),
+                message: None,
             }
         } else {
             Page {
@@ -349,7 +351,7 @@ impl Account {
                 instructions: "Finish signing in with ChatGPT in your browser.".into(),
                 mode: Mode::Auto,
                 accepts_code: false,
-                user_code: None,
+                user_code: None, message: None,
             }
         };
         let login = Arc::new(Login {
@@ -367,6 +369,7 @@ impl Account {
     pub async fn sign_in_with_key(&self, shared: &Arc<Shared>, key: String) -> io::Result<()> {
         let _used = shared.using();
         let server = shared.server().await?;
+        crate::sign_in::keys::saving()?;
         server
             .rpc
             .request(

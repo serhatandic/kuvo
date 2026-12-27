@@ -99,7 +99,7 @@ pub(super) async fn install(home: &Path, update: bool) -> UpdateResult {
     let prepare = async {
         files::private_folder(bin)?;
         let scratch = tempfile::tempdir_in(bin)?;
-        let downloaded = releases::download(scratch.path(), &package, &target).await?;
+        let downloaded = releases::download(scratch.path(), &home.join("tmp"), &package, &target).await?;
         let (problem, _) =
             opencode::compatibility(&downloaded, Some(&target), scratch.path()).await;
         if problem.is_some() {

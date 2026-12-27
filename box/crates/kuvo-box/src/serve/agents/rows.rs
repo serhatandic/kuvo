@@ -55,7 +55,9 @@ async fn directory(store: &SessionStore, session: &str) -> Option<String> {
     header.directory().map(str::to_owned)
 }
 
-/// What each conversation's agent keeps going changed: `session.background.updated`.
+const BACKGROUND_CHANGED: &str = "session.background.updated";
+
+/// What each conversation's agent keeps going changed.
 fn follow_background(feed: Feed, store: SessionStore) {
     tokio::spawn(async move {
         let background = store.background().clone();
@@ -74,7 +76,7 @@ fn follow_background(feed: Feed, store: SessionStore) {
             for session in changed {
                 let directory = directory(&store, &session).await;
                 feed.emit_from(
-                    "session.background.updated",
+                    BACKGROUND_CHANGED,
                     json!({ "sessionID": session }),
                     directory,
                 );
@@ -288,8 +290,12 @@ pub(crate) fn register(
     });
 
     routes.register::<events::Spec, _, _>(Access::Any, move |call| {
+        use kuvo_protocol::events::Scope;
+        let scope = Scope::requested(&call.request.path);
+        let mut changes = (matches!(scope, Scope::Conversation(_))
+            && query(&call.request.path, "changes") == Some("append")).then(Changes::default);
         let mut feed = rows.feed().subscribe();
-        let mut turns = runs.as_ref().map(SessionRuns::events);
+        let mut turns = runs.as_ref().filter(|_| !matches!(scope, Scope::Models)).map(SessionRuns::events);
         let mut lines = engine.activity_changes();
         let store = store.clone();
         let engine = engine.clone();
@@ -314,10 +320,13 @@ pub(crate) fn register(
                             // One that fell behind ends: its client follows it again and reads what
                             // it missed, rather than showing a run that ended as still running.
                             event = feed.recv() => match event {
-                                // (A subagent's turn is told here.)
+                                // The append transcript gets the tool events and the bot's
+                                // live line. Activity follows the running commands separately.
+                                Ok(event) if !scope.wants(&event.kind, &event.data)
+                                    || (changes.is_some() && matches!(event.kind.as_str(), "session.tool.input.ended" | BACKGROUND_CHANGED)) => None,
                                 Ok(FeedEvent { kind, mut data, directory }) => match bots.hear(&engine, &kind, &data).await {
                                     Hears::It => {
-                                        mark_live(&engine, &kind, &mut data).await;
+                                        mark_live(&engine, &kind, &mut data, changes.as_mut()).await;
                                         Some(said(&kind, data, directory))
                                     }
                                     Hears::ToRead(session) => Some(said(READ_AGAIN, session, directory)),
@@ -328,7 +337,16 @@ pub(crate) fn register(
                             event = async { turns.as_mut()?.recv().await.ok() }, if turns.is_some() => {
                                 match event {
                                     Some(event) => {
+                                        if let kuvo_agents::inbox::InboxEvent::Told { session, .. } = &event
+                                            && let Scope::Conversation(asked) = &scope && asked != session
+                                        {
+                                            continue;
+                                        }
                                         let (session, kind, mut data) = event.engine_words();
+                                        // InputEnded repeats the JSON in the immediately following Called.
+                                        if !scope.wants(kind, &data) || (changes.is_some() && kind == "session.tool.input.ended") {
+                                            continue;
+                                        }
                                         let folder = folder_of(&store, &mut folders, session).await;
                                         // (A turn's end is told whatever it held, after what it held.)
                                         let hears = bots.hear(&engine, kind, &data).await;
@@ -340,7 +358,7 @@ pub(crate) fn register(
                                             Hears::ToRead(session) if !ends => Some(said(READ_AGAIN, session, folder)),
                                             Hears::Nothing => None,
                                             _ => {
-                                                mark_live(&engine, kind, &mut data).await;
+                                                mark_live(&engine, kind, &mut data, changes.as_mut()).await;
                                                 bots.say_whose(session, kind, &mut data);
                                                 Some(said(kind, data, folder))
                                             }
@@ -351,6 +369,9 @@ pub(crate) fn register(
                             }
                             // What a running turn's line says, as it changes.
                             Some((session, data)) = lines.recv() => {
+                                if !scope.wants(kuvo_engine::ACTIVITY_CHANGED, &data) {
+                                    continue;
+                                }
                                 let folder = folder_of(&store, &mut folders, &session).await;
                                 Some(said(kuvo_engine::ACTIVITY_CHANGED, data, folder))
                             }
@@ -461,17 +482,210 @@ impl BotTurns {
     }
 }
 
-/// The groups a step's row is in as it starts, is called or ends (`stepGroups`, as its page says
-/// them): a client draws it in its group before the page is read again.
-async fn mark_live(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value) {
-    if !matches!(kind, "session.reasoning.started" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed") {
-        return;
+/// Per subscription, only marks for calls still running. Keep no output or
+/// transcript in the feed. An append refers to an exact, checked prefix.
+#[derive(Default)]
+struct Changes {
+    calls: std::collections::HashMap<(String, String), Call>,
+}
+
+#[derive(Default)]
+struct Call {
+    name: Option<String>,
+    streamed: Option<sha2::Sha256>,
+    input: Option<String>,
+    output: Option<(usize, String)>,
+}
+
+fn check(value: &Value) -> String {
+    kuvo_wire::keys::encode(&kuvo_wire::json::digest(value))
+}
+
+impl Call {
+    fn append(&self, words: &str) -> Option<Value> {
+        let (at, before) = self.output.as_ref()?;
+        let prefix = words.get(..*at)?;
+        (check(&json!(prefix)) == *before).then(|| json!({"at":at, "check":before, "delta":&words[*at..]}))
     }
-    let (Some(session), Some(row)) = (data["sessionID"].as_str(), data["assistantMessageID"].as_str()) else { return };
-    let groups = engine.live_step_groups(session, row).await;
-    if let Some(groups) = groups {
-        data["stepGroups"] = groups;
+
+    fn output(&mut self, state: &mut Value, data: &mut Value) {
+        let Some(output) = state.pointer("/metadata/output").filter(|value| value.is_string()) else {
+            // Some commands finish with the printed words only in content.
+            if let Some(parts) = state.get_mut("content").and_then(Value::as_array_mut)
+                && let [part] = parts.as_mut_slice()
+                && part["type"] == "text"
+                && let Some(mut append) = part["text"].as_str().and_then(|text| self.append(text))
+            {
+                append["result"] = true.into();
+                part.as_object_mut().unwrap().remove("text");
+                data["output"] = append;
+            }
+            self.output = None;
+            return;
+        };
+        let words = output.as_str().unwrap();
+        let next = (words.len(), check(output));
+        // Some adapters return the same output as the tool's text result.
+        // Name the places it belongs instead of serializing the result twice.
+        let mut copies = Vec::new();
+        for (index, part) in state["content"].as_array().into_iter().flatten().enumerate() {
+            if part["type"] == "text" && part["text"] == *output {
+                copies.push(index);
+            }
+        }
+        let append = self.append(words);
+        self.output = Some(next);
+        if let Some(append) = append {
+            state["metadata"].as_object_mut().unwrap().remove("output");
+            data["output"] = append;
+        }
+        if !copies.is_empty() {
+            for &i in &copies {
+                state["content"][i].as_object_mut().unwrap().remove("text");
+            }
+            data["outputParts"] = json!(copies);
+        }
     }
+}
+
+impl Changes {
+    fn mark(&mut self, kind: &str, data: &mut Value, tool: Option<Value>) {
+        use sha2::Digest;
+        let row = data["assistantMessageID"].as_str().unwrap_or_default();
+        match kind {
+            "session.text.ended" | "session.reasoning.ended" => {
+                if let Some(text) = data.as_object_mut().and_then(|object| object.remove("text")) {
+                    data["textCheck"] = check(&text).into();
+                }
+            }
+            "session.step.ended" | "session.step.failed" => {
+                self.calls.retain(|(step, _), _| step != row);
+                data["marked"] = true.into();
+            }
+            "session.tool.input.started" => {
+                // The call itself carries the input. Its name came with the start.
+                if let (Some(id), Some(name)) = (data["id"].as_str(), data["name"].as_str()) {
+                    self.calls.entry((row.to_owned(), id.to_owned())).or_default().name = Some(name.to_owned());
+                }
+            }
+            "session.tool.input.delta" => {
+                if let (Some(id), Some(delta)) = (data["id"].as_str(), data["delta"].as_str()) {
+                    let call = self.calls.entry((row.to_owned(), id.to_owned())).or_default();
+                    call.streamed.get_or_insert_default().update(delta.as_bytes());
+                }
+            }
+            "session.tool.called" | "session.tool.success" | "session.tool.failed" | "session.tool.progress" => {
+                let Some(id) = data["id"].as_str() else { return };
+                let key = (row.to_owned(), id.to_owned());
+                if kind == "session.tool.progress" {
+                    let mut state = json!({"metadata": data["metadata"].take()});
+                    self.calls.entry(key).or_default().output(&mut state, data);
+                    data["metadata"] = state["metadata"].take();
+                    return;
+                }
+                let called = kind == "session.tool.called";
+                let mut call = self.calls.remove(&key).unwrap_or_default();
+                // No saved tool and no name from the writer: a real gap.
+                let Some(mut tool) = tool else { return };
+                let state = &mut tool["state"];
+                if let Some(input) = state.get("input") {
+                    let mark = check(input);
+                    let streamed = call.streamed.take().is_some_and(|hash| {
+                        hash.finalize() == sha2::Sha256::digest(input.to_string().as_bytes())
+                    });
+                    if (called && streamed) || (!called && call.input.as_ref() == Some(&mark)) {
+                        state.as_object_mut().unwrap().remove("input");
+                        data["inputCheck"] = mark.clone().into();
+                    }
+                    call.input = Some(mark);
+                }
+                call.output(state, data);
+                if called {
+                    self.calls.insert(key, call);
+                }
+                for field in ["name", "input", "metadata", "content", "error"] {
+                    data.as_object_mut().unwrap().remove(field);
+                }
+                data["tool"] = tool;
+            }
+            _ if kind.starts_with(EXECUTION) => self.calls.clear(),
+            _ => {}
+        }
+    }
+}
+
+/// Word the event with the same function as a page read, before taking out
+/// anything the subscriber already has.
+async fn mark_live(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value, changes: Option<&mut Changes>) {
+    let mut tool = None;
+    let called = kind == "session.tool.called";
+    let result = matches!(kind, "session.tool.success" | "session.tool.failed");
+    if called || result || matches!(kind, "session.reasoning.started" | "session.tool.input.started") {
+        let (Some(session), Some(row)) = (data["sessionID"].as_str(), data["assistantMessageID"].as_str()) else { return };
+        let state = changes.as_ref().filter(|_| called || result).map(|_| {
+            let mut state = json!({"status": if called { "running" } else if kind == "session.tool.failed" { "error" } else { "completed" }});
+            for field in ["input", "metadata", "content", "error"] {
+                if let Some(value) = data.get(field) {
+                    state[field] = value.clone();
+                }
+            }
+            state
+        });
+        let (groups, part) = engine.live_step(session, row, data["id"].as_str().zip(state.as_ref())).await;
+        tool = part;
+        // If the stored marks aren't available, the writer still gave us the
+        // tool. Word just that part. The checked final read supplies any later
+        // marks, without asking the reader to fetch a page for one label.
+        if tool.is_none() && let (Some(id), Some(state), Some(changes)) = (data["id"].as_str(), state, changes.as_ref()) {
+            let name = data["name"].as_str().or_else(|| {
+                changes.calls.get(&(row.to_owned(), id.to_owned()))?.name.as_deref()
+            });
+            if let Some(name) = name.filter(|name| !name.is_empty()) {
+                let part = json!({"type":"tool","id":id,"name":name,"state":state});
+                let one = json!({"type":"assistant","id":row,"content":[part]});
+                tool = engine.shown_rows(session, vec![one]).await.pop()
+                    .and_then(|mut row| row["content"].as_array_mut()?.pop());
+            }
+        }
+        if let Some(groups) = groups {
+            data["stepGroups"] = groups;
+        }
+    }
+    if let Some(changes) = changes {
+        changes.mark(kind, data, tool);
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_label_without_its_saved_row_still_travels_as_one_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let mut changes = Changes::default();
+    let event = json!({"sessionID":"ses_test","assistantMessageID":"step","id":"call"});
+    let mut start = event.clone();
+    start["name"] = json!("shell");
+    mark_live(&engine, "session.tool.input.started", &mut start, Some(&mut changes)).await;
+    let mut call = event.clone();
+    call["input"] = json!({"command":"make"});
+    let original = call.clone();
+    mark_live(&engine, "session.tool.called", &mut call, None).await;
+    assert_eq!(call, original);
+    mark_live(&engine, "session.tool.called", &mut call, Some(&mut changes)).await;
+    assert_eq!(call["tool"]["name"], "shell");
+    assert_eq!(call["tool"]["state"]["input"], original["input"]);
+    let mut result = start;
+    result["input"] = original["input"].clone();
+    result["content"] = json!([{"type":"text","text":"done"}]);
+    mark_live(&engine, "session.tool.success", &mut result, Some(&mut changes)).await;
+    assert_eq!(result["tool"]["state"]["content"][0]["text"], "done");
+    assert_eq!(result["inputCheck"], check(&original["input"]));
+    assert!(changes.calls.is_empty());
+    // A call with no start and no source has no name. Leave the ordinary
+    // event intact so a reader with a real gap can recover.
+    let mut missed = original.clone();
+    mark_live(&engine, "session.tool.called", &mut missed, Some(&mut changes)).await;
+    assert_eq!(missed, original);
 }
 
 /// How often a feed with nothing to say says it's there.

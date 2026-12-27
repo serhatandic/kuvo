@@ -1038,7 +1038,7 @@ impl GroupChat {
             GroupChatTool::GroupChatPart(choice) => return self.decide(host, choice),
             GroupChatTool::GroupChatFinish(f) => {
                 self.heard_everyone(g)?;
-                require(!self.undecided(), "First say with group_chat_part what becomes of the parts that can’t start.")?;
+                require(!self.undecided(), "First say with group_chat_part what becomes of the parts Kuvo told you of.")?;
                 let result = result::finish(self, f, host)?;
                 self.work_said();
                 self.take_grant()?;
@@ -1538,7 +1538,8 @@ impl GroupChat {
                     Command::Files { member, files } => self.got_files(&member, files),
                     Command::Delivery(d) => self.delivery(d)?,
                     Command::Task(task) => work::report(self, task)?,
-                    Command::Stuck { part, why, on_its_way } => self.stuck(&part, why, on_its_way),
+                    Command::Stuck { part, why, on_its_way, since } => self.stuck(&part, why, on_its_way, since),
+                    Command::Back { part } => self.back(&part)?,
                     Command::Resume => self.leader_due |= self.unanswered(),
                     _ => unreachable!(),
                 }

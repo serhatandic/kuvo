@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  ADMIN_EMAIL,
   admin,
   buy,
   call,
@@ -14,7 +15,7 @@ import {
   hold,
   HOUR,
   mail,
-  matches,
+  matches, MINUTE,
   minuteJob,
   overview,
   paid,
@@ -264,7 +265,7 @@ describe("the lifecycle of a sandbox's plan", () => {
     matches(sub, { id: subscriptionId, status: "active", sandbox: { plan: "starter", pendingPlan: null } });
   });
 
-  it("a revoked session cannot charge after undoing a scheduled downgrade", async () => {
+  it("a revoked session cannot charge after undoing a scheduled downgrade, which is planned again", async () => {
     await setCapacity(10);
     const token = await signIn("downgrade@example.com");
     const { subscriptionId } = await buy(token, "pro");
@@ -283,7 +284,12 @@ describe("the lifecycle of a sandbox's plan", () => {
     };
     const up = await call("POST", path, { token, body: { plan: "max", billing: "monthly" } });
     assert.equal(up.status, 401);
-    assert.deepEqual(creem().upgrades().map(u => u.productId), [PRODUCT_IDS.starter_monthly, PRODUCT_IDS.pro_monthly]);
+    assert.deepEqual(creem().upgrades().map(u => [u.productId, u.behavior]), [[PRODUCT_IDS.starter_monthly, "proration-none"],
+      [PRODUCT_IDS.pro_monthly, "proration-none"], [PRODUCT_IDS.starter_monthly, "proration-none"]]);
+    client.changeProduct = change;
+    const again = await signIn("downgrade@example.com");
+    matches((await subscriptions(again))[0], { sandbox: { plan: "pro", pendingPlan: "starter" } });
+    matches(await overview(), { liveUnits: 2 });
   });
 
   it("upgrade now, downgrade at renewal", async () => {
@@ -383,13 +389,17 @@ describe("the lifecycle of a sandbox's plan", () => {
       matches(await overview(), { liveUnits: 3, freeUnits: 0 });
     });
 
-    it("gives the room back when Creem refuses", async () => {
+    it("gives the room back when Creem refuses, and when it can't be asked once it can", async () => {
       await setCapacity(4);
       const token = await signIn("declined@example.com");
       const { subscriptionId } = await buy(token, "starter");
+      creem().changeAnswers = ["refused"];
+      assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
+      matches(await overview(), { liveUnits: 1, freeUnits: 3 });
       creem().failing = true;
       assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
       creem().failing = false;
+      await minuteJob();
       matches(await overview(), { liveUnits: 1, freeUnits: 3 });
     });
 
@@ -454,6 +464,22 @@ describe("the lifecycle of a sandbox's plan", () => {
     await deliver(creem().renew(disputed.subscriptionId));
     matches(await sandboxOf(token, disputed.subscriptionId), { state: "ended" });
     matches(await overview(), { chargebacks: 1 });
+  });
+
+  it("a disputed subscription Creem couldn't end at once is ended within the hour", async () => {
+    await setCapacity(2);
+    const { subscriptionId } = await buy(await signIn("later@example.com"), "starter");
+    creem().ignoreImmediateCancel = true;
+    await deliver(creem().dispute(subscriptionId));
+    assert.equal(creem().sub(subscriptionId).status, "active");
+    const told = () => mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("can't be cancelled")).length;
+    assert.equal(told(), 0);
+    for (let n = 0; n < 2; n++) { clock.advance(HOUR + MINUTE); await minuteJob(); }
+    assert.equal(told(), 1);
+    creem().ignoreImmediateCancel = false;
+    clock.advance(HOUR + MINUTE);
+    await minuteJob();
+    assert.equal(creem().sub(subscriptionId).status, "canceled");
   });
 
   it("portal links come from Creem for the account's customer", async () => {

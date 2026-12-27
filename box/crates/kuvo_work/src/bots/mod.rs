@@ -5,6 +5,7 @@ mod another_job;
 mod by_agents;
 mod edit;
 mod first_work;
+mod free_model;
 pub(crate) use edit::{deleting, deleting_sessions};
 pub mod elsewhere;
 mod held;
@@ -19,6 +20,7 @@ mod model_follow;
 mod model_names;
 pub(crate) mod primary;
 pub(crate) use primary::is_primary;
+pub use primary::without_model;
 pub mod move_port;
 pub mod now;
 pub mod own_keys;
@@ -50,7 +52,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.make.unnamed", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.primary.dismiss", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.make.unnamed", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.primary.dismiss", "bots.state", free_model::FEATURE];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -109,13 +111,14 @@ struct Inner {
     changes: watch::Sender<u64>,
     held: held::State,
     model_names: model_names::State,
+    free_model: free_model::State,
     /// This computer's vault: an imported bot's keys tick off as they're added.
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
     /// What agents propose here: a deleted bot's goes with it.
     proposals: std::sync::OnceLock<kuvo_services::proposals::Proposals>,
     /// This computer's bell: told once when an import finishes while the user is elsewhere.
     notices: std::sync::OnceLock<crate::notices::Notices>,
-    /// The sign-ins under way here, for Chief's getting-started checklist.
+    /// The sign-ins under way here, for what Chief's first message waits for.
     signing_in: std::sync::OnceLock<crate::accounts::SigningIn>,
     /// Work to run once the bell is set (a finished import whose notice a restart lost).
     after_notices: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -185,6 +188,7 @@ impl Bots {
                 changes: watch::channel(0).0,
                 held: held::State::default(),
                 model_names: model_names::State::default(),
+                free_model: free_model::State::default(),
                 vault: std::sync::OnceLock::new(),
                 proposals: std::sync::OnceLock::new(),
                 notices: std::sync::OnceLock::new(),
@@ -401,12 +405,8 @@ impl Bots {
         });
         let primary_here = primary_id.as_deref().and_then(|id| here::BotHere::read(&self.inner.bots, id));
         let mut onboarding_done = primary_here.as_ref().map(|bot| !primary::onboarding_active(bot));
-        // Its checklist stays (its words softened) once the steps the setup needs are done, until
-        // it's put away; Chief elsewhere: while its computer says it's getting started.
-        let mut checklist = primary_here.as_ref().is_some_and(|bot|
-            bot.described.get("onboardingDismissed") != Some(&Value::Bool(true)));
-        // Where Chief lives (none: here) and what it's called, for its guide.
-        let mut primary_there: Option<(String, String)> = None;
+        // The computer Chief lives on (none: this one).
+        let mut primary_there: Option<String> = None;
         // What's held for your other computers and what they refused, and their bots with both
         // marked: not while this box can't tell its own from what's planted (no secret of its
         // own), and a client keeps what it last heard.
@@ -430,8 +430,7 @@ impl Bots {
                 {
                     primary_id = Some(bot.id.clone());
                     onboarding_done = bot.primary_onboarding_done;
-                    checklist = onboarding_done == Some(false);
-                    primary_there = Some((bot.key.clone(), bot.name.clone()));
+                    primary_there = Some(bot.key.clone());
                 }
             }
             // Put away while Chief's computer is away, held for it: put away here too.
@@ -439,7 +438,6 @@ impl Bots {
                 && held.iter().any(|each| each["bot"] == id && each["change"]["onboardingDismissed"] == true)
             {
                 onboarding_done = Some(true);
-                checklist = false;
             }
             order.there(&elsewhere);
             let listed = elsewhere.iter().map(elsewhere::Elsewhere::said).collect();
@@ -454,14 +452,7 @@ impl Bots {
         }
         let mut turns = turns;
         if let Some(id) = primary_id {
-            let name = match &primary_there {
-                Some((_, name)) => name.clone(),
-                None => said["bots"].as_array().into_iter().flatten()
-                    .find(|row| row["id"] == id.as_str())
-                    .and_then(|row| row["name"].as_str()).unwrap_or("Chief").to_owned(),
-            };
-            let key = primary_there.as_ref().map(|(key, _)| key.as_str());
-            let (guide, turn) = self.primary_guide(&id, &name, key, onboarding_done == Some(false), checklist);
+            let (guide, turn) = self.primary_guide(&id, primary_there.as_deref());
             said["primaryGuide"] = guide;
             turns = [turns, turn].into_iter().flatten().min();
             said["primaryBot"] = json!(id);
@@ -582,8 +573,8 @@ impl Bots {
         self.inner.notices.get()
     }
 
-    /// The sign-ins under way here (shared with the sign-in routes): Chief's checklist turns while
-    /// one is, and those following the bots hear when one starts or ends.
+    /// The sign-ins under way here (shared with the sign-in routes): Chief's first message waits
+    /// for one, and those following the bots hear when one starts or ends.
     pub fn set_signing_in(&self, signing_in: crate::accounts::SigningIn) {
         let mut changes = signing_in.changes();
         if self.inner.signing_in.set(signing_in).is_ok() {

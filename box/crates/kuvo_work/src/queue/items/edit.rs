@@ -121,6 +121,9 @@ impl Writer {
                     Value::Object((*item.saved).clone()),
                     changes.as_deref_mut(),
                     |row| {
+                        if fields.get("comment").is_some() {
+                            Once::name_note(once.as_ref(), row);
+                        }
                         writer.observe_known(row, &item.id);
                         Ok(())
                     },
@@ -487,11 +490,12 @@ impl Writer {
         }
         published.commit();
         // (An item handed on leaves one queue as it's put in the other, or neither changes.)
+        let kept = store::array(row.get("files")).to_vec();
         made.put(destination, row);
         made.save(&self.store).map_err(storage_refusal)?;
         let (store, id) = (self.store.clone(), item.id.clone());
         self.store.once_saved(move || {
-            if let Err(error) = crate::queue::attachments::remove(&store, &id, &removed) {
+            if let Err(error) = crate::queue::attachments::remove(&store, &id, &removed, &kept) {
                 eprintln!("Work Queue: could not reclaim removed attachments: {error}");
             }
         });
@@ -503,7 +507,7 @@ impl Writer {
     }
 }
 
-fn take_files(row: &mut Value, given: Option<&Value>) -> Vec<String> {
+fn take_files(row: &mut Value, given: Option<&Value>) -> Vec<Value> {
     let Some(given) = given else {
         return Vec::new();
     };
@@ -513,10 +517,8 @@ fn take_files(row: &mut Value, given: Option<&Value>) -> Vec<String> {
     let mut removed = Vec::new();
     let mut kept = store::array(row.get("files")).to_vec();
     kept.retain(|file| {
-        if names.contains(&file["name"])
-            && let Some(name) = file["name"].as_str()
-        {
-            removed.push(name.to_owned());
+        if names.contains(&file["name"]) && file["name"].is_string() {
+            removed.push(file.clone());
             false
         } else {
             true

@@ -118,6 +118,9 @@ fn like(wanted: &str, name: &str) -> bool {
     rest.split_once('}').is_some_and(|(names, after)| names.split(',').any(|one| like(&format!("{one}{after}"), name)))
 }
 
+/// Where a Mac's move from 0.7.2 and a fresh start each put a home together.
+const STAGES: &[&str] = &["updates/rehome/rust-stage", "updates/rehome/new-stage", "updates/rehome/staging/work"];
+
 /// The home a file is in and its path there: the folder with the layout's version, or one of a
 /// test's own that's laid out like a home. None: it's somewhere else, as a project's files are.
 fn place(file: &Path) -> Option<(PathBuf, String, bool)> {
@@ -130,6 +133,10 @@ fn place(file: &Path) -> Option<(PathBuf, String, bool)> {
     });
     if let Some(home) = real {
         let name = in_home(home, file)?;
+        // (The move puts one together in here, piece by piece.)
+        if let Some((made, inside)) = STAGES.iter().find_map(|stage| Some((stage, name.strip_prefix(stage)?.strip_prefix('/')?))) {
+            return Some((home.join(made), inside.to_owned(), true));
+        }
         // (Or in one being put together in a folder of it, to take its place.)
         return Some(match name.split_once('/') {
             Some((folder, inside)) if !top(folder) && of(inside).is_some() => (home.join(folder), inside.to_owned(), true),
@@ -204,7 +211,8 @@ fn note_larger(file: &Path, bytes: u64) -> bool {
     let larger = place(file).and_then(|(_, name, _)| of(&name)).filter(|kept| bytes > kept.most);
     let new = larger.is_some_and(|kept| SAID.lock().is_ok_and(|mut said| said.insert(kept.place)));
     if let Some(kept) = larger.filter(|_| new) {
-        eprintln!("Kuvo keeps more than it should: {} has {bytes} bytes.", kept.place);
+        // (`eprintln!` panics where the log can't be written, as on a full disk.)
+        let _ = io::Write::write_all(&mut io::stderr(), format!("Kuvo keeps more than it should: {} has {bytes} bytes.\n", kept.place).as_bytes());
     }
     new
 }
@@ -264,7 +272,7 @@ pub fn page() -> String {
         bytes => format!("{} KB", bytes / KB),
     };
     let mut page = "# What Kuvo keeps\n\nEvery kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. \
-        Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_KEPT_PAGE=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: \
+        Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_TEST_WRITE_KEPT=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: \
         change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. \
         What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).\n\n\
         Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size.\n\n\

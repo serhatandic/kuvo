@@ -7,7 +7,7 @@ kuvo_agents/src/acp/opencode_history.rs 1
 kuvo_agents/src/acp/thread.rs 1
 kuvo_agents/src/catalog.rs 1
 kuvo_agents/src/claude/model.rs 1
-kuvo_agents/src/cursor/bun.rs 2
+kuvo_agents/src/cursor/bun.rs 1
 kuvo_agents/src/custom_subagents.rs 1
 kuvo_agents/src/hold/evidence.rs 3
 kuvo_agents/src/hold/journal.rs 2
@@ -117,6 +117,7 @@ kuvo_store/src/settings_store/start_over.rs 1
 kuvo_store/src/sqlite.rs 2
 kuvo_store/src/sqlite/progress.rs 4
 kuvo_store/src/subagents.rs 2
+kuvo_store/src/test_cuts.rs 2
 kuvo_store/src/tidy.rs 1
 kuvo_store/src/vault_list.rs 1
 kuvo_store/src/work.rs 1

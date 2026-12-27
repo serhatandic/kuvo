@@ -287,7 +287,7 @@ impl TwoComputers {
 
     /// Both send their anonymous usage to `capture`, a test's own server on this computer.
     pub fn with_analytics(capture: &str) -> TwoComputers {
-        TwoComputers::with_env(None, false, None, Some(capture), false)
+        TwoComputers::with_env(None, false, None, Some(capture), None)
     }
 
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
@@ -307,14 +307,18 @@ impl TwoComputers {
 
     /// B's scripted agent is Claude Code, whose turn can end while a command of its goes on.
     pub fn with_claude_on_b() -> TwoComputers {
-        TwoComputers::with_env(None, false, None, None, true)
+        TwoComputers::with_env(None, false, None, None, Some("claude"))
+    }
+
+    pub fn with_turns_on_b(agent: &str) -> TwoComputers {
+        TwoComputers::with_env(None, false, None, None, Some(agent))
     }
 
     fn with(chrome: Option<&Path>, agent_update: bool, search: Option<&str>) -> TwoComputers {
-        TwoComputers::with_env(chrome, agent_update, search, None, false)
+        TwoComputers::with_env(chrome, agent_update, search, None, None)
     }
 
-    fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>, claude_on_b: bool) -> TwoComputers {
+    fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>, agent_on_b: Option<&str>) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
@@ -339,8 +343,8 @@ impl TwoComputers {
         if agent_update {
             command.env("KUVO_TEST_AGENT_UPDATE", "1");
         }
-        if claude_on_b {
-            command.env("KUVO_TEST_CLAUDE_ON_B", "1");
+        if let Some(agent) = agent_on_b {
+            command.env("KUVO_TEST_AGENT_ON_B", agent);
         }
         if let Some(chrome) = chrome {
             command.env("KUVO_TEST_CHROME_BUILD", chrome);
@@ -480,6 +484,11 @@ impl TwoComputers {
     /// The bytes computer `on`'s box has sent over the relay so far, to the other one and to the app.
     pub fn carried(&self, on: &str) -> u64 {
         self.command(on, "relay.carried", json!([]), ANSWERING)["bytes"].as_u64().expect("bytes")
+    }
+
+    /// And in how many messages.
+    pub fn carried_messages(&self, on: &str) -> u64 {
+        self.command(on, "relay.carried", json!([]), ANSWERING)["frames"].as_u64().expect("frames")
     }
 
     /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.

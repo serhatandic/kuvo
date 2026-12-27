@@ -12,6 +12,7 @@
 //! change first (`told`).
 
 use super::files::Row;
+use crate::queue::items::offline::next_versions;
 use crate::queue::store::{Error, Item, Items};
 use kuvo_peers::copies::patch;
 use kuvo_store::format::Fields;
@@ -37,9 +38,92 @@ pub struct Diff {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Part>,
     pub check: String,
+    // A computer on beta 104 is sent the whole patch. This optional index says
+    // which parts newer readers can reproduce from the changed fields.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) derive: BTreeMap<usize, Derived>,
     /// What the newest versions of the items it changed were before it. Only kept here, never sent.
     #[serde(skip)]
     pub was: BTreeMap<String, Before>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Derived(Option<(i64, String)>, bool);
+
+impl Derived {
+    /// Only omit a value after reproducing it exactly. A merge, an edit
+    /// with a custom layout or a write by an older release can differ.
+    fn of(was: &Value, now: &Value) -> Option<Self> {
+        let clock = now["revisions"].as_object().and_then(|map| {
+            let (at, writer) = map.iter().filter(|(key, v)| was["revisions"][*key] != **v)
+                .filter_map(|(_, v)| Some((v[0].as_i64()?, v[1].as_str()?))).max()?;
+            let mut copy = now.clone();
+            copy["revisions"] = was["revisions"].clone();
+            super::reconcile::record(was, &mut copy, writer, at);
+            (copy["revisions"] == now["revisions"]).then(|| (at, writer.to_owned()))
+        });
+        let versions = &now["offlineEdits"]["versions"];
+        let observe = versions != &was["offlineEdits"]["versions"]
+            && next_versions(was, now).as_ref() == Some(versions);
+        (clock.is_some() || observe).then_some(Self(clock, observe))
+    }
+
+    fn shorten(&self, change: &mut Value) {
+        let Some(fields) = change.as_object_mut() else { return };
+        if self.0.is_some() {
+            fields.remove("revisions");
+        }
+        if self.1 && let Some(edits) = fields.get_mut("offlineEdits") {
+            // The very first observation inserts an object with ["=", value].
+            // Keep its other fields even when they are empty. Later observations
+            // patch the existing object and need only the changed fields.
+            if edits[0] == "=" {
+                if let Some(initial) = edits[1].as_object_mut() { initial.remove("versions"); }
+            } else if let Some(delta) = edits.as_object_mut() {
+                delta.remove("versions");
+                if delta.is_empty() { fields.remove("offlineEdits"); }
+            }
+        }
+        *change = json!(["r",change,self.0,self.1]);
+    }
+}
+
+/// Select the representation before measuring a delivery. Old peers see
+/// exactly the original step, including the full patches of derived fields.
+pub(super) fn for_peer(mut steps: Vec<Value>, compact: bool) -> Vec<Value> {
+    for step in &mut steps {
+        let Some(index) = step.as_object_mut().and_then(|obj| obj.remove("derive")) else { continue };
+        if compact && let Ok(parts) = serde_json::from_value::<BTreeMap<usize, Derived>>(index) {
+            for (n, derived) in parts {
+                if let Some(patch) = step["items"].get_mut(n).and_then(|part| part.get_mut(1)) {
+                    derived.shorten(patch);
+                }
+            }
+        }
+    }
+    steps
+}
+
+pub(super) fn shorten(was: &Value, now: &Value, patch: &mut Value) {
+    if let Some(derived) = Derived::of(was, now) {
+        derived.shorten(patch);
+    }
+}
+
+pub(super) fn expand(was: &Value, change: &Value) -> Option<Value> {
+    if change[0] != "r" { return patch::apply(Some(was), change); }
+    if !change[1].is_object() { return None; }
+    let mut now = patch::apply(Some(was), &change[1])?;
+    if !now.is_object() { return None; }
+    if change[3].as_bool()? {
+        let versions = next_versions(was, &now)?;
+        now.get_mut("offlineEdits")?.as_object_mut()?.insert("versions".into(), versions);
+    }
+    if !change[2].is_null() {
+        if !now["revisions"].is_null() && !now["revisions"].is_object() { return None; }
+        super::reconcile::record(was, &mut now, change[2][1].as_str()?, change[2][0].as_i64()?);
+    }
+    Some(now)
 }
 
 /// An item's newest version (`offlineEdits`) before a change, by the one after it.
@@ -192,6 +276,17 @@ pub(in crate::queue) fn document(owner: &str, saved: &Fields) -> Value {
     fields.into()
 }
 
+/// This slot accepts a string on beta 104. Receipts on that release are
+/// keyed by the string alone, so simultaneous removals must have distinct keys.
+pub(in crate::queue) fn deletion(id: &str, at: i64) -> String {
+    format!("!{at}.{}", kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!(id))[..8]))
+}
+
+pub(in crate::queue) fn deleted_at(id: &str, marker: &str) -> Option<i64> {
+    let at = marker.strip_prefix('!')?.split_once('.')?.0.parse().ok()?;
+    (deletion(id, at) == marker).then_some(at)
+}
+
 /// Eight bytes: enough to tell the queue's few thousand kept states apart, and not a secret.
 fn short(hash: Sha256) -> String {
     kuvo_wire::keys::encode(&hash.finalize()[..8])
@@ -235,14 +330,17 @@ pub fn between(was: &Items, now: &Items, made: &BTreeMap<String, Vec<String>>, b
     let (was, now) = (changed(was, now), changed(now, was));
     let ids: BTreeSet<&String> = was.keys().chain(now.keys()).chain(made.keys()).collect();
     let next = (from.0, from.1 + 1);
-    let (mut parts, mut before_it) = (Vec::new(), BTreeMap::new());
+    let (mut parts, mut before_it, mut derive) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     for id in ids {
         let made = made.get(id).cloned().unwrap_or_default();
         let item = now.get(id);
         let of = |item: Option<&Arc<Item>>| item.map(|item| document(&item.owner, &item.saved));
         let (was, now) = (of(was.get(id)), of(item));
         let mut patch = match (&was, &now) {
-            (Some(was), Some(now)) => patch::between(was, now),
+            (Some(was), Some(now)) => {
+                if let Some(how) = Derived::of(was, now) { derive.insert(parts.len(), how); }
+                patch::between(was, now)
+            }
             (None, Some(now)) => Some(patch::whole(now)),
             (Some(_), None) => Some(Value::Null),
             (None, None) => None,
@@ -259,7 +357,7 @@ pub fn between(was: &Items, now: &Items, made: &BTreeMap<String, Vec<String>>, b
         return None;
     }
     let check = next_check(before, at, parts.iter().map(|(part, digest)| (part, *digest)));
-    Some(Diff { at: (at != next).then_some(at), items: parts.into_iter().map(|(part, _)| part).collect(), check, was: before_it })
+    Some(Diff { at: (at != next).then_some(at), items: parts.into_iter().map(|(part, _)| part).collect(), check, derive, was: before_it })
 }
 
 /// A queue being brought on by the main's changes, all of them or none.
@@ -287,20 +385,24 @@ impl Applying {
 
     /// Takes in a change. False: it's not one of this queue as it is here.
     pub fn take(&mut self, diff: &Diff) -> bool {
+        self.take_and_keep(&mut diff.clone())
+    }
+
+    pub(super) fn take_and_keep(&mut self, diff: &mut Diff) -> bool {
         let at = diff.at.unwrap_or((self.at.0, self.at.1 + 1));
         // (Each item once, in order, as the main says them: what a change makes is never more than what
         // was here and the change together.)
         if !diff.items.is_sorted_by(|one, next| one.id < next.id) { return false; }
         self.was.clear();
         let mut digests = Vec::new();
-        for part in &diff.items {
+        for (n, part) in diff.items.iter_mut().enumerate() {
             let was = match self.changed.get(&part.id) {
                 Some(changed) => changed.as_ref().map(|row| row.item.clone()),
                 None => self.items.iter().find(|item| item.id == part.id).map(|item| document(&item.owner, &item.saved)),
             };
-            let mut before = |now: Option<&Value>| if let Some(before) = Before::of(was.as_ref(), now, &mut part.patch.clone()) { self.was.insert(part.id.clone(), before); };
+            let mut before = |now: Option<&Value>, patch: &Value| if let Some(before) = Before::of(was.as_ref(), now, &mut patch.clone()) { self.was.insert(part.id.clone(), before); };
             if part.patch.is_null() {
-                before(None);
+                before(None, &part.patch);
                 self.changed.insert(part.id.clone(), None);
                 digests.push(None);
                 continue;
@@ -309,10 +411,22 @@ impl Applying {
                 digests.push(None);
                 continue;
             }
-            let Some(item) = patch::apply(was.as_ref(), &part.patch) else { return false };
+            let item = if part.patch[0] == "r" {
+                let Some(was) = was.as_ref() else { return false };
+                let Some(item) = expand(was, &part.patch) else { return false };
+                // Keep the ordinary patch so this member can take over and
+                // answer a beta 104 computer.
+                let Some(full) = patch::between(was, &item) else { return false };
+                part.patch = full;
+                if let Some(how) = Derived::of(was, &item) { diff.derive.insert(n, how); }
+                item
+            } else {
+                let Some(item) = patch::apply(was.as_ref(), &part.patch) else { return false };
+                item
+            };
             let Some(owner) = item["owner"].as_str().map(str::to_owned) else { return false };
             digests.push(Some(kuvo_wire::json::digest(&item)));
-            before(Some(&item));
+            before(Some(&item), &part.patch);
             self.changed.insert(part.id.clone(), Some(Row::new(owner, item)));
         }
         if next_check(&self.check, at, diff.items.iter().zip(digests)) != diff.check {
@@ -362,7 +476,7 @@ mod tests {
         let before = check_of(&was, (3, 7));
         let diff = between(&was, &now, made, &before, (3, 7), (3, 8)).unwrap();
         let sent: Diff = serde_json::from_str(&serde_json::to_string(&diff).unwrap()).unwrap();
-        assert_eq!(sent, diff);
+        assert_eq!(sent, Diff { was: BTreeMap::new(), ..diff.clone() });
         let mut copy = Applying::new(&was, (3, 7), before.clone());
         assert!(copy.take(&sent));
         assert_eq!((copy.at, copy.check.as_str()), ((3, 8), diff.check.as_str()));
@@ -375,6 +489,63 @@ mod tests {
         diff
     }
 
+
+    #[test]
+    fn starting_offline_history_sends_no_existing_text_and_replays_on_beta() {
+        let mut was = item("a", 400);
+        was["notes"] = json!([{"id":"old","number":1,"text":"Keep these words","at":1,"by":{"user":true}}]);
+        was["noteSequence"] = json!(1);
+        let mut now = was.clone();
+        let mut seed = was.clone();
+        seed["offlineEdits"] = json!({"versions":[],"choices":[],"receipts":[],"additions":{}});
+        now["offlineEdits"] = seed["offlineEdits"].clone();
+        now["offlineEdits"]["versions"] = next_versions(&seed, &now).unwrap();
+        let diff = change(&[was.clone()], &[now], &Default::default());
+        let sent = for_peer(vec![json!(diff)], true);
+        let wire = sent[0].to_string();
+        assert!(!wire.contains("Some words") && !wire.contains("Keep these words"), "{} bytes", wire.len());
+        let held = items(&[was]);
+        let mut copy = Applying::new(&held, (3, 7), check_of(&held, (3, 7)));
+        let mut received: Diff = serde_json::from_str(&wire).unwrap();
+        assert!(copy.take_and_keep(&mut received));
+        assert_eq!(for_peer(vec![json!(received)], false)[0]["items"], json!(diff.items));
+        eprintln!("First snapshot {} -> {} bytes", for_peer(vec![json!(diff)], false)[0].to_string().len(), wire.len());
+    }
+
+    #[test]
+    fn a_checked_status_step_sends_one_clock_and_no_snapshot_text() {
+        let mut was = item("a", 0);
+        was["body"] = "Keep this long unchanged paragraph here. ".repeat(200).into();
+        was["notes"] = json!([{"id":"n","number":1,"at":1,"by":{"user":true},"text":"Previous comment"}]);
+        let fields = json!({"title":"a","body":was["body"],"status":"todo","priority":null,"labels":null,
+            "assignee":null,"due":null,"order":{"status":"todo","position":null},"note:n":"Previous comment"});
+        was["offlineEdits"] = json!({"versions":[{"revision":"x","fields":fields,"deleted":false}],"receipts":[],"additions":{},"choices":[]});
+        let mut now = was.clone();
+        now["status"] = "done".into();
+        now["order"] = json!(12);
+        now["doneAt"] = json!(22);
+        let mut fields = fields;
+        fields["order"] = json!({"status":"done","position":12});
+        fields["status"] = "done".into();
+        let revision = kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!([was["id"], "x", false, fields])));
+        now["offlineEdits"]["versions"].as_array_mut().unwrap().push(json!({"revision":revision,"fields":fields,"deleted":false}));
+        super::super::reconcile::record(&was, &mut now, "one-clock", 22);
+        let diff = change(&[was.clone()], &[now], &Default::default());
+        let sent = for_peer(vec![json!(diff)], true);
+        let wire = sent[0].to_string();
+        assert!(!wire.contains("unchanged paragraph") && !wire.contains("Previous comment"), "{} bytes", wire.len());
+        assert_eq!(wire.matches("one-clock").count(), 1);
+        let was = items(&[was]);
+        let mut copy = Applying::new(&was, (3, 7), check_of(&was, (3, 7)));
+        let mut received: Diff = serde_json::from_str(&wire).unwrap();
+        assert!(copy.take_and_keep(&mut received));
+        received.was = std::mem::take(&mut copy.was);
+        assert_eq!(received, diff, "a new main can serve the same change");
+        let old = for_peer(vec![json!(received)], false);
+        assert!(old[0].get("derive").is_none());
+        assert_eq!(old[0]["items"], json!(diff.items));
+        eprintln!("Status including offline history: {} -> {} bytes", old[0].to_string().len(), wire.len());
+    }
     #[test]
     fn a_change_takes_what_it_changes_whatever_the_item_and_the_queue_have() {
         let size = |history, others: usize| {

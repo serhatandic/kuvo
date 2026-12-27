@@ -699,7 +699,7 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
         }
     }
     let Some(cloud) = &areas.cloud else { return computers };
-    for ((key, rental), sandbox) in cloud.computers().into_iter().zip(cloud.sandboxes.iter().filter(|sandbox| !cloud.cancelled.contains(&format!("sub_{}", sandbox.name)))) {
+    for ((key, rental), sandbox) in cloud.computers().into_iter().zip(cloud.sandboxes.iter().filter(|sandbox| !cloud.cancelled.contains(&sandbox.bill()))) {
         let said = sandbox.row().as_object().cloned().unwrap_or_default();
         match key.as_ref().and_then(|key| computers.iter_mut().find(|computer| computer["key"] == json!(key))) {
             Some(computer) => {

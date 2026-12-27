@@ -13,6 +13,7 @@ workspace = true
 agent-runtime-fixture = ["kuvo_services/agent-runtime-fixture"]
 
 [dependencies]
+kuvo_log = { path = "../kuvo_log" }
 kuvo_tray = { path = "../kuvo_tray" }
 base64 = "0.22"
 hostname = "0.4"

@@ -71,8 +71,12 @@ const server = http.createServer(async (req, res) => {
     res.write('data: {"type":"server.connected","data":{}}\n\n');
     streams.add(res); streamReady(); res.on("close", () => streams.delete(res)); return;
   }
-  if (at === "/api/integration" || at === "/api/credential") return reply(200, {data: []});
-  if (at === "/api/model" || at === "/api/provider") return reply(200, {data: []});
+  if (at === "/api/credential") return reply(200, {data: []});
+  if (["/api/integration", "/api/model", "/api/provider"].includes(at)) {
+    // (What it lists, where a scenario says: `{model: [...], provider: [...], integration: [...]}`.)
+    const listed = fs.existsSync(file + ".lists") ? JSON.parse(fs.readFileSync(file + ".lists", "utf8")) : {};
+    return reply(200, {data: listed[at.slice(5)] ?? []});
+  }
   if (at === "/openapi.json") return reply(200, {paths: {
     "/api/experimental/session/import": {post: {}},
     "/api/experimental/session/{sessionID}/export": {get: {}},
@@ -389,6 +393,26 @@ const server = http.createServer(async (req, res) => {
     else reply(200, {});
     publish("session.inbox.delivered", {sessionID: id, inboxID: body.id});
     publish("session.step.started", data);
+    if (fs.existsSync(file + ".commands")) {
+      record.active = true;
+      let step = data;
+      for (const { id: call, command, output, text } of JSON.parse(fs.readFileSync(file + ".commands", "utf8"))) {
+        publish("session.text.delta", {...step, ordinal: 0, delta: text});
+        publish("session.text.ended", {...step, ordinal: 0, text});
+        publish("session.tool.input.started", {...step, id: call, name: "shell"});
+        publish("session.tool.called", {...step, id: call, input: {command}});
+        const content = [{type: "text", text: output}];
+        publish("session.tool.success", {...step, id: call, content, metadata: {exit: 0}});
+        messages.at(-1).content = [{type: "text", text}, {type: "tool", id: call, name: "shell",
+          state: {status: "completed", input: {command}, content, metadata: {exit: 0}}}];
+        publish("session.step.ended", {...step, finish: "tool-calls"});
+        step = {sessionID: id, assistantMessageID: `asst_${++sequence}`};
+        messages.push({id: step.assistantMessageID, type: "assistant"});
+        publish("session.step.started", step);
+      }
+      keep();
+      return;
+    }
     if (fs.existsSync(file + ".failure")) {
       const error = JSON.parse(fs.readFileSync(file + ".failure", "utf8"));
       fs.unlinkSync(file + ".failure");

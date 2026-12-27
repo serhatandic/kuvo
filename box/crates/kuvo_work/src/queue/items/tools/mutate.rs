@@ -111,7 +111,7 @@ impl Writer {
             } else { Value::Object((*item.saved).clone()) };
             let mut result = None;
             writer.edit_row(item, &args, &staged, ChangeContext { all, people: &people, now, who: &actor }, initial, changes.as_deref_mut(), |row| {
-                fields(row, &args, now, &actor)?;
+                fields(row, &args, now, &actor, operation.as_ref())?;
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
                     if args["working"] == true && !caller.seat {
@@ -143,7 +143,8 @@ impl Writer {
                 // (The one at work on it stops, and what it did so far leaves the item in progress, as it
                 // showed. Another one that wasn't on it says nothing of the item.)
                 if args["working"] == false && args.get("status").is_none() && status != "in-progress"
-                    && item.sessions.iter().any(|link| link["session"] == *caller.root && on_it(item, link))
+                    && item.sessions.iter().any(|link| link["session"] == *caller.root && on_it(item, link)
+                        && link[crate::queue::turns::HELD].as_i64().is_none())
                     && writer.store.as_shown(item, Some(&caller.root)).status == "in-progress"
                 {
                     row["status"] = "in-progress".into();
@@ -425,7 +426,7 @@ impl Writer {
                 mark_on_it(&mut row, &caller.root);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
-            fields(&mut row, &args, now, &who)?;
+            fields(&mut row, &args, now, &who, operation.as_ref())?;
             Ok::<_, Refusal>(AgentAdd::New {
                 all,
                 owner,
@@ -510,6 +511,7 @@ pub(super) fn fields(
     args: &Value,
     now: i64,
     actor: &Value,
+    operation: Option<&Once>,
 ) -> Result<(), Refusal> {
     let mut progress = row["progress"].as_object().cloned().unwrap_or_default();
     if let Some(value) = args.get("progress") {
@@ -557,6 +559,7 @@ pub(super) fn fields(
                 note["replyTo"] = answered["at"].clone();
             }
             super::super::append_note(row, note);
+            Once::name_note(operation, row);
         }
     }
     let mut links = store::array(row.get("links")).to_vec();

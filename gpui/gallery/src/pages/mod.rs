@@ -3,6 +3,7 @@
 mod buttons;
 mod chat_list;
 mod code_blocks;
+mod first_minutes;
 mod icons;
 mod inputs;
 mod markdown;
@@ -57,6 +58,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Tables => 1450.,
         Block::SmallPieces => 3060.,
         Block::States => 6100.,
+        Block::FirstMinutes => 2840.,
     }
 }
 
@@ -82,6 +84,7 @@ pub(crate) fn render(
         Block::Tables => tables::page(window, cx),
         Block::SmallPieces => small::page(&demos.settings, window, cx),
         Block::States => states::page(window, cx),
+        Block::FirstMinutes => first_minutes::page(window, cx),
     }
 }
 

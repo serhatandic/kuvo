@@ -62,6 +62,8 @@ fn app_on_a<'a>(cx: &'a mut TestAppContext, two: &TwoComputers) -> (Entity<Works
 }
 
 fn app_on_a_with<'a>(cx: &'a mut TestAppContext, two: &TwoComputers, client: BoxClient) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    // First run fills the window. A bot opened behind it has no visible panel or composer.
+    two.app().set_welcomed(true).expect("A has finished setup");
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -70,6 +72,9 @@ fn app_on_a_with<'a>(cx: &'a mut TestAppContext, two: &TwoComputers, client: Box
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(900.)));
+    until(cx, "A's workspace", LISTED_WITHIN, |cx| {
+        workspace.read_with(cx, |workspace, _| workspace.sidebar_available().then_some(()))
+    });
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Bots, window, cx));
     let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned()).expect("Bots");
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -264,8 +269,9 @@ fn a_file_a_bot_shows_before_its_computer_connection_arrives_reads_from_that_com
         })
     });
     assert!(failure.contains("B isn’t answering"), "the failure must name B: {failure}");
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     ready.store(true, Ordering::SeqCst);
-    file.update(cx, |file, cx| file.reload(cx));
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
     let shown = until(cx, "the Markdown from B", LISTED_WITHIN, |cx| file.read_with(cx, |file, _| {
         match file.read() {
             Load::Ready(Shown::Text { text, .. }) => Some(text.clone()),
@@ -301,8 +307,9 @@ fn a_bots_files_opened_before_its_computer_connection_arrives_lists_its_folder(c
     });
     assert!(failure.contains("B isn’t answering"), "the failure must name B: {failure}");
     ready.store(true, Ordering::SeqCst);
-    tree.update(cx, |tree, cx| tree.reload(cx));
+    // Leave Files open while the connection arrives.
     until(cx, "B's bot folder", LISTED_WITHIN, |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
         tree.read_with(cx, |tree, _| tree.rows().iter().any(|row| matches!(row, Row::File { path: shown, .. } if shown.as_str() == path.to_string_lossy().as_ref())).then_some(()))
     });
 }
@@ -427,7 +434,6 @@ fn a_bots_open_conversation_recovers_its_model_and_files_after_its_computer_rest
     });
     *slot.lock().unwrap() = replacement;
 
-    file.update(cx, |file, cx| file.reload(cx));
     let shown = until(cx, "the same file tab reading B after restart", Duration::from_secs(30), |cx| {
         cx.executor().advance_clock(Duration::from_secs(5));
         file.read_with(cx, |file, _| match file.read() {
@@ -441,8 +447,6 @@ fn a_bots_open_conversation_recovers_its_model_and_files_after_its_computer_rest
         composer.read_with(cx, |composer, _| composer.model().filter(|model| model.id == "acp-fast"))
     });
     workspace.update_in(cx, |workspace, _, cx| workspace.show_panel(Kind::Files, cx));
-    let tree = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).files().unwrap());
-    tree.update(cx, |tree, cx| tree.reload(cx));
     until(cx, "B's new file in Files", Duration::from_secs(30), |cx| workspace.read_with(cx, |workspace, cx| {
         let tree = workspace.panel().read(cx).files()?;
         tree.read(cx).rows().iter().any(|row| matches!(row, Row::File { path, .. } if path.as_str() == new_file.to_string_lossy().as_ref())).then_some(())

@@ -73,6 +73,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     if group_chats.is_some() {
         features.push(kuvo_protocol::group_chats::FEATURE);
+        features.push(kuvo_protocol::group_chats::CALL_OFF_FEATURE);
         features.push(kuvo_protocol::group_chats::CREATED_FEATURE);
         features.push(kuvo_protocol::group_chats::FILES_FEATURE);
         features.push(kuvo_protocol::group_chats::NEWEST_FEATURE);

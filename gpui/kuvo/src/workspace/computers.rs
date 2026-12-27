@@ -9,12 +9,6 @@ impl Workspace {
         crate::launch::in_words(&self.box_name()).into()
     }
 
-    /// This computer in its box's words, as last read (`kuvo/info`'s `thisComputer`): kept while
-    /// the box is down, as it can't say them then.
-    pub(super) fn this_computer(&self) -> Option<kuvo_box::info::ThisComputer> {
-        self.info.as_ref().and_then(|info| info.this_computer.clone())
-    }
-
     /// The box's name as the sidebar's foot says it: "This Mac", "This PC" (as its box words it)
     /// for this computer's own, another's name.
     pub fn box_name(&self) -> SharedString {

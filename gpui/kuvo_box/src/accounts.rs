@@ -305,7 +305,16 @@ pub enum ProgramUpdate {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum ProgramInstall {
     Installing,
-    Failed { message: String },
+    Failed(NotInstalled),
+}
+
+/// Why a program's install came to nothing: a sentence with what to do next, what kind of trouble
+/// it was where the box knows (`welcome::stopped`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct NotInstalled {
+    pub message: String,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// An account as Accounts draws it: the engine's or the bridge's listing, and what the box says
@@ -467,9 +476,11 @@ pub struct Installed {
     pub installed: bool,
     #[serde(default)]
     pub version: Option<String>,
-    /// Why not, in the installer's words.
+    /// Why not, as [`NotInstalled`] has it.
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
     /// It was given up, here or elsewhere.
     #[serde(default)]
     pub cancelled: bool,
@@ -564,7 +575,8 @@ fn account_return_key(side: Side, account: &str, attempt: &str) -> String {
 }
 
 impl BoxClient {
-    /// Every account on this box: the coding agents' (where their bridge runs) and the engine's.
+    /// Every account on this box: the coding agents' (where their bridge runs) and the engine's,
+    /// also those it'll have once OpenCode is installed.
     pub fn sign_in_accounts(&self) -> Result<Accounts> {
         self.accounts_scope(false)
     }
@@ -575,7 +587,7 @@ impl BoxClient {
     }
 
     fn accounts_scope(&self, agents_only: bool) -> Result<Accounts> {
-        let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog" };
+        let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog?ahead=1" };
         Ok(Accounts::from(self.get::<Catalog>(route)?))
     }
 
@@ -603,8 +615,46 @@ impl BoxClient {
     }
 
     /// How a sign-in goes, as the box says (the engine's status, with its failure in words).
-    pub fn sign_in_status(&self, side: Side, account: &str, attempt: &str) -> Result<Status> {
-        let wait = if self.streams() { "" } else { "&wait=20" };
+    /// Another computer answers once there's news, instead of being asked each second.
+    /// `heard`: what this said last of it.
+    pub fn sign_in_status(&self, side: Side, account: &str, attempt: &str, heard: Option<&Status>) -> Result<Status> {
+        if self.here() {
+            return self.sign_in_status_within(side, account, attempt, "");
+        }
+        let key = account_return_key(side, account, attempt);
+        let Some(stands) = self.sign_in_return(&key) else {
+            return self.sign_in_status_within(side, account, attempt, "&wait=20");
+        };
+        // This computer waits for the page's return, and how that goes is news of its own: said as
+        // it comes, whatever the other computer still waits for.
+        let Some(heard) = heard else { return self.sign_in_status_within(side, account, attempt, "") };
+        let news = || self.sign_in_return(&key).filter(|now| heard.browser_return != Some(*now))
+            .map(|now| Status { browser_return: Some(now), ..heard.clone() });
+        if let Some(news) = news() {
+            return Ok(news);
+        }
+        if stands != BrowserReturn::Waiting {
+            return self.sign_in_status_within(side, account, attempt, "&wait=20");
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let asking = (self.clone(), account.to_owned(), attempt.to_owned());
+        std::thread::Builder::new().name("sign-in-status".into()).spawn(move || {
+            let (client, account, attempt) = asking;
+            let _ = tell.send(client.sign_in_status_within(side, &account, &attempt, "&wait=20"));
+        }).map_err(|error| Error::Unreachable(error.to_string()))?;
+        loop {
+            match told.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(status) => return status,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return self.sign_in_status_within(side, account, attempt, ""),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Some(news) = news() {
+                return Ok(news);
+            }
+        }
+    }
+
+    fn sign_in_status_within(&self, side: Side, account: &str, attempt: &str, wait: &str) -> Result<Status> {
         let status = self.value(&sign_in_client(Request::get(format!("kuvo/sign-in/status?integration={}&attempt={}{}{wait}", query_value(account), query_value(attempt), side.agents_query()))));
         if matches!(&status, Err(Error::Refused(refusal)) if refusal.status == 404) {
             self.stop_sign_in_return(&account_return_key(side, account, attempt));
@@ -649,7 +699,7 @@ impl BoxClient {
     pub fn return_sign_in_address(&self, side: Side, account: &str, attempt: &str, address: &str) -> Result<()> {
         // An agent may change from its browser return to a native code prompt after the dialog
         // already offered paste-back. Only switch to native submission if its status says so.
-        if !address.contains("://") && self.sign_in_status(side, account, attempt).is_ok_and(|status| status.is_pending() && status.mode.as_deref() == Some("code")) {
+        if !address.contains("://") && self.sign_in_status_within(side, account, attempt, "").is_ok_and(|status| status.is_pending() && status.mode.as_deref() == Some("code")) {
             return self.complete_sign_in(side, account, attempt, address);
         }
         let result = self.done(&sign_in_client(Request::post("kuvo/sign-in/return?check=1", json!({ "url": address, "integration": account, "attempt": attempt, "agents": !side.agents_query().is_empty() }))));
@@ -657,15 +707,16 @@ impl BoxClient {
         result
     }
 
-    /// Gives a sign-in up.
+    /// Gives a sign-in up, or a key being added (`attempt`: the name it was given).
     pub fn cancel_sign_in(&self, side: Side, account: &str, attempt: &str) -> Result<()> {
         self.stop_sign_in_return(&account_return_key(side, account, attempt));
         self.sign_in_action(side, account, "cancel", json!({ "attempt": attempt }))
     }
 
     /// Signs in with a key, and what its form asked. The key goes to the engine and nowhere else.
-    pub fn add_key(&self, side: Side, account: &str, key: &str, answer: Option<&Map<String, Value>>) -> Result<()> {
-        let mut body = json!({ "key": key });
+    /// `attempt` (`ids::added_key`) names it, to give it up by.
+    pub fn add_key(&self, side: Side, account: &str, key: &str, answer: Option<&Map<String, Value>>, attempt: &str) -> Result<()> {
+        let mut body = json!({ "key": key, "attempt": attempt });
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }

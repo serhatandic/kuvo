@@ -127,6 +127,10 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- **A part that was cut off asks only after long.** A computer that comes back within half an hour goes on
+  with its part of a group chat and asks nobody. After longer it asks once whether the part is still its
+  own, and the leader's computer says once that it isn't: under 400 bytes each and an answer
+  (`group_chats/peer.rs`). Nothing goes while a computer is away.
 - **The Work Queue goes as what changed, once.** The main sends each change as the parts of the item
   that changed (`patch.rs`, `steps.rs`), and only to computers that are there. Its size is that
   change's own, whatever the item's history and however long the queue, and a save that changes nothing
@@ -159,6 +163,14 @@ An app open here or there changes none of this, nor does an agent at work that n
 - Following a conversation's queue adds eight bytes (`?stops=1`) once when the app can return a
   command offer. Only a message waiting for commands gets a stop value. The wait ID adds 33
   bytes including the separator to each such action, independent of the transcript length.
+- **A sign-in on another computer is told when there's news.** The app's ask is held for up to 20 seconds
+  and answered once the sign-in says something else (`kuvo/sign-in/status?wait=20`); before, the app asked each
+  second. A Grok Build sign-in with 20 seconds of download and 60 on its page: 34 messages from that
+  computer instead of 162, 5 reads instead of 50 (December 26). Where the app's
+  own computer waits for the page's return (Codex), how that goes is news it has already: it says so
+  at once itself, and the ask is held all the same. A Codex sign-in with 60 seconds on its page: 32
+  messages instead of 174, 4 reads instead of 55 (December 27). A download's progress is never sent,
+  only that there is one.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.
@@ -233,6 +245,87 @@ its in-memory send history. Unknown revisions, a peer missing its base, or an ol
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
 
+## Work Queue edits and recovery
+
+`work-queue-traffic.test.mjs` counts packed relay frames with 3,000 items, 2,000 comments
+on the edited item, two online copies and one offline. The item starts with a
+4,000-character description and offline history enabled. The first priority edit
+establishes its base snapshot. A local change sends two steps and gets one acknowledgement.
+A change on a member sends a request, a reply with the step and one step to the other
+online member. The offline computer gets nothing until it returns.
+
+| Action | Bytes before compact steps | Bytes per frame now | Total now |
+|---|---:|---:|---:|
+| Idle, read, unchanged status or repeated operation | 0 | none | 0 |
+| Status | 1,105 | 289 + 284 + 156 | 729 |
+| Description of 1,500 characters | 2,942 | 1,263 + 1,259 + 157 | 2,679 |
+| One word in it | 940 | 306 + 300 + 158 | 764 |
+| Comment of 600 characters | 26,855 | 763 + 759 + 157 | 1,679 |
+| Status requested by a member | 27,125 | 268 + 315 + 360 | 943 |
+
+Frame sizes vary slightly with packing. The status operation also changes the display
+order and completion date. All three stamps share one clock on the wire. The receiver
+computes the value checks and the offline snapshot. With ten items and no comments
+the status change went from 6,388 to 730 bytes. The old patch could send more for
+a small history because a large snapshot can push its predecessor out of the history
+window. Without offline history the earlier measurements were 645 bytes on beta 104
+and 917 with individual stamps. A turn alone sends no Work Queue messages.
+
+Starting offline history on a previously untracked item also reuses the text the
+recipient already holds. With a 4,800-character description and an existing comment,
+the first checked step fell from 5,195 to 145 JSON bytes before packing. The
+expanded step remains available to beta 104.
+
+An ordinary deletion step includes an extra 29 bytes of JSON for a 13-digit date and
+the item's short check. A peer that understands recovery includes a deletion check in
+the existing `ask` or `copyState`. The extra JSON costs 13 bytes with no deletions, or
+25 plus the decimal digits in the count. Matching checks need no further messages.
+On takeover one `copyState` per reachable holder took 180–183 bytes. An `ask` took
+163–164 bytes with no deletions and 177–179 with one. Recovering that one missing deletion
+among 2,002 items took two `copyDeletes` frames, 172–176 bytes for the shorter list's
+check and 185–188 for the missing ID and date. A positive answer adds 15 JSON bytes
+(`,"deleted":true`) to the check, step answer or final page. The ordinary copy and
+takeover pages already name their check, so binding them to it adds no bytes.
+When two branches delete different items they compare short keys (11 characters each)
+before requesting the missing pairs.
+
+When the first 185-byte answer was lost, the member kept the deletion through a
+483-byte whole copy and recomputed its own check. The retry used a 178-byte ask,
+a 174-byte prefix and a 187-byte answer. The main then sent a 209-byte removal
+step. The changed check did not trigger another copy during the receipt exchange.
+
+A restored main on beta 104 can't be told of a deletion. Its member holds the item as the main
+has it, so its check matches and the whole queue comes once. Before, the member left the item
+out, and the whole queue came again every 30 to 40 seconds and with each change. A main counts as
+able to compare deletions once it did on this connection: what it announced before can be of a
+newer release it went back from, and going by that cost a second whole queue. The member
+asks once more with its deletion check as soon as that main can compare them, also where the
+update was so quick that the connection never seemed to end. A deletion made in another setup
+counts for nothing here, so it can't cause a difference either.
+
+With 150,000 missing entries, each of `rows`, `keys` and `want` needs ten pages.
+The largest page of 16,384 entries, with a three-byte setup ID and 13-digit times,
+takes 704,552, 229,462 and 229,416 JSON bytes respectively before packing. The two
+key bounds let a receiver compare one interval without inferring anything about another.
+
+An attachment stays where the main was as it was attached, and nothing of it goes as the main
+changes. Opening one that isn't there takes one request of about 244 bytes to each computer asked,
+a short answer from one that hasn't got it, and the file once: text and base64, packed (10,000
+bytes of repeated text took 324). The main keeps it, so it opens there without a message after
+that. A member's opening asks the main each time, as before, and another only where the main
+hasn't got it. Taking away the files of an item deleted for good sends nothing: the deletion was
+said already.
+
+When the restored main had lost its steps, it first supplied the usual copy to
+establish a common base. Returning a title from beta 104 then took one 315–317 byte
+`copyMerge` and a 308–311 byte step. Acknowledging it cost 156 bytes. Only missing items
+and returns to a main without `work-queue.recovery` need the old whole row.
+For a missing item with 30,000 characters, delaying delivery by 12 seconds used
+one 19,798-byte page, two 162-byte checks and a 157-byte acknowledgement.
+Previously a second page went after 10 seconds. Dropping
+the page altogether caused three 162-byte checks in this run and one replacement
+page after the main answered. Nothing repeats once the main has the item.
+
 ## A new main
 
 A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,
@@ -258,9 +351,10 @@ conformance relay, December 26.
 | The removed one as it's back | its question who leads (0.4 KB), what was left for it (0.4 KB; 2 KB come down), that it's done (0.4 KB) |
 | The first again, as somebody opens the computers list | what they said (0.4 KB, once a minute at most), and that it can go (0.4 KB); then nothing |
 
+The renewal names who was removed (61 bytes each, the latest 64 at most: 4 KB), only with a list that changed.
 The removal is up to 8 KB where signed lists have to lead to that main. The relay writes to its disk three
 times for all that: the removal, that it's done, and that both are gone. "A lost main computer is erased as it comes back" in
-`protocol/conformance/handover.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
+`protocol/conformance/handover-removed.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
@@ -301,3 +395,238 @@ had last (`setup-shared`, up to a few hundred KB; without passwords or the list'
 five changes to take back, that and the start of the main came to 62 messages and 110 KB, and to nothing
 after it. It's told again only as long as it says older things: after 30 seconds, 1, 2 minutes and so on
 up to 2 hours. "A main put back from a backup" in the same file holds that.
+
+## An open conversation on another computer
+
+The ordinary setup sweep doesn't include the app's own paired connection. WorkBars followed
+the whole Activity page there, even behind another page. Each row's next minute could send
+all 60 rows. With their end times staggered about a second apart, 61 clock changes sent
+1,578,512 bytes in 60.06 seconds under `session`. Two readers cost 51,500 bytes per tick.
+These are reproductions on the conformance relay. A production `session` total alone doesn't
+identify which route was open.
+
+The Rust client shares each section on the line to that computer. It draws ages locally from
+the box's times. A field change applies to the raw page independently of the ages drawn.
+After three seconds out of view the conversation releases its subscriptions, retaining its
+place and the pages it can resume. A visible window keeps following even without focus.
+Setup lists, notifications and waiting counts have their own subscriptions.
+
+| Change | Before, bytes | Now, bytes |
+| --- | ---: | ---: |
+| One title among 6 finished sessions | 2,816 | 250 |
+| One title among 60 | 25,709 | 251 |
+| A clock tick among 6 | 2,857 | 0 |
+| A clock tick among 60 | 25,750 | 0 |
+
+The two-computer scenarios in `gpui/kuvo_box/tests/two_computers/traffic.rs` count the
+paired connection in both directions. The 60-row minute keeps four agents at work on B,
+A's setup lists and usage open, and adds a second reader. The line test in
+`gpui/kuvo_box/tests/line.rs` also removes, moves, renames and adds rows among 2,000
+subagents in one 223-byte JSON update, then skips a revision and repairs only that section.
+
+In 60.50 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
+connection carried 8,783 bytes total, including probes and heartbeats. Reopening after
+a title changed cost 1,324 bytes including subscription changes.
+
+The workspace checks the layout as well as window visibility. When Settings
+replaces a conversation, its side panel stops following too. When a narrow
+panel covers the conversation, only the panel stays live. A side chat list
+interrupted before its first answer still restores its tabs on return.
+
+When a line drops, the reader asks from the revision it last applied. On an expired
+line with the page unchanged, both 6 and 60 rows took **107 bytes** of line data
+to confirm the revision. No page crossed. On a line that can still replay missed
+events, the new revision hint leaves the existing subscription running.
+
+### While a conversation is visible
+
+The same two-computer tests start with 36 or 360 earlier turns. They count the
+bytes B sent through the relay between A displaying the previous update and A
+displaying the next one. These intervals can also include unrelated traffic.
+“Via A” means A's resident follows the session on B. “Direct” means the app
+uses its paired connection to B.
+
+| Change | Before, bytes | Now, bytes |
+| --- | ---: | ---: |
+| Start a command after 12 commands and 2,146 bytes of prose, via A | 2,374 | 1,273 |
+| Start a command after 120 and 21,386 bytes, via A | 13,736 | 1,307 |
+| Five more bytes of output after 2,968, via A | 413 | 362 |
+| Five more after 29,681, via A | 17,339 | 867 |
+| Five more after 2,968, direct | 3,322 | 429 |
+| Five more after 29,681, direct | 30,036 | 431 |
+| End the turn after 12 commands, via A | 125,043 | 5,681 |
+| End the turn after 120 commands, via A | 932,274 | 8,863 |
+
+The box uses the same tool labels as on the page. A reader that asks for appends
+checks the input, output prefix and finished text against what it has. A missed
+change or a failed check asks for that page. Completing the 29,686-byte output
+took 1,159 bytes via A and 1,472 direct, including the labels. The test checks
+the completed tool against B's page and limits each append and completion to
+2,500 bytes. Older readers continue to receive full events.
+
+The first 12 and 120 commands took 109,827 and 1,051,884 bytes. The next result
+added 7,722 and 7,731 bytes of new text and cost 5,144 and 5,265 bytes via A.
+
+`agents-session-reads.test.mjs` follows four agents on one computer. The other
+three replies of 16,000 bytes each produced 106,614 bytes of JSON events on the
+unfiltered feed, zero on the selected conversation and zero in the model picker.
+Those are event sizes before relay framing. `follow-apart.test.mjs` checks an
+older reader and an older owner separately.
+
+### When the turn ends
+
+The two-computer `traffic::finishing_*` tests use scripted agents through
+their respective adapters, with about 2.3 KB of new text and 7.7 KB of
+output per command. A receives the result events and draws the commands
+before B is allowed to finish. These are bytes sent by B from then until A
+shows the final page, including the idle mark. The tests compare its rows
+with B's own page and require under 32,000 bytes at every size. The left
+number in each pair is from the build before turn-end reuse.
+
+| Agent | Path | 1 command | 20 commands | 120 commands |
+| --- | --- | ---: | ---: | ---: |
+| Claude Code | Via A | 11,197 → 4,378 | 125,151 → 5,042 | 600,758 → 8,463 |
+| Claude Code | Direct | 14,776 → 4,520 | 220,332 → 5,256 | 1,064,038 → 8,955 |
+| Codex | Via A | 13,957 → 5,091 | 191,666 → 5,396 | 921,301 → 8,580 |
+| Codex | Direct | 23,653 → 4,922 | 373,574 → 5,397 | 1,815,387 → 9,671 |
+| OpenCode | Via A | 9,706 → 4,117 | 124,315 → 4,464 | 598,464 → 7,696 |
+| OpenCode | Direct | 14,578 → 4,300 | 218,454 → 4,776 | 1,058,365 → 7,864 |
+
+The last page read can predate an entire turn. The app and the nearest box
+now each name the text and tool blocks they already received as events.
+The owner supplies the final IDs, times, outcome, summary and other marks.
+An unchanged tool can be one reference. A tool with a corrected label can
+still reuse its long input and output. A reader checks the reconstructed page
+against the owner's digest before drawing or keeping it. A failed check
+requests that page again. The saved conversation stays the same.
+
+The optional `heard` parameter takes at most 3,840 bytes in the request
+(360 names). The reader uses up to 8 MiB of candidates for the next read.
+Anything outside those limits travels normally. Between boxes the existing
+stream compresses the remaining marks. A direct app read can take those
+marks compressed when that saves bytes.
+
+### While commands are running
+
+The 120 commands in each script introduce 284,901 bytes of reply text,
+730 of commands and 925,696 of output, or 1,211,327 bytes in all. The
+output arrives with the result in these scripts. The separate running
+command test above measures output arriving a word at a time.
+
+Before the fix, a quiet Codex run through A took 1,050,659 bytes up to
+the last result. We matched event types to sealed relay payloads by
+subscription and sequence. When the sender combined a text delta with
+another event, the text line below includes both.
+
+| What B sent | Bytes | Mean per command, rounded |
+| --- | ---: | ---: |
+| Step and text starts | 67,066 | 559 |
+| Text, including its final check | 223,009 | 1,858 |
+| Tool input start and call | 74,504 | 621 |
+| Progress before the result | 0 | 0 |
+| Result with output | 587,531 | 4,896 |
+| Step ends before the last result | 32,488 | 271 |
+| Separate background updates | 60,076 | 501 |
+| Initial location and message reads | 2,765 | 23 |
+| Delivery, activity and remaining traffic | 3,220 | 27 |
+
+Under load the same Codex stream reached 2,284,227 bytes. The sender
+looked for each tool in the latest three rows. When a fast writer had
+already moved on, the reader fetched a page to recover one label.
+The sender now reads the named row by ID. If it can't read the row in
+time, it uses the tool name and state from the events to label just that
+tool. A missing start or failed check still lets the reader repair its page.
+
+These counts use the same scripts after the fix. The quiet test runs one
+pair at a time. Under load, three independent pairs run concurrently. Each column
+counts B's relay payloads in bytes. The direct app connection carries JSON
+events without the compression used between the two residents.
+
+| 120 commands | Path | Quiet stream | Quiet end | Stream under load | End under load |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Code | Via A | 1,054,262 | 8,405 | 1,056,309 | 8,411 |
+| Claude Code | Direct | 1,744,699 | 9,640 | 1,742,419 | 9,006 |
+| Codex | Via A | 1,054,950 | 8,570 | 1,052,213 | 8,452 |
+| Codex | Direct | 1,703,482 | 9,707 | 1,635,720 | 12,657 |
+| OpenCode | Via A | 1,050,134 | 9,068 | 1,048,176 | 8,418 |
+| OpenCode | Direct | 1,693,039 | 7,933 | 1,694,415 | 9,094 |
+
+At 1, 20 and 120 commands, the tests require every call and result to
+carry its tool. They allow 12,000 bytes for the turn plus 9,800 per
+command via A or 15,500 direct, with the separate limit above for the
+end. The engine test asks for the second command after the source has
+118 newer commands and checks both the start and the result against that step.
+
+The measurements above include `session.background.updated`, which the
+transcript ignored. A conversation following `changes=append` now skips
+those notices. In the same quiet Codex run with 120 commands, streaming
+fell from 1,054,950 to 986,593 bytes via A and from 1,703,482 to 1,635,509
+directly. The turn ends took 8,595 and 9,707 bytes respectively.
+
+In `agents-session-reads.test.mjs`, one command sent two background notices
+to the append transcript before the change and none after. Ordinary
+subscriptions still received notices, Activity listed and cleared the
+command, and `session.activity.updated` still supplied the bot's running line.
+
+### Two readers and a disconnect at the last result
+
+We repeated the 120-command Codex turn via A before and after the settings
+change below. These conversation paths stayed unchanged. Each cell shows
+B's bytes while streaming and at the end. Every reader's final page matched
+the owner's.
+
+| Readers on A | Before | After |
+| --- | ---: | ---: |
+| One | 986,023 / 9,236 | 989,300 / 8,445 |
+| Two on the same client | 1,975,657 / 930,196 | 1,979,649 / 928,887 |
+| Two on separate clients | 1,973,649 / 928,743 | 1,976,871 / 927,351 |
+| One disconnected from the last result until idle | 986,515 / 926,935 | 988,458 / 926,884 |
+
+The app reuses its open conversation. A side chat has its own session,
+and an agent reading another conversation asks once. In 134 app tests
+covering navigation, panels and bots, none of 37 transcript subscriptions
+duplicated a route already active on its line. The only gap was a restart
+while idle. All 18 scripted turns finished without a gap. These counts
+come from isolated tests. Forcing two subscriptions doubles the stream,
+and only the first reader can reuse the finished words. Disconnecting
+before completion also leaves the next read without those words.
+
+### Starting a computer
+
+A lease renewal could repeat three signed documents just sent on the same
+connection, before the member reported what it held. In five concurrent
+test starts, matching the sender, recipient and complete signed envelope
+identified duplicates of 1,111, 469 and 1,139 bytes, 2,719 extra bytes in
+an affected start. The first two 1,111-byte frames carried different
+documents. After the change there were no duplicate documents in five
+starts. A successful write suppresses only the same signed copy for that
+member until a fresh inventory, reconnection or ten seconds, whichever
+comes first. The socket test checks both the quiet renewal and immediate
+repair when the member reports missing copies.
+
+## Saving settings in quick succession
+
+The main used to send two changes against the same signed copy. Once
+the first arrived, the second no longer applied. The first receipt and
+the request for repair could each trigger a full copy.
+
+The main now keeps one pending change per member that reports changes
+promptly. When that member reports its copy, the main compares it with
+the old bytes and the result of the pending change. It sends whatever
+still differs from the latest saved settings. An unrecognised copy still
+gets a full repair. The receiver checks the signed document as before.
+
+These are bytes sent by the main through the local test relay. The
+synthetic choices and their history grew to 21.4 KB. All ten consecutive
+pairs triggered full copies before the change and none did afterwards.
+
+| Two saves | Before | After |
+| --- | ---: | ---: |
+| Spaced apart | 1,444 | 1,430 |
+| Back to back, median of ten | 9,721 | 1,213 |
+| With the first receipt held, two runs | 12,086 / 12,517 | 1,209 / 1,200 |
+| With 2,000 unchanged rows and the first receipt held | 31,021 | 1,214 |
+
+The last row is in `setup-choices.test.mjs`. It compares the pair with a
+single edit on the same connection, checks both choices and the untouched
+list in the member's signed copy, then drops a change and reconnects.

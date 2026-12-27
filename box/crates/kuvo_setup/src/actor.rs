@@ -52,7 +52,7 @@ pub mod analytics;
 mod changed_alone;
 mod changes;
 pub mod instructions;
-mod subagents;
+pub(crate) mod subagents;
 mod queue_use;
 pub(crate) mod work_queue;
 mod startup;
@@ -68,7 +68,7 @@ pub use marketplace::MarketplaceSetup;
 pub use vault_catalog::{VaultCatalogChanges, VaultSetup};
 pub use model_stars::ModelStar;
 pub use work_queue::{
-    AcceptedQueueLabels, LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueNumberAllocation, QueueNumberLease,
+    AcceptedQueueLabels, LabelsNotSaved, QueueLabel, QueueLabelLibrary, MOST_LABELS, QueueNumberAllocation, QueueNumberLease,
     QueueSetup,
 };
 
@@ -1101,15 +1101,15 @@ impl Owner {
             return;
         }
         if let Command::Subagents { before, after } = command {
-            self.change_subagents(before, after, reply).await;
+            self.change_subagents(before, after, None, reply).await;
             return;
         }
         if let Command::Instructions { text } = command {
-            self.instructions(text, reply).await;
+            self.instructions(text, None, reply).await;
             return;
         }
         if let Command::QueueUse { enabled } = command {
-            self.queue_use(enabled, reply).await;
+            self.queue_use(enabled, None, reply).await;
             return;
         }
         if let Command::ComputerViaMain(request, by) = command {

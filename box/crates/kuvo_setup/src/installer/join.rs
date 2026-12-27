@@ -1106,6 +1106,7 @@ fn accept(
     } else {
         None
     };
+    crate::actor::subagents::carry(files, link)?;
     adopt(link, identity, code, accepted.doc)?;
     if let Some(value) = pending {
         link.shared.insert(

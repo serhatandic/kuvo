@@ -22,14 +22,23 @@ use crate::{
     object,
 };
 
+const INVENTORY_INTERVAL: Duration = Duration::from_secs(10);
+
 // A report only suppresses an identical publication to its sender. It never
 // authorizes a document or advances the setup. Expire reports if a member
 // stops sending digests, e.g. after rolling back to an older release.
+#[derive(Default)]
 pub(super) struct HeldDocuments {
     received: Option<Instant>,
     // The exact signed bytes confirmed in the member's last inventory.
     replica: Option<Vec<u8>>,
+    // One change from those bytes, small enough for one mail. Sending it
+    // doesn't say which copy the member has on disk.
+    pending_delta: Option<(Instant, Value)>,
     hashes: HashMap<Kind, [u8; 8]>,
+    // An initial publication can race the lease and availability notices.
+    // This is never a receipt. The next inventory supersedes it.
+    pending: HashMap<(Kind, bool), (String, Instant)>,
     // An authenticated availability report predating Marketplace revisions.
     legacy_marketplace: Option<Instant>,
 }
@@ -39,8 +48,21 @@ fn inventory_revision(have: &[document::DigestEntry]) -> String {
 }
 
 impl HeldDocuments {
-    fn empty() -> Self {
-        Self { received: None, replica: None, hashes: HashMap::new(), legacy_marketplace: None }
+    fn reported(&mut self, hashes: HashMap<Kind, [u8; 8]>) {
+        self.pending.clear();
+        self.received = Some(Instant::now());
+        self.hashes = hashes;
+        let change = self.pending_delta.take();
+        let Some(old) = self.replica.take() else { return };
+        let Some(hash) = self.hashes.get(&Kind::SetupShared) else { return };
+        // A missed change leaves the old base usable. Only advance it if
+        // the member actually reported the result. Otherwise repair as usual.
+        self.replica = if Sha256::digest(&old)[..8] == hash[..] {
+            Some(old)
+        } else {
+            change.and_then(|(_, delta)| copy_delta::apply(&old, delta))
+                .filter(|bytes| Sha256::digest(bytes)[..8] == hash[..])
+        };
     }
 
     fn needs_inline(&self) -> bool {
@@ -426,7 +448,7 @@ impl Owner {
             let primary = setup.position.primary.clone();
             let wants_tip = !self.link.leadership.contains_key(&setup.position.epoch);
             if self.next_digest <= Instant::now() {
-                self.next_digest = Instant::now() + Duration::from_secs(10);
+                self.next_digest = Instant::now() + INVENTORY_INTERVAL;
                 self.publish(true).await?;
             }
             if !by_word || wants_tip {
@@ -727,6 +749,7 @@ impl Owner {
             }
             relay::RelayEvent::Connected(_) => {
                 self.unhear_usage();
+                for held in self.member_documents.values_mut() { held.pending.clear(); }
                 if let Some(peers) = self.handle.heard.get() {
                     peers.confirm_documents(None);
                 }
@@ -964,7 +987,7 @@ impl Owner {
 
     pub(super) fn note_marketplace_reader(&mut self, key: [u8; 32], message: &Value) {
         if message["kind"] == "available" {
-            let held = self.member_documents.entry(key).or_insert_with(HeldDocuments::empty);
+            let held = self.member_documents.entry(key).or_default();
             held.legacy_marketplace = message.get("marketplaceSequence").is_none().then(Instant::now);
         }
     }
@@ -1003,19 +1026,15 @@ impl Owner {
                 self.send_doc(&peer, doc).await;
             }
         } else if setup.role == Role::Primary {
-            self.member_documents.retain(|_, held| held.recent() || held.needs_inline());
+            self.member_documents.retain(|_, held| {
+                held.recent() || held.needs_inline()
+                    || held.pending.values().any(|(_, sent)| sent.elapsed() < INVENTORY_INTERVAL)
+            });
             let hashes = given.iter()
                 .filter(|entry| entry.0 == setup.sign)
                 .filter_map(|entry| Some((entry.1, decode_exact(&entry.3)?)))
                 .collect();
-            let held = self.member_documents.entry(peer.key).or_insert_with(HeldDocuments::empty);
-            held.received = Some(Instant::now());
-            held.hashes = hashes;
-            if held.replica.as_ref().is_some_and(|bytes| {
-                held.hashes.get(&Kind::SetupShared).is_none_or(|hash| Sha256::digest(bytes)[..8] != hash[..])
-            }) {
-                held.replica = None;
-            }
+            self.member_documents.entry(peer.key).or_default().reported(hashes);
             self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
@@ -1264,6 +1283,8 @@ impl Owner {
         if !self.link.setup().is_ok_and(|setup| setup.role == Role::Member) {
             return Ok(());
         }
+        // (Its own subagents wait to hear that the main takes them.)
+        self.offer_subagent_import().await?;
         self.offer_inventory(true).await?;
         if !self.main_available() {
             for (key, (_, have)) in self.inventories.clone() {
@@ -1368,13 +1389,11 @@ impl Owner {
                 self.send(&peer, json!({"docs":{"ask":true},"at":lease::wall()})).await;
                 return Ok(());
             }
-            let missing = |kind, doc: &documents::Envelope| {
-                !held.is_some_and(|held| held.contains(kind, doc))
-            };
-            for (kind, export) in &self.exports {
-                if missing(*kind, export) {
-                    self.send_doc(&peer, export.clone()).await;
-                }
+            let exports: Vec<_> = self.exports.iter()
+                .filter(|(kind, doc)| !held.is_some_and(|held| held.contains(*kind, doc)))
+                .map(|(kind, doc)| (*kind, doc.clone())).collect();
+            for (kind, export) in exports {
+                self.publish_document(&peer, kind, false, export).await;
             }
             // The set of signed values depends on the reader's features.
             // Signing before the resident attaches its directory creates a
@@ -1388,17 +1407,33 @@ impl Owner {
             if super::vault_catalog::later(&self.link).is_some() {
                 return Ok(());
             }
-            let doc = self.signed_replica(&peer, marketplace_sequence)?;
             let large = self.link.marketplace_copy_is_large(marketplace_sequence);
             let deltas = !large && self.knows_feature(&peer.key, copy_delta::FEATURE);
+            let held = self.member_documents.get(&peer.key).filter(|held| !tip && held.recent());
+            // Two edits against the same base can't both apply. The member's
+            // report calls publish_to again with the latest saved settings.
+            // Keep explicit library requests and older readers independent.
+            if deltas && marketplace_sequence.is_none_or(|n| n >= self.link.marketplace_sequence())
+                && let Some((sent, _)) = held.and_then(|held| held.pending_delta.as_ref())
+                && self.knows_feature(&peer.key, "line.activity-revisions")
+            {
+                if sent.elapsed() >= INVENTORY_INTERVAL {
+                    self.send(&peer, json!({"docs":{"ask":true},"at":lease::wall()})).await;
+                }
+                return Ok(());
+            }
+            let doc = self.signed_replica(&peer, marketplace_sequence)?;
             let mut confirmed = None;
-            if missing(Kind::SetupShared, &doc) {
+            if !held.is_some_and(|held| held.contains(Kind::SetupShared, &doc)) {
                 let patch = held.filter(|_| deltas).and_then(|held| held.replica.as_deref())
                     .and_then(|old| copy_delta::between(old, &kuvo_wire::keys::decode(&doc.d)?));
                 if let Some(delta) = patch {
-                    self.send(&peer, json!({"docs":{"replicaDelta":{"delta":delta,"s":doc.s}},"at":lease::wall()})).await;
+                    let mail = json!({"docs":{"replicaDelta":{"delta":delta,"s":doc.s}},"at":lease::wall()});
+                    if self.send(&peer, mail).await && let Some(held) = self.member_documents.get_mut(&peer.key) {
+                        held.pending_delta = Some((Instant::now(), delta));
+                    }
                 } else {
-                    self.send_doc(&peer, doc).await;
+                    self.publish_document(&peer, Kind::SetupShared, large, doc).await;
                 }
             } else if deltas && held.is_some_and(|held| held.replica.is_none()) {
                 confirmed = kuvo_wire::keys::decode(&doc.d);
@@ -1406,8 +1441,8 @@ impl Owner {
             if large {
                 // This one it can pass on to any computer while the main is away.
                 let ordinary = self.signed_replica(&peer, None)?;
-                if missing(Kind::SetupShared, &ordinary) {
-                    self.send_doc(&peer, ordinary).await;
+                if !self.member_documents.get(&peer.key).is_some_and(|held| !tip && held.recent() && held.contains(Kind::SetupShared, &ordinary)) {
+                    self.publish_document(&peer, Kind::SetupShared, false, ordinary).await;
                 }
             }
             if let Some(bytes) = confirmed && let Some(held) = self.member_documents.get_mut(&peer.key) {
@@ -1415,6 +1450,23 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// A successful send can stand in for another identical publication
+    /// until the member's next report (at most one inventory interval).
+    /// Keep both forms of a large Marketplace copy distinct.
+    async fn publish_document(&mut self, peer: &Host, kind: Kind, large: bool, doc: documents::Envelope) {
+        let slot = (kind, large);
+        if self.member_documents.get(&peer.key).and_then(|held| held.pending.get(&slot))
+            .is_some_and(|(signature, sent)| signature == &doc.s && sent.elapsed() < INVENTORY_INTERVAL)
+        {
+            return;
+        }
+        let signature = doc.s.clone();
+        if self.send_doc(peer, doc).await {
+            self.member_documents.entry(peer.key).or_default()
+                .pending.insert(slot, (signature, Instant::now()));
+        }
     }
 
     /// A released reader doesn't know how to fetch files. Only answer a
@@ -1622,6 +1674,24 @@ impl Owner {
     async fn take_from_main(&mut self, doc: Document) -> Result<(), Error> {
         let main = self.link.setup()?.position.primary.clone();
         self.take_replica(&main, doc).await
+    }
+}
+
+#[test]
+fn only_the_copy_a_member_reports_can_be_the_base_for_its_next_change() {
+    let copy = |n| serde_json::to_vec(&json!({"list": "unchanged".repeat(200), "choice": n})).unwrap();
+    let (old, next, other) = (copy(1), copy(2), copy(3));
+    for (reported, expected) in [(Some(&old), Some(&old)), (Some(&next), Some(&next)), (Some(&other), None), (None, None)] {
+        let delta = copy_delta::between(&old, &next).unwrap();
+        let mut held = HeldDocuments {
+            replica: Some(old.clone()),
+            pending_delta: Some((Instant::now(), delta)),
+            ..Default::default()
+        };
+        let hashes = reported.map(|bytes| (Kind::SetupShared, Sha256::digest(bytes)[..8].try_into().unwrap()));
+        held.reported(hashes.into_iter().collect());
+        assert_eq!(held.replica.as_ref(), expected);
+        assert!(held.pending_delta.is_none());
     }
 }
 

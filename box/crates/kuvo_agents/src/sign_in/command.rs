@@ -32,10 +32,11 @@ pub struct Options {
     pub completed: Box<dyn FnOnce() + Send>,
 }
 
-pub async fn start(options: Options) -> io::Result<Arc<dyn Attempt>> {
+pub async fn start(mut options: Options) -> io::Result<Arc<dyn Attempt>> {
     kuvo_os::process::wait_for_background_memory().await;
+    options.spawn.priority = kuvo_os::process::background();
     let initial = page(&options, "", options.printed_page, "");
-    let (status_tx, mut status_rx) = watch::channel(Status::Pending { page: initial });
+    let (status_tx, status_rx) = watch::channel(Status::Pending { page: initial });
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let (code_tx, code_rx) = mpsc::channel(1);
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -50,12 +51,6 @@ pub async fn start(options: Options) -> io::Result<Arc<dyn Attempt>> {
     ready_rx
         .await
         .map_err(|_| io::Error::other("The sign-in program couldn't start. Try again."))??;
-    let _ = tokio::time::timeout(
-        Duration::from_secs(15),
-        status_rx
-            .wait_for(|status| !matches!(status, Status::Pending { page } if page.url.is_empty())),
-    )
-    .await;
     Ok(Arc::new(Command {
         status: status_rx,
         cancel: cancel_tx,
@@ -188,7 +183,6 @@ fn run(
     ready: oneshot::Sender<io::Result<()>>,
 ) -> io::Result<()> {
     let catcher = Catcher::install(&options.temporary, &mut options.spawn)?;
-    options.spawn.priority = kuvo_os::process::Priority::Background;
     options.spawn.stdin = Stdio::Pipe;
     options.spawn.stdout = Stdio::Pipe;
     options.spawn.stderr = Stdio::Pipe;
@@ -359,12 +353,13 @@ fn page(options: &Options, url: &str, manual: bool, said: &str) -> Page {
         mode: if code { Mode::Code } else { Mode::Auto },
         accepts_code: options.code_prompt.is_some(),
         user_code: options.user_code.and_then(|read| read(said)),
+        message: None,
     }
 }
 
 fn failed(message: &str) -> Status {
     Status::Failed {
-        message: message.into(),
+        message: message.into(), reason: None,
     }
 }
 

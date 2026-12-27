@@ -210,7 +210,7 @@ impl Listed {
     /// running as listed here, or a subagent at work by the box's one rule (the Subagents tab's
     /// Active) and not waiting on you. A bot's other sessions are never its own work: they have
     /// rows of their own.
-    fn session(&self, kept_in: &Path, session: &str, settled: &mut Settled, now: u64) -> (Value, Option<u64>) {
+    fn session(&self, kept_in: &Path, session: &str, settled: &mut Settled, now: u64, raw: bool) -> (Value, Option<u64>) {
         let (running, subagents) = read_session(kept_in, session);
         let (mut commands, due) = settled.settle(running, now);
         let list = self.sessions.catalog();
@@ -242,8 +242,9 @@ impl Listed {
                 row
             })
             .collect();
-        let (activity, activity_due) = worded(activity, &mut finished, now as f64);
-        let (commands_line, commands_due) = commands_line(&mut commands, now as f64);
+        let word_at = if raw { 0. } else { now as f64 };
+        let (activity, activity_due) = worded(activity, &mut finished, word_at);
+        let (commands_line, commands_due) = commands_line(&mut commands, word_at);
         let worded_due = activity_due.into_iter().chain(commands_due).filter_map(|at| u64::try_from(at).ok());
         let due = due.into_iter().chain(helping_due).chain(worded_due).min();
         (json!({ "commands": commands, "commandsLine": commands_line, "activity": activity,
@@ -280,21 +281,7 @@ impl Listed {
     }
 }
 
-/// Its commands, each since when in words, and all of them on one line; and when those words next
-/// change (Unix ms).
-fn commands_line(commands: &mut [Value], now: f64) -> section_lines::Said {
-    let mut due = commands
-        .iter_mut()
-        .filter_map(|row| time_fields(row, "started", TimestampUnit::Milliseconds, now, Direction::Past))
-        .min();
-    let running: Vec<(&str, f64)> = commands
-        .iter()
-        .map(|row| (row["title"].as_str().unwrap_or_default(), row["started"].as_f64().unwrap_or_default()))
-        .collect();
-    let (line, changes_at) = section_lines::commands(&running, now);
-    due = due.into_iter().chain(changes_at).min();
-    (line, due)
-}
+use kuvo_protocol::activity::commands_line;
 
 /// `activity` in words, and when they next change (Unix ms): the heading over its sessions, since
 /// when each has been at work, which computers can't be reached, and its sessions on one line, with
@@ -322,7 +309,19 @@ fn worded(activity: Activity, finished: &mut Finished, now: f64) -> (Value, Opti
     soonest(line_due);
     let (away_words, away_due) = away_words(&activity, now);
     soonest(away_due);
-    let mut activity = json!(activity);
+    let mut facts = json!(activity);
+    if now == 0. {
+        // The box decides which time belongs in the heading. The reader only words it.
+        if working + asking + own(&activity.last_seen_sessions) + finished.failed == 0
+            && activity.pending_computers.is_empty() && let Some(last) = finished.last {
+            facts["lastFinished"] = json!(last);
+        }
+        if let [(computer, seen)] = activity.away.as_slice() {
+            facts["awayName"] = json!(computer.name);
+            facts["awaySince"] = json!(seen);
+        }
+    }
+    let mut activity = facts;
     for rows in ["sessions", "lastSeenSessions"] {
         // (What changed last comes first.)
         if let Some(rows) = activity.get_mut(rows).and_then(Value::as_array_mut) {
@@ -349,9 +348,8 @@ fn away_words(activity: &Activity, now: f64) -> (Option<String>, Option<i64>) {
     match activity.away.as_slice() {
         [] => {}
         [(computer, seen)] => {
-            let seen = display_words::age(*seen as f64, now);
-            let words = seen.as_ref().map_or_else(|| "away".to_owned(), |seen| format!("last seen {}", seen.words));
-            return (Some(format!("{} {words}", computer.name)), seen.and_then(|seen| seen.changes_at));
+            let (words, at) = kuvo_protocol::activity::away(&computer.name, *seen as f64, now);
+            return (Some(words), at);
         }
         [(one, _), (other, _)] => return (Some(format!("{} and {} are away", one.name, other.name)), None),
         more => return (Some(format!("{} computers are away", more.len())), None),
@@ -558,7 +556,7 @@ pub(in crate::serve) fn register(
         let (kept_in, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            let (value, _) = listed.session(&kept_in, &session, &mut Settled::default(), now());
+            let (value, _) = listed.session(&kept_in, &session, &mut Settled::default(), now(), false);
             Ok(RouteReply::json::<200>(typed(value)?))
         }
     });
@@ -585,9 +583,10 @@ pub(in crate::serve) fn register(
         async move {
             let session = decoded(call.param("session"));
             let mut settled = Settled::default();
+            let raw = kuvo_protocol::activity::asked(&call.request.path);
             let lines = followed(
                 &agents, kept_in.clone(), Some(listed.clone()), true,
-                move || Ok(listed.session(&kept_in, &session, &mut settled, now())),
+                move || Ok(listed.session(&kept_in, &session, &mut settled, now(), raw)),
                 call.cancel.clone(),
             );
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
@@ -602,7 +601,7 @@ pub(in crate::serve) fn register(
         let (kept_in, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            Ok(RouteReply::json::<200>(listed.subagents(&kept_in, &session).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?.0))
+            Ok(RouteReply::json::<200>(listed.subagents(&kept_in, &session, false).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?.0))
         }
     });
     let (here, agents) = (kept_in.clone(), background.clone());
@@ -610,8 +609,9 @@ pub(in crate::serve) fn register(
         let (kept_in, agents, listed) = (here.clone(), agents.clone(), listed.clone());
         async move {
             let session = decoded(call.param("session"));
+            let raw = kuvo_protocol::activity::asked(&call.request.path);
             let lines = followed(&agents, kept_in.clone(), Some(listed.clone()), false,
-                move || listed.subagents(&kept_in, &session), call.cancel.clone());
+                move || listed.subagents(&kept_in, &session, raw), call.cancel.clone());
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 for await value in lines {
                     yield JsonLine::new(value?)?;

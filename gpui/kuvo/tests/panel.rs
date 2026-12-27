@@ -426,10 +426,19 @@ fn files_open_a_folder_at_a_time_and_one_that_cant_be_read_says_why(cx: &mut Tes
     assert_eq!(showing(&workspace, cx), Some(Kind::File(format!("{root}/README.md"))));
     let tabs = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().len());
     assert_eq!(tabs, 2);
-    // The tree hides by its button, and comes back.
+    // The file can come back without its tree. Only showing the tree reads the folders again.
     click(cx, "file-tree-toggle");
     assert!(bounds(cx, "file-tree").is_none() && bounds(cx, "file-viewer").is_some());
+    let reads = || stand_in.seen_at("GET", "kuvo/folders").len();
+    let before = reads();
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-tree").is_none() && bounds(cx, "file-viewer").is_some());
+    assert_eq!(reads(), before);
     click(cx, "file-tree-toggle");
+    assert!(reads() > before);
+    assert!(bounds(cx, &format!("tree-{root}/src/main.tsx")).is_some());
 
     // A picture is read from the owning computer and drawn in the file tab.
     stand_in.put_file(&format!("{root}/public/favicon.png"), preview_png());
@@ -1102,6 +1111,41 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery(cx: &mu
     assert_eq!(local.len(), 1, "handed to this computer's delivery");
     assert!(local[0].path.ends_with("?computer=key_devbox"), "for devbox: {}", local[0].path);
     assert!(machine.seen_at("POST", "kuvo/sessions/ses_releases_side/delivery").is_empty(), "not to devbox's own");
+}
+
+/// Hide and reopen in the same update, before the first list can be taken. The title of the
+/// manually opened tab tells us that the list from the second follow has arrived.
+#[gpui::test]
+fn a_panel_hidden_before_its_first_side_chat_list_still_restores_the_tabs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_side_chat("ses_signup", "ses_selected", "Already open", false, Vec::new(), NOW - 300_000.);
+    stand_in.add_side_chat("ses_signup", "ses_kept", "Also open", false, Vec::new(), NOW - 600_000.);
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_signup").is_some()));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_signup", window, cx));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
+    let panel = workspace.read_with(cx, |workspace, _| workspace.panel().clone());
+    let selected = Kind::SideChat(Some("ses_selected".into()));
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_panel(selected.clone(), cx);
+        workspace.toggle_panel(cx);
+        assert!(!workspace.is_panel_open());
+        workspace.toggle_panel(cx);
+    });
+    let id = tab_of(&workspace, cx, &selected);
+    until(cx, &panel, |cx| panel.read_with(cx, |panel, cx| panel.tab_title(id, cx).as_deref() == Some("Already open")));
+    assert_eq!(showing(&workspace, cx), Some(selected));
+    let kept = Kind::SideChat(Some("ses_kept".into()));
+    assert_eq!(panel.read_with(cx, |panel, _| panel.strip().unwrap().tabs().iter().filter(|tab| tab.kind == kept).count()), 1);
 }
 
 /// Beside a conversation on another of your computers, a side chat's tab opens while this

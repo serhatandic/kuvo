@@ -1,5 +1,9 @@
 //! The shared Rust contract for Kuvo routes. Transport and storage live outside this crate.
 
+#[macro_use]
+extern crate kuvo_log;
+
+pub mod activity;
 pub mod approval;
 pub mod bot_words;
 pub mod bot_memory;
@@ -8,6 +12,7 @@ pub mod browser;
 mod check;
 pub mod display_words;
 pub mod elicitation;
+pub mod events;
 pub mod feedback;
 pub mod gate;
 pub mod release_version;

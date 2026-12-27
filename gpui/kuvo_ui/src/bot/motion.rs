@@ -94,6 +94,11 @@ pub enum Glyph {
 
 /// The winding up, three turns of the eyes and recovery of a lively finish.
 pub const CELEBRATION: f32 = 0.14 + COAST_END + BRAKE + 0.55;
+/// Up close, how long a bot with nothing to do sways on after something last went on around it, and
+/// how long it takes to come to a stand. From then on it only blinks and glances, so a face that's
+/// there all day (a pinned one) doesn't have its window drawn all day.
+const SWAYS_FOR: f32 = 10.;
+const STANDS_IN: f32 = 3.;
 /// From the start of the winding up: when the turn starts to brake, and how long it brakes.
 const COAST_END: f32 = 0.99;
 const BRAKE: f32 = 0.9;
@@ -510,8 +515,8 @@ const BREATH_SINK: f32 = 0.008;
 /// Between frames of that breath, which moves under a tenth of a point meanwhile.
 const BREATH_FRAME: f32 = 1. / 12.;
 
-/// A calm bot stops hopping for you this long after it started to wait: you've seen it, or you're
-/// away. It keeps looking at you.
+/// A bot stops hopping for you, or up close nudging you, this long after it started to wait: you've
+/// seen it, or you're away. It keeps looking at you.
 const HOPS_FOR: f32 = 600.;
 
 /// A bot's motion: its state, springs, gestures and timers. One per bot: every copy on screen
@@ -526,6 +531,9 @@ pub struct Motion {
     pointed: bool,
     /// The work its next finish ends took a while.
     long_work: bool,
+    /// When something last went on around it: it was made, changed, pointed at or given something
+    /// to look at.
+    stirred: f32,
     rng: Rng,
     t: f32,
     since: f32,
@@ -561,6 +569,7 @@ impl Motion {
             manner,
             pointed: false,
             long_work: false,
+            stirred: 0.,
             rng,
             t: 0.,
             since: 100.,
@@ -606,6 +615,17 @@ impl Motion {
         self.manner == Manner::Lively || (self.pointed && !self.reduced && !matches!(self.state, State::NeedsYou | State::Offline))
     }
 
+    /// Something goes on around it: up close, it's awake for a while.
+    pub fn stir(&mut self) {
+        self.stirred = self.t;
+    }
+
+    /// How much a bot up close sways while it has nothing to do (0 to 1).
+    fn sway(&self) -> f32 {
+        let gone = ((self.t - self.stirred - SWAYS_FOR) / STANDS_IN).clamp(0., 1.);
+        1. - gone * gone * (3. - 2. * gone)
+    }
+
     /// Someone points at it (or its row has the keyboard's focus), or no longer does. It answers
     /// at once; what it was doing as they leave plays out.
     pub fn point(&mut self, on: bool) {
@@ -613,6 +633,7 @@ impl Motion {
             return;
         }
         self.pointed = on;
+        self.stir();
         if self.reduced || self.state == State::Offline || self.manner == Manner::Lively {
             return;
         }
@@ -721,6 +742,7 @@ impl Motion {
         }
         self.state = state;
         self.since = 0.;
+        self.stir();
         if state == State::Blocked {
             self.alert_t = 0.;
         }
@@ -775,7 +797,7 @@ impl Motion {
         }
     }
 
-    /// Until a calm bot that waits on you hops again: often at first, then seldom, then no more.
+    /// Until a bot that waits on you hops again: often at first, then seldom, then no more.
     fn hop_in(&self) -> f32 {
         let gap = if self.since < 60. { 10. } else { 30. };
         if self.since + gap < HOPS_FOR { gap } else { f32::INFINITY }
@@ -934,7 +956,7 @@ impl Motion {
         if !self.lively() {
             return;
         }
-        let t = self.t;
+        let (t, sway) = (self.t, self.sway());
         let s = &mut self.springs;
         match self.state {
             State::Working => {
@@ -944,15 +966,15 @@ impl Motion {
                 s.y.target = (1.5 + 3. * beat.max(0.)) / 114.;
             }
             State::NeedsYou => {
-                s.lean.target = (-3. + 4. * (0.25 * t).sin()).to_radians();
-                s.x.target = 0.035 * (0.2 * t).sin();
-                s.y.target = (5. + 1.5 * (0.35 * t).sin()) / 114.;
+                s.lean.target = (-3. + 4. * sway * (0.25 * t).sin()).to_radians();
+                s.x.target = 0.035 * sway * (0.2 * t).sin();
+                s.y.target = (5. + 1.5 * sway * (0.35 * t).sin()) / 114.;
             }
             State::Idle => {
-                s.lean.target = (1.5 * (0.5 * t).sin() + 0.6 * (0.17 * t).sin()).to_radians();
-                s.x.target = (0.27 * t).sin() / 114.;
-                s.y.target = 0.011 * (0.85 * t).sin();
-                s.sy.target = 1. + 0.007 * (0.85 * t).sin();
+                s.lean.target = sway * (1.5 * (0.5 * t).sin() + 0.6 * (0.17 * t).sin()).to_radians();
+                s.x.target = sway * (0.27 * t).sin() / 114.;
+                s.y.target = 0.011 * sway * (0.85 * t).sin();
+                s.sy.target = 1. + 0.007 * sway * (0.85 * t).sin();
             }
             State::Asleep => {
                 let breath = 0.018 * (TAU * t / 4.6).sin();
@@ -1014,6 +1036,7 @@ impl Motion {
         for (_, start) in self.gestures.iter_mut() {
             *start -= shift;
         }
+        self.stirred -= shift;
     }
 
     fn events(&mut self, t: f32) {
@@ -1048,7 +1071,8 @@ impl Motion {
             self.next_glance = match self.state {
                 State::Idle | State::Done => t + self.rng.range(8.0, 16.0) * tm.glance_every,
                 State::Working => t + self.rng.range(1.2, 2.4),
-                State::NeedsYou => t + self.rng.range(3., 6.),
+                State::NeedsYou if self.since < 60. => t + self.rng.range(3., 6.),
+                State::NeedsYou if self.since < HOPS_FOR => t + self.rng.range(12., 28.),
                 _ => f32::INFINITY,
             };
             let s = &mut self.springs;
@@ -1088,7 +1112,7 @@ impl Motion {
                 }
                 State::NeedsYou => {
                     self.gestures.push((Gesture::Nudge, t));
-                    self.next_gesture = t + self.rng.range(4., 7.);
+                    self.next_gesture = t + if self.since < 60. { self.rng.range(4., 7.) } else { self.hop_in() };
                 }
                 _ => self.next_gesture = f32::INFINITY,
             }
@@ -1192,7 +1216,8 @@ impl Motion {
             State::Thinking | State::Working if !lively => self.next_event_in().min(BREATH_FRAME),
             State::Blocked if self.alert_t < SHAKE => 0.,
             State::Blocked if lively => ALERT_PERIOD - self.alert_t,
-            State::Thinking | State::Working | State::NeedsYou | State::Idle | State::Asleep if lively => 0.,
+            State::Thinking | State::Working | State::Asleep if lively => 0.,
+            State::NeedsYou | State::Idle if lively && self.sway() > 0. => 0.,
             _ => self.next_event_in(),
         }
     }
@@ -1321,6 +1346,21 @@ mod tests {
             let mut m = settled(state, Manner::Calm);
             let frames = run(&mut m, 40., 600., |_, _| {}) / 10;
             assert!(frames <= most, "{state:?}: {frames} frames a minute");
+        }
+    }
+
+    /// A large face may be there all day too (a pinned one): it sways while something goes on, then
+    /// stands still but for a blink or a glance, and is awake again as soon as something does.
+    #[test]
+    fn a_bot_up_close_with_nothing_to_do_comes_to_rest() {
+        for (state, most) in [(State::Idle, 700), (State::NeedsYou, 700)] {
+            let mut m = settled(state, Manner::Lively);
+            assert!(run(&mut m, 52., 8., |_, _| {}) > 470, "{state:?} sways at first");
+            run(&mut m, 52., 600., |_, _| {});
+            let frames = run(&mut m, 52., 600., |_, _| {}) / 10;
+            assert!(frames <= most, "{state:?}: {frames} frames a minute");
+            m.stir();
+            assert!(run(&mut m, 52., 8., |_, _| {}) > 470, "{state:?} is awake again");
         }
     }
 

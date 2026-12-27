@@ -589,7 +589,8 @@ impl BotImport {
         self.step = Step::Run;
         self.problem = None;
         self.run = Some(run);
-        self.start_follow_run(cx);
+        // Opening the page already connected the feed. A late reply must
+        // leave it closed if the page has since gone off screen.
         cx.notify();
     }
 
@@ -840,13 +841,13 @@ impl BotImport {
         self.problem = None;
         let asked = self.asked.clone();
         self.run_bg(
-            move |client| match client.bot_import_apply(&preview.token, &choices, false) {
+            move |client| match client.bot_import_apply(&preview.token, &choices) {
                 Err(error) if bot_import::expired(&error) => {
                     let again = client.bot_import_preview(&asked)?;
                     if !again.same_as(&preview) {
                         return Ok(Applying::Changed(again));
                     }
-                    client.bot_import_apply(&again.token, &choices, false).map(Applying::Started)
+                    client.bot_import_apply(&again.token, &choices).map(Applying::Started)
                 }
                 done => done.map(Applying::Started),
             },

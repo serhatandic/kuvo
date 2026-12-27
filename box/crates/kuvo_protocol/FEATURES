@@ -123,12 +123,14 @@ file.preview
 file.text
 file.text.path
 files.find
+first.jobs
 folders
 folders.files
 folders.new
 folders.paths
 folders.suggested
 folders.tree
+free.model
 git
 git.backups
 git.branches
@@ -146,6 +148,7 @@ git.push
 git.status
 git.words
 group_chats
+group_chats.call_off
 group_chats.created
 group_chats.files
 group_chats.from
@@ -382,6 +385,7 @@ work-queue.move
 work-queue.notes.edit
 work-queue.pages
 work-queue.preferences
+work-queue.recovery
 work-queue.steps
 work.background.items
 work.background.output

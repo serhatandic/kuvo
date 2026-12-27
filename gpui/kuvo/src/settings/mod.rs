@@ -63,7 +63,7 @@ fn unanswered(error: &kuvo_box::Error) -> bool {
 
 /// What's said when you didn't confirm it was you: nothing was sent.
 pub(crate) fn not_confirmed() -> kuvo_box::Error {
-    kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, field: None, older_box: false, action: None, until: None })
+    kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, field: None, older_box: false, action: None, until: None, retry_after: None })
 }
 use sign_in::SignIn;
 
@@ -216,12 +216,11 @@ impl Draft {
     }
 }
 
-/// What's asked of Accounts from elsewhere, of an account on one of your computers (its key).
-enum AskedOfAccounts {
-    /// Its sign-in opened (none: on the window's computer).
-    SignIn { account: String, computer: Option<String> },
-    /// The page at its row (empty: the window's computer).
-    Show { account: String, computer: String },
+/// The row Accounts is asked to show from elsewhere: an account's on one of your computers, by its
+/// key (empty: the window's computer; no account: the first there).
+struct AskedOfAccounts {
+    account: String,
+    computer: String,
 }
 
 /// What a confirm asks before it does it.
@@ -306,6 +305,7 @@ pub struct SettingsView {
     reveal: Option<(String, String)>,
     /// The area is on screen: the tab open is read again while it is.
     visible: bool,
+    covered: bool,
     plan_notices: plan_notices::Notices,
     tray: Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it for all yours.
@@ -619,6 +619,7 @@ impl SettingsView {
             searches: Default::default(),
             reveal: None,
             visible: false,
+            covered: false,
             plan_notices: Default::default(),
             tray: Reading::NotYet,
             analytics: Reading::NotYet,
@@ -2375,7 +2376,7 @@ impl SettingsView {
                 Ok(value) => Reading::Ready(value),
                 Err(error) => Reading::Failed(said(&error)),
             };
-            if this.live && this.home.streams() && matches!(this.tray, Reading::Ready(Some(_))) {
+            if this.live && this.visible && !this.covered && this.home.streams() && matches!(this.tray, Reading::Ready(Some(_))) {
                 let follow = this.home.follow_tray();
                 let task = cx.spawn(async move |this, cx| {
                     while let Ok(update) = follow.updates().recv().await {
@@ -2404,7 +2405,7 @@ impl SettingsView {
     fn follow_analytics(&mut self, cx: &mut Context<Self>) {
         self.tasks.remove("follow-analytics");
         let waiting = matches!(&self.analytics, Reading::Ready(analytics) if analytics.why.as_deref() == Some("waiting"));
-        if !waiting {
+        if !waiting || self.covered {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
@@ -2521,8 +2522,30 @@ impl SettingsView {
     pub(crate) fn hidden(&mut self) {
         self.visible = false;
         self.projects = Default::default();
-        // (A tab is followed only while it's on screen.)
+        self.stop_page_feeds();
+    }
+
+    /// Keep the current tab, drafts and any open project review when the
+    /// window is covered. Only the readers have to be made again.
+    pub(crate) fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.covered == covered { return; }
+        self.covered = covered;
+        if !self.visible { return; }
+        self.set_projects_visible(!covered, cx);
+        if covered {
+            self.stop_page_feeds();
+        } else {
+            self.shown(cx);
+        }
+    }
+
+    fn stop_page_feeds(&mut self) {
         self.stop_tab();
+        for (id, _) in self.follow.drain() {
+            self.tasks.remove(&format!("follow-{id}"));
+        }
+        self.tasks.remove("follow-tray");
+        self.tasks.remove("follow-analytics");
         self.tasks.remove(FOLLOW_ACCOUNTS);
     }
 
@@ -2549,6 +2572,7 @@ impl SettingsView {
     /// Reads the tab open whole: followed while it's shown where the box streams, else asked once
     /// (and again after the box's `retryAfter` while it's shown).
     fn read_tab(&mut self, tab: String, cx: &mut Context<Self>) {
+        if self.covered { return; }
         let Some(client) = self.client.clone() else { return };
         if !(self.live && client.streams()) {
             return self.ask_tab(tab, cx);
@@ -2768,6 +2792,7 @@ impl SettingsView {
     /// Reads a page its box describes. The one open is followed as it changes instead (another
     /// client's change, an agent's), where the app runs against a box that streams.
     fn read_page(&mut self, section: &str, cx: &mut Context<Self>) {
+        if self.covered { return; }
         if section == layout::EVERY_ACCOUNT {
             if let Reading::Ready(_) = &self.accounts {
                 self.put_page(section.to_owned(), self.accounts.clone(), cx);
@@ -2810,6 +2835,7 @@ impl SettingsView {
     /// Reads your accounts on all your computers from the window's own, whichever computer is
     /// shown: followed while Settings is on screen, for the page and for its name in the sidebar.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
+        if self.covered { return; }
         let home = self.home.clone();
         if home.gate().is_held() {
             return;
@@ -2890,12 +2916,14 @@ impl SettingsView {
         }
     }
 
-    /// The agent `account`'s sign-in on `computer` (its key; none: the window's), as Accounts opens
-    /// it; none where it offers none there (an agent to install first), or once Accounts is no
-    /// longer the page on screen.
-    pub fn sign_in_to(&mut self, account: &str, computer: Option<&str>, cx: &mut Context<Self>) {
-        self.asked_of_accounts = Some(AskedOfAccounts::SignIn { account: account.to_owned(), computer: computer.map(str::to_owned) });
-        self.do_asked_of_accounts(cx);
+    /// The agent `account`'s sign-in on the window's computer, as Accounts opens it (for the
+    /// pictures).
+    #[cfg(feature = "stand-in")]
+    pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
+        let Reading::Ready(page) = &self.accounts else { return };
+        if let Some(act) = described::sign_in_sheet(page, account) {
+            self.act(act, cx);
+        }
     }
 
     /// What was asked of Accounts, once it says (a computer it's still asking may be the one).
@@ -2909,21 +2937,14 @@ impl SettingsView {
         }
         let Reading::Ready(page) = &self.accounts else { return };
         let asking = page.row("checking").is_some();
-        let found = self.asked_of_accounts.as_ref().and_then(|asked| match asked {
-            AskedOfAccounts::SignIn { account, computer } => described::sign_in_sheet(page, account, computer.as_deref()).map(Ok),
-            AskedOfAccounts::Show { account, computer } => described::account_row(page, account, computer).map(Err),
-        });
+        let found = self.asked_of_accounts.as_ref().and_then(|asked| described::account_row(page, &asked.account, &asked.computer));
         if found.is_some() || !asking {
             self.asked_of_accounts = None;
         }
-        match found {
-            Some(Ok(act)) => self.act(act, cx),
-            Some(Err(row)) => {
-                self.reveal = Some((ACCOUNTS.to_owned(), row));
-                self.reveal_found();
-                cx.notify();
-            }
-            None => {}
+        if let Some(row) = found {
+            self.reveal = Some((ACCOUNTS.to_owned(), row));
+            self.reveal_found();
+            cx.notify();
         }
     }
 

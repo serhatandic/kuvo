@@ -189,6 +189,7 @@ pub(crate) fn artifacts_kept(files: &Files) -> Result<bool, Error> {
         "artifacts.db",
         "artifacts.db-wal",
         "artifacts.db-shm",
+        "artifacts.db-journal",
         "index-v1.sqlite",
         "index-v1.sqlite-wal",
         "index-v1.sqlite-shm",
@@ -208,9 +209,12 @@ pub(crate) fn artifacts_kept(files: &Files) -> Result<bool, Error> {
     }
     let database = files.path("artifacts/artifacts.db");
     if !database.exists() { return Ok(false); }
-    let any = || kuvo_store::sqlite::open_index(&database, std::time::Duration::from_secs(3))?
-        .query_row("SELECT EXISTS (SELECT 1 FROM artifact)", [], |row| row.get(0))
-        .map_err(kuvo_store::sqlite::Error::from);
+    let any = || -> Result<bool, kuvo_store::sqlite::Error> {
+        let database = kuvo_store::sqlite::open_saved(&database, std::time::Duration::from_secs(3))?;
+        // (0: it was just being made, without its tables yet.)
+        Ok(database.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? != 0
+            && database.query_row("SELECT EXISTS (SELECT 1 FROM artifact)", [], |row| row.get(0))?)
+    };
     any().map_err(|error| Error::File { action: "reading", path: database.clone(), source: std::io::Error::other(error) })
 }
 
@@ -292,4 +296,26 @@ pub(super) fn check_standalone(link: &Link) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+#[cfg(all(test, unix, debug_assertions))]
+mod tests {
+    use super::*;
+    use kuvo_store::{sqlite, test_cuts::Cuts};
+    use std::{fs, path::Path, time::Duration};
+
+    #[test]
+    fn artifacts_that_were_only_just_being_made_are_none() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = |home: &Path| artifacts_kept(&Files::new(home.to_owned())).unwrap();
+        fs::create_dir(home.path().join("artifacts")).unwrap();
+        let cuts = Cuts::of(home.path());
+        let db = sqlite::open_wal(&home.path().join("artifacts/artifacts.db"), Duration::from_secs(3), "artifacts",
+            &[|db| db.execute_batch("CREATE TABLE artifact (id TEXT PRIMARY KEY)")]).unwrap();
+        for (at, cut) in cuts.ended().iter().enumerate() {
+            assert!(!kept(cut.path()), "stop {at}");
+        }
+        db.execute("INSERT INTO artifact VALUES ('first')", []).unwrap();
+        assert!(kept(home.path()));
+    }
 }

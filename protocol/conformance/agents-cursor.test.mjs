@@ -8,42 +8,9 @@ import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { crc32 } from "node:zlib";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { askFirst, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
-import { CURSOR_PROVIDER, cursorRuntimeFolder, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
-
-function storedZip(entryName, data) {
-  const name = Buffer.from(entryName, "utf8");
-  const crc = crc32(data) >>> 0;
-  const size = data.length;
-  const local = Buffer.alloc(30 + name.length);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt32LE(crc, 14);
-  local.writeUInt32LE(size, 18);
-  local.writeUInt32LE(size, 22);
-  local.writeUInt16LE(name.length, 26);
-  name.copy(local, 30);
-  const cdOffset = local.length + size;
-  const cd = Buffer.alloc(46 + name.length);
-  cd.writeUInt32LE(0x02014b50, 0);
-  cd.writeUInt16LE(20, 4);
-  cd.writeUInt16LE(20, 6);
-  cd.writeUInt32LE(crc, 16);
-  cd.writeUInt32LE(size, 20);
-  cd.writeUInt32LE(size, 24);
-  cd.writeUInt16LE(name.length, 28);
-  name.copy(cd, 46);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(1, 8);
-  eocd.writeUInt16LE(1, 10);
-  eocd.writeUInt32LE(cd.length, 12);
-  eocd.writeUInt32LE(cdOffset, 16);
-  return Buffer.concat([local, data, cd, eocd]);
-}
-
+import { CURSOR_PROVIDER, cursorRuntimeFolder, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, storedZip, writeStandInCursorSdk } from "./cursor.mjs";
 
 test("a Cursor sign-in and conversation from before it was called Grok Build go on as they were", { timeout: 60000 }, async (t) => {
   const cur = await scriptedCursor();
@@ -807,7 +774,8 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
 });
 
 // Fault the save after the real adapter requested a native agent but before the first prompt.
-// Unix directory modes keep the native record readable but prevent publishing its replacement.
+// Unix directory modes keep the native record (in the session's own database) readable but prevent
+// writing it.
 test("Cursor does not send a prompt when its native conversation ID cannot be saved", {
   timeout: 60000,
   skip: process.platform === "win32" || process.getuid?.() === 0
@@ -835,7 +803,13 @@ test("Cursor does not send a prompt when its native conversation ID cannot be sa
     const ended = await feed.next(e => /^session\.execution\.(failed|interrupted|succeeded)$/.test(e.type), "the refused turn");
     assert.deepEqual(cur.sent(), [], "Cursor ran a prompt without a saved conversation ID");
     assert.equal(ended.type, "session.execution.failed");
-    assert.match(ended.data.error.message, /agent\.json/);
+    assert.match(ended.data.error.message, /readonly database/, "It ended for another reason than the save.");
+    // It can be kept again: the next message starts one, and goes out once.
+    fs.chmodSync(folder, 0o700);
+    await cur.prompt(id, "And now it is.");
+    const next = await feed.next(e => /^session\.execution\.(failed|interrupted|succeeded)$/.test(e.type), "the next turn");
+    assert.equal(next.type, "session.execution.succeeded", JSON.stringify(next.data));
+    assert.equal(cur.sent().length, 1);
   } finally {
     feed.close();
   }

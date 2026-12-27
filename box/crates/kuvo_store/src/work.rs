@@ -4,9 +4,9 @@
 
 use crate::{by_rows::{Rows, apart, value}, sqlite};
 pub use sqlite::Error;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
-use std::{collections::HashMap, io, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, PoisonError}};
+use std::{collections::HashMap, io, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, PoisonError}, time::Duration};
 use tokio::sync::watch;
 
 mod since;
@@ -164,7 +164,7 @@ impl Kept {
         let (file, mark) = self.old_mark(run).ok()??;
         let path = run.join(FILE);
         if std::fs::metadata(&path).is_ok_and(|kept| kept.len() > 0) {
-            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            let db = sqlite::open_saved(&path, Duration::from_secs(3)).ok()?;
             match self.taken(&db) {
                 Ok(None) if self.rows(&Tables(&db)).is_ok_and(|rows| rows.is_empty()) => {}
                 Err(Error::Sql(rusqlite::Error::SqliteFailure(_, Some(why)))) if why.starts_with("no such table") => {}
