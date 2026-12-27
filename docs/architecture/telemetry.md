@@ -105,7 +105,8 @@ Neither includes IDs, addresses or other details.
   sending first starts. The box says when the note is due (`noteDue` on `GET kuvo/analytics`: not
   shown for the setup, sharing on, and this computer would send) and gives its words (`note`) and
   link (`list`, the privacy page). The app (`gpui/kuvo/src/usage_note.rs`) draws it as a small card
-  at the window's bottom right once the first run (and any What's New) is over, in nothing's way.
+  at the window's bottom right once the first minutes (and any What's New) are over, in nothing's way:
+  not while Chief's first question waits in his chat, whose field it would cover, nor while he answers.
   Turn Off (quiet, beside the filled Keep On) sends `enabled: false` and `noted`; Keep On, its × or its time (`note.closesAfterMs`, two
   minutes counted only while the window is in front and the pointer isn't over it) send `noted`,
   leaving sharing on. Learn more only opens the page. Quit before then, and it's due again. An install that never set `noted` is due too. A development build of the app shows no note

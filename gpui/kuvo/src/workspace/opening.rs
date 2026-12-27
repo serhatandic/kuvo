@@ -332,6 +332,12 @@ impl Workspace {
         self.first_jobs.as_ref().map(|(jobs, _)| jobs)
     }
 
+    /// Whether the person is with Chief: at what he asks first, or waiting for what he says to it.
+    /// What only has to be read once comes after that.
+    pub(crate) fn is_with_chief(&self, cx: &App) -> bool {
+        self.bot_chat().is_some_and(|(bot, chat)| self.is_chief_here(bot, cx) && chat.read(cx).is_unanswered())
+    }
+
     fn is_chief_here(&self, bot: &str, cx: &App) -> bool {
         self.primary_bot(cx).is_some_and(|primary| primary.bot == bot) && self.elsewhere_bot(bot, cx).is_none()
     }

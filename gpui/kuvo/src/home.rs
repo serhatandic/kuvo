@@ -395,9 +395,10 @@ impl Home {
     /// Whether the usage note can be drawn now: due, and nothing it waits for is over the window.
     fn usage_note_ready(&self, cx: &App) -> bool {
         let workspace = self.workspace().read(cx);
-        // (Not first while Help is read: What's New may be on its way, and comes first.)
+        // (Not first while Help is read: What's New may be on its way, and comes first. Nor over the
+        // field someone answers Chief's first question in.)
         self.usage_note_due && self.restoring.is_none() && workspace.opening().is_none() && !workspace.awaits_box() && !workspace.whats_new_shown()
-            && (self.usage_note_drawn || !workspace.reading_help())
+            && (self.usage_note_drawn || !(workspace.reading_help() || workspace.is_with_chief(cx)))
     }
 
     /// The box this app runs with, as its computer's row lists it: on another version than before

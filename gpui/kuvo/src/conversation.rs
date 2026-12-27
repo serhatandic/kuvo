@@ -1025,6 +1025,12 @@ impl ConversationView {
         self.has_answered() && self.entries.len() == 1 && self.greeting().is_some()
     }
 
+    /// Whether its bot has said nothing after its greeting yet, or is still at it.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        let answers = |entry: &Entry| matches!(entry, Entry::Words { .. } | Entry::Steps { .. } | Entry::Proposed { .. });
+        self.running || !self.entries.iter().skip(1).any(answers)
+    }
+
     /// Its bot's greeting, where that's among what's shown: what it says first, before anyone wrote.
     fn greeting(&self) -> Option<&Entry> {
         self.entries.first().filter(|entry| matches!(entry, Entry::Words { .. } | Entry::Steps { .. }))

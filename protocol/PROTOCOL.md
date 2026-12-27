@@ -1878,7 +1878,7 @@ no longer supported. Historical Mac import reads the 2.2.6 schema as data.
 
 - `GET kuvo/analytics` says when the first-launch usage note is due (`noteDue`) and gives its
   words (`note`: `title`, `words`, `more` for the link to `list`, `keepOn`, `turnOff`) and `closesAfterMs`.
-  A client draws them as given, never over the first run or What's New.
+  A client draws them as given, never over the first minutes, Chief's first question or What's New.
 - Turn Off sends `PUT kuvo/analytics` `{"enabled": false, "noted": true}`; Keep On, its close, or
   `closesAfterMs` counted only while the window is in front and the pointer isn't over the note,
   sends `{"noted": true}`. Following the link changes nothing. Until one of those is sent the

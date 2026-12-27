@@ -9,10 +9,14 @@ use std::time::Duration;
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::Home;
+use kuvo::area::Area;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
+
+mod support;
+use support::run_for;
 
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -97,6 +101,38 @@ fn a_fresh_install_shows_it_once_its_first_minutes_are_over(cx: &mut TestAppCont
     assert!(shown(cx, "usage-note"), "then the note");
     click(cx, "usage-note-close");
     assert_eq!(told(&stand_in), vec![json!({ "noted": true })]);
+}
+
+/// The first minutes end in Chief's chat with what he asks first: the note would be over the field to
+/// answer him in, so it comes once he has answered in turn, or as another page is opened.
+#[gpui::test]
+fn it_waits_until_chief_has_answered_once(cx: &mut TestAppContext) {
+    for elsewhere in [false, true] {
+        let folder = folder();
+        let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+        stand_in.with_chief(true);
+        stand_in.analytics_unnoted();
+        let (home, cx) = open(cx, stand_in.clone(), folder.path());
+        let workspace = home.read_with(cx, |home, _| home.workspace().clone());
+        let opening = workspace.read_with(cx, |workspace, _| workspace.opening().cloned()).expect("the first minutes");
+        opening.update(cx, |opening, cx| opening.start(cx));
+        run_for(cx, 4.);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.opening().is_none()) && shown(cx, "first-jobs"));
+        assert!(!shown(cx, "usage-note"), "not over his first question");
+        if elsewhere {
+            workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Library, window, cx));
+            cx.run_until_parked();
+            assert!(shown(cx, "usage-note"));
+            continue;
+        }
+        click(cx, "first-job-0");
+        run_for(cx, 1.);
+        assert!(!shown(cx, "usage-note"), "nor while he's at it");
+        stand_in.add_message("ses_chief", json!({ "type": "assistant", "id": "msg_told", "time": { "created": NOW + 2., "completed": NOW + 2. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "Nothing is missing." }] }));
+        workspace.update(cx, |workspace, cx| workspace.read_open_at_once("ses_chief", cx));
+        run_for(cx, 0.3);
+        assert!(shown(cx, "usage-note"));
+    }
 }
 
 #[gpui::test]
