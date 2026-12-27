@@ -1,7 +1,7 @@
 # A bot's memory
 
 A bot has one memory, the same whichever coding agent runs it. It's in the bot's own folder, so
-it goes wherever the bot goes and is in the backups.
+it moves with a bot that has its own folder. A bot working in a project stays there.
 
 ```
 bots/<id>/
@@ -87,7 +87,7 @@ First the memory is copied whole to `memory-copies/<ms>/`, written beside it and
 name only once it reads back the same, every byte its own (`verified_copy`). Where that can't be done
 (a disk error, a link in it, over 16 MB), the bot isn't asked, and nothing else tells it to shorten its
 memory. It's told where the copy is, so it can bring something back. The copies go wherever the bot
-goes and are in the backups, every file of them. Together they hold up to 64 MB: past that the oldest
+goes. Together they hold up to 64 MB: past that the oldest
 go, never the newest.
 
 As that turn ends, what the memory holds is kept in `memory-tidied`, and lowered when it shrinks
@@ -141,8 +141,7 @@ moves, each bot here not brought over yet (`memory-brought`) gets:
 2. Claude Code's lists of them (its `memory/MEMORY.md` and each folder's) made one,
    `memory/claude-code.md`, each line once, with `MEMORY.md` naming it in one line; the earlier
    box's list is kept word for word beside it (`memory/claude-code-earlier.md`) before it goes;
-3. `memory-sort`, so its next message (never a turn of its own) asks it once to sort them. It
-   isn't in backups, so a restore doesn't ask again.
+3. `memory-sort`, so its next message (never a turn of its own) asks it once to sort them.
 
 As the bot's first turn after that starts, the same is done once more (`memory-brought` 2), for
 what a Claude Code taken up from before the update, its own memory still on, saved meanwhile; it

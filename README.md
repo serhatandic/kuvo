@@ -47,11 +47,9 @@ Kuvo 0.8 is in beta on Mac, Windows and Linux, and you can use it today.
 
 On Linux, run `sh install.sh` in the folder you saved it in, without `sudo`. On a server without a screen, run `sh install.sh --server`.
 
-Then:
-
-1. Open Kuvo and sign in to an agent you use, or skip that and start with a free model.
-2. Tell your first bot what to do, or open a project folder and start a session.
-3. To add another computer, choose **Settings › Add a Computer…** and type the code it shows on the other one.
+1. Open Kuvo. When Chief shows the plans, choose yours or **Use a Free Model** if offered. Click **Start** when ready.
+2. Give Chief a job or start a session in a project.
+3. To add a computer, open **Settings › Add a Computer…** on the first one. On the new one choose **Join It**, enter the code and click **Ask to Join**. Check the number and approve on the first computer.
 
 [Get started](https://www.kuvo.run/docs/get-started/) has the details.
 

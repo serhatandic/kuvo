@@ -87,13 +87,13 @@ Kuvo starts again after a restart through the account's crontab. Where cron isn'
 
 After Remove Kuvo, Keep Data it goes on with what was kept: the kept Kuvo is joined with the code and started, and its release isn't put over it either. `status` says what it is to the other computers (`kept`: `alone`, `member` where its removal stopped before it left them, `joining` where adding it wasn't finished).
 
-Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files right and starts it where it doesn't answer, and has it look for an update. It never puts its own release over it: the computers of a setup update together.
+Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files right and starts it where it doesn't answer, and has it look for an update. It leaves the installed release in place. Each computer's keeper updates it independently.
 
 ## Quitting
 
-Quit Kuvo in the tray is [Windows' own](windows-app.md#quitting). The shell keeper does it (`kuvo-start pause`), and Kuvo starts again when the app is opened or the computer restarts. WSL and a rented computer are started and stopped from outside, so they have none.
-
-Nothing starts the shell keeper again if it ends before the next restart. The open app then offers Start Kuvo, and opening the app starts it too: the installer's `new` runs `kuvo-start box`, as cron does at a restart ([the same rules](windows-app.md#quitting)).
+The tray's Quit action uses [the same pause rules as Windows](windows-app.md#quitting).
+Opening the app or restarting the computer ends the pause. WSL and rentals have their
+own start and stop controls. A deliberate pause must survive [keeper rescue](updates-unstoppable.md#rescue-launch-jobs).
 
 ## Switching versions
 

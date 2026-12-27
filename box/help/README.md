@@ -1,10 +1,7 @@
 # Help shipped with Kuvo
 
-`docs/` contains the user-facing docs from the Kuvo website repository
-(`kuvo-web`), at the commit recorded in `docs-revision` (from
-`src/content/docs/`, initially 27 November 2026). These are source documents, not a
-download from the currently published site. Keep them together and retain their
-front matter.
+[Updating the guide](../../docs/docs-map.md) covers the source, version pin and website checks.
+The Markdown in `docs/` and the website revision named in `docs-revision` must match.
 
 The Rust box embeds these documents when it builds, together with the generated
 app map. Each release therefore carries the help available at its own source
@@ -12,19 +9,12 @@ revision, including when it cannot reach the internet. The local release
 builders supply the release's version as `KUVO_APP_VERSION`; development
 builds without this value must not claim to be a release.
 
-When updating these docs from Kuvo's website repository, copy the complete
-Markdown set from one chosen commit into `docs/` and update `docs-revision`.
-Do that as part of the app change when the website's documentation is
-also updated. A release builds from its own copy; it must never fetch the
-website's latest help during a build or while answering a question.
-
 Where a document's prose and the generated app map disagree on a label or
 location, use the generated map for the actual app version and platform.
 A guide names a place as bold steps joined by `›` (`**Marketplace › Yours**`),
 with "pick the computer, then" for a computer's own settings. A unit test in
 `kuvo_services` (`browser::help`) fails when a guide page names a place the map
-hasn't, so a page copied from the website is corrected here first when the app
-has moved on, and the website's page with it.
+hasn't. Fix both copies together.
 
 ## Reading help
 
@@ -44,11 +34,17 @@ start OpenCode, probe agents, run maintenance, refresh subscriptions or check th
 unknown, not a sign that nothing is set up. The installed app list is the
 locally known setup copy, not a new sign-in check on every computer.
 
-The build's path regression fixtures are independent of the generator's
-labels, so a changed expected UI path fails the build. The stand-in agent in
-`box/crates/kuvo_services/tests/kuvo_help.rs` also checks the retrieval through
-the authenticated MCP relay. Run it with
-`scripts/cargo-box.sh test -p kuvo_services --test kuvo_help`.
+## Checks
+
+From the repository root run both the path tests and the offline MCP scenario.
+
+```sh
+scripts/cargo-box.sh test -p kuvo_services --lib --test kuvo_help -- browser::help help_an_agent_asks_offline
+```
+
+The build compares `questions.json` with the generated map. The scenario asks through
+the authenticated MCP relay. Also compare the answer with the actual menu or settings page.
+A parser and a fixture can agree on an outdated path.
 
 ## App map
 

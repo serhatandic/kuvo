@@ -1,8 +1,8 @@
 # Updates that cannot get stuck
 
-How a computer updates itself, goes back, and gets rescued when its box is stuck. Read this before you change the keeper, the feed, the rescue job or the app updater.
-
-Update below the running box. Each computer's own keeper (`kuvo_keeper`) fetches and stages the signed release from the feed and switches by itself as soon as it is prepared. The native keeper or Unix `kuvo-start` handles trials and rollback. The resident (`kuvo-box/src/updates.rs`) only reports status. The relay carries mail, not the target.
+Keep update and recovery below the running box. Each computer fetches, verifies and
+switches its own release. The resident reports status. A peer can prompt a check but
+cannot supply the release. See [release packaging and stops](../releases.md).
 
 ## One updater per computer
 
@@ -37,6 +37,8 @@ were told of while one still runs, so a held forwarder
 can connect without exhausting its restart allowance. (Going back by hand to beta 104 or before,
 which has no such socket, leaves agents started since without Kuvo's tools until they start again;
 those from before keep the port and their keys.)
+Reserving the listener is distinct from serving calls. In `kuvo-box/src/serve.rs`,
+keep `ToolRelay::reserve` before confirmation and holder adoption and dispatch after it.
 The connection waits in the listen queue. There is no tool handler, peer link,
 reminder delivery or other background work yet. Running agents keep talking to their holders,
 which journal their output just as during any restart. The winning resident adopts them.

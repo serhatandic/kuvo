@@ -1,4 +1,4 @@
-Synthetic layout-23 home and storage oracle captured from commit 1788be3c4 using `protocol/conformance/compat/storage-golden.mjs`.
+Synthetic layout-23 home and storage oracle captured at commit `1788be3c4`. The writer lives only in that revision.
 The stored archive is immutable; tests unpack into private scratch directories (the recorded root was `/tmp/kc-ppVRln`).
 
 The two files in `proposals/` came from the Rust resident at `d372927885` using the scripted agent

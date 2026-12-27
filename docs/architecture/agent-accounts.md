@@ -5,13 +5,13 @@ How a coding agent's sign-in is kept, renewed, read for usage and updated. Code:
 
 ## The model
 
-**An account is one coding agent, pointed at one folder, on one box.** Every account has the same
-controls (add, sign in, sign in again, remove) and the same paths for running, renewing and
-reading usage. The box owns the list; clients draw it (the account picker, the first minutes).
+The box owns the account list. Run the agent and read its usage with the same
+account folder on the same computer. Show only the actions the box offers.
 
-- **The first account is the agent's own sign-in, in its own folder**, the one Terminal uses, on
-  every box (Mac, Linux, hosted sandbox). The agent renews it itself. Kuvo never copies,
-  refreshes or rewrites a credential.
+- **The first account** uses the agent's normal sign-in where it has one. See the
+  exceptions for the SDK and Antigravity below. Codex and Claude Code renew their own
+  sign-ins. Never refresh a rotating CLI token independently. You can sign out of
+  the first account. Only added accounts can be removed.
 - **Each added account is the same agent pointed at a folder of its own**
   (`agents/<kind>/accounts/<id>`), through the agent's supported switch, signed in with the
   agent's own sign-in.
@@ -19,8 +19,7 @@ reading usage. The box owns the list; clients draw it (the account picker, the f
   Added accounts are `<base>@<id>`.
 - **Removing an added account** first signs it out through the agent, in its folder (`codex logout`,
   `claude auth logout`). The Keychain or keyring entry tied to that folder goes
-  too, then the folder. The first account isn't removed: signing out of it signs out Terminal
-  too, and the app says so.
+  too, then the folder. For a first account shared with Terminal, signing out affects both.
 
 | Agent | The switch | First account's folder | Sign-in (here / from another device) |
 |---|---|---|---|
@@ -29,7 +28,7 @@ reading usage. The box owns the list; clients draw it (the account picker, the f
 | Grok Build (`cursor`) | the SDK's key store, one per account | `agents/cursor` (the SDK has no Terminal sign-in) | SDK browser login, or a pasted key |
 | Antigravity | `GEMINI_HOME` | a private folder (`agy` shares one keyring entry across folders) | `agy acp --login`: browser code paste-back |
 
-Kuvo ran Grok's own command line (`grok-cli`) until December 2026. Its conversations stay to read
+The retired `grok-cli` conversations stay available to read
 and go on with another model (`Provider::retired`), its past usage stays in the totals, and its
 program, sign-ins and accounts' folders are left as they are.
 
@@ -38,34 +37,12 @@ program, sign-ins and accounts' folders are left as they are.
 1. **Kuvo's own sign-in screen only drives the agent's native login.** It works from another
    computer too, and never makes a token. One sign-in path per agent (no managed-renewal path).
 2. **Sign-in runs on the box that owns the account.** The client opens the page, or shows the
-   device code or a field to paste a code back into. Nothing is carried between boxes. An ended
+   device code or a field to paste a code back into. The agent keeps its credentials on that computer. An ended
    sign-in shows **Sign in again**.
-3. **The sandbox (Auto mode) opens the agent's own folder to the agent**, read and write. It
-   guards against accidents, not hostile agents (Full Access sessions run outside it anyway).
-   On a Mac the sandbox lets Apple's `security` tool write the login Keychain (the keychain file
-   and the copy saved beside it, nothing else), so Claude Code renews its sign-in itself, with no
-   plaintext fallback. That tool could also remove items: accepted. On Linux, Landlock grants the
-   agent's own folder whole (`~/.claude`'s `.credentials.json` is renewed there).
-4. **Linux is the same as a Mac:** the first account is in the agent's own folder, not Kuvo's.
-
-## Usage
-
-The usage reader fingerprints each account's sign-in to notice when it changes.
-- **Codex:** a short `codex app-server`: `account/rateLimits/read` gives windows, credits, reset
-  credits and account. `account/rateLimitResetCredit/consume` spends a reset, with the box
-  journal's request as Codex's idempotency key.
-- **Claude:** Kuvo asks the installed Claude Code CLI for `get_usage` with `skip_behaviors` set to
-  true. Where Claude Code keeps OAuth credentials in a file, Kuvo can also check and use reset
-  grants through Anthropic's API.
-- **Grok Build:** with the account's SDK key.
-- **Antigravity (`agy`):** only its own server while it runs (`RetrieveUserQuotaSummary`,
-  `GetUserStatus` on its loopback port, with the CSRF token `agy` started it with), no credential
-  sent; a ↻ opens `agy` briefly where it's idle. Google's terms let no other program use an
-  Antigravity sign-in, so Kuvo never reads one and never asks a Google host. Who the account is
-  comes from `agy` (`GetUserStatus`'s address, hashed as every identity), so one account signed in
-  on several computers is one row; it's kept for that sign-in between runs.
-
-See [usage readings](usage-readings.md) for how readings are merged and shown.
+3. Keep each sign-in and its usage reader on the same account. A changed sign-in
+   invalidates the previous reading. See [usage readings](usage-readings.md) for each
+   provider, and [OpenCode](opencode-agent.md#5-shared-with-the-terminals-opencode) for
+   credentials shared with its terminal.
 
 ## Install and Antigravity
 

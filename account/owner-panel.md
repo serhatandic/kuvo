@@ -1,6 +1,6 @@
 # Owner panel deployment
 
-**Sales** has two switches: new paid rentals, and the work licence. Each opens and closes alone. Both start closed on a fresh database, even with everything configured. An upgrade keeps the rentals switch as it was and starts the licence closed. Keep new paid rentals **off** for the public beta. The panel uses the existing admin overview and account sessions. The browser never needs the API key.
+**Sales** has two switches: new paid rentals, and the work licence. Each opens and closes alone. Both start closed on a fresh database, even with everything configured. On startup `src/owner-settings.ts` closes either sale if its payment mode changed or it can no longer open. Check both switches after a configuration change. Keep new paid rentals **off** for the public beta. The panel uses the existing admin overview and account sessions. The browser never needs the API key.
 
 ## Account container
 
@@ -9,7 +9,7 @@
 - Set `TURNSTILE_SITE_KEY` and the matching `TURNSTILE_SECRET`. Allow `api.kuvo.run` on the existing widget and keep the website hostnames for the waitlist. The browser sign-in page requires both keys and Resend. The [widget CSP](https://developers.cloudflare.com/turnstile/reference/content-security-policy/) applies only to the first step.
 - Keep `OWNER_TEST_RENTALS=0`. With `CREEM_MODE=test` the server refuses to open either switch. Setting `OWNER_TEST_RENTALS=1` explicitly allows the owner to open them **only for that account**. The override itself opens nothing. Test checkout stays closed to everyone else. Grants skip checkout entirely. Even with payments in test mode and the override off, a grant holder can start a real machine for testing. The provider bills Kuvo for that machine. Switching payment modes or removing the override in test mode closes both switches at startup. Losing the provider configuration closes only rentals.
 - Keep the broker and provider environment configured for existing computers. `BOAT_LIVE` controls the provider. The rentals switch closes new sandbox checkouts and never the licence. A checkout given out before it closed can still be paid and gets its sandbox; you’re told by mail each time. The licence switch needs Creem’s live key, its webhook secret and the two licence products, and no provider. An owner-issued grant still works within provider and capacity limits. Only a grant covering the entire request can start a rental while paid sales are off.
-- Back up the database before upgrading. Migration 0023 adds `owner_settings`, 0025 the licence’s switch (it starts off), 0026 which Small keeps the licence it was bought with, 0027 a hold’s network and whether its checkout was given out, 0028 when a failed waitlist mail is tried again, 0029 where the release email stands (nothing is sent by it), 0030 whether a subscription was ever paid, 0031 the mail on its way, 0032 plan changes being made and when one sandbox of several ends, and 0033 open licence checkouts and second licences to refund. Take the backup right before the deploy. Earlier account builds refuse a newer SQLite user version. Use the matching backup for a rollback before taking writes. After the first sale a restore would lose it: fix forward instead. Never lower the version by hand.
+- Back up the database immediately before upgrading. `src/db.ts` applies [migrations](migrations/) in order and advances SQLite's user version with each one. Earlier account builds refuse a newer SQLite user version. Use the matching backup for a rollback before taking writes. After the first sale a restore would lose it: fix forward instead. Never lower the version by hand.
 
 ## Reopening after failures
 
@@ -29,24 +29,7 @@ When paid rentals fail for two different accounts within 24 hours, the service p
 
 ## Edge
 
-In the HTTPS `api.kuvo.run` server in `nginx/kuvo-account.conf`, replace the old `location /v1/admin/` with the following. Keep the existing Cloudflare-only origin, authenticated origin pulls, real-IP settings, rate zones, proxy headers and `$kuvoaccount`. Keep the HTTP-only refusal in that file too. Do not add these routes to the broker host.
-
-```nginx
-    # Owner pages, email-code sign-in and the existing automation routes.
-    location ~ ^/(admin(/|$)|v1/signin/web$|v1/admin(/|$)) {
-        access_log off;
-        error_log /dev/null crit;
-        limit_req zone=kuvoaccount_admin burst=20 nodelay;
-        error_page 429 = @owner_limited;
-        proxy_pass $kuvoaccount;
-    }
-
-    location @owner_limited {
-        access_log off;
-        error_log /dev/null crit;
-        return 404;
-    }
-```
+Use the [account nginx configuration](nginx/kuvo-account.conf). It routes the panel, web sign-in and admin API together on HTTPS and refuses them over HTTP. Keep those routes off the broker host.
 
 Validate the staged edge configuration with `nginx -t` before reload. Bypass caching for these paths and exclude them from request logging, tracing, body capture, analytics and log exports. Never forward cookie values, authorization headers, form fields or mail codes to logs.
 

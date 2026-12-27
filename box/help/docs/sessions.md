@@ -1,14 +1,14 @@
 ---
 title: Sessions
 description: Talk to a coding agent in a project, steer it while it works, and review what it changed.
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
-A session is a conversation with a coding agent. It runs on one of your computers, in a project, and keeps going while the app is closed.
+A session is a conversation with a coding agent, with or without a project. It keeps going on the computer you choose while the app is closed.
 
 ## Start a session
 
-Press ⌘N, or choose **File › New Session**. Above the message field, pick the project, on any of your computers, or **No project** for a plain chat. In the message field:
+Press ⌘N (Ctrl+N on Windows and Linux), or choose **File › New Session**. Above the message field, pick the project, on any of your computers, or **No project** for a plain chat. In the message field:
 
 - **Runs on** picks the computer. It goes with the project you pick.
 - The model menu picks the agent and model (⇧⌘M).
@@ -18,13 +18,19 @@ To add a project, click **+** at the top of the sidebar, then **New Project…**
 
 ## Send, steer and queue
 
-- **Return** sends. While the agent is working, what you send steers it: the agent reads it at its next step, without waiting for the run to end.
-- **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
+By default, Return sends (Enter on Windows and Linux). To change it, open **Settings › General › Send with**.
+
+- Sending while the agent works steers it at its next step.
+- Open the menu beside Send and choose **Queue for After This Run** (⌘Return with the default setting). Queued messages wait above the field. **Send Now** stops the current step and gives the agent the message.
 - **Stop** stops the current step.
 
 After an agent tells or asks you something, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It stays until you write or the agent tells you something new, also while the agent works on. It's off until you turn it on: open **Settings › Sessions** and pick a model at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
 
 Type `@` to mention a bot or session. Drop files on the field, or click **+** (**Attach Files**) in it, to send them along.
+
+## Edit a sent message
+
+Choose **Edit** on your message, change the words and click **Send**. **Cancel** keeps the original. Sending stops any current turn and replaces the message and everything after it. Kuvo restores the project files it kept for that point and the agent continues from the edited message. Check any changes you made while an agent’s command was running. Kuvo can’t always tell them apart from the agent’s.
 
 ## Continue with another agent
 
@@ -52,17 +58,37 @@ Open it with ⌥⌘0 or the button at the top right. Each session has its own ta
 - **Browser**: the computer's browser. Watch the agent browse, or use the page yourself.
 - **Side chat**: a quick question on the side, without interrupting the session.
 
+## Find files in the Library
+
+Open **⋯** at the foot of the sidebar and choose **Library** (⌃7). It lists files you attached and results agents gave you across your computers. Filter by source or file type. In an item’s menu, **Show in conversation** takes you to its message when available. **Remove from Library** takes it out of the list.
+
 ## Worktrees
 
 Pick **Worktree** before the first message, and the session works in its own copy of the project, on its own branch. Your project folder stays as it is. When it's done, open **Branches** from **Changes** and click **Merge into** your branch. Or click **Create Pull Request…** to push it for review.
 
 Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or sooner when the disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and all of it comes back when the session goes on. Only installed packages and build output don't. One that's in use is never touched. To see what your worktrees take, put one away yourself or choose where new ones go, open **Settings**, pick the computer, then **Storage**.
 
+## Move a chat or bot to another computer
+
+You can move a chat you started with **No project**, or a bot with a folder of its own. A session or bot working in a project stays there. To work on the project elsewhere, open or add the project on the other computer and [start a new session](/docs/sessions/#start-a-session) there.
+
+Both computers need to be connected for the move. If you choose a rented computer on standby, Kuvo wakes it first and waits for it to connect.
+
+1. Wait for background commands and subagents to finish or stop them, including any in side chats.
+2. Right-click the chat or bot in the sidebar, choose **Move to…** and pick the computer.
+3. Check what will move and click **Move**.
+
+The conversation, its side chats and wake-ups go together. A bot takes its files and memory too. New messages and wake-ups wait during the move.
+
+Vault items, integrations, browser sign-ins, unanswered questions and any sessions the chat or bot started stay on the original computer. The agent can still reach those sessions.
+
 ## Manage sessions
 
-Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list. The search (⌘K) still finds them, marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
+Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫) or delete it (⇧⌘⌫). Archived sessions leave the list. The search (⌘K) still finds them, marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
 
-Sessions waiting for you stand above your projects, each with what it needs. The others stay in their places.
+In **Settings › Sessions**, **Archive sessions nobody used** sets how long Kuvo waits, or choose **Never**. With a time set, a session can be archived sooner when its pull request is merged.
+
+Sessions waiting for you stand above your projects. Click the arrow beside a session to see its subagents, side chats and sessions it started. With the session selected in the sidebar, → expands it and ← folds it.
 
 Sessions your bots start don't fill the list: under a project, one line says how many there are and opens them all. One that waits for you still stands above your projects.
 

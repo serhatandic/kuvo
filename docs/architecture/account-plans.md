@@ -33,7 +33,8 @@ A release resident talks to the live service at `https://api.kuvo.run`. A debug 
 nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
 scratch home. Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
 availability), clients show their prices as not on sale yet and keep the waitlist. Whether the licence
-can be bought is `licence.onSale` alone (a service without it: `licence.available`).
+can be bought depends on `licence.onSale` alone. With older services, require open sandbox
+sales and treat an absent `licence.available` as true (`Availability::licence_available`).
 
 ## App routes
 

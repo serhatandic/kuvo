@@ -1,7 +1,7 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
@@ -22,9 +22,17 @@ For work that needs several bots, ask for a team. They come on one card: untick 
 
 When you ask an agent for something a bot could do by itself, a line under its answer may offer one, at most once a week. After **No, Thanks**, it isn't suggested again. To turn this off, open **Settings › Sessions** and turn off **Suggest bots**. It counts for all your computers.
 
+## Bring bots over from another app
+
+On the computer with your bots, click **+** at the top of the sidebar, then **Bring Your Bots Over…**. Review what can come over for each bot, including memories, skills and schedules. Select the bots you want and start the import. The originals stay in the other app.
+
+For Grok Bot, follow the instructions to make an export, then drop the ZIP on the page. If a bot still needs a key, you can add it when the import finishes.
+
 ## Change or delete a bot
 
 Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can change or delete a bot yourself on its page too. To pause one, ask an agent.
+
+A bot with its own folder can [move to another computer](/docs/sessions/#move-a-chat-or-bot-to-another-computer) with its memory, files, conversation and wake-ups. Its other sessions stay behind. A bot working in a project stays with the project.
 
 ## Pin a bot or a group chat
 
@@ -39,7 +47,7 @@ The other bots and group chats are listed under the faces. Their order stays the
 Click **Bot Settings** in a bot's chat to open its page. **Open Chat** takes you back. It has four tabs:
 
 - **Work**: its sessions, its wake-ups and watches, and its Work Queue items.
-- **Job**: what it takes care of, what it may do by itself and what it should ask you first. Click **Edit** to change it.
+- **Job**: what it takes care of, what it may do by itself and what it should ask you first. Click **Edit** to change it. If the bot changes its own job, click the line in its chat to see the changes or choose **Undo**.
 - **Memory**: the notes it keeps.
 - **Settings**: its look, name, model, personality and computer, and deleting it.
 
@@ -47,7 +55,7 @@ Click **Bot Settings** in a bot's chat to open its page. **Open Chat** takes you
 
 A bot keeps what it learns in a memory, in its own folder on its computer, so it remembers from one session to the next. To change what it remembers, tell it.
 
-To read its notes, click **Bot Settings** in its chat, then **Memory**. Click a note to open it, and **Edit** to change it. **Remove Note**, in an open note’s **⋯** menu, takes it away, and **Undo** brings it back. When there are many, **Find a note** looks through all of them, their text too.
+To read its notes, click **Bot Settings** in its chat, then **Memory**. Click a note to open it, and **Edit** to change it. **Remove Note**, in an open note’s **⋯** menu, takes it away, and **Undo** brings it back. Use **Find a note** (⌘F) to search their titles and text.
 
 ## Wake-ups and watches
 
@@ -57,7 +65,7 @@ On the bot's page, the **Work** tab lists them: click **⋯** beside one to canc
 
 ### What has to be on
 
-The computer a bot lives on must be on and awake when it's time to work. The Kuvo window can be closed.
+The computer a bot lives on must be awake. The Kuvo window can be closed.
 
 Kuvo doesn't wake a computer that's asleep. On a Mac, **Keep awake while agents work**, in **Settings** under the computer's **Overview**, stops it from falling asleep during work, not before it.
 

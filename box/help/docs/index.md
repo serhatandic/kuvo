@@ -1,10 +1,12 @@
 ---
 title: Kuvo docs
 description: Kuvo runs coding agents and bots on your own computers, with the plans you already have.
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
-Kuvo runs coding agents and bots on macOS, Windows and Linux. Each session or bot works on the computer you choose. Close the app and the work continues as long as that computer stays on.
+Kuvo runs coding agents and bots on macOS, Windows and Linux. Each session or bot works on the computer you choose. Work continues with the app closed while that computer stays awake.
+
+Press ⌘K (Ctrl+K on Windows and Linux) to search across your computers for a conversation, a Work Queue item or a setting. At the foot of the sidebar, **⋯** opens Library, Marketplace, Insights and Help.
 
 - [Get started](/docs/get-started/): download Kuvo, sign in to your coding agents and start working.
 - [Computers](/docs/computers/): add another computer and choose where work runs.

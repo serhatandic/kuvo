@@ -1,6 +1,6 @@
 # One client process per computer
 
-See [Small computers](small-computer.md) for the resource budget.
+See [idle work](rust-box.md#5-idle-work) for the resource budget.
 
 Each enabled computer has one resident box server for local HTTP, SSH and paired
 relay clients. The keeper or Kuvo Helper starts it. The resident also owns box services, including usage, Insights, artifacts, Library, voice and Work Queue sign-in. OpenCode and the browser run on demand. The agent holders retain their independent lifetimes.
@@ -21,8 +21,9 @@ See `box/crates/kuvo_server`, `box/crates/kuvo-box/src/serve.rs`,
 Keep these entry differences when sharing dispatch:
 
 - Local HTTP verifies its password and distinguishes the nearby app and attached desktop. Relay and addressed SSH derive identity from pairing, with pairing checks and revocation at their boundaries. Keep legacy SSH authority and the holder's proven, allowlisted operations separate.
-- Keep 0.7 compatibility through the Mac front for machines, hosts, asks, Mac settings and engine routes. Preserve its callback, fallback and retired-path rules for installed older clients. The machine adapters and own-home Mac box also answer their existing variants.
-- Local HTTP upgrades the browser view. Relay supports that view and its allowlisted engine sockets. SSH has response streaming. Preserve each adapter's paths, limits, response framing and cancellation. Preserve the current notice hold and pairing-change behavior per entry during the refactor.
+- Check [released Mac compatibility](../../protocol/PROTOCOL.md#for-released-macs)
+  before changing an old route or removing a fallback.
+- Local HTTP upgrades the browser view. Relay supports that view and its allowlisted engine sockets. SSH has response streaming. Preserve each adapter's paths, limits, response framing and cancellation. Keep notice holds and pairing changes specific to each entry.
 
 ## Rules
 

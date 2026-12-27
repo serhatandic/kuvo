@@ -1,36 +1,42 @@
-# Where each change is documented
+# Updating the guide
 
-The website and its docs (`../kuvo-web`) change only in tasks about them, and are deployed only on
-the user's word. In any other task, a change that affects what users see, run or rely on isn't done
-until you've said which pages need it.
+Edit the website only when the task includes it. Otherwise report which pages a change
+affects. Check the actual controls, first launch and platform differences before naming a path.
 
-- Before reporting, check the pages mapped below for the files you touched and say which need
-  updating, or that none do. Edit them only in a task about the site.
-- Document only what you confirmed in the code; where they disagree, the code wins: fix the docs
-  and say so.
-- In a site task, commit kuvo-web separately, saying what changed for users. Pushing it deploys
-  kuvo.run: only when the user says so.
-- Set `updated:` to today on every page you change. Keep docs short: what people do and see, no
-  internals, no exact limits or tables the app already labels.
+## Which pages to check
 
-The website and docs live in a separate repo, **kuvo-web**, checked out next to this one (`../kuvo-web`). Kuvo's docs are Markdown files in `src/content/docs/code/`, ordered by `src/lib/docs-nav.ts`, and its landing page is `src/pages/code/index.astro` (the site also hosts Kuvo Box under `/box`, and kuvo.run's own page is `src/pages/index.astro`).
+The files are in `src/content/docs/` in **kuvo-web** and [box/help/docs](../box/help/docs/)
+in this repository.
 
-User-facing means, for example: anything in the window, the side panel, the menu bar's usage panel, menus, settings or keyboard shortcuts; what the agent can do (tools, browsing, permissions); file and folder paths; environment variables users set; requirements (macOS version, hardware, downloads); install, update and uninstall steps; what Kuvo stores or changes on the user's Mac; and the network connections it makes.
-
-## The map
-
-All paths on the right are in `../kuvo-web`.
-
-| When you change… | Check these files |
+| When you change | Check |
 | --- | --- |
-| `gpui/` (desktop app: areas, conversations, settings and box connection) | `src/content/docs/code/sessions.md`, `work-queue.md`, `machines.md`, `settings.md`, `privacy.md`, `installation.md`, `shortcuts.md`; this repo’s `README.md` and `gpui/README.md` |
-| `box/resources/browser/`, `box/crates/kuvo_services/src/browser/`, `scripts/browser-runtime.py` (the browser on every box: its keeper, tools, live view, the box's own setup of it) | `src/content/docs/code/machines.md`, `browsing.md` (local and remote browser), `panel.md`, `privacy.md` (what it keeps in `~/.kuvo-code`, Chrome for Testing and Rocky Linux downloads), `uninstall.md`, `shortcuts.md`; this repo's `CONTRIBUTING.md` (The box browser) |
-| `box/resources/catalogs/` (the integrations and popular MCP servers a release carries), `box/resources/keeper/kuvo-npx` (integrations, their keys, `kuvo-npx`) | `src/content/docs/code/integrations.md`, `privacy.md` (keys, the `integrations` folder, connections), `uninstall.md` (Keychain items), `architecture.md` (third-party pieces), `settings.md` |
-| `box/resources/install/kuvo-install`, `box/crates/kuvo-box/src/install_*.rs`, `box/crates/kuvo_setup` (a computer's first box installed from the release an app carries; a Mac's box's own relay and "Let my devices connect") | `src/content/docs/code/privacy.md` (`~/.kuvo-code/updates/install`, the relay), `uninstall.md` (the `@reboot` line and launch agent, `trash/earlier-box-*`), `installation.md` and `troubleshooting.md` (GPUI invokes this installer from `gpui/kuvo/src/launch.rs`) |
-| Files, folders, defaults or website data Kuvo creates on the user's Mac | `src/content/docs/code/privacy.md`, `uninstall.md`, `troubleshooting.md` |
-| `scripts/icon.py`, `mac/AppIcon.icon` (the app icon) | `public/code/icon.png`, `icon-dark.png`, `public/code/apple-touch-icon.png` and `public/code/og.jpg` (redraw with `python3 scripts/og-image.py code`) must show the same mark, and so must this repo's `docs/images/icon.png` (the README) |
-| The version number | `src/lib/site.ts` (`code.version`), and `CHANGELOG.md` here |
+| Installation, onboarding, platform requirements, uninstall | `get-started.md`, `index.md`, `troubleshooting.md`, [README](../README.md) |
+| Adding, moving, renting or updating computers | `computers.md`, `get-started.md`, `sessions.md`, `bots.md` |
+| Agent accounts, models, approvals, limits | `agents.md`, `settings.md`, `troubleshooting.md` |
+| Projects, chat, files, browser, terminals, changes, Library | `sessions.md` |
+| Bots, group chats, memory, schedules, imports | `bots.md` |
+| Tasks and handovers | `work-queue.md` |
+| Marketplace, skills, MCP or sign-ins | `integrations.md`, `agents.md`, `vault.md` |
+| Settings, menu bar, tray, shortcuts | `settings.md` and the page for the action |
+| Storage, network, permissions, analytics | `privacy.md`, `vault.md`, [footprint](footprint.md), [telemetry](telemetry.md) |
 
-## Screenshots
+Check the home page (`src/pages/index.astro`), download pages and screenshots if a claim,
+button or image changes. Use the [shots binary](../gpui/README.md) and a private demo home.
+Release and availability settings live in `src/lib/site.ts`, `launch.ts` and `downloads.ts`.
 
-Screenshots in `kuvo-web/public/code/screens`, and the README's `docs/images/screenshot-light.webp` and `screenshot-dark.webp` here (the `readme` shot, as WebP), show the real app. If a UI change makes one visibly wrong, tell the user it needs recapturing. Capture desktop screens offscreen with the `shots` binary documented in `gpui/README.md`. When capturing a live demo, use a separate bundle and scratch box home. Capture the window only (`screencapture -l`), never the full screen. `crop-usage.webp` is the Bars view rendered with sample numbers, not a capture.
+## Keep help and the site together
+
+1. In the website repo, change the Markdown and its `updated:` date. Keep the front matter.
+   Use headings people search for. Write paths like **Settings › Accounts**.
+   Add new page IDs to `src/lib/docs-nav.ts`. Check `src/pages/llms.txt.ts` for summaries.
+   The build assembles `/llms-full.txt` from the guide.
+2. In a clean website checkout run `npm ci`, `npm run build`, `npm run check` and
+   `node deploy/test-redirects.mjs`. Commit the website changes locally.
+3. Copy the entire Markdown set from that commit to `box/help/docs/`. Check for retired
+   pages too. Set `box/help/docs-revision` to the website commit's full hash.
+4. Run the [help checks](../box/help/README.md#checks). Stage the guide and pin together.
+   Compare `git write-tree --prefix=box/help/docs/` here with
+   `git rev-parse HEAD:src/content/docs` in the website checkout. They must match.
+   Commit locally and report both hashes.
+
+A release embeds its own copy. Never fetch the site during a build or a help request.

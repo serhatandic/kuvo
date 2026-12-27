@@ -1,9 +1,11 @@
-# Re-enrollment after unlink
+# Leaving and joining a setup
 
-A computer joins a setup one way: with a setup code, approved in that setup. Its Box can
-ask when it is unused, or when a completed unlink retained an unchanged local
-inventory. The work check runs under the link lock and decides admission even if
-the account started, changed, or entered another enrollment since.
+A standalone desktop can bring work with a code. Check `eligible` in
+`kuvo_setup/src/installer/join/desktop.rs` before assuming a nonempty computer can't join.
+The installer also checks for work that appeared during an unfinished claim. A claim
+made for an empty computer can't silently take that work along.
+
+## Re-enrollment after unlink
 
 - Leaving a setup keeps device denials by issuing setup and exact pairing ID.
   Legacy documents with an identifiable enroller can use that issuer as a
@@ -28,12 +30,8 @@ the account started, changed, or entered another enrollment since.
   persists fresh credentials for that code, including when an older detach
   left no evidence on disk. Only a computer with work of its own that was never
   in a setup keeps its key, the one that's approved. Retrying the same claim reuses those keys.
-- Active device grants, pending saves and deliveries, and allocated number
-  ranges require separate handling. An independent setup with local work uses
-  Merge Setups. A retained
-  session, bot, note, or library edit after unlink requires a merge. Unreadable
-  authoritative stores fail closed. Older release records without a baseline
-  require a merge if local work exists.
+- Keep the checks for old unlink records in `installer/join/checks.rs`. Unreadable stores
+  don't establish an empty inventory. A missing baseline can't prove work unchanged.
 
 The unlink baseline keeps the existing file identity, size, and change-time
 stamp for managed work. Current Boxes also record a logical OpenCode SQLite
@@ -139,3 +137,33 @@ identity into its three historical Keychain items.
 
 - A released beta.1 Mac sends an unsigned peer list: trust it only from the Mac that enrolled this computer over SSH, and never forward it on as a signed document.
 - It is never aged out. It shows as away once the relay lost it (or after 30 minutes unheard) and offers Remove, which goes through `computers/<key>/unlink`.
+
+## Removal and recovery
+
+The main can commit removal while the target is away. Until the relay has the new roster,
+the removed computer could still take over. A `202` with `saving` means to follow the
+same operation. See [Unlink and wipe](../../protocol/PROTOCOL.md#your-setup) for the
+signed instruction, one-year expiry, cancellation and takeover rules. An untrusted relay
+can delay delivery or replay a still-valid instruction after a cancellation it withholds.
+
+Unlink leaves local work. A wipe needs its own approval. A writer can still flush data
+during shutdown. Never erase on an earlier inventory alone.
+
+Recovery depends on the phase recorded by `kuvo_setup/src/wipe.rs`.
+
+- **Before the erase commit**, if the resident is gone, restart the source's existing
+  installation through its keeper. The resident resumes removal delivery and preparation
+  (`actor/turns.rs`). A pending marker alone never authorizes erasure.
+- **Once the journal says `Erasing` or `Detached`**, a restart finishes detaching and
+  erasing the approved directory. Completion is reported from the receipt outside the
+  erased tree. See `resume_app_wipe` and `installer_wipe`.
+
+Daily backups and restores are retired. Two paths remain in `kuvo_setup/src/backup`.
+
+- `wipe.rs` authenticates the exact disk archive an earlier removal relied on. The
+  configured disk must match and the archive must be separate from the erase boundary,
+  without links. If verification fails, leave the data in place. Never print the key in
+  `backup/configuration.json`. A wipe without a saved point creates no recovery copy.
+- `switch_copy.rs` handles the safety copy before switching from the TypeScript box.
+
+The Vault's [local export](vault-08.md#import-and-export) is separate.

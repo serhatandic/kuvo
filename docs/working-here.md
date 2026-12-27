@@ -1,36 +1,21 @@
 # Working here
 
-How coding sessions work on Kuvo, in full. CLAUDE.md keeps one line of each.
-
 ## Reporting and handovers
 
-- **Report to the lead** (Kuvo Foreman) or the user. Never wait on a question box: it holds the
-  whole session.
+- Lead with anything blocking the user's goal. Report the commit, what changed, what you
+  checked and what remains unverified. At a phase handover, record decisions and open
+  work for the next session. Send decisions to the lead together.
 - **When the user isn't around:** keep a list of every decision that needs them (design, brand,
   wording, anything needing a prompt or the user at the Mac), with what you recommend and why.
   Build what doesn't depend on the answers, so their choices come last. Never build the
   "recommended side" of a waiting decision when it costs the user anything (an ask, a refusal, an
   extra step, a limit, a change to what they already use): build around it and say it isn't built.
   Hand the whole list over at once, with paths to the mocks.
-- **Fresh session at each phase:** write a handover note (done, open, decisions) and ask the lead
-  or the user for a fresh session.
-- **Check against the user's goal, not only the spec.** Anything that gets in its way goes to the
-  top of your report.
-- **Subagents: two at a time** per session, workers and their own subagents counted. Start another
-  only when one finishes. No reviewer subagents or review passes unless the user asks. Check your
-  own client changes against "Where new code goes" (`architecture/how-kuvo-works.md`) before
-  committing: logic in the wrong place blocks the merge.
-
-## The bar
-
-- **Small fixes land fast**, with the check that proves them (for a bug, the test that fails on the
-  old code) and no ceremony beyond that.
-- **Bigger work keeps the same care to the end:** read before changing, test, look at the UI, check
-  `docs/every-change.md`. If you're skimming, guessing, or about to report what you haven't checked, stop
-  and do it properly; if the context is too full, say so and suggest a fresh session.
-- **Routes are documented in their definition** (`box/crates/kuvo_protocol/schema`), and listed by
-  `scripts/build-built.sh` in `protocol/ROUTES.md`. Add to `protocol/PROTOCOL.md` only a
-  rule a client must know that the route can't say, in a few lines.
+- **Subagents.** At most two at once, counting workers' own subagents. Follow the
+  [review rule](../CLAUDE.md) for data loss or update risk. Check client changes against
+  [where new code goes](architecture/how-kuvo-works.md#where-new-code-goes).
+- Document routes in the [schema](../box/crates/kuvo_protocol/schema/README.md).
+  Only cross-route rules and client decisions belong in the [protocol](../protocol/PROTOCOL.md).
 
 ## Designing what people see
 

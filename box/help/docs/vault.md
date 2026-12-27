@@ -1,12 +1,12 @@
 ---
 title: Vault
 description: Keep sign-ins, API keys, SSH keys, files and notes for your bots, choose who can use each one, and bring items in or take them out.
-updated: 2026-12-24
+updated: 2026-12-27
 ---
 
-The Vault keeps what your bots need to get into things: website sign-ins, API keys, SSH keys, files and secret notes. You choose which bots can use each one. Every item is copied, sealed, to each of your computers, so a bot can use it wherever it works.
+The Vault keeps what your bots need to get into things: website sign-ins, API keys, SSH keys, files and secret notes. You choose which bots can use each one. By default, Kuvo sends each saved value encrypted to your other computers. Choose **Only on** to keep the value on one computer.
 
-To open it, open **Settings**, then **Vault**. Every computer shows the same items.
+Open **Settings › Vault** to see your items.
 
 <!-- picture: the Vault with a few items and one request under Waiting for You -->
 
@@ -20,7 +20,7 @@ Click **Add…** and pick what it is:
 - **File**: a file a bot needs, like a service account's key, up to about 700 KB.
 - **Note**: secret text, like recovery codes or a server's details.
 
-Under **Who can use it**, pick **My Bots**, **Only Some**, or **Nobody for Now**. To keep an item on one computer only, turn on **Only on** and that computer's name.
+Under **Who can use it**, pick **My Bots**, **Only Some**, or **Nobody for Now**.
 
 To change who can use an item later, click it. Under **Who Can Use It**, click **Add a Bot or Project…**, pick one, and choose **Without asking** or **Ask each time**. Then click **Add** and **Save**. To stop everyone from using that one item for a while, click **Add a Bot or Project…**, then **Back**. Tick **Pause access for all agents** and click **Save**.
 
@@ -69,6 +69,6 @@ Import and export from the app on the computer itself.
 
 - Values are sealed on each computer's disk, with a key that never leaves that computer.
 - Between your computers, a value goes only sealed to the one computer it's for. The relay can't read it.
-- Before the app shows a value, it asks for Touch ID or your Mac's password (Windows Hello on Windows).
+- To show a saved value, Kuvo uses your Mac’s identity check or Windows Hello where set up. Approval lasts five minutes and ends sooner if you lock the screen or quit the app. On Linux or without a system check, the app shows the value without asking.
 - A bot never sees a sign-in kept for signing in only, or an SSH private key. It can read an API key, a file or a note it may use, so give those only to bots you trust with them.
 - A program running as you on a computer, a coding agent in **Full Access** among them, can do what you can there, read the Vault's files too. The Vault keeps values from bots and from other people, not from your own account.

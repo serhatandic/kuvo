@@ -3,15 +3,11 @@
 Kuvo's current desktop app, for macOS, Linux and Windows. The box owns behavior. GPUI reads its
 facts and sends actions through its routes. See [How Kuvo works](../docs/architecture/how-kuvo-works.md).
 
-- `kuvo/`: the app (binary `kuvo`, named Kuvo): the sidebar, a conversation, the composer and the
-  landing view ("The app", below), and `shots`, its screens rendered offscreen.
-- `kuvo_box/`: a client of a Kuvo box, with no GPUI ("Talking to a box", below).
-- `kuvo_ui/`: the blocks, one module each: `theme`, `icon`, `button`, `text_field`,
-  `chat_list`, `markdown`, `code_block`, `menu`, `row`, `small`, plus the dotted `backdrop` (first run, the gallery).
-- `gallery/`: the gallery app (`kuvo_gallery`) and the `shots` binary.
-- `shots/<block>-{light,dark}.png`: each gallery page; `shots/screens-*.png`: the app's screens
-  against the stand-in box. Both rendered offscreen.
-- `LICENSES-DEPS.md`: every dependency and its licence.
+- `kuvo/` draws the workspace and contains the app’s `shots` binary.
+- `kuvo_box/` talks to the box without GPUI.
+- `kuvo_ui/` holds the [shared pieces](../docs/ui-pieces.md). Show new ones in `gallery/` first.
+- `windows_setup/` builds the [Windows installer](../docs/architecture/windows-app.md).
+- `LICENSES-DEPS.md` lists dependencies and licences.
 
 ## Setting up
 
@@ -62,19 +58,16 @@ after enabling ARM64 (the ordinary amd64-only mirrors otherwise try to serve ARM
 sudo apt-get -o Dir::Etc::sourcelist="$HOME/.kuvo-code/desktop-build/arm64-apt.list" \
   -o Dir::Etc::sourceparts=- update
 ```
-The build logs the ELF header, dynamic dependencies and their resolution under QEMU
-against Ubuntu 22.04 ARM64 libraries. Ubuntu 24.04 compatibility and the full
-`--selftest` (which installs and starts the box and needs a desktop keyring)
-must still be checked on the ARM64 VM: direct QEMU user-mode execution does not
-emulate the shell and other subprocesses launched by the installer.
+The build checks the ELF header and library resolution under QEMU. Exercise the installer and
+its subprocesses on an ARM64 system too. QEMU user mode alone doesn’t cover them.
+
 Where a signed pack is not available yet, `--binary-only --version 0.8.0` returns just the app
 program instead of a package (it cannot set up a fresh computer on its own).
 The source and generated routes come from the named commit, not the working tree. The PC keeps
 Cargo caches per target; `--clean` clears that target's compiled cache, not the toolchain. Logs
 and packages include the full commit and target in their names, under `.claude/desktop-builds`
-(or select a folder with `--out`). On Linux, extract the tarball and run `kuvo/install.sh` as your
-user. `~/.local/bin/kuvo` launches it, and the desktop's app menu registers `kuvo-code://` links.
-Run the installed `install.sh --uninstall` to remove the desktop app; your Kuvo data is retained.
+(or select a folder with `--out`). For Linux, the two matching archives must be in the same output folder before the
+script writes `install.sh`. See [Linux installation and removal](../docs/architecture/linux-app.md).
 
 ## The app
 
@@ -82,60 +75,29 @@ Run the installed `install.sh --uninstall` to remove the desktop app; your Kuvo 
 cd gpui
 ../scripts/cargo-locked.sh build -p kuvo --features stand-in
 ./target/debug/kuvo --stand-in   # against a made-up box
-./target/debug/kuvo              # this Mac's own box
 ```
 
-- **Launch and packaging.** The bundled desktop runs the included box
-  installer, which reports setup, import or repair actions, then attaches to
-  the box. An unbundled binary only attaches. From the repository root,
-  `scripts/build-desktop-app.sh` builds an ad hoc `build/Kuvo.app` with the
-  signed box release and Kuvo Helper. It has a bundle ID of its own
-  (`run.kuvo.code.dev`) and sets up only the folder `KUVO_DEMO_MACHINE_ROOT`
-  names, never the real `~/.kuvo-code`. Its box is started by hand and has no
-  Kuvo Helper: [how, and what that leaves out](../CONTRIBUTING.md). Use `scripts/check-desktop-app.sh --run
-  build/Kuvo.app` for a dry run with a box home of its own. See [release verification](../docs/releases.md)
-  for signed and notarized builds.
-- **First run.** Welcome is remembered on this desktop device, with a
-  compatibility read from the initial box. The Welcome account list leads
-  to Chief when available. Sessions keep their usual starting location.
-  When macOS permissions need attention, the desktop draws the box's request
-  and offers to open System Settings. The permission drag tile is a GPUI popup
-  with an external drag payload for the helper bundle; only this computer can open
-  its own System Settings.
-- **One sidebar.** What's pinned, bots and group chats, then sessions by project, with the
-  Work Queue and usage rings at its foot. ⌘B hides it; dragged narrow it shows faces.
-- **Areas.** Bots (⌃1) includes conversations and group chats. Sessions (⌃2)
-  shows projects and chats. Work Queue (⌃3) has filters, labels and item actions.
-  Computers (⌃4) lists each box's reach, work and update state with the actions
-  that box offers. Settings (⌃5) has separate device and computer pages.
-  Insights (⌃6) shows usage and cost. Library (⌃7) gathers received files and
-  images across your setup when the box supports it. Each area keeps its view while
-  hidden; the hidden area does not draw.
-- **Computer picker.** The title bar switches the workspace to another
-  computer. Settings has its own picker for a computer's settings. Computers
-  supports adding, renaming, changing the main and removing computers.
-- **Conversations.** The sidebar shows pinned sessions, projects, chats and
-  work waiting on you. New Session (⌘N) opens the landing composer. The
-  composer draws model, account and effort choices from the box, supports
-  attachments and mentions, and still asks the box what slash and shell
-  commands mean. Sends show immediately and retry with the same ID.
-- **Side panel.** ⌥⌘0 toggles it. ⌥⌘I and ⌥⌘F open Changes and Files. Each
-  conversation keeps its tabs, including file tabs, terminals, browser, side
-  chats and other outputs where supported. Changes shows changed lines
-  under their files. In a narrow window the panel overlays the conversation.
-  The divider resets on a double click; its width survives hiding the panel.
-  Tools use the conversation’s computer and worktree.
-- ⌘⇧L switches light and dark.
+The `stand-in` feature provides `kuvo::stand_in`, which answers routes in this process and streams
+a reply to a send. Without `--stand-in`, an unbundled app attaches to the local box.
+For isolated setup and installer checks use the [development bundle](../CONTRIBUTING.md#maintainer-development-setup).
 
-`kuvo::stand_in` (the `stand-in` feature, left out of the app as shipped) is the made-up box: a Mac's box with sessions in a few projects and chats, one at
-work, one waiting on you, one long enough to page through. It answers in this process, as a box
-answers the routes the app uses; with `--stand-in`, a message sent gets a reply streamed back.
+- **First run.** `opening.rs` draws Chief’s example while setup runs. The example has its own clock.
+  Sign-in, joining and migration reflect the computer’s actual state. The first jobs come from
+  `kuvo/first-jobs`. See `kuvo/tests/opening.rs`.
+- **Navigation.** `workspace/column.rs` draws one sidebar across computers. The computer list lives
+  in Settings. ⌃4 opens this computer’s Overview. `area.rs` defines area shortcuts and
+  `settings/layout.rs` maps topics and tabs. Keep the [help map](../box/help/README.md) in step.
+- **Side panel.** Each conversation keeps its tabs. Files, changes, terminals and browser
+  use that conversation’s computer and worktree. A narrow window overlays the panel.
+  Hiding it preserves its width.
 
-Shots (`gpui/shots/screens-*-{light,dark}.png`), from the stand-in at a fixed time:
+For offscreen app shots, from `gpui/` pass the screen names after `--`.
 
 ```sh
-../scripts/cargo-locked.sh run -p kuvo --features shots --bin shots [-- conversation landing asking narrow empty]
+../scripts/cargo-locked.sh run -p kuvo --features shots --bin shots -- conversation landing asking narrow empty
 ```
+
+Output goes to `gpui/shots/screens-<screen>-{light,dark}.png` using the stand-in at a fixed time.
 
 ## Drawing contracts
 
@@ -143,10 +105,8 @@ Shots (`gpui/shots/screens-*-{light,dark}.png`), from the stand-in at a fixed ti
   the selection; ordered message keys, content paths and byte offsets let it survive streaming
   and paging. Copy rebuilds units from conversation data, not the visible rows, so it spans
   offscreen messages without relayout. Chrome and controls are not selectable text.
-- The theme owns semantic tokens and text roles. The system UI font is used on macOS; GPUI’s
-  font matching needs weight 520 to select SF Medium. The proposed negative letter spacing is
-  recorded but not applied because text styles have no tracking control. Brand marks use the
-  approved maker colors (Claude orange, the other marks monochrome); changes are a brand decision.
+- Use [theme roles and colours](../docs/ui-pieces.md#theme). GPUI’s font matching needs
+  weight 520 to select SF Medium on macOS.
 - Virtualized lists preserve scroll by splicing changed rows rather than resetting the list.
   The conversation follows its tail only while the reader is at the bottom. Menus return focus
   only if they still own it, not when their selected action intentionally moved focus.
@@ -202,20 +162,9 @@ The client draws the box's compatibility status from `kuvo/info`. A box
 that's behind can still do ordinary work. If a request cannot be supported
 or authorized, the box supplies the refusal.
 
-```rust
-use kuvo_box::{BoxClient, Draft, Timing};
-
-let client = BoxClient::this_mac(&home)?;
-let info = client.connect()?;
-let sessions = client.follow_sessions(Timing::default());
-let draft = Draft::new(BoxClient::new_id(), "/plan sketch it");
-client.send_draft("ses_…", &draft, None)?;
-```
-
-The current composer sends slash commands through the typed route. The box
-also describes stored message parts. The desktop retains a send's ID while
-retrying. Its session lists, conversations, queues and areas still use
-separate follows. The shared event line and merged session lists are pending.
+`kuvo_box/src/follow.rs` selects the merged session list and shared event line where the
+box advertises them. Keep the fallback for older boxes. The app retains a send’s ID if it
+has to offer it again after losing contact. The box owns delivery and retries.
 See [message delivery](../docs/architecture/message-delivery.md).
 
 To list sessions against the stand-in:
