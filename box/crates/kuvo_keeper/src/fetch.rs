@@ -47,6 +47,9 @@ const PACE: Pace = Pace {
 };
 /// How long a download may say nothing.
 const SILENT: Duration = Duration::from_secs(60);
+/// How long one try at a pack goes on for: long enough for the largest there can be on an ordinary
+/// connection, and for today's on a very slow one.
+pub(crate) const PACK: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub struct Fetcher {
@@ -207,7 +210,7 @@ impl Failure {
         match self {
             Self::Request(source) => io::Error::other(source),
             Self::Local(source) => source,
-            Self::TooLarge => io::Error::other("It's larger than a release can be."),
+            Self::TooLarge => io::Error::other("It's larger than it should be."),
             Self::Silent => io::Error::new(io::ErrorKind::TimedOut, "It didn't answer in time."),
         }
     }
@@ -600,14 +603,64 @@ mod tests {
             let (second, _) = stand_in(Answers::Files(vec![(name, b"the pack".to_vec())]));
             let fetcher = fetcher(&first, &second);
             assert_eq!(got(candidate.archive(&home, &keys(), &fetcher).await.unwrap()), b"the pack");
-            assert_eq!(candidate.download(&fetcher).await.unwrap(), b"the pack");
         }
         let (candidate, first) = first(Answers::Files(Vec::new())).await;
         let (second, _) = stand_in(Answers::Files(vec![(name, b"another pack".to_vec())]));
         let fetcher = fetcher(&first, &second);
-        for error in [candidate.archive(&home, &keys(), &fetcher).await.map(drop).unwrap_err(), candidate.download(&fetcher).await.map(drop).unwrap_err()] {
-            assert_eq!(crate::fleet::release_error_message(&error), "It answered 404.", "the first's, not a damaged pack");
+        let error = candidate.archive(&home, &keys(), &fetcher).await.map(drop).unwrap_err();
+        assert_eq!(crate::fleet::release_error_message(&error), "It answered 404.", "the first's, not a damaged pack");
+    }
+
+    /// What's sent to a computer over SSH, downloaded or from the release that's here.
+    #[tokio::test]
+    async fn an_installers_media_has_the_whole_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        let (first, _) = stand_in(Answers::Files(vec![("download/v0.8.2/box.tar.gz", b"the pack".to_vec())]));
+        let named = signed(&release("0.8.2", &format!("{first}/download/v0.8.2/box.tar.gz"), b"the pack"), &key(7));
+        let candidate = Candidate::verify(String::from_utf8(named.clone()).unwrap(), &keys()).unwrap();
+        let has = async |fetcher: Fetcher| {
+            let media = candidate.installer_media(&home, crate::manifest::local_target().unwrap(), &fetcher).await.unwrap();
+            let mut archive = tar::Archive::new(media.archive);
+            let mut files = std::collections::BTreeMap::new();
+            for entry in archive.entries().unwrap() {
+                let mut entry = entry.unwrap();
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+                files.insert(entry.path().unwrap().to_str().unwrap().to_owned(), bytes);
+            }
+            assert_eq!(files.keys().collect::<Vec<_>>(), ["box.tar.gz", "boxes.json", "kuvo-install"]);
+            assert_eq!((&files["box.tar.gz"][..], &files["boxes.json"]), (&b"the pack"[..], &named));
+        };
+        has(fetcher(&first, &nobody())).await;
+        let kept = candidate.local().unwrap().target().unwrap().folder(home.root());
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("pack"), b"the pack").unwrap();
+        has(fetcher(&nobody(), &nobody())).await;
+    }
+
+    /// (Before 0.8.0-beta.105 a pack over 100 MB was refused, whatever its release said.)
+    #[tokio::test]
+    async fn a_pack_is_downloaded_as_large_as_its_release_says_and_no_larger() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        let (name, large) = ("download/v0.8.2/box.tar.gz", vec![7; 100_000_001]);
+        let (first, _) = stand_in(Answers::Files(vec![(name, large.clone())]));
+        let fetcher = fetcher(&first, &nobody());
+        let naming = |size: Option<u64>| {
+            let mut release = release("0.8.2", &format!("{first}/{name}"), &large);
+            if let Some(size) = size {
+                release["packs"][crate::manifest::local_target().unwrap()]["size"] = size.into();
+            }
+            Candidate::verify(String::from_utf8(signed(&release, &key(7))).unwrap(), &keys()).unwrap()
+        };
+        for size in [Some(100_000_001), None] {
+            let pack = naming(size).archive(&home, &keys(), &fetcher).await.unwrap();
+            assert_eq!(pack.metadata().unwrap().len(), 100_000_001);
         }
+        let refused = naming(Some(100_000_000)).archive(&home, &keys(), &fetcher).await.unwrap_err();
+        assert_eq!(refused.to_string(), "It's larger than it should be.");
     }
 
     /// A feed whose certificate comes from an authority only the system knows: a company's.

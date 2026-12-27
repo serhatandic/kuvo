@@ -20,7 +20,7 @@ use kuvo_store::{files, home::Home};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    fetch::begun,
+    fetch::{PACK, begun},
     fleet::{Candidate, Fetcher},
     manifest::AppPack,
     staging,
@@ -35,8 +35,6 @@ use kuvo_installed_app::versions::MADE_FROM;
 const ROOM: u64 = 500_000_000;
 /// How long the new version has to say what it is. (Its first run is also a virus scan's first look.)
 const ANSWERS: Duration = Duration::from_secs(90);
-/// How long one try at a download goes on for; the next goes on from there.
-const DOWNLOADS: Duration = Duration::from_secs(3600);
 
 /// What an update is made ready from.
 pub struct Target {
@@ -222,7 +220,7 @@ async fn download(place: &Arc<Place>, target: &Arc<Target>, kept: u64) -> Result
     let (fetcher, pack) = (&place.fetcher, &target.pack);
     let mut second = fetcher.second(&pack.url);
     let mut waits = fetcher.waits();
-    let until = tokio::time::Instant::now() + DOWNLOADS;
+    let until = tokio::time::Instant::now() + PACK;
     while part.have < pack.size {
         place.go_on()?;
         let went = tokio::time::timeout_at(until, go_on_from(&pack.url, None, place, pack, &mut part)).await;

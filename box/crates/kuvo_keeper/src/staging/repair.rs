@@ -1,21 +1,20 @@
 //! Repair only the selected installed release, never another version or an
 //! unsigned file supplied by a visiting Mac.
 use super::{
-    Contents, DigestFile, MAX_ENVELOPE, MAX_EXPANDED, MAX_PACK, contents, has_programs, names,
-    read_release,
+    Contents, DigestFile, MAX_ENVELOPE, contents, has_programs, names, read_release, unpacked,
+    verify_pack,
 };
 use crate::{
     fleet,
     manifest::{self, SignedRelease},
 };
-use flate2::read::GzDecoder;
 use kuvo_store::{files, format::ObjectFormat, home::Home};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek as _},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -105,12 +104,9 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
     if !safe_folder(home, &folder) || !receipt_matches(&folder, &reference)? {
         return Ok(first);
     }
-    let Ok(bytes) = candidate.download_or_held(home, key, &fetcher).await else {
+    let Ok(mut pack) = candidate.archive(home, key, &fetcher).await else {
         return Ok(first);
     };
-    if !reference.matches_bytes(&bytes) {
-        return Ok(first);
-    }
     let lock = match crate::lease::Lease::take(home, crate::lease::STAGING) {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(first),
@@ -124,7 +120,7 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
     {
         return Ok(first);
     }
-    files::write_secret(&folder.join("pack"), &bytes)?;
+    files::write_generated(&folder.join("pack"), |file| io::copy(&mut pack, file).map(drop))?;
     files::write_secret(&folder.join("boxes.json"), candidate.envelope().as_bytes())?;
     drop(lock);
     // Take a fresh SystemTime for the repair file-age checks.
@@ -217,20 +213,26 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
     if !signed.launches_rust() {
         return Ok(none("otherVersion"));
     }
-    let reference = signed.reference(signed.pack_for(manifest::local_target()?)?);
+    let named = signed.pack_for(manifest::local_target()?)?;
+    let reference = signed.reference(named);
     if reference.target()? != selected || !receipt_matches(&folder, &reference)? {
         return Ok(none("otherVersion"));
     }
-    let Ok(bytes) = read_release(&pack, MAX_PACK) else {
+    let Ok(mut archive) = fs::File::open(&pack) else {
         return Ok(none("noRelease"));
     };
-    if manifest::sha256(&bytes) != reference.sha256 {
-        // The pack is separate from the programs being used. Never remove the
-        // installed release because the repair copy of its pack has gone bad.
-        files::remove_file_synced(&pack)?;
-        return Ok(json!({"formatVersion":1,"result":"damaged","version":reference.version}));
+    match verify_pack(&mut archive, named) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            // The pack is separate from the programs being used. Never remove the
+            // installed release because the repair copy of its pack has gone bad.
+            drop(archive);
+            files::remove_file_synced(&pack)?;
+            return Ok(json!({"formatVersion":1,"result":"damaged","version":reference.version}));
+        }
+        Err(_) => return Ok(none("noRelease")),
     }
-    let Ok((packed_manifest, expected)) = packed_files(&bytes, &signed, &reference) else {
+    let Ok((packed_manifest, expected)) = packed_files(&archive, &signed, &reference) else {
         return Ok(none("failed"));
     };
     let manifest = folder.join("box.json");
@@ -264,7 +266,8 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
         // The signed pack digest has already been checked. Extract only the
         // wrong files, checking each one's listed digest before publishing any.
         // An ordinary Mac visit whose files are sound writes no large copies.
-        let Ok(replacements) = replacements(draft.path(), &bytes, &wrong, &lock) else {
+        archive.rewind()?;
+        let Ok(replacements) = replacements(draft.path(), &archive, &wrong, &lock) else {
             return Ok(none("failed"));
         };
         // Recheck the file-age gate at SystemTime precision.
@@ -292,11 +295,11 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
 }
 
 fn packed_files(
-    bytes: &[u8],
+    pack: impl Read,
     signed: &SignedRelease,
     reference: &manifest::ReleaseRef,
 ) -> io::Result<(Vec<u8>, BTreeMap<String, String>)> {
-    let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_EXPANDED));
+    let mut archive = unpacked(pack);
     for entry in archive.entries()? {
         let entry = entry?;
         if !matches!(entry.path_bytes().as_ref(), b"box.json" | b"./box.json") {
@@ -332,11 +335,11 @@ fn packed_files(
 
 fn replacements(
     draft: &Path,
-    bytes: &[u8],
+    pack: impl Read,
     wrong: &BTreeMap<String, (PathBuf, String)>,
     lease: &crate::lease::Lease,
 ) -> io::Result<BTreeMap<String, PathBuf>> {
-    let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_EXPANDED));
+    let mut archive = unpacked(pack);
     let mut kept = BTreeMap::new();
     for entry in archive.entries()? {
         let mut entry = entry?;

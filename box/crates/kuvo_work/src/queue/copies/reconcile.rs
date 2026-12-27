@@ -7,7 +7,7 @@
 //! the stamp alone. That edit succeeds the stamped value, even on a slow clock.
 
 use super::files::Row;
-use crate::queue::{items::notes, mentions::Index, store};
+use crate::queue::{attachments::staging::{fold, split_name}, items::notes, mentions::Index, store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -41,7 +41,7 @@ fn fields<'a>(a: &'a Value, b: &'a Value) -> BTreeSet<&'a str> {
         .flat_map(|v| v.as_object())
         .flat_map(|v| v.keys())
         .map(String::as_str)
-        .filter(|key| !["n:", "e:", "h:", "c:"].iter().any(|prefix| key.starts_with(prefix)))
+        .filter(|key| !["n:", "e:", "h:", "c:", "f:"].iter().any(|prefix| key.starts_with(prefix)))
         .filter(|f| {
             !matches!(
                 *f,
@@ -129,6 +129,14 @@ pub(in crate::queue) fn record(before: &Value, item: &mut Value, computer: &str,
                 item[CLOCK][format!("c:{id}")] = json!([at, computer]);
             }
         }
+    }
+    // A copy that still has a file taken away here doesn't bring it back.
+    if before["files"] != item["files"] {
+        let kept: HashSet<_> = store::array(item.get("files")).iter().map(file_id).collect();
+        for id in store::array(before.get("files")).iter().map(file_id).filter(|id| !kept.contains(id)) {
+            item[CLOCK][format!("f:{id}")] = json!([at, computer]);
+        }
+        forget_files(item);
     }
     // Binding a mention later is not an edit to the words. If two copies have
     // the same words we can share their bindings without advancing the text clock.
@@ -316,6 +324,18 @@ impl<'a> Side<'a> {
     }
 }
 
+/// An item remembers this many of the files taken off it, the last ones.
+const FILES_GONE: usize = 200;
+
+fn forget_files(item: &mut Value) {
+    let Some(map) = item.get_mut(CLOCK).and_then(Value::as_object_mut) else { return };
+    let mut gone: Vec<_> = map.iter().filter(|(key, _)| key.starts_with("f:")).map(|(key, stamp)| (stamp[0].as_i64(), key.clone())).collect();
+    gone.sort_unstable();
+    for (_, key) in &gone[..gone.len().saturating_sub(FILES_GONE)] {
+        map.remove(key);
+    }
+}
+
 /// The history moved on past a line that was taken out: no older copy can bring it back.
 fn forget_lines(item: &mut Value) {
     let events = store::array(item.get("events"));
@@ -382,6 +402,43 @@ struct Merge<'a> {
     follows: (bool, bool),
     result: Value,
     conflicts: BTreeMap<String, Value>,
+    /// The attachments of both, where each has some of its own.
+    files: Option<(Value, Stamp)>,
+}
+
+/// What names one attachment of an item, whatever the item calls it since: a second one of its name
+/// gets another as two copies meet.
+fn file_id(file: &Value) -> String {
+    let named = if file["named"].is_string() { &file["named"] } else { &file["name"] };
+    match (&file["anchor"], &file["sha256"]) {
+        (anchor @ Value::String(_), _) => check(anchor),
+        (_, digest @ Value::String(_)) => check(&json!([digest, file["at"]])),
+        _ => check(&json!([named, file["size"], file["at"]])),
+    }
+}
+
+/// The attachments of both, without those that either took away (`gone`): each is a file someone put
+/// there, not another version of one field. Two of one name are both kept, the second under a new one.
+fn both_files(won: &Value, lost: &Value, gone: impl Fn(&str) -> bool) -> Value {
+    let mut files: Vec<Value> = Vec::new();
+    let mut names = HashSet::new();
+    let ids: HashSet<_> = store::array(Some(won)).iter().map(file_id).collect();
+    let others = store::array(Some(lost)).iter().filter(|file| !ids.contains(&file_id(file)));
+    for file in store::array(Some(won)).iter().chain(others) {
+        let Some(name) = file["name"].as_str().filter(|_| !gone(&file_id(file))) else { continue };
+        let mut file = file.clone();
+        if !names.insert(fold(name)) {
+            let (stem, extension) = split_name(name);
+            let free = (2..).map(|number| format!("{stem} {number}{extension}")).find(|name| names.insert(fold(name))).expect("a free name");
+            // (Without a digest it's found on a disk only by the name it has there.)
+            if !file["sha256"].is_string() && !file["named"].is_string() {
+                file["named"] = name.into();
+            }
+            file["name"] = free.into();
+        }
+        files.push(file);
+    }
+    files.into()
 }
 
 impl Merge<'_> {
@@ -392,13 +449,14 @@ impl Merge<'_> {
     fn offline_edits(&mut self) {
         let (a, b) = (&self.first["offlineEdits"], &self.other["offlineEdits"]);
         for (key, stamp) in self.other[CLOCK].as_object().into_iter().flatten() {
-            if key.starts_with("c:") {
+            if key.starts_with("c:") || key.starts_with("f:") {
                 let prior = &self.result[CLOCK][key];
                 if (stamp[0].as_i64(), stamp[1].as_str()) > (prior[0].as_i64(), prior[1].as_str()) {
                     self.result[CLOCK][key] = stamp.clone();
                 }
             }
         }
+        forget_files(&mut self.result);
         if a == b || !b.is_object() {
             return;
         }
@@ -512,6 +570,15 @@ impl Merge<'_> {
             // the losing stamp would turn it into another edit on every merge.
             set(&mut self.result, key, &won);
         }
+        if key == "files" {
+            // (Where nothing conflicts, what either took away still goes.)
+            let both = both_files(new, if conflict { old } else { &Value::Null }, |id| [self.first, self.other].iter().any(|item| !item[CLOCK][format!("f:{id}")].is_null()));
+            if store::array(Some(&both)) != store::array(Some(new)) {
+                let at = won.0.max(lost.0).saturating_add(1);
+                self.files = Some((both.clone(), Stamp(at, String::new(), check(&both), won.2)));
+            }
+            return take;
+        }
         let comment = key.starts_with("n:");
         let readable = if comment {
             // (A comment deleted as it was stays deleted.)
@@ -528,7 +595,6 @@ impl Merge<'_> {
                     | "assignee"
                     | "progress"
                     | "links"
-                    | "files"
                     | "relations"
                     | "source"
                     | "owner"
@@ -708,6 +774,7 @@ pub(in crate::queue) fn join_in(a: (&Row, &Links), b: (&Row, &Links)) -> Row {
         follows,
         result: first.item.clone(),
         conflicts: Default::default(),
+        files: None,
     };
     let mut body = &first.item;
     for key in fields(&first.item, &other.item).into_iter().filter(|key| *key != "owner") {
@@ -721,6 +788,10 @@ pub(in crate::queue) fn join_in(a: (&Row, &Links), b: (&Row, &Links)) -> Row {
                 merge.result.as_object_mut().unwrap().remove(key);
             }
         }
+    }
+    if let Some((both, stamp)) = merge.files.take() {
+        merge.result["files"] = both;
+        set(&mut merge.result, "files", &stamp);
     }
     // (Whose it is counts, also where a row doesn't repeat it.)
     let owner = if merge.choose("owner", &json!(first.owner), &json!(other.owner)) { &other.owner } else { &first.owner };

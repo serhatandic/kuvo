@@ -879,3 +879,111 @@ fn what_two_mains_each_changed_in_the_same_item_is_kept_from_both() {
     two_mains(true);
     two_mains(false);
 }
+
+fn with_files(from: &Row, files: Value, computer: &str, at: i64) -> Row {
+    let mut to = from.clone();
+    to.item["files"] = files;
+    to.item["updated"]["at"] = at.into();
+    reconcile::record(&from.item, &mut to.item, computer, at);
+    to
+}
+
+/// Whichever computer brings them together, and however often any of them comes again.
+fn joined_for_good(one: &Row, two: &Row, older: &[&Row]) -> Row {
+    let both = reconcile::join(one, two);
+    assert_eq!(reconcile::join(two, one).item, both.item);
+    for old in [one, two].iter().chain(older) {
+        assert_eq!(reconcile::join(&both, old).item, both.item);
+        assert_eq!(reconcile::join(old, &both).item, both.item);
+    }
+    both
+}
+
+/// Two mains in turn each took a file of the same name, and then one changed something else.
+#[test]
+fn files_attached_on_both_sides_of_a_fork_all_stay() {
+    let file = |name: &str, digest: &str, at: i64| json!({"name":name,"size":4,"sha256":digest,"type":"text/plain","at":at});
+    let common = with_files(&base(), json!([file("notes.txt", "common", 2)]), "first", 2);
+    let first = with_files(&common, json!([file("notes.txt", "common", 2), file("spec.txt", "theirs", 6)]), "first", 6);
+    let mut second = with_files(&common, json!([file("notes.txt", "common", 2), file("spec.txt", "ours", 5)]), "second", 5);
+    let before = second.item.clone();
+    second.item["priority"] = "high".into();
+    second.item["updated"]["at"] = 7.into();
+    reconcile::record(&before, &mut second.item, "second", 7);
+
+    let both = joined_for_good(&first, &second, &[&common]);
+    assert_eq!(both.item["files"], json!([file("notes.txt", "common", 2), file("spec.txt", "theirs", 6), file("spec 2.txt", "ours", 5)]));
+    assert_eq!(both.item["priority"], "high");
+    assert!(both.item["notes"].as_array().is_none_or(Vec::is_empty), "nothing was lost, so nothing is said: {}", both.item);
+    // One taken off after that stays off.
+    let fewer = with_files(&both, json!([file("notes.txt", "common", 2), file("spec 2.txt", "ours", 5)]), "second", 9);
+    assert_eq!(joined_for_good(&both, &fewer, &[&first, &second, &common]).item["files"], fewer.item["files"]);
+}
+
+/// A copy that was only behind, or attached something else meanwhile, doesn't bring back a file
+/// that was taken off the item: its bytes are gone.
+#[test]
+fn a_file_taken_off_an_item_stays_off() {
+    let file = |name: &str, at: i64| json!({"name":name,"size":4,"sha256":name,"type":"text/plain","at":at});
+    let old = with_files(&base(), json!([file("a.txt", 2)]), "main", 2);
+    let more = with_files(&old, json!([file("a.txt", 2), file("b.txt", 3)]), "main", 3);
+    let main = with_files(&more, json!([file("b.txt", 3)]), "main", 4);
+    assert_eq!(joined_for_good(&main, &old, &[&more]).item["files"], json!([file("b.txt", 3)]));
+    let member = with_files(&old, json!([file("a.txt", 2), file("c.txt", 9)]), "member", 9);
+    let both = joined_for_good(&main, &member, &[&old, &more]);
+    assert_eq!(both.item["files"], json!([file("c.txt", 9), file("b.txt", 3)]));
+}
+
+/// The same after a third copy took off what the merge of two others still had.
+#[test]
+fn files_taken_off_stay_off_whatever_the_order_of_three_copies() {
+    let file = |name: &str, at: i64| json!({"name":name,"size":4,"sha256":name,"type":"text/plain","at":at});
+    let common = with_files(&base(), json!([file("x.txt", 2)]), "main", 2);
+    let more = with_files(&common, json!([file("x.txt", 2), file("a.txt", 5)]), "lab", 5);
+    let cleared = with_files(&more, json!([]), "spare", 15);
+    let other = with_files(&common, json!([]), "main", 20);
+    let first = reconcile::join(&reconcile::join(&other, &more), &cleared);
+    let second = reconcile::join(&other, &reconcile::join(&more, &cleared));
+    assert_eq!((&first.item["files"], &second.item["files"]), (&json!([]), &json!([])));
+    assert_eq!(reconcile::join(&first, &second).item["files"], json!([]));
+}
+
+/// An agent can attach two files with the same bytes at once.
+#[test]
+fn two_files_with_the_same_bytes_both_stay() {
+    let file = |name: &str, digest: &str, at: i64| json!({"name":name,"size":4,"sha256":digest,"type":"text/plain","at":at});
+    let twins = with_files(&base(), json!([file("a.txt", "same", 9), file("b.txt", "same", 9)]), "main", 9);
+    let other = with_files(&base(), json!([file("c.txt", "other", 4)]), "member", 4);
+    assert_eq!(joined_for_good(&twins, &other, &[]).item["files"],
+        json!([file("a.txt", "same", 9), file("b.txt", "same", 9), file("c.txt", "other", 4)]));
+}
+
+/// An item whose picture is replaced again and again remembers the last ones taken off.
+#[test]
+fn an_item_remembers_only_so_many_files_taken_off_it() {
+    let file = |at: i64| json!([{"name":"screen.png","size":4,"sha256":"digest","type":"image/png","at":at}]);
+    let mut item = with_files(&base(), file(2), "main", 2);
+    for at in 3..=300 { item = with_files(&item, file(at), "main", at); }
+    let gone = |row: &Row| row.item["revisions"].as_object().unwrap().keys().filter(|key| key.starts_with("f:")).count();
+    assert_eq!(gone(&item), 200);
+    let behind = with_files(&with_files(&base(), file(2), "main", 2), json!([]), "member", 400);
+    assert_eq!(gone(&joined_for_good(&item, &behind, &[])), 200);
+}
+
+/// A file from before files had a digest gets another name once, and is still found by its own.
+#[test]
+fn a_file_without_a_digest_is_renamed_once() {
+    let old = json!({"name":"spec.txt","size":4,"type":"text/plain","at":1});
+    let new = json!({"name":"spec.txt","size":7,"sha256":"new","type":"text/plain","at":5});
+    let other = json!({"name":"b.png","size":7,"sha256":"other","type":"image/png","at":4});
+    let mut common = base();
+    common.item["files"] = json!([]);
+    // Each side had something of its own, one of them the old file.
+    let first = with_files(&common, json!([new]), "first", 5);
+    let second = with_files(&common, json!([old, other]), "second", 4);
+    let both = joined_for_good(&first, &second, &[]);
+    let renamed = json!({"name":"spec 2.txt","named":"spec.txt","size":4,"type":"text/plain","at":1});
+    assert_eq!(both.item["files"], json!([new, renamed, other]));
+    let without = with_files(&both, json!([new, other]), "first", 9);
+    assert_eq!(joined_for_good(&without, &second, &[&both]).item["files"], json!([new, other]));
+}

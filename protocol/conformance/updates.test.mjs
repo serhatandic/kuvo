@@ -2158,7 +2158,8 @@ test("Rust prepares its target without changing the selected release and its kee
     const tar = path.join(release, `${name}.tar`);
     const archived = spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { encoding: "utf8", timeout: 90000 });
     assert.equal(archived.status, 0, archived.stderr);
-    const bytes = gzipSync(fs.readFileSync(tar), { level: 1 });
+    // (A debug box is close to the 100 MB sign-box.mjs lets 0.8.0 be.)
+    const bytes = gzipSync(fs.readFileSync(tar), { level: 3 });
     write(path.join(release, `${name}.tar.gz`), bytes);
     return digest(bytes);
   };
@@ -2177,8 +2178,10 @@ test("Rust prepares its target without changing the selected release and its kee
     engine: body.engine, spreads: true, pack: { url: `https://example.invalid/${bridgeName}`,
       sha256: body.pack.sha256, size: fs.statSync(legacy).size } }, key)));
   const signer = fileURLToPath(new URL("../../scripts/sign-box.mjs", import.meta.url));
+  const others = path.join(release, "others.tar.gz");
+  write(others, gzipSync("pack"));
   const entries = Object.values(targets).flatMap(name => [
-    "--target", name, name === target ? file : legacy, `https://example.invalid/${name === target ? "target" : name}.tar.gz`,
+    "--target", name, name === target ? file : others, `https://example.invalid/${name === target ? "target" : name}.tar.gz`,
   ]);
   const signing = spawnSync(process.execPath, [
     signer, version, legacy, body.pack.url, metadata, ...entries, "--bridge", bridgeEnvelope,

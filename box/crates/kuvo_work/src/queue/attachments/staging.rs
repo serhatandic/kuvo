@@ -691,11 +691,11 @@ impl Drop for Published {
     }
 }
 
-fn fold(name: &str) -> String {
+pub(in crate::queue) fn fold(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
 }
 
-fn split_name(name: &str) -> (&str, &str) {
+pub(in crate::queue) fn split_name(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(at) if at > 0 && name != ".." => name.split_at(at),
         _ => (name, ""),

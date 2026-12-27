@@ -828,7 +828,7 @@ mod tests {
         // (The trusted keys here are Kuvo's own: what this computer runs is refused before them.)
 
         // Preparation, from the feed's download or a release given whole.
-        let prepared = crate::staging::prepare(&home, &newer, target, b"not read", envelope.as_bytes(), &keys(), |_| {});
+        let prepared = crate::staging::prepare(&home, &newer, target, std::io::Cursor::new(b"not read"), envelope.as_bytes(), &keys(), |_| {});
         assert!(prepared.is_err_and(|error| is_behind(&error)), "prepare");
 
         // An installer's media, put in place of an older box.

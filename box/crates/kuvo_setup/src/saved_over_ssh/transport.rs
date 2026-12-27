@@ -1,6 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::ExitStatus,
     time::{Duration, Instant},
@@ -98,7 +98,7 @@ impl Connection {
     pub(super) fn run(
         &self,
         command: &str,
-        input: Vec<u8>,
+        input: impl Read + Send,
         limit: Duration,
     ) -> io::Result<Ran> {
         let mut spawn = self.trusted_command()?;
@@ -118,7 +118,7 @@ impl Connection {
             probe
                 .args
                 .extend(["-G".into(), "--".into(), self.address.as_str().into()]);
-            let effective = execute(probe, Vec::new(), Duration::from_secs(10))?;
+            let effective = execute(probe, io::empty(), Duration::from_secs(10))?;
             if !effective.status.success() {
                 return Err(io::Error::other("Could not read the SSH configuration."));
             }
@@ -203,7 +203,7 @@ impl Connection {
     }
 }
 
-fn execute(mut spawn: Spawn, input: Vec<u8>, limit: Duration) -> io::Result<Ran> {
+fn execute(mut spawn: Spawn, mut input: impl Read + Send, limit: Duration) -> io::Result<Ran> {
     spawn.stdin = Stdio::Pipe;
     spawn.stdout = Stdio::Pipe;
     spawn.stderr = Stdio::Pipe;
@@ -214,7 +214,7 @@ fn execute(mut spawn: Spawn, input: Vec<u8>, limit: Duration) -> io::Result<Ran>
     std::thread::scope(move |scope| {
         scope.spawn(move || {
             if let Some(mut stdin) = stdin {
-                let _ = stdin.write_all(&input);
+                let _ = io::copy(&mut input, &mut stdin);
             }
         });
         let out = scope.spawn(move || read(stdout));
@@ -361,7 +361,7 @@ esac
             let ran = connection
                 .run(
                     "true",
-                    Vec::new(),
+                    io::empty(),
                     Duration::from_secs(5),
                 )
                 .unwrap();

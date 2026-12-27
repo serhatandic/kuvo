@@ -39,8 +39,8 @@ export const target = targets[`${process.platform}:${process.arch}`];
 
 /**
  * The tested program as a release ships it: without its symbols (box/Cargo.toml's release profile).
- * A debug build's symbols alone are over 200 MB, and the updater refuses a pack over 100 MB
- * (`MAX_PACK`), about three times a real one. Elsewhere than on a Mac, build it without them
+ * A debug build's symbols alone are over 200 MB, and a Kuvo before 0.8.0-beta.105 refuses a pack
+ * over 100 MB, about twice a real one. Elsewhere than on a Mac, build it without them
  * (docs/testing.md).
  */
 const stripped = new Map();
