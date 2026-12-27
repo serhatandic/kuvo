@@ -50,6 +50,12 @@ impl Offer {
     pub fn answers(&self, from: &str, at: (u64, u64)) -> bool {
         self.from == from && self.at == at && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
     }
+
+    /// The member asks from another place than this was for, and the list is still the same: what
+    /// was sent moved it there.
+    pub fn arrived(&self, from: &str, at: (u64, u64)) -> bool {
+        self.at == at && self.from != from
+    }
 }
 
 /// The pages of a whole list as they come in. However long it is, it's taken: this computer is to
@@ -96,7 +102,9 @@ impl Asking {
 
     /// It has what it asked for, or the main said it lacks nothing.
     pub fn answered(&mut self, main: ComputerKey) {
-        *self = Self { contacted: Some(main), asked: None };
+        // An unsolicited announcement can arrive before the first request
+        // on this connection, or from the previous main after a handover.
+        if self.contacted == Some(main) { self.asked = None; }
     }
 
     /// A part of a long answer came in.
@@ -144,6 +152,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unsolicited_check_cannot_cancel_the_first_ask_after_restart() {
+        let mut member = Asking::default();
+        let main = [1; 32];
+        member.answered(main);
+        assert_eq!(member.due(main, Instant::now()), Some(Duration::ZERO));
+        let next = [2; 32];
+        assert!(member.asks(next, Instant::now()));
+        member.answered(main);
+        assert!(member.due(next, Instant::now()).is_some_and(|delay| !delay.is_zero()));
+    }
+
+    #[test]
     fn a_member_asks_once_on_each_connection_and_again_until_its_answered() {
         let (main, next) = ([1; 32], [2; 32]);
         let start = Instant::now();
@@ -169,6 +189,7 @@ mod tests {
         let (offer, _) = Offer::new("base", (2, 7));
         assert!(offer.answers("base", (2, 7)));
         assert!(!offer.answers("base", (2, 8)));
+        assert!(!offer.arrived("base", (2, 7)) && offer.arrived("after", (2, 7)) && !offer.arrived("after", (2, 8)));
     }
 
     /// 128 pages and 128 MB were once the most: a longer list never came, and said so.

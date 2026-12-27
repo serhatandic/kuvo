@@ -33,3 +33,44 @@ pub(in crate::queue) async fn served(home: &Path) -> (crate::queue::Runtime, Reg
 pub(in crate::queue) fn main_away(queue: &crate::queue::Runtime) {
     queue.start_link().0.sending_waiting.store(true, std::sync::atomic::Ordering::Release);
 }
+
+#[tokio::test]
+async fn only_an_issue_that_lost_a_queue_number_gets_a_replacement() {
+    use crate::queue::copies::files::{Row, merge_own};
+    let home = tempfile::tempdir().unwrap();
+    let (runtime, _kept) = standing(home.path()).await;
+    let writer = runtime.start_link().0;
+    // A main which has taken over and already holds a block of numbers.
+    if let Role::Main { setup, term } = writer.copies.role() {
+        use crate::queue::copies::files::{write_main, MainMark};
+        write_main(&writer.store, &MainMark { setup, term, ready: true, ..Default::default() }).unwrap();
+    }
+    writer.store.put_state(state::NUMBERS, &json!({"leases":[[4, 53]],"next":54})).unwrap();
+    let item = |letter: &str, at, issue| {
+        let stamp = json!({"at":at,"by":{"user":true}});
+        let mut row =
+            json!({"id":format!("wqi_{}",letter.repeat(20)),"title":"Test","status":"todo","created":stamp,"updated":stamp});
+        if issue {
+            row["source"] = json!({"kind":"github","ref":format!("gh:sample/project#{at}")});
+        }
+        if at < 3 {
+            row["number"] = json!(3);
+        }
+        Row::new("usr_you", row)
+    };
+    merge_own(
+        &writer.store,
+        vec![item("a", 1, false), item("b", 2, true), item("c", 3, true)],
+    )
+    .unwrap();
+    let before = writer.store.shared_items().unwrap();
+    let issue = before.iter().find(|item| item.id == format!("wqi_{}", "b".repeat(20))).unwrap();
+    assert!(issue.source().is_some() && issue.number.is_none(), "{:?}", issue.saved);
+    assert!(writer.waiting().await.unwrap(), "{:?} {:?}", writer.copies.role(), issue.saved);
+    writer.number_waiting(None).await.unwrap();
+    let mut items = writer.store.shared_items().unwrap().to_vec();
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(items[0].number, Some(3.));
+    assert_eq!(items[1].number, Some(4.), "{:?}", items[1].saved);
+    assert!(items[2].number.is_none());
+}

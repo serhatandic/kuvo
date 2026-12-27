@@ -378,9 +378,10 @@ pub const KEPT: &[Kept] = &[
     each("run/work/.*", 4, LOCK),
     rows("run/work-queue/queue.db", &[
         table("item", ITEM), table("note", ITEM), table("event", ITEM), table("mention", ITEM), table("part", ITEM),
-        table("version", ITEM), table("said", ITEM), table("change", "Every computer has it"), table("fence", "30 days"),
+        table("version", ITEM), table("said", ITEM), table("change", "Every computer has it"), table("fence", "It stays, a short line for each item that's gone for good: no backup may bring one back"),
         table("made", "30 days"), table("receipt", "30 days"), table("state", ONE), table("step", "The newest 2,000"),
     ], ONE),
+    whole("run/work-queue/queue.kept", 4, ONE),
     theirs("run/work-queue/files/", "Its item is deleted"),
     theirs("run/work-queue/staging/", "The change is made, or the next start"),
     each("run/work-queue/refused/*.json", 16 * MB, "The person has seen it"),

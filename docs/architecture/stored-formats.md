@@ -32,7 +32,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Encrypted backup archives | disk `kuvo-backups/<source>/<point>.kuvo`; SSH `~/.kuvo-backups/<source>/<point>.kuvo`; relay `~/.kuvo-backups/relay/<setup>/<owner>/<source>/<point>.kuvo` | `KUVO backup 1` magic, authenticated with source and point. The source owns its archives and a deposit can outlive the box's removal. A relay receiver holds only ciphertext under accepted membership. Nothing makes or restores one any more: only a point an accepted removal relies on is still read, from a disk. |
 | Relay backup upload reservations | `~/.kuvo-backups/relay/<setup>/<owner>/{.upload.json,.upload.partial}` | v1, read with validated unmarked v0. The receiver writes it under its store lock. Unsupported versions are preserved and block allocations that cannot count their size; published archives stay servable after a rollback. No current version receives them. |
 | Offline edit proposals and recovery | `run/owned-data/edit-{outbox,snapshots}/` | One format-1 record family each (layout 7). Pending drafts and recovery text are local, cached owner views are replaceable. Accepted history and receipts travel with the items, `bot.json` and signed setup entries. |
-| Work Queue | `run/work-queue/queue.db{,-wal,-shm}`, `run/work-queue/refused/` | SQLite, `user_version` 2: an item's notes, history and other lists have a row for each entry. Version 1 (0.8.0-beta.104) had each item as one text, and is taken on in one transaction when the Work Queue is first opened, which is after the update is confirmed; an item that can't be read, a full disk or a cut leaves it as it was, and the Work Queue says it can't be read. A newer version closes only the Work Queue, and leaves the file as it is. The running Kuvo is its only writer; setup reads it as it was last saved. One change is one transaction: the items, their history and links, its receipt and the count of the main's changes. See [the Work Queue's database](#the-work-queues-database). A permanently refused waiting write is kept as a readable file in `refused/`. |
+| Work Queue | `run/work-queue/queue.db{,-wal,-shm}`, `run/work-queue/queue.kept`, `run/work-queue/refused/` | SQLite, `user_version` 2: an item's notes, history and other lists have a row for each entry. Version 1 (0.8.0-beta.104) had each item as one text, and is taken on in one transaction when the Work Queue is first opened, which is after the update is confirmed; an item that can't be read, a full disk or a cut leaves it as it was, and the Work Queue says it can't be read. A newer version closes only the Work Queue, and leaves the file as it is. The running Kuvo is its only writer; setup reads it as it was last saved. One change is one transaction: the items, their history and links, its receipt and the count of the main's changes. See [the Work Queue's database](#the-work-queues-database). A permanently refused waiting write is kept as a readable file in `refused/`. |
 | Managed attachment files | `run/work-queue/files/`, session attachments, `agents/attachment-uses.sqlite`, `run/owned-data/outgoing/<operation>/<sha256>/<name>`, `run/owned-data/incoming/<sha256>/` | External. Byte streams; type, name, hash and size live in the owning item, transfer manifest or waiting draft (`run/owned-data/outbox/`, `kept: {id, size, mime}`). `outgoing` holds the files of messages to another computer until it has them; one without its draft is cleared as the box starts. `incoming` holds the parts of one on its way here, and goes when it's whole, or a week after its last part. An older box sends such a draft without its files, which its owner refuses, so it stays in the chat as not sent. `agents/attachment-uses.sqlite` (`user_version` 1) says whose files each conversation names, with its transcript's stamp then, so that a deletion reads only those that changed since. It holds IDs only, is made of the conversations, and one that's missing, damaged or of another version is made again. A file with content that's here already is written as its clone where the disk can (`kuvo_store::once`): each is a file of its own to every version. |
 | Engine database | `data/opencode/opencode*.db{,-wal,-shm}`, `data/opencode-migration/{private,working}.db`, `data/opencode-migration/kept*.db` | External. The engine owns it and its migration history. Used until OpenCode's one-time move to the person's own database (`data/opencode-native-migration.json`, version 1, says `complete`). From 0.8.0 on, `data/opencode/opencode.db` and the move's two copies go a day after the move, once the update is confirmed, no old program runs and everything in them was found in today's database. A release before 0.8.0 reads them only before its own move, so none needs them afterwards. Their readers (`legacy_opencode_database`, `mcp_oauth/opencode.rs`, `opencode/{migration,old_store}.rs`) can go in the first release that no longer updates from one before 0.8.0. What today's database lacks is kept in `kept*.db`: SQLite, `user_version` 1, private (0600), written once and never changed, with rows of the engine's own tables as they were (sign-ins the move left behind, saved permissions, conversations that differ and their projects). Nothing reads it, and other releases leave it where it is. A leaving person's sign-ins are cleared from it. |
 | Messages | `run/messages/messages.db{,-wal,-shm}` | SQLite, `user_version` 1; a newer version is refused and left as it is. One row for each message from when it's accepted, for each conversation's line and for each thing already done. The running Kuvo is its only writer. See [the messages' database](#the-messages-database). |
@@ -149,7 +149,113 @@ Backups shared with another computer carry the accepted setup, never the local i
 - `made (id, item, answer, at)`: each change of an item another computer asked for, saved with the change itself. `id` is the first 11 characters of the base64url SHA-256 of its operation, and the main sends it on with the change, so whichever computer is the main by then never makes the change again; `answer` is only where it was made. How long it's needed is `kuvo_store::age`'s rule: a row goes after 31 days, and a change asked for more than 30 days ago, or by its date only more than a day from now, is refused, so none is made again once its row has gone. No item carries receipts.
 - `step (n, mark, json)`: the last changes of the main's queue, on the main and on each computer with a copy: at most 2,000, of 4 MB in all. `mark` is the queue's check after one, and `json` is what other computers are sent of it (below). A new version in an item's `offlineEdits` says all of what the item says, so its `fields` aren't kept there: `was` has what the version before it said differently, and the change is put together from the item as it is now, the last one first (`copies/steps.rs`). An item that's gone for good has its last texts there only while an earlier change needs them for that. A computer that missed some gets exactly those; one that missed more gets the whole queue in pages.
 - `fence (kind, id, json)`: `deleted` and `departed` IDs.
-- `state (name, json)`: `labels`, `numbers` (the ledger: leadership epoch, accepted revision, leases, use), `main` (the main's count of its changes, and the `check` of its items at it), `copy` (how far this computer's copy goes, its `check`, and of whose list; a missing `check` is worked out from the items, the same on every computer that has them at that count), `moved`, `taken`, `opened`, `handed`, `github`, `github-account` and `peer:<key>` (what a computer on an older version told of its own items).
+- `state (name, json)`: `labels`, `numbers` (the ledger: leadership epoch, accepted revision, leases, use), `main` (the main's count of its changes, and the `check` of its items at it), `copy` (how far this computer's copy goes, its `check`, and of whose list; a missing `check` is worked out from the items, the same on every computer that has them at that count), `kept` (below), `moved`, `taken`, `opened`, `handed`, `github`, `github-account` and `peer:<key>` (what a computer on an older version told of its own items).
+
+`queue.kept` is beside the database once there was one, and the `kept` state in the
+database says it's that one. Without the state, an empty database beside `queue.kept` is a
+new one in place of one that went missing. It's never shown as an empty list or handed on:
+its state becomes `{"missing": true}`, reads and changes are refused with the reason, and a
+main waits for a computer that has the list instead of taking over with none. It asks those
+online every 30 seconds until then, about 190 bytes each. The main's
+copy, or the list another computer gives a main, ends it. With nobody else to give the list,
+`queue.db` has to be put back from a backup, or `queue.kept` deleted to start an empty one.
+A database of beta 104 or before has neither and is taken as it is. Those versions ignore both.
+
+The stamps below don't change the database's version, and no item is rewritten for them. An item can have
+`revisions`, a map from a changed field name, `n:<note ID>` or `e:<event check>` (a removed
+history entry) to `[time, computer, value check, previous value check]`. The time is the
+larger of local milliseconds and one above the greatest time already on the item. The
+computer is the first eight bytes of its public key, encoded like the checks. A check is
+the first eight bytes of the canonical JSON digest. A missing field or deleted note checks as
+null. If a new history entry predates one already here by the wall clock, its
+`h:<event check>` stores just the logical time and computer until the entry ages out.
+Note identity is independent of its displayed number. The number preserves append order
+across clock changes. Mention ranges move with their text. Binding an unresolved reference
+leaves the text stamp alone. Number notices have an empty slot. An issue linked to a previously
+numbered item carries `renumber` only until the replacement is allocated.
+
+The newest stamp per field or note wins. An older writer retains the map and can change
+a value without renewing its stamp. A mismatched value check identifies that successor.
+Its time comes from the field's own edit event where available, at least one above its
+old stamp. The computer is empty when its identity is unknown.
+Without a stamp (`copies/reconcile.rs`, `takes_other`):
+
+- A copy that went on from the other one has the later value of every field. It did where
+  it holds the other's last change, and all its notes and history.
+- Otherwise the field's own change event dates it, or the note or removal date. `related`
+  and `unrelated` date a link, in whichever of the two items they are: the link itself is
+  kept in the item with the lower ID. `handed` dates the queue. `moved` within one status
+  dates only the order. An unrelated edit never dates a field.
+- A full history (50) with no event for a field can have lost it. The field then counts as
+  changed at an unknown time up to the oldest event. It wins against an earlier date and
+  loses to a later one.
+- Where neither side has a date, the row that was changed later wins. Where the rows have the
+  same date too, the main's wins. Chance never decides.
+
+With two mains editing at once and more than 50 later events, the true order can't be known.
+The rule above falls back, and the other value can be read. A value that lost is recorded
+as an ordinary note with a deterministic ID, also where the winner is empty, so it survives
+a repeated merge. The winner gets a stamp that names it as the successor, so a
+later merge with either copy says the same. No reader can recover edits absent from all
+surviving copies. The usual limits of 200 notes and 50 events apply.
+
+An `e:` entry goes once the item's 50 events all are later than it: no older copy can bring
+that line back.
+
+The state of a soft deletion must outlive the 50 visible events. Beta 104 clears
+`removed` on restore. Where neither side has a stamp for it, a live copy with fewer than
+50 events and no `restored` was never restored, so the deletion stands whatever else was
+edited. With a full history that starts after the deletion, the live state is the successor
+of that particular removal. It uses one tick after the removal, independent of the time of
+any subsequent title or priority change. This inference for two unstamped versions depends
+on their clock order.
+
+Offline edits keep one chain of revision bases. A client with an unknown base must
+refresh. Merge outstanding choices by ID, decisions by operation and additions by key.
+A settled choice leaves a `c:<choice ID>` entry in `revisions` with `[time, computer]`.
+If a beta 104 branch has the decision that introduced a choice and the choice itself
+is absent, the merge treats that choice as settled.
+
+The optional `derive` index in a saved step maps item offsets to
+`[clock or null, observe]`. A computer on beta 104 is sent the ordinary patches.
+For a peer with `work-queue.recovery`, a patch in a checked step or a return can be
+`["r", patch, clock or null, observe]`. A clock is one `[time, computer]` for the
+write. The receiver computes the field stamps from the old and new values. When
+`observe` is true it appends the offline snapshot locally, applying the same retention
+limits. Only exact reproductions use this encoding. The step check covers the full
+result. The first observation uses an empty version chain and retains the other
+fields of the new history. Peers save the expanded step, so whichever is the main
+later can send it to a computer on beta 104.
+
+A permanent deletion is final, unlike a move or a soft deletion. Its existing `deleted`
+fence can include the setup, and then counts only there: another setup's fence neither hides
+an item nor is told. Copies keep only the address and deletion time in that setup.
+There is one receipt per permanently removed item. At one removal per day this adds 365
+receipts in a year. Neither time away nor a change of main proves that a backup cannot
+return the item, so the receipt stays for the life of the queue. A member running beta 104
+keeps a deletion marker as a temporary operation receipt. On upgrade Kuvo turns surviving
+markers into permanent fences. A member that missed one asks for the difference at reconnect.
+Each incoming row, including a pending return, is subject to local deletion receipts.
+If an incoming row is withheld or normalized, the copy keeps the position and
+discards the sender's check and the steps leading to it. A local removal without
+a replacement check invalidates the old one in the same transaction. The next
+comparison counts the rows actually stored, including after restart. A main without
+`work-queue.recovery` can't be told of a deletion, so the copy holds its rows as they are:
+withholding one would bring the whole queue again with each comparison. Taking the queue
+over still leaves them out. While receipts differ, a main sends the whole queue once for each
+of its positions. An announcement
+cannot answer a request the member has yet to send.
+The member repeats the check until the main confirms agreement with `deleted: true`
+in the check, step reply or last page. A whole queue alone cannot settle a difference.
+`copyDeletes` carries at most 16,384 entries per list. On sorted key pages `after`
+is exclusive and `through` inclusive. A missing bound means the end in that direction.
+Absence outside the page has no meaning. A whole queue and a takeover copy assemble
+only pages with the same sender, queue check, term, sequence and page count.
+
+While returning edits to a restored main, `change` can hold a `merge-made` row keyed by
+setup and item ID. Its value is the list of operation IDs absent from the main's copy.
+An empty list means none are missing. Without a comparison, the original receipt set is
+available for older returns. Settling the item removes the row in the same transaction.
 
 An item keeps the status somebody gave it. That a session on it is at work or asks is saved nowhere: every computer works out what shows from the session lists (`queue/turns.rs`). `held` on a link is when a status was chosen while that session was at the item. For Todo, Backlog and Waiting the session's own computer has the main take it away when the next turn begins; for In progress it's when the question the person moved on from was asked. `activeTurn`, `firstTurn`, `automaticProgress` and `needsYouAutomatically` are from earlier versions and mean nothing any more.
 
@@ -364,7 +470,7 @@ The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fix
 | Bot deletion checks | Before a round of scheduled work, `askBotDeletes` and `botDeletes` use peer mail v1. A fresh request ID ties each answer to its round. Only a held edit can authorize deletion. Older computers ignore the question and send held edits as usual. |
 | Signed document payloads | Peers, phones, personalities: signed v1 plus revision `n`. Unknown schemas are rejected and signed bytes are forwarded unchanged. |
 | Document exchange | digest/give/ask/part and phone resync inherit peer mail v1. Readers compare digests, verify parts and authenticate the finished document. With `line.activity-revisions`, `docs.same` on activity carries base64url SHA-256 of the compact JSON `docs.have` array in order. An exact match repeats the comparison against current local documents. The receiver keeps inventories in memory and requests `docs.ask: true` for a fresh `have` on a mismatch or after restart. A reconnecting main asks members for their inventories. With `line.copy-deltas`, `docs.replicaDelta` can carry a copy delta over the original signed setup JSON and the new signature `s`. The receiver verifies the reconstructed document as usual and reports its current inventory if it cannot reconstruct it. Earlier peers still exchange full inventories and signed documents. |
-| Work Queue peer exchange | Peer mail v1, in `workQueue`; unknown subkinds do nothing. With `work-queue.steps` the main sends a change as it's saved, to computers that are online: `steps`, each with `items` (`[id, patch, made…]`: a patch of the item's fields, `null` where it's gone, and the IDs in `made` of what other computers asked for in it), `check`, and `at` (term and count) only after a takeover. A patch names the fields that changed (`kuvo_peers::copies::patch`): a list only what was added, taken out or changed in it, a text only the part that's new. Its places only go up, so it never makes more than there was and it says; one that doesn't, or `items` that name an item twice, isn't taken. `check` is made of the one before it and of the changed items as they are now, so a copy that comes to another has missed something: it sends `ask` with its own, and gets those `steps` with `from`, the `check` alone, or the whole queue in pages (`queue`, whose `from` is the `check` it was asked with). What the copy has of a later time than the whole queue goes to the main as `copyMerge`, whichever main it was of: the main may have been put back to an earlier day. A copy asks once on each connection, and the activity heartbeat says `check` from then on. `hold` asks for `held`; A write for the main is an `act` without `at` and `method` (the mail's own `at`, and always POST); `acted` answers it and brings its change along, so of an item it says only `named`: its `id`, and as `more` what the answer has beyond it. A new main asks `copyState`, hears `copyHas`, and takes what it lacks with `copyGive` and `copyGiven`; `copyMerge` and `copyMerged` bring it what a computer changed under an earlier main. |
+| Work Queue peer exchange | Peer mail v1, in `workQueue`; unknown subkinds do nothing. With `work-queue.steps` the main sends a change as it's saved, to computers that are online: `steps`, each with `items` (`[id, patch, made…]`: a patch of the item's fields, `null` where it's gone, and the IDs in `made` of what other computers asked for in it), `check`, and `at` (term and count) only after a takeover. A patch names the fields that changed (`kuvo_peers::copies::patch`): a list only what was added, taken out or changed in it, a text only the part that's new. Its places only go up, so it never makes more than there was and it says; one that doesn't, or `items` that name an item twice, isn't taken. `check` is made of the one before it and of the changed items as they are now, so a copy that comes to another has missed something: it sends `ask` with its own, and gets those `steps` with `from`, the `check` alone, or the whole queue in pages (`queue`, whose `from` is the `check` it was asked with). After a restore, `copyMerge` returns what the main lacks. With `work-queue.recovery`, a changed row is `[id, base check, patch, made]`. A missing item and returns to beta 104 use the original row shape. A changed base leaves the return pending until rebased. A return uses one ordered offer until its last page goes, then checks the main's copy before sending anything still missing. A permanent removal carries a reserved `!milliseconds.item-check` receipt in the checked step, retained by beta 104. On `ask` or `copyState` the optional `deleted` check compares receipts ordered by time and ID. `copyDeletes` compares a shorter prefix, or short keys for divergent sets, and returns missing `[ID, milliseconds]` pairs. Beta 104 ignores the additional mail and continues to use its local fences. A copy asks once on each connection, and the activity heartbeat says `check` from then on. `hold` asks for `held`; A write for the main is an `act` without `at` and `method` (the mail's own `at`, and always POST); `acted` answers it and brings its change along, so of an item it says only `named`: its `id`, and as `more` what the answer has beyond it. A new main asks `copyState`, hears `copyHas`, and takes what it lacks with `copyGive` and `copyGiven`; `copyMerge` and `copyMerged` bring it what a computer changed under an earlier main. |
 | Group chats peer mail | Both computers must advertise `group_chats.v2`. An older one is said to need its update, and its mail is never translated. A part goes with what the person asked for (`asked`), and whoever has it can say no after it began (`reason`), only where the computer advertises `group_chats.wishes`. The start of a new session on another computer (kind `start`) carries what the bot that brings it may do (`lead`), added as it first leaves and the same from then on. A released computer reads the rest and starts it in Ask First. The end of a turn (kind `settle`) says why an answer written in it couldn’t be posted, and what it said (`unposted`). A released computer reads the rest: that the member left no reply. It says too whether something cut that turn off that wasn’t the person’s Stop (`cut`), so that it’s given again. A released computer takes it for one that was stopped. The files of a message (`files` with a client command or a page) and what became of them (kind `files`) go only to a computer that advertises `group_chats.files`. One that doesn’t reads where each file is, in the message’s words. When a chat was made (`createdAt`, in a list’s rows) goes only to a computer that advertises `group_chats.created`. What each part of a result comes from (`from` in a finish, and `own` or `item` with `asked`) goes only to a computer that advertises `group_chats.from`: without it, that work waits for the person’s yes on the card. A new name, a deletion (client commands) and what a member is to forget (kind `forget`) go only to a computer that advertises `group_chats.manage`. Work for one that doesn’t starts only after the person’s yes on the card. Authenticated peer mail v1 carries `{kuvo:1,delivery,body}`. The sender keeps one delivery ID through retry and the destination binds it to that sender and payload. Directory, read/detail, client command, invitation/start, grant, action, receipt, delivery, cancel, settlement and result use separate kinds. Reject unknown versions and kinds before any effect. A group chat never uses a group seat. |
 | Agent seat mail | turn/state/result/steer/stop/drop/work/held/report/memory via `seat` inherit peer mail v1. Receivers dispatch by seat kind. |
 | Messages held for a rented computer | `custodyHeld` inherits peer mail v1: something was left with the relay for it, so it asks. A rented computer asks every five seconds, as before, while any other computer doesn't name `line.custody-told`, and otherwise as it connects, as it's told and once a minute. |

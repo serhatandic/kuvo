@@ -292,6 +292,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/work/notes/**` | one each | 256 KB | Its conversation is deleted |
 | `run/work/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/work-queue/queue.db` | by rows | — | Kuvo's folder: there's one |
+| `run/work-queue/queue.kept` | whole | 4 KB | Kuvo's folder: there's one |
 | `run/work-queue/files/` | by others | — | Its item is deleted |
 | `run/work-queue/staging/` | by others | — | The change is made, or the next start |
 | `run/work-queue/refused/*.json` | one each | 16 MB | The person has seen it |
@@ -421,7 +422,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/work-queue/queue.db` | `version` | Its item is deleted, and 30 days |
 | `run/work-queue/queue.db` | `said` | Its item is deleted, and 30 days |
 | `run/work-queue/queue.db` | `change` | Every computer has it |
-| `run/work-queue/queue.db` | `fence` | 30 days |
+| `run/work-queue/queue.db` | `fence` | It stays, a short line for each item that's gone for good: no backup may bring one back |
 | `run/work-queue/queue.db` | `made` | 30 days |
 | `run/work-queue/queue.db` | `receipt` | 30 days |
 | `run/work-queue/queue.db` | `state` | Kuvo's folder: there's one |

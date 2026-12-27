@@ -113,6 +113,17 @@ impl Once {
         }
     }
 
+    /// A forwarded comment may be accepted on two mains if the first goes
+    /// away before it can answer. The request, not either clock, names it.
+    pub fn name_note(once: Option<&Self>, row: &mut Value) {
+        if let Some(Self::Sent(operation)) = once {
+            let id = key(json!(["note", row["id"], operation]));
+            if let Some(note) = row["notes"].as_array_mut().and_then(|notes| notes.last_mut()) {
+                note["id"] = id.into();
+            }
+        }
+    }
+
     /// The ID of an item it adds, the `nth` of them: the same on every main it's asked of. One that
     /// was gone before it could answer comes back with the very item the next one made.
     pub fn new_item(once: Option<&Self>, nth: u64) -> Result<String, Refusal> {

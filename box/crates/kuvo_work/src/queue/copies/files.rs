@@ -1,9 +1,10 @@
 //! The rules of the copies as they're kept (`saved`): the main's count of its changes, a member's
 //! read copy of the main's items and how far it goes, and the queue changing hands.
 
+use super::reconcile::{self, Links};
 use super::steps::{self, Applying, Diff};
 use crate::queue::{saved::{Place, View}, store::{self, Error, Store}};
-use kuvo_store::work_queue::{Made, state};
+use kuvo_store::work_queue::{Made, change, state};
 use kuvo_peers::copies::page_ends;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -82,7 +83,7 @@ impl Row {
         self.item["id"].as_str()
     }
 
-    fn changed_at(&self) -> f64 {
+    pub(super) fn changed_at(&self) -> f64 {
         let at = |value: &Value| value["at"].as_f64().unwrap_or(0.0);
         at(&self.item["updated"]).max(at(&self.item["removed"]))
     }
@@ -130,7 +131,11 @@ pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
     items.iter().map(|item| row_of(item)).collect()
 }
 
-fn row_of(item: &store::Item) -> Row {
+pub(in crate::queue) fn links_of(items: &[Arc<store::Item>]) -> Links {
+    Links::of(items.iter().map(|item| (item.id.as_str(), item.saved.get("number"), item.saved.get("events"))))
+}
+
+pub(in crate::queue) fn row_of(item: &store::Item) -> Row {
     Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))
 }
 
@@ -163,11 +168,20 @@ pub fn copy_rows(store: &Store) -> Result<Vec<Row>, Error> {
     rows(store, &Place::Copy)
 }
 
+fn absent(store: &Store, place: &Place, rows: &[Row]) -> Result<Vec<String>, Error> {
+    let ids: HashSet<&str> = rows.iter().filter_map(Row::id).collect();
+    Ok(store.view()?.items(place).iter().filter(|item| !ids.contains(item.id.as_str())).map(|item| item.id.clone()).collect())
+}
+
 /// Exactly `rows` in a place.
 fn replace(store: &Store, place: Place, rows: Vec<Row>) -> Result<(), Error> {
-    let ids: HashSet<&str> = rows.iter().filter_map(Row::id).collect();
-    let gone = store.view()?.items(&place).iter().filter(|item| !ids.contains(item.id.as_str())).map(|item| item.id.clone()).collect();
-    store.save_items(place, rows, gone)
+    let gone = absent(store, &place, &rows)?;
+    store.adopt(place, rows, gone)
+}
+
+fn replace_copy(store: &Store, mark: Mark, rows: Vec<Row>, withholds: bool) -> Result<(), Error> {
+    let gone = absent(store, &Place::Copy, &rows)?;
+    store.adopt_copy(mark, rows, gone, withholds).map(drop)
 }
 
 /// What became of changes another computer sent.
@@ -181,6 +195,11 @@ pub enum Took {
 
 /// The main's changes, taken into the copy: all of them, with what others asked for in them, or none.
 pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Result<Took, Error> {
+    take_steps_of(store, setup, main, diffs, true)
+}
+
+/// `withholds`: see `Store::adopt_copy`.
+pub fn take_steps_of(store: &Store, setup: &str, main: &str, diffs: &[Diff], withholds: bool) -> Result<Took, Error> {
     let Some(last) = diffs.last() else { return Ok(Took::In) };
     let view = store.view()?;
     let Some(mark) = view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup) else { return Ok(Took::Not(String::new())) };
@@ -196,19 +215,26 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
     let mut kept = Vec::new();
     for diff in diffs {
         let before = applying.check.clone();
-        if !applying.take(diff) { return Ok(Took::Not(own)); }
-        kept.push((before, Diff { was: std::mem::take(&mut applying.was), ..diff.clone() }));
+        let mut diff = diff.clone();
+        if !applying.take_and_keep(&mut diff) { return Ok(Took::Not(own)); }
+        diff.was = std::mem::take(&mut applying.was);
+        kept.push((before, diff));
     }
     let (at, check) = (applying.at, applying.check.clone());
     let done = applying.done(diffs)?;
     validate_rows(&done.rows)?;
     store.change(|| {
-        store.save_items(Place::Copy, done.rows, done.gone.clone())?;
         for (id, item) in done.made {
+            if let Some(at) = steps::deleted_at(&item, &id) {
+                super::deletions::remember(store, setup, &item, at)?;
+                continue;
+            }
             store.put_made(&id, Made { item, answer: None, at: kuvo_store::now_ms() })?;
         }
-        for (before, diff) in kept { store.put_step(before, diff)?; }
-        store.put_state(state::COPY, &Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check })?;
+        let mark = Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check };
+        if store.adopt_copy(mark, done.rows, done.gone.clone(), withholds)? {
+            for (before, diff) in kept { store.put_step(before, diff)?; }
+        }
         settle_merges(store, setup, &done.gone)
     })?;
     Ok(Took::In)
@@ -218,8 +244,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
 pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
-        store.save_items(Place::Copy, rows, gone.to_vec())?;
-        store.put_state(state::COPY, &mark)?;
+        store.adopt_copy(mark.clone(), rows, gone.to_vec(), true)?;
         settle_merges(store, &mark.setup, gone)
     })
 }
@@ -330,26 +355,58 @@ fn held_in(view: &View, setup: &str) -> Result<Option<(steps::Position, String)>
 /// until the main has it: it's of an earlier main, or of this one from before it was put back to an
 /// earlier day. (What the main deleted for good since is among them: it says so, `merge_own`.)
 pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
+    replace_marked_of(store, mark, rows, true)
+}
+
+/// `withholds`: see `Store::adopt_copy`.
+pub fn replace_marked_of(store: &Store, mark: Mark, rows: Vec<Row>, withholds: bool) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
         if checked_mark(store)?.is_some_and(|kept| kept.setup == mark.setup) {
-            keep_merges(store, &mark.setup, newer_than(copy_rows(store)?, &rows))?;
+            let mut changes = Vec::new();
+            for row in newer_than(copy_rows(store)?, &rows) {
+                if !crate::queue::items::has_deleted_receipt(store, Some(&mark.setup), row.id().expect("valid item"))? {
+                    changes.push(row);
+                }
+            }
+            keep_merges(store, &mark.setup, changes)?;
+            // Remember only receipts missing from the main. It just sent us
+            // everything else. Keep this difference even across a restart.
+            let pending = store.view()?.items(&Place::Merge(mark.setup.clone()));
+            if !pending.is_empty() {
+                let (_, made) = store.view_and_made()?;
+                let known: HashMap<_, _> = rows.iter().filter_map(|row| Some((row.id()?, &row.made))).collect();
+                for item in pending.iter() {
+                    let Some(have) = known.get(item.id.as_str()) else {
+                        continue;
+                    };
+                    let have: HashSet<_> = have.iter().collect();
+                    let missing: Vec<_> = made
+                        .get(&item.id)
+                        .into_iter()
+                        .flatten()
+                        .filter(|id| !have.contains(id))
+                        .collect();
+                    let key = format!("{} {}", mark.setup, item.id);
+                    if !have.is_empty() || !missing.is_empty() || store.kept_change(change::MERGE_MADE, &key)?.is_some() {
+                        store.put_change(change::MERGE_MADE, &key, &missing)?;
+                    }
+                }
+            }
         }
-        replace(store, Place::Copy, rows)?;
-        store.put_state(state::COPY, &mark)?;
+        replace_copy(store, mark.clone(), rows, withholds)?;
         settle_merges(store, &mark.setup, &[])
     })
 }
 
 pub fn merged_rows(kept: Vec<Row>, incoming: Vec<Row>) -> Vec<Row> {
+    let links = [&kept, &incoming].map(|rows| Links::of_rows(rows));
     let mut positions = HashMap::<String, usize>::new();
     let mut merged: Vec<Row> = Vec::new();
     for row in kept.into_iter().chain(incoming) {
         let Some(id) = row.id().map(str::to_owned) else { continue };
         if let Some(index) = positions.get(&id).copied() {
-            if row.changed_at() > merged[index].changed_at() {
-                merged[index] = row;
-            }
+            merged[index] = reconcile::join_in((&merged[index], &links[0]), (&row, &links[1]));
         } else {
             positions.insert(id, merged.len());
             merged.push(row);
@@ -412,10 +469,11 @@ pub(super) fn take_over(store: &Store, main: &MainMark, given: Option<Replica>) 
             };
             let mut live = Vec::new();
             for row in merged_rows(own_rows(store)?, merged_rows(base, pending)) {
-                if !crate::queue::items::has_deleted_receipt(store, row.id().expect("valid row"))? {
+                if !crate::queue::items::has_deleted_receipt(store, Some(&main.setup), row.id().expect("valid row"))? {
                     live.push(row);
                 }
             }
+            renumber(&[], &mut live, &store.computer);
             replace(store, Place::Own, live)?;
             remove_copy(store)?;
             replace(store, Place::Merge(main.setup.clone()), Vec::new())?;
@@ -441,9 +499,82 @@ pub fn pending_merges(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
 }
 
 /// The same, for the main.
+#[cfg(test)]
 pub fn merges_for_main(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
     let (view, made) = store.view_and_made()?;
     Ok(made_rows(view.items(&Place::Merge(setup.into())).iter(), &made))
+}
+
+/// A return is relative to the main's version, not the backup. Send only what
+/// it lacks. An item the main doesn't have at all goes as it did before.
+pub(super) fn returning(store: &Store, setup: &str, patches: bool) -> Result<Vec<Value>, Error> {
+    use kuvo_peers::copies::patch;
+    let (view, made) = store.view_and_made()?;
+    let copy = view.items(&Place::Copy);
+    let by_id: HashMap<_, _> = copy.iter().map(|item| (item.id.as_str(), item)).collect();
+    let mut rows = Vec::new();
+    let pending = made_rows(view.items(&Place::Merge(setup.into())).iter(), &made);
+    let links = [links_of(&copy), Links::of_rows(&pending)];
+    for mut row in pending {
+        if let Some(base) = row.id().and_then(|id| by_id.get(id)) {
+            row = reconcile::join_in((&row_of(base), &links[0]), (&row, &links[1]));
+            if let Some(missing) = store.kept_change(change::MERGE_MADE, &format!("{setup} {}", base.id))? {
+                let missing: HashSet<String> = serde_json::from_value(missing).map_err(io::Error::other)?;
+                row.made.retain(|id| missing.contains(id));
+            }
+            if patches {
+                let before = steps::document(&base.owner, &base.saved);
+                let after = steps::document(&row.owner, row.item.as_object().expect("saved item"));
+                if let Some(mut change) = patch::between(&before, &after) {
+                    steps::shorten(&before, &after, &mut change);
+                    rows.push(json!([
+                        base.id,
+                        kuvo_wire::keys::encode(&base.digest()[..8]),
+                        change,
+                        row.made
+                    ]));
+                }
+                continue;
+            }
+            // Beta 104 compares updated alone. A return of an assignment or hold
+            // must advance it there too.
+            let at = store::changed_at(base) as i64;
+            if row.changed_at() <= at as f64 {
+                row.item["updated"]["at"] = at.saturating_add(1).into();
+            }
+        }
+        rows.push(json!(row));
+    }
+    Ok(rows)
+}
+
+/// A concurrent write invalidates only the affected patch. Its sender keeps
+/// that change, learns the new base through the normal steps, and rebases.
+pub(super) fn returned(store: &Store, rows: Vec<Value>) -> Result<Vec<RetiredMerge>, Error> {
+    let own = store.shared_items()?;
+    let by_id: HashMap<_, _> = own.iter().map(|item| (item.id.as_str(), item)).collect();
+    let mut incoming = Vec::new();
+    for row in rows {
+        if row.is_object() {
+            incoming.push(serde_json::from_value(row).map_err(io::Error::other)?);
+            continue;
+        }
+        let (id, check, patch, made): (String, String, Value, Vec<String>) =
+            serde_json::from_value(row).map_err(io::Error::other)?;
+        let Some(base) = by_id
+            .get(id.as_str())
+            .filter(|item| kuvo_wire::keys::encode(&item.digest()[..8]) == check)
+        else {
+            continue;
+        };
+        let before = steps::document(&base.owner, &base.saved);
+        let item = steps::expand(&before, &patch)
+            .filter(|item| item["id"] == id)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+        let owner = item["owner"].as_str().unwrap_or_default().to_owned();
+        incoming.push(Row { owner, item, made });
+    }
+    merge_own(store, incoming)
 }
 
 pub fn keep_merges(store: &Store, setup: &str, rows: Vec<Row>) -> Result<(), Error> {
@@ -460,9 +591,13 @@ fn settle_merges(store: &Store, setup: &str, gone: &[String]) -> Result<(), Erro
     if pending.is_empty() { return Ok(()) }
     let copy = view.items(&Place::Copy);
     let by_id: HashMap<_, _> = copy.iter().map(|item| (&item.id, item)).collect();
+    let links = [&copy, &pending].map(|items| links_of(items));
     let settled = pending.iter()
         .filter(|item| gone.contains(&item.id)
-            || by_id.get(&item.id).is_some_and(|kept| store::changed_at(kept) >= store::changed_at(item)))
+            || by_id.get(&item.id).is_some_and(|kept| {
+                let row = row_of(kept);
+                reconcile::join_in((&row, &links[0]), (&row_of(item), &links[1])).item == row.item
+            }))
         .map(|item| item.id.clone()).collect();
     store.save_items(place, Vec::new(), settled)
 }
@@ -495,13 +630,17 @@ pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Re
 /// What `mine` has that `theirs` lacks, or changed later than it: what a computer that held the
 /// queue under an earlier main gives the new one, so no change of its is lost.
 pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
-    let theirs: HashMap<&str, f64> = theirs
-        .iter()
-        .filter_map(|row| Some((row.id()?, row.changed_at())))
-        .collect();
+    let links = [theirs, &mine].map(Links::of_rows);
+    let theirs: HashMap<_, _> = theirs.iter().filter_map(|row| Some((row.id()?, row))).collect();
     mine.into_iter()
-        .filter(|row| row.id().is_none_or(|id| theirs.get(id).is_none_or(|at| row.changed_at() > *at)))
-        .filter(|row| row.id().is_some())
+        .filter_map(|row| {
+            let Some(main) = theirs.get(row.id()?) else {
+                return Some(row);
+            };
+            let mut merged = reconcile::join_in((main, &links[0]), (&row, &links[1]));
+            merged.made = row.made;
+            (merged.item != main.item).then_some(merged)
+        })
         .collect()
 }
 
@@ -511,29 +650,47 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
     let mut retired = Vec::new();
     let mut live = Vec::new();
     let own = store.view()?.items(&Place::Own);
-    let kept: HashMap<&str, f64> = own.iter().map(|item| (item.id.as_str(), store::changed_at(item))).collect();
+    let kept: HashMap<_, _> = own.iter().map(|item| (item.id.as_str(), item)).collect();
+    let links = [links_of(&own), Links::of_rows(&rows)];
+    let setup = checked_main(store)?.map(|main| main.setup);
     for row in rows {
         let id = row.id().expect("validated row");
-        if crate::queue::items::has_deleted_receipt(store, id)? {
-            retired.push(RetiredMerge { id: id.into(), digest: row_digest(&row) });
-        } else if kept.get(id).is_none_or(|at| row.changed_at() > *at) {
+        if crate::queue::items::has_deleted_receipt(store, setup.as_deref(), id)? {
+            retired.push(RetiredMerge {
+                id: id.into(),
+                digest: row_digest(&row),
+            });
+        } else if let Some(item) = kept.get(id) {
+            let here = row_of(item);
+            let merged = reconcile::join_in((&here, &links[0]), (&row, &links[1]));
+            if merged.item != here.item || !merged.made.is_empty() {
+                live.push(merged);
+            }
+        } else {
             live.push(row);
         }
     }
-    renumber(&own, &mut live);
-    store.save_items(Place::Own, live, Vec::new())?;
+    renumber(&own, &mut live, &store.computer);
+    store.adopt(Place::Own, live, Vec::new())?;
     Ok(retired)
 }
 
 /// Where an item that comes in (`live`) has the number of another one, the one made first keeps it.
 /// (A main that was put back to an earlier day gives the numbers it gave since once more.) The other is
 /// added to `live` without it, and gets a new one like any that has none.
-fn renumber(own: &[Arc<store::Item>], live: &mut Vec<Row>) {
-    let number = |item: &Value| item["number"].as_u64();
-    let first = |item: &Value| (item["created"]["at"].as_f64().unwrap_or(0.0) as i64, item["id"].as_str().unwrap_or_default().to_owned());
+fn renumber(own: &[Arc<store::Item>], live: &mut Vec<Row>, computer: &str) {
+    let number = |item: &Value| store::positive_integer(&item["number"]).map(|n| n as u64);
+    let first = |item: &Value| {
+        (
+            item["created"]["at"].as_f64().unwrap_or(0.0) as i64,
+            item["id"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
     let mut coming = HashMap::<u64, Vec<usize>>::new();
     for (at, row) in live.iter().enumerate() {
-        if let Some(number) = number(&row.item) { coming.entry(number).or_default().push(at); }
+        if let Some(number) = number(&row.item) {
+            coming.entry(number).or_default().push(at);
+        }
     }
     let replaced: HashSet<String> = live.iter().filter_map(|row| row.id().map(str::to_owned)).collect();
     for item in own.iter().filter(|item| !replaced.contains(&item.id)) {
@@ -545,17 +702,30 @@ fn renumber(own: &[Arc<store::Item>], live: &mut Vec<Row>) {
     let mut kept_as_is = HashSet::new();
     for (number, mut all) in coming {
         all.sort_by_cached_key(|at| first(&live[*at].item));
-        if !replaced.contains(live[all[0]].id().unwrap_or_default()) { kept_as_is.insert(all[0]); }
+        if !replaced.contains(live[all[0]].id().unwrap_or_default()) {
+            kept_as_is.insert(all[0]);
+        }
         for at in &all[1..] {
             let item = &mut live[*at].item;
+            let before = item.clone();
             item.as_object_mut().expect("an item").remove("number");
-            if !item["notes"].is_array() { item["notes"] = json!([]); }
-            item["notes"].as_array_mut().expect("notes").push(json!({"at":kuvo_store::now_ms(),"by":{"user":true},
-                "text":format!("This was #{number}. Another item had that number first, so this one has a new one.")}));
+            if item["source"].is_object() {
+                item["renumber"] = true.into();
+            }
+            let now = kuvo_store::now_ms();
+            crate::queue::items::number_note(
+                item,
+                format!("This was #{number}. Another item had that number first, so this one has a new one."),
+                now,
+            );
+            reconcile::record(&before, item, computer, now);
         }
     }
     let mut at = 0;
-    live.retain(|_| { at += 1; !kept_as_is.contains(&(at - 1)) });
+    live.retain(|_| {
+        at += 1;
+        !kept_as_is.contains(&(at - 1))
+    });
 }
 
 /// A main that's no longer the main: its queue becomes its read copy (merged with any copy it has),
@@ -568,8 +738,8 @@ pub fn step_down(store: &Store, setup: String, main: String, (term, seq): steps:
             Some(main) if view.items(&Place::Copy).is_empty() => main.checked(&view.items(&Place::Own)),
             _ => String::new(),
         };
-        replace(store, Place::Copy, merged_rows(copy_rows(store)?, own_rows(store)?))?;
-        store.put_state(state::COPY, &Mark { setup, main, term, seq, check })?;
+        let rows = merged_rows(copy_rows(store)?, own_rows(store)?);
+        replace_copy(store, Mark { setup, main, term, seq, check }, rows, true)?;
         replace(store, Place::Own, Vec::new())?;
         store.remove_state(state::MAIN)
     })
@@ -603,10 +773,13 @@ pub fn item_page_ends(items: &[Arc<store::Item>], bytes: usize) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    mod recovery { include!("recovery_tests.rs"); }
     use super::*;
 
     fn put_own(store: &Store, rows: Vec<Row>) {
-        replace(store, Place::Own, rows).unwrap();
+        let ids: HashSet<_> = rows.iter().filter_map(Row::id).collect();
+        let gone = store.shared_items().unwrap().iter().filter(|i| !ids.contains(i.id.as_str())).map(|i| i.id.clone()).collect();
+        store.save_items(Place::Own, rows, gone).unwrap();
     }
 
     /// The main's items, its count of them and what changed are saved at one moment: a restart goes on
@@ -887,7 +1060,7 @@ mod tests {
             now += std::time::Duration::from_secs(29);
             assert!(catching.waits(now), "page {page}");
             let rows = vec![row("usr_you", &format!("wqi_{page}"), 9, "Theirs")];
-            assert_eq!(catching.page(now, (1, 7), page, 200, rows).map(|rows| rows.len()), (page == 199).then_some(200));
+            assert_eq!(catching.page(now, [2; 32], &holds((1, 7), "theirs"), page, 200, rows).map(|rows| rows.len()), (page == 199).then_some(200));
         }
         assert!(!catching.waits(now + std::time::Duration::from_secs(30)), "one that stopped sending isn't");
     }
