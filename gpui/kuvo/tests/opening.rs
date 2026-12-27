@@ -363,7 +363,7 @@ fn what_a_sign_in_asks_for_opens_beside_its_plan(cx: &mut TestAppContext) {
     click(cx, "opening-plan-agent-claude-code");
     // It wasn't here: installed first, then its sign-in opens by itself.
     assert_eq!(installs(&stand_in, "POST", "claude-code"), 1);
-    assert_eq!(under(&opening, "agent-claude-code", cx), "Paste what the page gives you");
+    assert_eq!(under(&opening, "agent-claude-code", cx), "Waiting for its code");
     assert!(shown(cx, "opening-card") && shown(cx, "sign-in-code"));
     // Put away, also from its field, what waits in the browser goes on, and Continue brings it back.
     press(cx, "escape");
@@ -539,8 +539,8 @@ fn an_attempt_that_comes_to_nothing_says_why(cx: &mut TestAppContext) {
     assert!(matches!(now(&opening, "agent-cursor", cx), Now::Stopped { why, .. } if why.contains("still shows as signed out")));
 }
 
-/// Two of a sign-in's own questions, as the app asks them everywhere: which kind of GitHub it is, and
-/// only then its address.
+/// Two of a sign-in's own questions: which kind of GitHub it is, a press on which is the answer, and
+/// its address only where it's asked for.
 #[gpui::test]
 fn copilot_asks_only_what_applies(cx: &mut TestAppContext) {
     let stand_in = new_computer(Scenario::Mixed);
@@ -548,18 +548,23 @@ fn copilot_asks_only_what_applies(cx: &mut TestAppContext) {
     let sent = || stand_in.seen_at("POST", "kuvo/sign-in/start").into_iter().filter_map(|seen| seen.body).map(|body| body["answer"].clone()).collect::<Vec<_>>();
     click(cx, "opening-plan-account-github-copilot");
     assert_eq!(under(&opening, "account-github-copilot", cx), "It asks for a little more");
-    assert!(shown(cx, "sign-in-field-deploymentType-0") && !shown(cx, "sign-in-field-enterpriseUrl"));
-    // The usual one is picked already.
-    click(cx, "sign-in-continue");
+    assert!(shown(cx, "sign-in-field-deploymentType-0") && !shown(cx, "sign-in-field-enterpriseUrl") && !shown(cx, "sign-in-continue"));
+    click(cx, "sign-in-field-deploymentType-0");
     assert_eq!(sent(), [json!({ "deploymentType": "github.com" })]);
     assert!(shown(cx, "sign-in-user-code"));
     click(cx, "opening-plan-account-github-copilot-cancel");
     assert!(!shown(cx, "opening-card"));
+    // The other one by the keyboard alone, which goes on to its address and could come back.
     click(cx, "opening-plan-account-github-copilot");
-    click(cx, "sign-in-field-deploymentType-1");
-    click(cx, "sign-in-field-enterpriseUrl");
-    cx.simulate_input("company.ghe.com");
-    click(cx, "sign-in-continue");
+    press(cx, "down");
+    press(cx, "enter");
+    assert!(shown(cx, "sign-in-field-enterpriseUrl") && shown(cx, "sign-in-continue") && sent().len() == 1);
+    cx.simulate_input("company");
+    press(cx, "shift-tab");
+    press(cx, "enter");
+    press(cx, "tab");
+    cx.simulate_input(".ghe.com");
+    press(cx, "enter");
     assert_eq!(sent()[1..], [json!({ "deploymentType": "enterprise", "enterpriseUrl": "company.ghe.com" })]);
 }
 
@@ -609,7 +614,18 @@ fn another_provider_is_found_and_given_its_key(cx: &mut TestAppContext) {
     assert!(shown(cx, "sign-in-key"));
     click(cx, "opening-card-back");
     assert!(shown(cx, "opening-other-account-openai") && !shown(cx, "sign-in-key"));
-    click(cx, "opening-other-account-openai");
+    // By keyboard: Return takes the one the arrows are at, the first until then.
+    let field = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+    cx.simulate_keystrokes(field);
+    cx.simulate_input("o");
+    let listed: Vec<String> = opening.read_with(cx, |opening, cx| opening.others_found(cx));
+    let openai = listed.iter().position(|key| key == "account-openai").unwrap();
+    assert!(openai > 0, "{listed:?}");
+    for _ in 0..openai {
+        press(cx, "down");
+    }
+    press(cx, "enter");
+    assert!(shown(cx, "sign-in-key"));
     cx.simulate_input("sk-made-up");
     press(cx, "enter");
     assert!(is_in(&opening, "account-openai", cx));

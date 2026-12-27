@@ -779,7 +779,7 @@ fn under_way(sheet: &Entity<SignIn>, cx: &App) -> Now {
         Step::Key(_) => asks("Add its key", false),
         Step::Failed(why) => Now::Stopped { short: "Couldn’t sign in".into(), why: why.clone() },
         Step::Waiting { .. } if sign_in.browser_only() => browser("Finish in your browser".into()),
-        Step::Waiting { .. } if sign_in.pastes() => asks("Paste what the page gives you", true),
+        Step::Waiting { .. } if sign_in.pastes() => asks("Waiting for its code", true),
         Step::Waiting { attempt, status } => {
             let code = attempt.user_code.is_some() || status.as_ref().is_some_and(|status| status.user_code.is_some());
             if code {

@@ -11,9 +11,11 @@ use kuvo_ui::{
     anchor::{Placement, Popover},
     menu::OwnTrigger,
     small::spinner,
-    text_field::TextFieldEvent,
+    text_field::{PastEdge, TextFieldEvent},
     theme::space,
 };
+
+use crate::settings::sign_in;
 
 use super::Opening;
 use super::accounts::{Keyed, Maker, Now, Row, mark};
@@ -34,8 +36,8 @@ enum Of {
     Account(String),
     /// A maker's plan: which of its ways in, by its account's key.
     Maker { id: String, way: String },
-    /// Every other provider, and the one picked of them.
-    Others { search: Entity<TextField>, picked: Option<String>, _typed: Subscription },
+    /// Every other provider, the one picked of them, and which of those listed Return takes.
+    Others { search: Entity<TextField>, picked: Option<String>, at: usize, _heard: [Subscription; 2] },
 }
 
 impl Card {
@@ -143,6 +145,12 @@ impl Opening {
         self.open_maker(id, true, cx);
     }
 
+    /// The keys of those listed there now (tests).
+    #[cfg(feature = "stand-in")]
+    pub fn others_found(&self, cx: &gpui::App) -> Vec<String> {
+        self.found(cx).into_iter().take(LISTED).map(|(key, ..)| key).collect()
+    }
+
     #[cfg(feature = "stand-in")]
     pub fn press_others(&mut self, cx: &mut Context<Self>) {
         self.open_other(None, true, cx);
@@ -176,17 +184,42 @@ impl Opening {
         let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
         let typed = cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => {
-                if let Some((key, ..)) = this.found(cx).into_iter().next() {
+                let at = this.other_at().unwrap_or(0);
+                if let Some((key, ..)) = this.found(cx).into_iter().take(LISTED).nth(at) {
                     this.pick_other(Some(key), cx);
                 }
             }
-            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Changed => this.point_at_other(0, cx),
             TextFieldEvent::Cancel => this.put_away(true, cx),
         });
+        let walks = cx.subscribe(&search, |this, _, edge: &PastEdge, cx| {
+            let count = this.found(cx).len().min(LISTED);
+            let Some(at) = this.other_at().filter(|_| count > 0) else { return };
+            let to = match edge {
+                PastEdge::Up => at + count - 1,
+                PastEdge::Down => at + 1,
+            };
+            this.point_at_other(to % count, cx);
+        });
         let search_first = picked.is_none().then(|| search.focus_handle(cx));
-        self.open_card(Card { beside, of: Of::Others { search, picked, _typed: typed } }, cx);
+        self.open_card(Card { beside, of: Of::Others { search, picked, at: 0, _heard: [typed, walks] } }, cx);
         if search_first.is_some() {
             self.wants_focus = search_first;
+        }
+    }
+
+    /// Which of those listed Return takes.
+    fn other_at(&self) -> Option<usize> {
+        match &self.card.as_ref()?.of {
+            Of::Others { at, picked: None, .. } => Some(*at),
+            _ => None,
+        }
+    }
+
+    fn point_at_other(&mut self, to: usize, cx: &mut Context<Self>) {
+        if let Some(Card { of: Of::Others { at, .. }, .. }) = &mut self.card {
+            *at = to;
+            cx.notify();
         }
     }
 
@@ -223,23 +256,25 @@ impl Opening {
     pub(super) fn card_beside(&mut self, name: &SharedString, trigger: &OwnTrigger, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.card.as_ref().filter(|card| card.beside == *name)?;
         let inside = match &card.of {
-            Of::Account(key) => {
-                let row = self.sign_ins.read(cx).row_of(key, cx)?;
-                vec![self.whose(&row, None, false, cx), self.body(row, cx)]
-            }
+            // (Whose it is stands on its tile, right beside it.)
+            Of::Account(key) => vec![self.body(self.sign_ins.read(cx).row_of(key, cx)?, cx)],
             Of::Maker { id, way } => {
                 let keyed = self.sign_ins.read(cx).keyed();
                 let maker = keyed.makers.iter().find(|maker| maker.id == *id)?;
                 let row = self.sign_ins.read(cx).row_of(way, cx)?;
                 let row = Row { name: maker.name.clone(), ..row };
-                let mut inside = vec![self.whose(&row, self.regions(maker, way, cx), false, cx)];
+                let mut inside = vec![self.whose(&row, self.regions(maker, way, cx), None, cx)];
                 inside.extend(self.kinds(maker, way, cx));
                 inside.push(self.body(row, cx));
                 inside
             }
             Of::Others { picked: Some(key), .. } => {
                 let row = self.sign_ins.read(cx).row_of(key, cx)?;
-                vec![self.whose(&row, None, card.beside == "opening-others", cx), self.body(row, cx)]
+                let back = (card.beside == "opening-others").then(|| {
+                    Button::icon_only("opening-card-back", IconName::ChevronLeft, "Back").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.pick_other(None, cx)))
+                });
+                let whose = back.map(|back| self.whose(&row, None, Some(back), cx));
+                whose.into_iter().chain([self.body(row, cx)]).collect()
             }
             Of::Others { search, picked: None, .. } => {
                 let search = search.clone();
@@ -266,9 +301,8 @@ impl Opening {
     }
 
     /// Whose it is, what runs it, and where it's sold in several regions, which of them.
-    fn whose(&self, row: &Row, end: Option<AnyElement>, back: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let back = back.then(|| Button::icon_only("opening-card-back", IconName::ChevronLeft, "Back").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.pick_other(None, cx))));
+    fn whose(&self, row: &Row, end: Option<AnyElement>, back: Option<Button>, cx: &mut Context<Self>) -> AnyElement {
+        let c = &cx.theme().colors;
         div()
             .flex()
             .items_center()
@@ -354,22 +388,30 @@ impl Opening {
         let items: Vec<PickerItem> = found
             .into_iter()
             .take(LISTED)
-            .map(|(key, id, name)| {
+            .enumerate()
+            .map(|(ix, (key, id, name))| {
                 let picked = key.clone();
                 PickerItem::new(SharedString::from(format!("opening-other-{key}")), name)
                     .leading(mark(false, &id).size(px(16.)))
                     .trailing(kuvo_ui::OpensMark::new())
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if *over {
+                            this.point_at_other(ix, cx);
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_other(Some(picked.clone()), cx)))
             })
             .collect();
         let muted = cx.theme().colors.text_muted;
         PickerList::new("opening-other-list")
             .inline()
+            .spoken("Another provider")
+            .highlighted(self.other_at())
             .max_height(kuvo_ui::theme::scaled(px(LISTED as f32 * 30. + 12.)))
             .search(SearchField::new("opening-other-search", search))
             .items(items)
             .empty("Nothing found.")
-            .when(more > 0, |list| list.footer(div().px(space::S3).py(space::S2).text_ui(TypeSize::Small).text_color(muted).child(format!("{more} more. Type to find them."))))
+            .when(more > 0, |list| list.footer(div().px(space::S3).py(space::S2).text_ui(TypeSize::Small).text_color(muted).child(sign_in::found_by_typing(more))))
             .into_any_element()
     }
 }
