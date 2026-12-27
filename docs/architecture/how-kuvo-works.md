@@ -29,7 +29,8 @@ Rows marked **Older** name a mechanism kept beside the current one so released v
 Custom subagents live in the main computer's signed shared library. A computer imports its
 old OpenCode definitions once, using its running agent only if one is already available;
 otherwise it reads the saved configuration. Late imports add missing names, not ones the
-user has removed. The accepted copy on every computer supplies the native definitions
+user has removed, and another one of a name the library has under the next free name (`reviewer-2`). A computer
+that joins with a code offers its own the same way, once it's in the setup. The accepted copy on every computer supplies the native definitions
 for each coding agent. OpenCode receives the same library through its launch configuration,
 not as the authority for the library.
 

@@ -20,12 +20,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
 
 - Watching a fast sequence of commands on another computer uses less data. Kuvo can show each command’s label without downloading the conversation again.
+- Watching commands on another computer uses less data. Kuvo gets each label without downloading the conversation again and skips extra updates that Activity already receives.
 - Finishing a long reply on another computer uses less data. Starting a computer also avoids sending the same setup details twice.
 - Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
 - Side chat tabs come back even if you hide the panel before their list arrives.
 - When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
 
 - Kuvo’s updates arrive on slow connections too: the download has an hour instead of five minutes. An update can also be much larger than before, up to 1 GB, so a later version never gets too big for the one you have.
+- A bot made on 0.7 goes on without asking after the update, as it always ran, and so do its scheduled checks. Before, it asked first until you chose a mode for it, and its checks waited for you. If you turned Full Access off on that computer, it asks.
 - Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
@@ -44,8 +46,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Any number of settings you change while your main computer is away wait for it, and reach it in the order you made them. Before, no more than 200 could wait.
 - Never, when Kuvo offers to save a sign-in, works however many sites you said it to: past 1,000, the first one can be offered again. Before, it was refused.
 - When the settings your computers share take up all their room, Kuvo lets go of what they were before, and takes your change. Before, it could refuse it.
-- A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes.
-- A Mac you removed from your computers can join them again with a code, also after it was off. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
+- A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes. It holds also when the one that removed it went to sleep right after.
+- A Mac you removed from your computers can join them again with a code, also after it was off, and while another computer leads that hasn’t heard of the removal. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
+- Subagents you made on a computer come along when it joins your others with a code. One with the same name as another of yours is added beside it, like reviewer-2. Before, a Mac with subagents couldn’t join.
 - If the computer or Kuvo stops while Kuvo makes one of its databases, as right after an update, Kuvo starts again and goes on with everything it had. Before, it could fail at every start after that.
 - A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
 - Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.

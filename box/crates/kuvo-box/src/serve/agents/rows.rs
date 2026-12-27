@@ -55,7 +55,9 @@ async fn directory(store: &SessionStore, session: &str) -> Option<String> {
     header.directory().map(str::to_owned)
 }
 
-/// What each conversation's agent keeps going changed: `session.background.updated`.
+const BACKGROUND_CHANGED: &str = "session.background.updated";
+
+/// What each conversation's agent keeps going changed.
 fn follow_background(feed: Feed, store: SessionStore) {
     tokio::spawn(async move {
         let background = store.background().clone();
@@ -74,7 +76,7 @@ fn follow_background(feed: Feed, store: SessionStore) {
             for session in changed {
                 let directory = directory(&store, &session).await;
                 feed.emit_from(
-                    "session.background.updated",
+                    BACKGROUND_CHANGED,
                     json!({ "sessionID": session }),
                     directory,
                 );
@@ -318,9 +320,10 @@ pub(crate) fn register(
                             // One that fell behind ends: its client follows it again and reads what
                             // it missed, rather than showing a run that ended as still running.
                             event = feed.recv() => match event {
-                                // (A subagent's turn is told here.)
+                                // The append transcript gets the tool events and the bot's
+                                // live line. Activity follows the running commands separately.
                                 Ok(event) if !scope.wants(&event.kind, &event.data)
-                                    || (changes.is_some() && event.kind == "session.tool.input.ended") => None,
+                                    || (changes.is_some() && matches!(event.kind.as_str(), "session.tool.input.ended" | BACKGROUND_CHANGED)) => None,
                                 Ok(FeedEvent { kind, mut data, directory }) => match bots.hear(&engine, &kind, &data).await {
                                     Hears::It => {
                                         mark_live(&engine, &kind, &mut data, changes.as_mut()).await;

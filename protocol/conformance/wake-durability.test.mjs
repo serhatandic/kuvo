@@ -424,3 +424,64 @@ test("kuvo-wake sets no watch, in the session it's typed in or another", { timeo
   const said = await typed(session, ...watch);
   assert.deepEqual([said.code, said.err], [2, refusal], "also while Kuvo isn't running");
 });
+
+// An update takes no bot's check away: one made on the release before this in Full Access, and one of
+// 0.7.2, whose conversation says nothing of modes (that ran it without asking).
+test("a bot's watch goes on by itself through an update", {timeout: 180000, skip: process.platform === "win32"}, async t => {
+  const {computer} = await bench(t, {agents: true});
+  const looks = file => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0;
+  const goesOn = async (here, id, file) => {
+    const before = looks(file);
+    const {letters, every, checks, note, reading} = wakesOf(here.home, id).watches[0];
+    // (A wake-up that's due has the first round look at once.)
+    setWakes(here.home, id, {wakes: {"1700000000-Round2": "Look now"}, watches: {[letters]: {every, check: checks, note, next: 0, reading}}});
+    const child = here.start(), box = await child.ready();
+    const kept = () => wakesOf(here.home, id).watches[0];
+    await until(() => looks(file) > before || kept().reading.waits, () => "Its watch was never due.\n" + child.log(), 75000);
+    assert.equal(kept().reading.waits, undefined, "its check waits for the person");
+    return {child, box};
+  };
+  const mode = async (box, session) => (await request(box, "GET", `kuvo/sessions/${session}/approval`)).json;
+
+  await t.test("made on the release before", {skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN}, async () => {
+    const here = await computer("bot-before");
+    write(path.join(here.home, "bin/bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
+    const child = here.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)), box = await child.ready();
+    const made = await request(box, "POST", "kuvo/bots", {name: "Scout", model: {providerID: "antigravity", id: "acp-test"}, request: "watch-through-update"}, headers, 45000);
+    assert.equal(made.status, 201, made.text);
+    const {id, session} = made.json.bot, file = path.join(path.dirname(here.home), "looked");
+    assert.equal((await mode(box, session)).effective, "fullAccess");
+    const set = await request(box, "POST", `kuvo/wakes/${session}/watch`, {every: "1h", check: `echo ran >> "${file}"; echo same`, note: "Say what changed."}, headers);
+    assert.equal(set.status, 200, set.text);
+    await child.stop();
+    const now = await goesOn(here, id, file);
+    assert.equal((await mode(now.box, session)).effective, "fullAccess");
+  });
+
+  await t.test("made on 0.7.2", async () => {
+    const here = await computer("bot-of-072"), id = "bot_old1", session = "ses_ofOldBot";
+    const folder = path.join(here.home, "bots", id), at = "2026-06-01T09:00:00Z", file = path.join(path.dirname(here.home), "looked");
+    write(path.join(folder, "bot.json"), JSON.stringify({kuvo: 1, id, name: "Scout", look: {color: "mint", shape: "round", face: "happy"}, created: at, updated: at}));
+    write(path.join(folder, "session"), session);
+    write(path.join(folder, "MEMORY.md"), "# Scout's memory\n");
+    here.agents.seed(session, {title: "Scout", directory: folder, permissions: [{action: "external_directory", resource: path.join(folder, "*"), effect: "allow"}]});
+    const watch = path.join(folder, "watches/Watch1");
+    write(path.join(watch, "every"), "1h");
+    write(path.join(watch, "check"), `echo ran >> "${file}"; echo same`);
+    write(path.join(watch, "note"), "Say what changed.");
+    write(path.join(folder, "wakes/1700000000-Round1"), "Look now");
+    const child = here.start(), box = await child.ready();
+    await until(() => wakesOf(here.home, id).watches.length, "Its watch wasn't taken in.", 20000);
+    await until(() => looks(file) || wakesOf(here.home, id).watches[0].reading.waits, () => "Its watch was never due.\n" + child.log(), 75000);
+    assert.equal(wakesOf(here.home, id).watches[0].reading.waits, undefined, "its check waits for the person");
+    assert.equal((await mode(box, session)).effective, "fullAccess");
+    // Full Access turned off here holds for it too.
+    assert.equal((await request(box, "PATCH", "kuvo/approval", {fullAccess: false}, headers)).status, 200);
+    assert.equal((await mode(box, session)).effective, "askFirst");
+    // On again, it goes on after a restart too.
+    assert.equal((await request(box, "PATCH", "kuvo/approval", {fullAccess: true}, headers)).status, 200);
+    await child.stop();
+    const now = await goesOn(here, id, file);
+    assert.equal((await mode(now.box, session)).effective, "fullAccess");
+  });
+});

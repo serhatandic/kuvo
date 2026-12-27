@@ -56,7 +56,7 @@ async function fixture(t: TestContext, options: Partial<SetupLeaseOptions> = {})
       assert.equal((await ask(main, 'claim', { term: 0, bootstrap: true, roster: both })).lease.term, 1);
       return {
         id, main, lost, ask, both, alone,
-        async removes() { now += 1; assert.equal((await ask(main, 'renew', { roster: alone })).status, 200); },
+        async removes() { now += 1; assert.equal((await ask(main, 'renew', { roster: alone, removed: [lost.computer] })).status, 200); },
         leaves(note: string | null = NOTE, more: object = {}) {
           now += 1;
           return ask(main, 'remove', { target: lost.computer, targetSign: lost.sign, operation: OP, note, ...more });
@@ -334,12 +334,13 @@ test('computers that know nothing of it get the same answers as before', async t
     assert.deepEqual(await setup.ask(setup.lost, action, { roster: setup.both }), { status: 403 });
 });
 
-/** Studio took Lab out while Spare slept, and is off since. Spare leads, by its old list. */
-async function tookOver(f: Awaited<ReturnType<typeof fixture>>) {
+/** Studio took Lab out while Spare slept, and is off since: also before it left anything for Lab, without
+ * `leaves`. Spare leads, by its old list. */
+async function tookOver(f: Awaited<ReturnType<typeof fixture>>, leaves = true) {
   const setup = await f.setup(), spare = identity();
   const all = { ...setup.both, [spare.computer]: spare.sign }, { [setup.lost.computer]: _, ...heard } = all;
-  for (const roster of [all, heard]) { f.advance(1); assert.equal((await setup.ask(setup.main, 'renew', { roster })).status, 200); }
-  await setup.leaves();
+  for (const more of [{ roster: all }, { roster: heard, removed: [setup.lost.computer] }]) { f.advance(1); assert.equal((await setup.ask(setup.main, 'renew', more)).status, 200); }
+  if (leaves) await setup.leaves();
   f.advance(200_000);
   assert.equal((await setup.ask(spare, 'claim')).lease.holder, spare.computer);
   return {
@@ -357,7 +358,9 @@ test('one that was removed never leads, though the one that took over still list
   assert.ok(await setup.renews());
   assert.deepEqual(setup.lists(), Object.keys(setup.heard).sort());
   assert.equal((await setup.ask(setup.lost, 'read')).status, 403);
-  assert.equal(await setup.hears(), NOTE, 'it finds what was left for it');
+  // (From the one that left it, as it led: Spare may never have heard of it.)
+  assert.deepEqual(await setup.ask(setup.lost, 'removal'),
+    { status: 200, removal: NOTE, holder: setup.main.computer, sign: setup.main.sign, term: 1 });
   assert.ok(await setup.renews());
   f.advance(1);
   assert.equal((await setup.ask(setup.spare, 'transfer', { term: 2, roster: setup.all, target: setup.lost.computer })).lease.holder, setup.spare.computer);
@@ -371,23 +374,45 @@ test('one that was removed never leads, though the one that took over still list
   assert.equal((await setup.ask(again, 'claim', { term: 2 })).lease.holder, again.computer);
 });
 
-test('when what was removed can\'t be read, the lease goes on, and the next renewal looks again', async t => {
+test('one that was removed never leads, though its main slept before it left anything for it', async t => {
   const f = await fixture(t);
-  const setup = await tookOver(f);
-  const file = f.file(setup.id), text = readFileSync(file, 'utf8');
-  const breaks = () => { rmSync(file); mkdirSync(file); }, mends = () => { rmSync(file, { recursive: true }); writeFileSync(file, text); };
-  breaks();
-  assert.ok(await setup.renews());
-  assert.deepEqual(setup.lists(), Object.keys(setup.all).sort());
-  mends();
+  const setup = await tookOver(f, false);
   assert.ok(await setup.renews());
   assert.deepEqual(setup.lists(), Object.keys(setup.heard).sort());
-  // Also where the relay started again in between.
-  breaks();
-  assert.ok(await setup.renews());
+  // Also after the relay started again, and under the next one with an older list still.
   await f.start();
-  mends();
-  assert.ok(await setup.renews());
-  assert.deepEqual(setup.lists(), Object.keys(setup.heard).sort());
-  assert.equal((await setup.leads()).status, 403);
+  const third = identity(), more = { ...setup.all, [third.computer]: third.sign };
+  assert.ok(await setup.renews(more));
+  f.advance(1);
+  assert.equal((await setup.ask(setup.spare, 'transfer', { term: 2, roster: more, target: third.computer })).lease.holder, third.computer);
+  f.advance(61_000);
+  assert.equal((await setup.ask(third, 'renew', { term: 3, roster: more })).lease.holder, third.computer);
+  assert.deepEqual(setup.lists(), [...Object.keys(setup.heard), third.computer].sort());
+  f.advance(200_000);
+  assert.equal((await setup.ask(setup.lost, 'claim', { term: 3 })).status, 403);
+});
+
+test('only the main says who was removed, never itself, and one its list just misses isn\'t', async t => {
+  const f = await fixture(t);
+  const setup = await f.setup(), added = identity(), all = { ...setup.both, [added.computer]: added.sign };
+  const renews = async (more: object) => { f.advance(1000); assert.equal((await setup.ask(setup.main, 'renew', more)).lease.holder, setup.main.computer); };
+  const lists = () => Object.keys(JSON.parse(readFileSync(join(f.folder, 'setup-leases', setup.id + '.json'), 'utf8')).roster).sort();
+  await renews({ roster: all });
+  await renews({ roster: setup.both });
+  assert.deepEqual(lists(), Object.keys(setup.both).sort());
+  await renews({ roster: all });
+  await setup.ask(setup.lost, 'renew', { roster: all, removed: [added.computer] });
+  await setup.ask(setup.lost, 'claim', { roster: all, removed: [added.computer] });
+  await renews({ roster: all, removed: [setup.main.computer, 'x', 7] });
+  await renews({ roster: all, removed: 'x' });
+  assert.deepEqual(lists(), Object.keys(all).sort());
+  // What the largest setup says, with the 64 a box names at most, is taken.
+  const full = Object.fromEntries([[setup.main.computer, setup.main.sign], ...Array.from({ length: 127 }, () => { const { computer, sign } = identity(); return [computer, sign]; })]);
+  const gone = Array.from({ length: 64 }, () => identity().computer);
+  await renews({ roster: full, removed: gone, connection: randomBytes(16).toString('base64url') });
+  assert.deepEqual(lists(), Object.keys(full).sort());
+  // The latest 128 of them.
+  const many = Array.from({ length: 200 }, () => identity().computer);
+  for (let n = 0; n < many.length; n += 50) await renews({ roster: all, removed: many.slice(n, n + 50) });
+  assert.deepEqual(JSON.parse(readFileSync(join(f.folder, 'setup-leases', setup.id + '.json'), 'utf8')).removed, many.slice(-128));
 });
