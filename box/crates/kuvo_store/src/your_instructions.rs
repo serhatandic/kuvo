@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 /// Where they're kept, under Kuvo's home.
 pub const FILE: &str = "box/instructions.json";
 
+/// A damaged one, the last of them.
+const UNREADABLE: &str = "box/instructions-unreadable.json";
+
 /// The longest they may be, in characters.
 pub const MOST: usize = 20_000;
 
@@ -22,6 +25,18 @@ pub fn read_for_change(home: &Path) -> io::Result<String> {
     let kept: Value = serde_json::from_slice(&bytes)?;
     kept["text"].as_str().map(str::to_owned)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved instructions"))
+}
+
+/// Yours as a computer takes another's in their place. A damaged file is kept beside it: what's in it is
+/// for its person to look at, and holds up nothing.
+pub fn read_to_replace(home: &Path) -> io::Result<String> {
+    match read_for_change(home) {
+        Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+            super::files::replace_synced(&home.join(FILE), &home.join(UNREADABLE))?;
+            Ok(String::new())
+        }
+        read => read,
+    }
 }
 
 /// Keeps `text` as your instructions here (an empty one takes the file away).
@@ -53,5 +68,12 @@ mod tests {
         write(home.path(), "  ").unwrap();
         assert!(!home.path().join(FILE).exists());
         assert_eq!(told(""), None);
+        assert_eq!(read_to_replace(home.path()).unwrap(), "");
+        for damaged in ["{\"text\": \"Use", "{}"] {
+            std::fs::write(home.path().join(FILE), damaged).unwrap();
+            assert_eq!(read_to_replace(home.path()).unwrap(), "");
+            assert!(!home.path().join(FILE).exists());
+            assert_eq!(std::fs::read_to_string(home.path().join(UNREADABLE)).unwrap(), damaged);
+        }
     }
 }

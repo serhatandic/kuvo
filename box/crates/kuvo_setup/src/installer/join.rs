@@ -901,6 +901,7 @@ fn renew_standalone(
     claim: Option<LocalClaim>,
 ) -> Result<(), Error> {
     let previous_shared = link.shared.clone();
+    crate::actor::leave_alone(link);
     let standalone = link.setup.take();
     // The old bootstrap certificate belongs to the old signer.
     link.leadership.clear();
@@ -1107,6 +1108,8 @@ fn accept(
         None
     };
     crate::actor::subagents::carry(files, link)?;
+    crate::actor::instructions::carry(files, link)?;
+    crate::actor::leave_alone(link);
     adopt(link, identity, code, accepted.doc)?;
     if let Some(value) = pending {
         link.shared.insert(

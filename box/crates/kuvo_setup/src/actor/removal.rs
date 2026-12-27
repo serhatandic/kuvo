@@ -30,7 +30,7 @@ use crate::{
     },
     object, random, wipe,
 };
-mod left;
+pub(super) mod left;
 mod records;
 pub(super) mod untold;
 pub(crate) use left::{any as any_left, said};
@@ -315,6 +315,13 @@ struct LocalUnlink {
     /// Until when its old main is told that it's done, which may never be back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     until: Option<u64>,
+}
+
+fn waiting_in(link: &Link, roster: &Membership, now: u64) -> Vec<Removal> {
+    roster.extra.get("removals").and_then(Value::as_object).into_iter().flatten()
+        .filter_map(|(key, value)| read_removal(key, value))
+        .filter(|record| record.exchanges_mail() && !record.delivered && !left::over(link, record, now))
+        .collect()
 }
 
 impl Owner {
@@ -644,11 +651,7 @@ impl Owner {
         let Some(roster) = self.link.setup().ok().filter(|setup| setup.role == Role::Primary).and_then(|_| self.roster().ok()) else {
             return Vec::new();
         };
-        let now = crate::lease::wall();
-        roster.extra.get("removals").and_then(Value::as_object).into_iter().flatten()
-            .filter_map(|(key, value)| read_removal(key, value))
-            .filter(|record| record.exchanges_mail() && !record.delivered && !left::over(&self.link, record, now))
-            .collect()
+        waiting_in(&self.link, &roster, crate::lease::wall())
     }
 
     /// Whether a removal is still to be told from here: not once it's with the relay, unless its

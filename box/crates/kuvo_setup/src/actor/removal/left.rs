@@ -34,6 +34,29 @@ pub(super) fn over(link: &Link, record: &Removal, now: u64) -> bool {
         || kept(link, &record.peer.key).is_some_and(|kept| kept.until <= now)
 }
 
+/// Whether a removal by this main isn't with its computer or the relay yet: only this main can tell it.
+pub(crate) fn untold(link: &Link) -> Option<String> {
+    let setup = link.setup().ok()?;
+    let now = lease::wall();
+    let members = link.member_list().ok()?;
+    // (One from before computers signed can't be left there.)
+    let row = super::waiting_in(link, &members, now).into_iter()
+        .find(|record| record.peer.sign.is_some() && !is_left(link, setup.position.epoch, record))?;
+    Some(row.peer.name.clone())
+}
+
+/// Lets go of what it left with the relay: it stays there for whom it's for, as only the main of that setup
+/// may take it back.
+pub(crate) fn forget(link: &mut Link) {
+    link.extra.shift_remove(LEFT);
+}
+
+fn is_left(link: &Link, epoch: u64, record: &Removal) -> bool {
+    kept(link, &record.peer.key).is_some_and(|kept| {
+        kept.operation == record.operation && kept.wipe == record.asks_erase() && kept.epoch == epoch
+    })
+}
+
 /// Whether something left with the relay may have been answered there.
 pub(crate) fn any(link: &Link) -> bool {
     link.extra.get(LEFT).and_then(Value::as_object).is_some_and(|rows| !rows.is_empty())
@@ -122,10 +145,7 @@ fn read(link: &Link, own: &Identity, followed: u64, left: &Left, now: u64) -> Op
 impl Owner {
     /// Whether this removal is with the relay as it stands now.
     pub(super) fn is_left(&self, record: &Removal) -> bool {
-        let epoch = self.link.setup().map(|setup| setup.position.epoch).ok();
-        kept(&self.link, &record.peer.key).is_some_and(|kept| {
-            kept.operation == record.operation && kept.wipe == record.asks_erase() && Some(kept.epoch) == epoch
-        })
+        self.link.setup().is_ok_and(|setup| is_left(&self.link, setup.position.epoch, record))
     }
 
     /// What's left with the relay and nobody waits for any more.

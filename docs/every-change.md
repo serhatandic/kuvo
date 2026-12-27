@@ -51,6 +51,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes. It holds also when the one that removed it went to sleep right after.
 - A Mac you removed from your computers can join them again with a code, also after it was off, and while another computer leads that hasn’t heard of the removal. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
 - Subagents you made on a computer come along when it joins your others with a code. One with the same name as another of yours is added beside it, like reviewer-2. Before, a Mac with subagents couldn’t join.
+- Your instructions for every session come along when a computer joins your others with a code: what your setup’s text doesn’t have yet goes below it, once. Before, a computer with instructions of its own couldn’t join.
+- A computer with passwords or keys in its Vault can join your others with a code, and brings all of them, with who may use each and what you paused, also when its Vault was locked just then and opens later. Before, it was refused.
+- A computer that’s alone again after you removed your others can join another setup with a code. Before, Kuvo went on saying it had a setup with other devices.
 - If the computer or Kuvo stops while Kuvo makes one of its databases, as right after an update, Kuvo starts again and goes on with everything it had. Before, it could fail at every start after that.
 - A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
 - Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.

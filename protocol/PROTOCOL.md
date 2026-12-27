@@ -644,6 +644,12 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   A `reset` action dismisses a finished result. It never cancels a pending decision.
   Show the number while `waiting`. Neither `approved` nor a timeout confirms a join.
   Only `joined` confirms membership and activation.
+  What it had of its own as instructions for every session goes to the main after that, as an `act` in
+  area `instructions.import` (`PUT`, `text`, `{text, more}`: only the paragraphs the setup's text hasn't, as far as it's here), to a
+  main that says `instructions.import` among its features. The main adds them below its text and takes
+  one from each computer; any later one is answered 200 and changes nothing. That's one message for a
+  join, as long as the text, and none when the setup has it all. Past 48 KB it goes in pieces, each
+  after the one before was answered, all but the last with `more: true`.
 - **Merge** (`setup.merge`). The main you keep stays main, and every computer of the joining setup
   becomes a member, with its data left on its own disk. Joining Work Queue items get a new block of
   numbers and keep their ids, with `set_<origin>:#<n>` aliases. Revocations beat stale grants,

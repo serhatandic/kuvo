@@ -227,6 +227,7 @@ impl Owner {
             self.share_kept_marketplace().await?;
         }
         self.offer_subagent_import().await?;
+        self.offer_instructions().await?;
         if !self.lease_needed() {
             self.primary_bot_tick().await;
             self.names_tick().await;
@@ -819,7 +820,7 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 // (A computer's own change: to the computers, or to the setup's values.)
-                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents"));
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | super::instructions::IMPORT | "queueUse" | "subagents"));
                 if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
@@ -1283,8 +1284,9 @@ impl Owner {
         if !self.link.setup().is_ok_and(|setup| setup.role == Role::Member) {
             return Ok(());
         }
-        // (Its own subagents wait to hear that the main takes them.)
+        // (What it brought as it joined waits to hear that the main takes it.)
         self.offer_subagent_import().await?;
+        self.offer_instructions().await?;
         self.offer_inventory(true).await?;
         if !self.main_available() {
             for (key, (_, have)) in self.inventories.clone() {

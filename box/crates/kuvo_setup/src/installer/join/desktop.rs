@@ -24,46 +24,39 @@ pub(crate) enum Action {
 
 pub(crate) fn unmovable() -> Error {
     refused(
-        "This computer has setup data that can’t move with a code. Its setup will stay as it is.",
+        "This computer has setup data that can’t move with a code. Its setup will stay as it is. Add the other computer to this one instead.",
     )
 }
 
 fn eligible(link: &Link) -> Result<(), Error> {
     check_change(link)?;
     check_standalone(link)?;
-    let roster = link.member_list()?;
-    if roster.devices().next().is_some()
-        || !roster.left.is_empty()
-        || roster.extra.contains_key("computerHistory")
-        || link.setup()?.extra.contains_key("conflict")
-    {
+    // (Computers it had once don't keep it here, nor the apps it let in: those ask again by themselves.
+    // Only a removal nobody else can tell its computer does, for the moment until the relay has it.)
+    if let Some(name) = crate::actor::removal_untold(link) {
+        return Err(refused(&format!(
+            "Kuvo is still telling {name} that you removed it. Try again in a moment.",
+        )));
+    }
+    // Work::read carries labels, personalities and marketplace additions. Subagents, instructions and
+    // what's in the Vault come once it's a member (`subagents::carry`, `instructions::carry`,
+    // `vault_catalog::note_led`). What computers it had once left in its setup ends with it.
+    // Never clear unrecognized documents.
+    if !link.shared.unknown.is_empty() {
         return Err(refused(
-            "This computer already has a setup with other devices. It can’t join another setup.",
+            "This computer’s setup has data from a newer Kuvo. Update Kuvo on this computer, then try again.",
         ));
     }
-    // Work::read carries labels, personalities and marketplace additions, and subagents are offered
-    // once it's a member (`subagents::carry`).
-    // Never clear unrecognized documents or setup-owned work
-    // which cannot travel in that envelope.
-    if !link.shared.unknown.is_empty()
-        || link.shared.known.iter().any(|(kind, entry)| match kind {
-            SharedKind::SetupInstructions => entry.value["text"] != "",
-            _ => matches!(
-                kind,
-                SharedKind::OwnershipAssignments
-                    | SharedKind::OwnershipRecovery
-                    | SharedKind::SetupDeparture
-                    | SharedKind::VaultCatalog
-                    | SharedKind::VaultList
-            ),
-        })
-    {
+    if link.setup()?.extra.contains_key("conflict") || link.shared.contains_key(&SharedKind::SetupDeparture) {
         return Err(unmovable());
     }
     // (A code nobody has used changed nothing here, and ends with this setup: whoever types it later
-    // is refused. Add a Computer makes one as it opens.)
+    // is refused. Add a Computer makes one as it opens. One whose computer joined and was removed since
+    // is done.)
+    let left = link.member_list()?.left;
     if link.installer_invites.values().any(|invite| {
-        (invite.claim.is_some() || invite.extra.contains_key("merge")) && invite.live(lease::wall())
+        (invite.claim.as_ref().is_some_and(|claim| !left.contains(&claim.key)) || invite.extra.contains_key("merge"))
+            && invite.live(lease::wall())
     }) {
         return Err(refused(
             "Another computer is joining this one now. Once it’s done, try again.",
@@ -453,6 +446,10 @@ mod tests {
             link.installer_invites.clear();
             link.put(&own, SharedKind::SetupSubagents, json!({"agents": {"reviewer": {"mode": "subagent"}}}), None, None).unwrap();
             eligible(&link).unwrap();
+            for kind in [SharedKind::OwnershipRecovery, SharedKind::OwnershipAssignments, SharedKind::VaultCatalog, SharedKind::VaultList] {
+                link.put(&own, kind, json!({}), None, None).unwrap();
+                eligible(&link).unwrap();
+            }
             link.put(
                 &own,
                 SharedKind::SetupInstructions,
@@ -461,6 +458,8 @@ mod tests {
                 None,
             )
             .unwrap();
+            eligible(&link).unwrap();
+            link.put(&own, SharedKind::SetupDeparture, json!({}), None, None).unwrap();
             assert!(eligible(&link).is_err());
             assert_eq!(link.setup().unwrap().position, position);
             assert_eq!(
