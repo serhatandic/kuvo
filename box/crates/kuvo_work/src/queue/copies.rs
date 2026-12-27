@@ -33,7 +33,7 @@ use kuvo_peers::{
     copies::{ASKING_AGAIN, Asking, Offer, Outbox, PAGE_BYTES, Pages, Post, Whole},
     directory::ComputerKey,
     relay::RelayHandle,
-    setup_lists::Reader,
+    setup_lists::{Reader, View},
 };
 use kuvo_setup::SetupHandle;
 use kuvo_wire::keys::Host;
@@ -529,6 +529,13 @@ impl Copies {
         }
     }
 
+    // A check can beat the main's announcement. Asking then would omit the deletion check,
+    // and the whole copy already on its way couldn't answer a second ask that includes it.
+    // The announcement itself wakes member_round.
+    fn can_ask(view: &View, main: &ComputerKey) -> bool {
+        view.relay_connected && !view.away(main) && view.advertises(main, FEATURE)
+    }
+
     async fn member_round(&self, setup: String, main: ComputerKey) -> Result<Option<i64>, Error> {
         let (was_main, mark) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
         let sender = kuvo_wire::keys::encode(&main);
@@ -562,7 +569,7 @@ impl Copies {
             }
         }
         let view = self.0.peers.view();
-        if !view.relay_connected || view.away(&main) || !view.advertises(&main, FEATURE) {
+        if !Self::can_ask(&view, &main) {
             let mut member = self.0.member.lock().await;
             member.asking.gone();
             member.compares = None;
@@ -1126,7 +1133,9 @@ impl Copies {
 
     /// Asks the main for what this computer's copy lacks, unless an ask is still to be answered.
     async fn ask(&self, setup: &str, main: ComputerKey, from: Option<String>) -> Result<(), Error> {
-        let recovery = self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
+        let view = self.0.peers.view();
+        if !Self::can_ask(&view, &main) { return Ok(()); }
+        let recovery = view.advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
         {
             let mut member = self.0.member.lock().await;
             member.in_setup(setup);

@@ -11,9 +11,10 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
+import { hasWire, loadWire, mailBetween } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { leaveToEarlier } from "./setup-store.mjs";
 import { asBeta104, forgetActs, forgetSteps, forgetDeletion, rememberDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveState, saveItems } from "./queue-store.mjs";
@@ -71,10 +72,12 @@ async function setUp(t, items, { others = [], away = [], main, member, spare } =
   await until(async () => (await ask.Lab("GET", "kuvo/computers")).json.computers.some(row => row.name === "Studio" && row.features?.includes(main ? "work-queue.main" : "work-queue.steps")),
     "Lab never heard what Studio takes.", 45000, 100);
   /** Starts it again, on this version with `null`. */
-  const start = async (name, version = versions[name]) => {
+  const start = async (name, version = versions[name], onLine) => {
     runs[name] = boxes[name].start(version ? boxBinary(version) : undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
-    hear(name, runs[name]);
+    const lines = hear(name, runs[name]);
+    if (onLine) lines.on("line", onLine);
     ask[name] = boxes[name].connect(await runs[name].ready());
+    return lines;
   };
   /** Until nothing much was said for two seconds. */
   const quiet = async () => { for (let from = -1; sent.length - from > 2;) { from = sent.length; await delay(2000); } };
@@ -107,15 +110,16 @@ async function costs(t, many, past) {
   });
   const { boxes, ask, quiet, level, logs } = await setUp(t, [target, ...others], { others: ["Spare"], away: ["Attic"] });
   const app = { "x-kuvo-from": "app" }, cost = {};
+  await quiet();
   const measure = async (what, act) => {
-    await quiet();
     queueSaid.length = 0;
     const before = savedSteps(root(boxes.Studio)).length;
     const answer = await act();
     assert.ok(answer.status < 300, `${what}: ${answer.status} ${answer.text?.slice(0, 300)}\n${logs()}`);
     await level();
     await delay(1500);
-    cost[what] = queueSaid.map(row => `${row.from} ${row.bytes}`);
+    await quiet();
+    cost[what] = queueSaid.map(row => `${row.from} ${row.kind} ${row.bytes}`);
     cost[what].bytes = queueSaid.reduce((sum, row) => sum + row.bytes, 0);
     cost[what].steps = JSON.stringify(savedSteps(root(boxes.Studio)).slice(before)).slice(0, 700);
   };
@@ -123,6 +127,8 @@ async function costs(t, many, past) {
   wholes.length = 0;
   // (An item that was changed before has what its mentions are looked up by. A made-up one gets it now.)
   await measure("the first change", () => edit("Studio", 0, { priority: "high" }));
+  // The initial snapshots can span several parts. No further request for the queue is due.
+  assert.deepEqual(queueSaid.filter(row => !["steps", "part"].includes(row.kind)).map(row => row.kind), ["held"], JSON.stringify(queueSaid));
   delete cost["the first change"];
   await measure("nothing", async () => { await delay(5000); return { status: 200 }; });
   await measure("a read", () => ask.Lab("GET", "kuvo/work-queue?owner=all&counts=1", undefined, app));
@@ -137,6 +143,31 @@ async function costs(t, many, past) {
   t.diagnostic(`${many} items, ${past} notes: ` + Object.entries(cost).map(([what, said]) => `${what}: ${said.bytes} (${said.join(", ")}) for ${said.steps}`).join("\n"));
   return cost;
 }
+
+test("a check before the main announces its features does not start a second copy request", {
+  timeout: 90000, skip: !hasWire() && "Supply the stored wire codec in KUVO_CONFORMANCE_BRIDGE.",
+}, async t => {
+  const { computer, relay } = await bench(t);
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  seedPeerSetup(studio.home, relay.url);
+  const { member } = seedPeerSetup(lab.home, relay.url, 2);
+  const wire = await loadWire(lab.home, lab.env);
+  const main = mailBetween(relay, wire, studio, lab);
+  const early = relay.device(Buffer.from(readJSON(path.join(studio.home, "run/link.json")).secret, "base64url"));
+  const { setup } = readJSON(path.join(lab.home, "run/link.json"));
+  const run = lab.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+  await run.ready();
+  await until(() => relay.has(Buffer.from(member.address, "base64url")) && run.log().includes("relay-frame agents "), run.log);
+  // A reply to the next letter shows that Lab processed the check.
+  main.send({ workQueue: { check: "not-here" } });
+  main.send({ workQueue: { copyState: { setup: setup.id, term: setup.epoch } } });
+  await until(() => run.log().includes("relay-frame workQueue.copyHas "), run.log);
+  assert.doesNotMatch(run.log(), /relay-frame workQueue\.ask /);
+  early.leave();
+  saveItems(root(studio), "usr_you", [item(1)]);
+  await studio.start().ready();
+  await until(() => kept(lab, "copy").length === 1, run.log, 60000);
+});
 
 test("what's said for a change is the change and a little more, whatever the item and the queue have, and nothing where nothing changed", { timeout: 300000 }, async t => {
   const small = await costs(t, 10, 0);
@@ -491,12 +522,9 @@ test("a removed computer on beta 104 gives its files whole, and one too large fo
   const files = [3_000_000, 5_000_000].map(size => randomBytes(size));
   const items = files.map((bytes, n) => item(n + 1, { status: "done", sessions: [], files: [{ name: "film.bin", size: bytes.length,
     sha256: createHash("sha256").update(bytes).digest("base64url"), type: "application/octet-stream", at: 1 }] }));
-  const { boxes, ask, runs, keys, start, logs } = await setUp(t, items);
-  await runs.Lab.stop();
-  goBack(boxes.Lab, boxes.Studio);
+  const { boxes, ask, keys, logs } = await setUp(t, items, { member: beta104 });
   const file = (box, n) => path.join(root(box), "files", items[n].id, "film.bin");
   for (const [n, bytes] of files.entries()) write(file(boxes.Lab, n), bytes);
-  await start("Lab", beta104);
   const row = async () => (await ask.Studio("GET", "kuvo/computers")).json.computers.find(row => row.key === keys.Lab);
   await until(async () => (await row())?.reach === "connected", logs, 30000, 100);
   const remove = () => ask.Studio("POST", `kuvo/computers/${keys.Lab}/unlink`, {}, { "x-kuvo-from": "mac" }, 60000);
@@ -553,19 +581,27 @@ test("a lost deletion answer is requested again after the whole copy arrives", {
   await start("Studio");
   await until(() => savedState(main, "main")?.ready, logs, 30000);
   queueSaid.length = 0;
-  // A one-ID answer is 187–188 bytes on the relay, and an ask up to 184. Hold that size until
-  // the sender confirms which packet was the answer. Let the usual copy through.
-  const held = [];
-  const release = relay.intercept(address.Lab, address.Studio, packet => {
-    const size = packet.payload.length + 17;
-    if (size < 186 || size > 196) return false;
-    held.push(size);
-    return true;
-  });
-  await start("Lab");
+  // Lab has just one peer. Its frame log and the relay see the same packets in order, but
+  // either can arrive first. Pair them from startup and drop only the first deletion answer.
+  const held = [], frames = [];
+  const release = relay.intercept(address.Lab, address.Studio, packet => { held.push(packet); return true; });
+  const record = line => {
+    const frame = line.match(/^relay-frame (\S+) (\d+)$/);
+    if (frame) frames.push(frame);
+  };
+  const lines = await start("Lab", null, record);
   const answers = () => queueSaid.filter(row => row.from === "Lab" && row.kind === "copyDeletes");
-  await until(() => answers().length && held.includes(answers()[0].bytes), () => JSON.stringify({held,said:queueSaid}) + logs(), 30000);
+  await until(() => {
+    while (frames.length && held.length) {
+      const [, kind, bytes] = frames.shift(), packet = held.shift();
+      assert.equal(packet.payload.length + 17, Number(bytes), `Out of order at ${kind}`);
+      if (kind === "workQueue.copyDeletes") return true;
+      relay.replay(packet);
+    }
+  }, () => JSON.stringify(queueSaid) + logs(), 30000);
+  lines.off("line", record);
   release();
+  for (const packet of held) relay.replay(packet);
   await until(() => savedState(copy, "copy")?.check !== before, logs, 20000);
   assert.ok(queueSaid.some(row => row.kind === "queue"));
   assert.ok(!savedRows(copy, "copy").some(row => row.json.id === old.id), "a permanent deletion returned in the whole copy");
