@@ -2337,8 +2337,9 @@ What a client must know that the routes don't say.
   nobody. It only reads: nothing in a project changes, and nothing is sent or kept on disk. A folder the
   system asks about first (Documents on a Mac) is never looked into: a project there is told by its
   agents' own histories alone, `commits` being what was asked in the latest sessions. It answers within
-  a few seconds with what's known by then. What was found stands for a minute, while agents and words
-  are made anew each time, so a client asks again once an agent is signed in to.
+  a few seconds with what's known by then: where it couldn't look everywhere and found nothing, `line`
+  says that, and the next to ask has it look again. What was found stands for a minute otherwise, while
+  agents and words are made anew each time, so a client asks again once an agent is signed in to.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another

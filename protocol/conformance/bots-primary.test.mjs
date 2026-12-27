@@ -218,8 +218,11 @@ test("what's sent to Chief before anyone is signed in waits for an agent, and go
 
   a.agents.signIn();
   assert.equal((await ask("GET", "kuvo/agents/api/integration?fresh=1", undefined, headers)).status, 200);
-  await until(() => a.agents.inputs().length === 3, () => `They never went: ${JSON.stringify(a.agents.inputs())}`, 60000);
-  assert.deepEqual(a.agents.inputs().map(text => text.split("\n").at(-1)), ["Look at my changes.", "What’s missing?", "And how long will it take?"]);
+  // (One sent as they go stays behind them.)
+  await until(() => a.agents.inputs().length > 0, "None of them went.", 60000);
+  await send("msg_fourth", "Then do it.");
+  await until(() => a.agents.inputs().length === 4, () => `They never went: ${JSON.stringify(a.agents.inputs())}`, 60000);
+  assert.deepEqual(a.agents.inputs().map(text => text.split("\n").at(-1)), ["Look at my changes.", "What’s missing?", "And how long will it take?", "Then do it."]);
   await waits();
   assert.equal((await primary(ask)).model.providerID, "antigravity");
   assert.deepEqual(await guide(ask, said => !said.signIn, "An agent is signed in."), {});
