@@ -119,7 +119,7 @@ Give the appearing item a stable ID. Apply entry motion to its inner card so the
 - `CouldntLoad`: what couldn't be read, why, and Try Again. In a list's place use `.like_rows(shape)` with the same `RowShape`: one row like the list's own, its button turning in its place. Leave out Try Again only where it goes on by itself, and say so.
 - `PageLine`: the line under a page's title, always there: what the page is for, or in the same place what's late (`.late`), with Try Again only where trying now could help.
 - `AnswerLine`: what came of a press, said where it was made: under a field (`TextInput::line`), under a search in a page (on its own), or over a dialog's buttons (`Modal::footer_top`). It keeps its height with nothing to say. `Wrong` only where what was typed has to change; a limit or a dropped connection is `Waiting` or `Failed`.
-- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer. In the bell, use `Notice::listed` with `.at` for time and `.mark` for a coding agent’s icon; `.wraps` where its line says why something failed, so it’s never cut.
+- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer. In the bell, use `Notice::listed` with `.at` for time and `.mark` for a coding agent’s icon; `.wraps` where its line says why something failed, so it’s never cut, and on a `.callout` whose buttons go under its words in a narrow window.
 
 ## Content
 

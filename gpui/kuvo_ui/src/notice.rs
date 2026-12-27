@@ -96,6 +96,9 @@ pub struct Notice {
     selectable: Option<crate::markdown::Selectable>,
 }
 
+/// The least width a callout's words have beside its buttons ([`Notice::wraps`]).
+const WORDS_BESIDE: gpui::Pixels = px(200.);
+
 /// A listed row's icon slot: as tall as its two lines, beside both.
 pub fn listed_slot() -> gpui::Pixels {
     TypeSize::Small.line_height() + px(1.) + TypeSize::Caption.line_height()
@@ -193,7 +196,8 @@ impl Notice {
     }
 
     /// A listed row's line said whole, on as many lines as it takes: why something failed, which is
-    /// no use cut short.
+    /// no use cut short. A callout's buttons go under its words where both don't fit beside each
+    /// other, so that a narrow window never squeezes the words into a column.
     pub fn wraps(mut self) -> Self {
         self.wraps = true;
         self
@@ -282,6 +286,7 @@ impl RenderOnce for Notice {
         let root = self.id.clone();
         let root_at = self.id.clone();
         let form = self.form;
+        let wraps = self.wraps && form == Form::Callout;
         match form {
             Form::Inline | Form::Callout => div()
                 .debug_selector(move || root.to_string())
@@ -290,13 +295,14 @@ impl RenderOnce for Notice {
                 .py(INLINE_ROOM)
                 .flex()
                 .items_start()
+                .when(wraps, |d| d.flex_wrap())
                 .gap(space::S2)
                 // The icon sits on the first line's middle, as the words wrap under it.
                 .child(div().flex_none().h(INLINE_LINE).flex().items_center().child(icon))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .map(|d| if wraps { d.min_w(WORDS_BESIDE) } else { d.min_w_0() })
                         .flex()
                         .flex_col()
                         .gap(space::S2)
@@ -326,7 +332,7 @@ impl RenderOnce for Notice {
                         })
                         .children(self.below),
                 )
-                .when_some(action, |d, action| d.child(div().flex_none().mt(px(-2.)).child(action)))
+                .when_some(action, |d, action| d.child(div().flex_none().mt(px(-2.)).when(wraps, |d| d.ml_auto()).child(action)))
                 // (A card's side room, so its action ends where the buttons of the cards under it do.)
                 .when(form == Form::Callout, |d| d.px(crate::card::CARD_SIDE).py(space::S3).bg(c.card).border_1().border_color(c.border).rounded(radius::POPOVER))
                 .into_any_element(),
