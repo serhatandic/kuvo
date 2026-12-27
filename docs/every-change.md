@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
+- Side chat tabs come back even if you hide the panel before their list arrives.
+- When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
+
 - Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.

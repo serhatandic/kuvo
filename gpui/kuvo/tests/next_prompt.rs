@@ -260,6 +260,172 @@ fn a_conversation_behind_another_page_stops_its_feeds_and_catches_up_on_return(c
     until(cx, |_| feeds().0 == 1);
 }
 
+#[gpui::test]
+fn a_side_chat_follows_only_while_its_panel_can_be_seen(cx: &mut TestAppContext) {
+    use kuvo::{area::Area, panel::Kind};
+    const MAIN: &str = "ses_releases";
+    const SIDE: &str = "ses_release_side";
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let there = here.peer_box("key_devbox").unwrap();
+    there.add_side_chat_example(MAIN, SIDE, NOW - 300_000., false, None);
+    let (workspace, _, cx) = open(cx, here, MAIN, true);
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(Some(SIDE.into())), cx));
+    let visible = |id| there.follows_suggestions(id) == 1 && there.conversation_feeds(id).1 == 1;
+    let hidden = |id| {
+        let (_, background, other) = there.conversation_feeds(id);
+        background == 0 && other == 0
+    };
+    until(cx, |_| visible(MAIN) && visible(SIDE));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Settings, window, cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| hidden(MAIN) && hidden(SIDE) && there.conversation_feeds(MAIN).0 == 0);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+    until(cx, |_| visible(MAIN) && visible(SIDE));
+
+    // In a narrow window the panel is a sheet in front of the conversation.
+    cx.simulate_resize(size(px(590.), px(800.)));
+    settle(cx);
+    assert!(cx.debug_bounds("panel-sheet").is_some());
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| hidden(MAIN) && visible(SIDE));
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| visible(MAIN) && hidden(SIDE));
+}
+
+#[gpui::test]
+fn a_subagent_transcript_follows_its_visible_tab_and_workspace(cx: &mut TestAppContext) {
+    use kuvo::{area::Area, panel::Kind};
+    const MAIN: &str = "ses_releases";
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let there = here.peer_box("key_devbox").unwrap();
+    there.subagent_of("ses_invoices", MAIN);
+    let (workspace, _, cx) = open(cx, here, MAIN, true);
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Subagents, cx));
+    settle(cx);
+    let tab = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).subagents().unwrap());
+    tab.update(cx, |tab, cx| tab.open("ses_invoices", cx));
+    let transcripts = || there.conversation_feeds(MAIN).0;
+    until(cx, |_| transcripts() == 2);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Settings, window, cx));
+    settle(cx);
+    assert_eq!(transcripts(), 2, "a quick switch keeps both feeds");
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| transcripts() == 0);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+    until(cx, |_| transcripts() == 2);
+    workspace.update(cx, |workspace, cx| workspace.set_shown(false, cx));
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| transcripts() == 0);
+    workspace.update(cx, |workspace, cx| workspace.set_shown(true, cx));
+    until(cx, |_| transcripts() == 2);
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::New, cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| transcripts() == 1);
+}
+
+#[gpui::test]
+fn a_covered_model_picker_releases_and_resumes_its_events(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_releases";
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let there = here.peer_box("key_devbox").unwrap();
+    let lines = serde_json::json!({"rest":{"tone":"quiet","title":"Checked {ago}","since":NOW - 300_000.}});
+    there.set_look(serde_json::json!({"at":NOW, "agents":{}, "others":lines, "all":lines, "new":[]}));
+    let (_workspace, composer, cx) = open(cx, here, SESSION, true);
+    let streams = || there.conversation_feeds(SESSION).0;
+    until(cx, |_| streams() == 1);
+    composer.update_in(cx, |composer, window, cx| composer.open_model_picker(window, cx).unwrap());
+    until(cx, |_| streams() == 3); // The conversation and each model source.
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| streams() == 0);
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    until(cx, |_| streams() == 3);
+}
+
+#[gpui::test]
+fn a_closed_activity_column_releases_its_sections_but_keeps_the_conversation(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_releases";
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let there = here.peer_box("key_devbox").unwrap();
+    let (workspace, _, cx) = open(cx, here.clone(), SESSION, true);
+    let sections = || here.activity_sections_followed(SESSION) + there.activity_sections_followed(SESSION);
+    until(cx, |_| there.follows_suggestions(SESSION) == 1 && there.conversation_feeds(SESSION).1 == 1);
+    workspace.update(cx, |workspace, cx| workspace.toggle_activity(cx));
+    until(cx, |_| sections() > 0);
+    workspace.update(cx, |workspace, cx| workspace.toggle_activity(cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| sections() == 0);
+    assert_eq!(there.conversation_feeds(SESSION).0, 1);
+    assert_eq!(there.conversation_feeds(SESSION).1, 1);
+}
+
+#[gpui::test]
+fn a_covered_library_releases_and_resumes_its_list(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.library_sample(true);
+    let (workspace, _, cx) = open(cx, here.clone(), "ses_signup", true);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Library, window, cx));
+    until(cx, |_| here.follows_library());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| !here.follows_library());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    until(cx, |_| here.follows_library());
+}
+
+#[gpui::test]
+fn a_covered_marketplace_stops_following_changes_until_visible(cx: &mut TestAppContext) {
+    use kuvo::area::Area;
+    let here = StandIn::at(Replies::Never, NOW);
+    here.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Two);
+    let (workspace, _, cx) = open(cx, here.clone(), "ses_signup", true);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Marketplace, window, cx));
+    until(cx, |_| here.follows_marketplace());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| !here.follows_marketplace());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    until(cx, |_| here.follows_marketplace());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+    until(cx, |_| !here.follows_marketplace());
+}
+
+#[gpui::test]
+fn a_covered_settings_page_pauses_the_project_choices(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    let (workspace, _, cx) = open(cx, here.clone(), "ses_signup", true);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/permissions", window, cx));
+    until(cx, |_| here.follows_project_choices());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| !here.follows_project_choices());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    until(cx, |_| here.follows_project_choices());
+}
+
+#[gpui::test]
+fn a_covered_import_page_stops_watching_the_run(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.bot_import();
+    let (workspace, _, cx) = open(cx, here.clone(), "ses_signup", true);
+    workspace.update(cx, |workspace, cx| workspace.import_bots(None, None, cx));
+    until(cx, |_| here.follows_bot_import());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| !here.follows_bot_import());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    until(cx, |_| here.follows_bot_import());
+}
+
 /// A computer from before there were suggestions: none, and not a word about it.
 #[gpui::test]
 fn an_older_computer_suggests_nothing_and_says_nothing(cx: &mut TestAppContext) {

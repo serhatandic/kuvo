@@ -1256,6 +1256,34 @@ what was read (one too long to follow, and every cut group from an older box).
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
 
+### Following a single conversation
+
+On `kuvo/agents/api/event` and `api/event`, `session=<id>` selects the conversation plus
+the feed's connection and model notifications. `models=1` selects just those notifications.
+The unqualified routes still speak for every conversation. A peer follows
+`kuvo/peer-session/:computer/:session/events` as before.
+
+A reader can add `changes=append` to its single-conversation subscription. Only a supporting
+owner sends the following forms. A beta 104 owner ignores the request and a beta 104 reader
+never asks. A reader accepts ordinary events alongside these forms, including an ordinary
+tool event when the owner couldn't read its labels in time.
+
+- A text or reasoning end can give `textCheck` in place of the block's words. A step end
+  with `marked: true` finishes the displayed step in place.
+- A call or result can give `tool`, the page's labeled tool part. The call replaces the
+  input-end event and carries the input once. `inputCheck` reuses an input already received,
+  parsing streamed JSON first. A result carries its content once. Each index in `outputParts`
+  takes its text from the reconstructed `state.metadata.output`.
+- A progress update or tool part can give `output: {at, check, delta}` outside its metadata.
+  Append `delta` to the first `at` UTF-8 bytes of the previous output after checking that prefix.
+  An empty delta confirms the output. With `result: true` these words belong to the single
+  text part of the result instead. A replacement that doesn't extend the prefix goes in full.
+
+Each check is the base64url encoding without padding of SHA-256 over the value's canonical
+JSON, including quotes for a string. A missing part or failed check asks for the current page,
+keeping the displayed content until it arrives. An ordinary whole turn still ends with a page
+read for the final outcome and marks. Nothing about how a page is stored or verified changes.
+
 In a bot's own chat the box decides once what each turn is (#6628), for its pages, its notices, its
 list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
 they didn't start, only what is for them is on a page: words the bot marked for them, a question, a

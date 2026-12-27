@@ -18,7 +18,7 @@ use kuvo_box::{BoxClient, Error};
 use serde_json::{Value, json};
 
 const SESSION: &str = "ses_1";
-const EVENTS: &str = "api/event";
+const EVENTS: &str = "api/event?session=ses_1&changes=append";
 
 #[derive(Default)]
 struct State {
@@ -943,8 +943,87 @@ fn activity_catches_up_by_fields_and_repairs_just_the_page_that_missed_an_edit()
         state.names.contains_key(WAKES) && state.names.keys().any(|path| path.starts_with(&format!("{SUB}&reset=")))
     });
     let reset = source.state().names.keys().find(|path| path.starts_with(SUB)).unwrap().clone();
+    assert_eq!(source.opened().len(), 1);
+    // Lose the line while the repair is outstanding. The original subscription could
+    // still be running on the box, so keep asking for the repair until a page arrives.
+    source.drop_stream();
+    until("reconnected during repair", || source.opened().len() >= 2);
+    assert!(source.state().names.contains_key(&reset));
     source.push(&reset, json!({"revision":"e","page":old}));
     until("repaired", || matches!(feed.updates().try_recv(), Ok(Followed::Now(page))
         if page.done[0].title == "Earlier"));
+    source.drop_stream();
+    until("reconnected after repair", || source.opened().len() >= 3);
+    assert!(source.state().names.contains_key(&format!("{SUB}&since=e")));
+}
+
+/// The line is gone, the box still has the last page. A stale opening revision
+/// would either send the page again or put the wrong delta on top of it.
+#[test]
+fn activity_reopens_with_the_revision_drawn_just_before_the_drop() {
+    use kuvo_box::follow::Followed;
+    const ROUTE: &str = "kuvo/work/subagents/ses_1/events?changes=fields";
+    let source = StandIn::default();
+    let client = BoxClient::new(source.clone());
+    let feed = client.follow_subagents(SESSION);
+    until("the subagent feed", || source.state().names.contains_key(ROUTE));
+    let old = json!({"active":[], "done":[{"session":"ses_task","ended":1000,"state":"finished","title":"Earlier"}]});
+    let mut new = old.clone();
+    new["done"][0]["title"] = "Current".into();
+    source.push(ROUTE, json!({"revision":"a","page":old}));
+    source.push(ROUTE, json!({"revision":"b","since":"a","changes":kuvo_protocol::activity::Change::between(&old,&new)}));
+    until("changed title", || matches!(feed.updates().try_recv(), Ok(Followed::Now(page)) if page.done[0].title == "Current"));
+    source.restart();
+    until("fresh line", || source.opened().len() >= 2);
+    let resumed = format!("{ROUTE}&since=b");
+    assert!(source.state().names.contains_key(&resumed), "resume from the last edit");
+    source.push(&resumed, json!({"revision":"c","since":"b","changes":{"fields":{}}}));
+    source.push(&resumed, json!({"revision":"d","since":"c","changes":kuvo_protocol::activity::Change::between(&new,&old)}));
+    until("the next change with no page in between", || matches!(feed.updates().try_recv(),
+        Ok(Followed::Now(page)) if page.done[0].title == "Earlier"));
+    source.drop_stream();
+    until("resumable line", || source.opened().len() >= 3);
+    assert!(source.state().names.contains_key(&format!("{ROUTE}&since=d")));
+}
+
+#[test]
+fn checked_steps_stay_on_the_line_until_an_output_or_text_is_missing() {
+    let source = StandIn::default();
+    source.state().messages = vec![user("msg_1", "Run the tests", 1.0)];
+    let (_client, follow) = started(&source);
+    stream_step(&source, "msg_2", &["Ready ✓"]);
+    shows(&follow, "msg_2", "Ready ✓");
+    let reads = source.state().reads;
+    let check = |text: &str| kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!(text)));
+    let push = |kind, mut data: Value| {
+        data["assistantMessageID"] = json!("msg_2");
+        source.push(EVENTS, event(kind, data));
+    };
+    push("session.text.ended", json!({"ordinal":0,"textCheck":check("Ready ✓")}));
+    push("session.tool.input.started", json!({"id":"run","name":"bash"}));
+    push("session.tool.called", json!({"id":"run","tool":{
+        "type":"tool","id":"run","name":"bash","title":"Ran tests","doing":"Running tests",
+        "state":{"input":{},"status":"running","metadata":{"output":"a✓"}}
+    }}));
+    push("session.tool.progress", json!({"id":"run","metadata":{},"output":{"at":4,"check":check("a✓"),"delta":"b"}}));
+    let shown = |expected: &str, title: &str| until("the tool and its label", || {
+        let Ok(ConversationUpdate::Conversation(now)) = follow.updates().try_recv() else { return false };
+        matches!(now.messages.last(), Some(Message::Assistant(step)) if step.content.iter().any(|part|
+            matches!(part, Content::Tool { state, title: Some(label), .. } if state["metadata"]["output"] == expected && label == title)))
+    });
+    shown("a✓b", "Ran tests");
+    push("session.tool.success", json!({"id":"run","tool":{
+        "type":"tool","id":"run","name":"bash","title":"Passed",
+        "state":{"input":{},"status":"completed","metadata":{},"content":[{"type":"text"}]}
+    },"output":{"at":5,"check":check("a✓b"),"delta":""},"outputParts":[0]}));
+    push("session.step.ended", json!({"marked":true,"finish":"stop"}));
+    shown("a✓b", "Passed");
+    assert_eq!(source.state().reads, reads);
+
+    // A same-length but different block cannot be confirmed by a final mark.
+    source.state().messages[1] = assistant("msg_2", "Other ✓", 2.0);
+    push("session.text.ended", json!({"ordinal":0,"textCheck":check("Other ✓")}));
+    shows(&follow, "msg_2", "Other ✓");
+    assert_eq!(source.state().reads, reads + 1);
     assert_eq!(source.opened().len(), 1);
 }

@@ -34,6 +34,9 @@ async function followed(t, { studio: onStudio, lab: onLab } = {}) {
   await until(async () => (await main.ask("GET", `kuvo/peer-session/${key}/ses_far/location`, undefined, app)).json?.place === "agents", "Studio never heard of Lab's conversation", 30000);
 
   const topics = Object.fromEntries(["events", "asks/events", "queue/events"].map(what => [what, `kuvo/peer-session/${key}/ses_far/${what}`]));
+  // An old reader never opts in. An old owner gets the new reader's
+  // request and must still answer in full on the existing route.
+  if (!onStudio) topics.events += "?changes=append";
   const line = await openLine(main.record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 200000);
   assert.equal(line.status, 200);
   const heard = [];
@@ -43,11 +46,38 @@ async function followed(t, { studio: onStudio, lab: onLab } = {}) {
 
   const says = async (id, words) => {
     const from = heard.length;
-    lab.agents.script(id, words.flatMap(text => [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, { wait: 40 }]));
+    const script = words.flatMap(text => [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }, { wait: 40 }]);
+    if (id === "second") script.push(
+      { update: { sessionUpdate: "tool_call", toolCallId: "verify", kind: "execute", status: "in_progress", title: "Verify", rawInput: { command: "verify" } } },
+      { update: { sessionUpdate: "tool_call_update", toolCallId: "verify", status: "completed", content: [{ type: "content", content: { type: "text", text: "Verified." } }] } },
+    );
+    lab.agents.script(id, script);
     const sent = await other.ask("POST", "kuvo/agents/api/session/ses_far/prompt", { id: `msg_${id}`, text: id }, app);
     assert.ok(sent.status < 300, sent.text);
     const text = () => heard.slice(from).map(event => event.d ?? event.data ?? {}).filter(event => event.type?.endsWith("text.delta")).map(event => event.data.delta).join("");
     await until(() => text() === words.join(""), () => `heard ${JSON.stringify(text())}\n${JSON.stringify(heard.slice(from, from + 3))}`, 20000);
+    const data = type => heard.slice(from).map(event => event.d ?? event.data).find(event => event?.type === type)?.data;
+    await until(() => data("session.text.ended"), "the answer never ended", 20000);
+    const end = data("session.text.ended");
+    if (onStudio || onLab) {
+      assert.equal(end.text, words.join(""));
+      assert.equal(end.textCheck, undefined);
+    } else {
+      assert.equal(end.text, undefined);
+      assert.equal(typeof end.textCheck, "string");
+    }
+    if (id === "second") {
+      await until(() => data("session.tool.success"), "the tool never ended", 20000);
+      const result = data("session.tool.success");
+      if (onStudio || onLab) {
+        assert.equal(result.tool, undefined);
+        assert.equal(result.input.command, "verify");
+        assert.equal(result.content[0].text, "Verified.");
+      } else {
+        assert.equal(result.tool.state.status, "completed");
+        assert.equal(JSON.stringify(result).split("Verified.").length, 2);
+      }
+    }
   };
   await says("first", Array.from({ length: 60 }, (_, n) => `word ${n} `));
   const before = heard.length;
