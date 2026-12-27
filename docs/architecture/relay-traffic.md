@@ -308,6 +308,14 @@ The largest page of 16,384 entries, with a three-byte setup ID and 13-digit time
 takes 704,552, 229,462 and 229,416 JSON bytes respectively before packing. The two
 key bounds let a receiver compare one interval without inferring anything about another.
 
+An attachment stays where the main was as it was attached, and nothing of it goes as the main
+changes. Opening one that isn't there takes one request of about 244 bytes to each computer asked,
+a short answer from one that hasn't got it, and the file once: text and base64, packed (10,000
+bytes of repeated text took 324). The main keeps it, so it opens there without a message after
+that. A member's opening asks the main each time, as before, and another only where the main
+hasn't got it. Taking away the files of an item deleted for good sends nothing: the deletion was
+said already.
+
 When the restored main had lost its steps, it first supplied the usual copy to
 establish a common base. Returning a title from beta 104 then took one 315–317 byte
 `copyMerge` and a 308–311 byte step. Acknowledging it cost 156 bytes. Only missing items

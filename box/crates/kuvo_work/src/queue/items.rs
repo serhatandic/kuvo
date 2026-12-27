@@ -296,6 +296,8 @@ struct Exchange {
     waiting_numbers: bool,
     /// What's kept from before the queue lived on the main, settled in this role.
     settled_before: Option<Role>,
+    /// The setup and how many items were deleted for good as their attachments were last taken away.
+    attachments_of: Option<(Option<String>, u64)>,
     /// The rounds that find the queue busy, each logged once per streak (#5580).
     retries: Rounds,
 }
@@ -304,6 +306,7 @@ struct Rounds {
     exchange: Retries,
     copies: Retries,
     moving: Retries,
+    attachments: Retries,
 }
 
 impl Default for Rounds {
@@ -312,6 +315,7 @@ impl Default for Rounds {
             exchange: Retries::new("Work Queue exchange"),
             copies: Retries::new("Work Queue copies"),
             moving: Retries::new("Work Queue move to the main"),
+            attachments: Retries::new("Attachments of deleted Work Queue items"),
         }
     }
 }
@@ -575,6 +579,25 @@ impl Writer {
                     Retries::log(exchange.retries.moving.failed(&error, kuvo_store::now_ms()));
                     earlier(&mut next, now.saturating_add(5_000));
                 }
+            }
+        }
+        // (An item can be deleted for good on another computer, or before a power cut here.)
+        let (store, setup, before) = (self.store.clone(), self.copies_setup(), exchange.attachments_of.clone());
+        let taken = tokio::task::spawn_blocking(move || {
+            let of = (setup, store.deletions()?);
+            if before.as_ref() != Some(&of) {
+                crate::queue::attachments::forget_deleted(&store, of.0.as_deref())?;
+            }
+            Ok::<_, Error>(of)
+        }).await.map_err(io::Error::other)?;
+        match taken {
+            Ok(of) => {
+                Retries::log(exchange.retries.attachments.succeeded(now));
+                exchange.attachments_of = Some(of);
+            }
+            Err(error) => {
+                Retries::log(exchange.retries.attachments.failed(&error, now));
+                earlier(&mut next, now.saturating_add(60_000));
             }
         }
         self.send_waiting_soon();

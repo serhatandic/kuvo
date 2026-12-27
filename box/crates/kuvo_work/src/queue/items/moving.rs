@@ -39,8 +39,8 @@ const STALE: Duration = Duration::from_secs(600);
 /// The largest attachment an item keeps.
 const MOST_FILE: u64 = 25_000_000;
 
-/// A file this computer sends with its items: (item, name, size, chunks).
-type Sent = (String, String, u64, usize);
+/// A file this computer sends with its items: (item, name, size, chunks, what it's called here).
+type Sent = (String, String, u64, usize, String);
 
 #[derive(Default)]
 pub(super) struct Moving {
@@ -287,9 +287,9 @@ impl Writer {
         let count: usize = pages.iter().map(|(rows, _)| rows.len()).sum();
         eprintln!("Work Queue: sending this computer's {count} items to the main computer.");
         // (The files first: the main answers once the last page is in and each file with it.)
-        for (item, name, size, of) in pages.iter().flat_map(|(_, files)| files) {
+        for (item, name, size, of, here) in pages.iter().flat_map(|(_, files)| files) {
             for chunk in 0..*of {
-                let (store, item_id, file) = (self.store.clone(), item.clone(), name.clone());
+                let (store, item_id, file) = (self.store.clone(), item.clone(), here.clone());
                 let data = tokio::task::spawn_blocking(move || read_chunk(&store, &item_id, &file, chunk))
                     .await
                     .map_err(io::Error::other)??;
@@ -303,7 +303,7 @@ impl Writer {
         }
         let of = pages.len();
         for (page, (rows, files)) in pages.into_iter().enumerate() {
-            let files: Vec<Value> = files.iter().map(|(item, name, size, of)| json!([item, name, size, of])).collect();
+            let files: Vec<Value> = files.iter().map(|(item, name, size, of, _)| json!([item, name, size, of])).collect();
             mail(relay, host, json!({"copyMove":{"setup":setup,"move":id,"page":page,"of":of,"rows":rows,"files":files}})).await?;
         }
         Ok(())
@@ -314,7 +314,7 @@ impl Writer {
         self.moving.sent.lock().expect("move").as_ref().is_some_and(|(was, _)| was == id)
     }
 
-    fn copies_setup(&self) -> Option<String> {
+    pub(super) fn copies_setup(&self) -> Option<String> {
         match self.copies.role() {
             Role::Main { setup, .. } | Role::Member { setup, .. } => Some(setup),
             Role::Alone => None,
@@ -343,10 +343,12 @@ impl Writer {
                 let mut files = Vec::new();
                 for row in &rows {
                     let Some(id) = row.id() else { continue };
-                    for name in store::array(row.item.get("files")).iter().filter_map(|file| file["name"].as_str()) {
-                        let Some(file) = attachments::open_saved(&self.store, id, name) else { continue };
+                    for entry in store::array(row.item.get("files")) {
+                        let Some(name) = entry["name"].as_str() else { continue };
+                        let Some(here) = attachments::called(&self.store, id, entry) else { continue };
+                        let Some(file) = attachments::open_saved(&self.store, id, &here) else { continue };
                         let size = file.metadata()?.len();
-                        files.push((id.to_owned(), name.to_owned(), size, (size as usize).div_ceil(CHUNK).max(1)));
+                        files.push((id.to_owned(), name.to_owned(), size, (size as usize).div_ceil(CHUNK).max(1), here));
                     }
                 }
                 Ok((rows, files))
@@ -557,7 +559,7 @@ impl Writer {
 
         let folder = arriving_folder(&self.store, &from, &id);
         // (The files first: an item is listed only once what it keeps is here.)
-        let placed = place_files(&self.store, &folder, &arrival.files);
+        let placed = place_files(&self.store, &folder, &arrival.files, &rows);
         let _ = fs::remove_dir_all(&folder);
         let taken = placed.and_then(|()| self.store.change(|| {
             copy_files::merge_own(&self.store, rows)?;
@@ -683,15 +685,21 @@ fn read_chunk(store: &Store, item: &str, name: &str, chunk: usize) -> Result<Vec
 }
 
 /// The attachments that came with a move, each where its item keeps its files. A retry can
-/// reuse identical sealed bytes; a conflict or incomplete file refuses the move, retaining the
-/// sender's original rather than acknowledging a potentially missing attachment.
-fn place_files(store: &Store, folder: &Path, sent: &BTreeMap<(String, String), (u64, usize)>) -> Result<(), Error> {
+/// reuse identical sealed bytes, and one with a digest is kept beside another of its name. An
+/// incomplete file, or one that only its name could tell from another, refuses the move, retaining
+/// the sender's original rather than acknowledging a potentially missing attachment.
+fn place_files(store: &Store, folder: &Path, sent: &BTreeMap<(String, String), (u64, usize)>, rows: &[Row]) -> Result<(), Error> {
     for ((item, name), (size, _)) in sent {
         let bytes = fs::read(folder.join(item).join(name))?;
         if bytes.len() as u64 != *size {
             return Err(io::Error::other(format!("{name} didn't arrive whole")).into());
         }
-        attachments::add_file(store, item, name, &bytes)?;
+        let entry = rows.iter().find(|row| row.id() == Some(item))
+            .and_then(|row| store::array(row.item.get("files")).iter().find(|file| file["name"] == name.as_str()));
+        match entry.filter(|entry| entry["sha256"].is_string() && attachments::is_file(entry, &bytes)) {
+            Some(entry) => attachments::keep(store, item, entry, &bytes)?,
+            None => attachments::add_file(store, item, name, &bytes)?,
+        }
     }
     Ok(())
 }
@@ -789,18 +797,25 @@ mod tests {
         fs::create_dir_all(folder.join(&item)).unwrap();
         fs::write(folder.join(&item).join("notes.txt"), b"half").unwrap();
         let sent = BTreeMap::from([((item.clone(), "notes.txt".to_owned()), (8, 1))]);
-        assert!(place_files(&store, &folder, &sent).is_err());
+        assert!(place_files(&store, &folder, &sent, &[]).is_err());
         assert!(attachments::open_saved(&store, &item, "notes.txt").is_none());
         fs::write(folder.join(&item).join("notes.txt"), b"complete").unwrap();
-        place_files(&store, &folder, &sent).unwrap();
+        place_files(&store, &folder, &sent, &[]).unwrap();
         assert!(attachments::open_saved(&store, &item, "notes.txt").is_some());
-        place_files(&store, &folder, &sent).unwrap(); // identical durable retry
+        place_files(&store, &folder, &sent, &[]).unwrap(); // identical durable retry
         fs::write(folder.join(&item).join("notes.txt"), b"conflict").unwrap();
-        assert!(place_files(&store, &folder, &sent).is_err());
+        assert!(place_files(&store, &folder, &sent, &[]).is_err());
         let mut saved = attachments::open_saved(&store, &item, "notes.txt").unwrap();
         let mut contents = Vec::new();
         saved.read_to_end(&mut contents).unwrap();
         assert_eq!(contents, b"complete");
+        // One known by its digest comes in beside the other of its name.
+        let digest = |bytes: &[u8]| kuvo_wire::keys::encode(&<sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let files = json!([{"name":"notes.txt","size":8,"sha256":digest(b"conflict"),"type":"text/plain"}]);
+        let row = Row::new("usr_you", json!({"id":item,"title":"Sow","status":"todo","number":1,"files":files}));
+        place_files(&store, &folder, &sent, std::slice::from_ref(&row)).unwrap();
+        assert_eq!(attachments::called(&store, &item, &files[0]).as_deref(), Some(digest(b"conflict").as_str()));
+        assert_eq!(attachments::called(&store, &item, &json!({"name":"notes.txt","size":8,"sha256":digest(b"complete")})).as_deref(), Some("notes.txt"));
         assert!(!taken(&store, "lab", "wqv_first").unwrap());
         take(&store, "lab", "wqv_first").unwrap();
         assert!(taken(&store, "lab", "wqv_first").unwrap());
