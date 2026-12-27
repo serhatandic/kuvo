@@ -52,7 +52,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.make.unnamed", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.primary.dismiss", "bots.state", free_model::FEATURE];
+pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.make.unnamed", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.state", free_model::FEATURE];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -432,12 +432,6 @@ impl Bots {
                     onboarding_done = bot.primary_onboarding_done;
                     primary_there = Some(bot.key.clone());
                 }
-            }
-            // Put away while Chief's computer is away, held for it: put away here too.
-            if let Some(id) = primary_id.as_deref()
-                && held.iter().any(|each| each["bot"] == id && each["change"]["onboardingDismissed"] == true)
-            {
-                onboarding_done = Some(true);
             }
             order.there(&elsewhere);
             let listed = elsewhere.iter().map(elsewhere::Elsewhere::said).collect();

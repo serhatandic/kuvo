@@ -628,8 +628,8 @@ pub(crate) async fn location(
             return Ok(Answer::Object(
                 GetKuvoSessionsSessionLocationStatus200Object {
                     place: match place {
-                        Place::Engine => GetKuvoSetupReadyStatus200PendingItem::Engine,
-                        Place::Bridge => GetKuvoSetupReadyStatus200PendingItem::Agents,
+                        Place::Engine => GetKuvoAccountsFoundStatus200UnreadItem::Engine,
+                        Place::Bridge => GetKuvoAccountsFoundStatus200UnreadItem::Agents,
                     },
                     running,
                     tools: with_tools.then(|| tools(directory, &[])),

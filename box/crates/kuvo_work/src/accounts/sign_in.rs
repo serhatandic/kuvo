@@ -2,7 +2,7 @@
 //! and GitHub for Work Queue (whose own device-code sign-in is the Work Queue's), with the
 //! catalog of them and whether first run is ready.
 
-use super::{account_facts, first_run_agents, provider_reads::{Known, ProviderReads}, providers, returns};
+use super::{account_facts, provider_reads::{Known, ProviderReads}, providers, returns};
 use crate::queue::{GitHubSignIn, local_work_queue_app};
 use http::{HeaderMap, StatusCode};
 use kuvo_agents::accounts::{AgentKind, Provider};
@@ -75,12 +75,6 @@ impl SignIn {
         registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move { typed(service.catalog(&call.request, call.dispatcher()).await) }
-        });
-
-        let service = self.clone();
-        registry.register::<get_kuvo_setup_ready::Spec, _, _>(Access::Any, move |call| {
-            let service = service.clone();
-            async move { typed(service.first_run(&call.request, call.dispatcher()).await?) }
         });
 
         if let Some(jobs) = self.first_jobs.clone() {
@@ -509,62 +503,6 @@ impl SignIn {
         answer
     }
 
-    /// Whether first run can go straight to choosing a project. Unknown lists never count as ready.
-    // COMPAT(2027-06-27): asked by an app up to 0.8.0-beta.104 (`GET kuvo/setup/ready`); goes with them.
-    async fn first_run(
-        &self,
-        asked: &kuvo_server::DispatchRequest,
-        dispatcher: kuvo_server::Dispatcher,
-    ) -> Result<Value, Refusal> {
-        let models = async {
-            Some(self.engine.as_ref()?.settings_offered_models().await)
-        };
-        let engine_accounts = async {
-            self.engine.as_ref()?.live_opencode_accounts().await
-        };
-        let (models, engine, agents) = tokio::join!(
-            models, engine_accounts, agents_accounts(asked, dispatcher)
-        );
-        let engine_models_known = models.as_ref().is_some_and(|models| models.engine == Some(true));
-        // OpenCode is optional; absence must never hold up first run with another agent.
-        // When installed, its own models and provider sign-ins may be read on demand.
-        let engine_known = engine_models_known && engine.is_some() || self.engine.is_some();
-        let agents_known = models.as_ref().is_some_and(|models| models.agents == Some(true))
-            && agents.is_ok();
-        let runs = models.as_ref().is_some_and(|models| {
-            models.models.iter().any(|model| {
-                model["retiring"] != true && model["hidden"] != true
-                    && (model["side"] == "agents" || (engine_models_known && model["free"] != true))
-            })
-        });
-        let ended = self.ended_sign_ins().await?;
-        let name = self.computer(&asked.caller);
-        let mut needs_you = account_facts::needing(
-            agents.as_deref().unwrap_or_default(), true, &Default::default(), &name,
-        );
-        needs_you.extend(account_facts::needing(
-            engine.as_deref().unwrap_or_default(), false, &ended, &name,
-        ));
-        let mut pending = Vec::new();
-        if !engine_known {
-            pending.push("engine");
-        }
-        if !agents_known || models.as_ref().is_some_and(|models| models.agents_listing) {
-            pending.push("agents");
-        }
-        let mut answer = json!({
-            "ready": engine_known && agents_known && runs && needs_you.is_empty(),
-            "runs": runs, "needsYou": needs_you, "pending": pending,
-        });
-        // The welcome's coding agents, one row each, where their side could be read (#5629).
-        if let Ok(listed) = &agents
-            && let Some(welcome) = first_run_agents::of_accounts(listed, engine.as_deref(), &ended, &name)
-        {
-            answer["welcome"] = welcome;
-        }
-        Ok(answer)
-    }
-
     /// The coding agents a first job can go to now. OpenCode is never started to say whether it can,
     /// and nobody can where the accounts take longer than the jobs do.
     async fn job_takers(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Vec<Agent> {
@@ -576,7 +514,7 @@ impl SignIn {
         };
         let opencode = async {
             let (providers, ended) = (self.engine.as_ref()?.opencode_accounts_known().await, self.ended_sign_ins().await.ok()?);
-            Some(first_run_agents::engine_ready(&described(&providers, false, &ended)))
+            Some(account_facts::engine_ready(&described(&providers, false, &ended)))
         };
         let (agents, opencode) = tokio::join!(
             timeout(Duration::from_millis(1500), agents_accounts(&asked, dispatcher)),

@@ -195,24 +195,10 @@ pub fn choices(described: &[(Value, Value)]) -> Vec<Value> {
         .collect()
 }
 
-/// Plans whose current sign-in needs attention during first run. Reuse the same account
-/// state and visibility rules as Accounts rather than inferring them from model availability.
-pub(super) fn needing(
-    accounts: &[Value],
-    agents: bool,
-    ended: &Map<String, Value>,
-    computer: &str,
-) -> Vec<String> {
-    accounts.iter().filter_map(|account| {
-        let id = account["id"].as_str().filter(|id| !id.is_empty())?;
-        let offered = offered(account);
-        if !kind(account, agents).1 || !is_plan(&offered) {
-            return None;
-        }
-        let said = state(account, &offered, agents, ended.get(id).and_then(Value::as_str), computer, false);
-        (said["added"] != true && matches!(said["state"].as_str(), Some("ended" | "problem")))
-            .then(|| id.to_owned())
-    }).collect()
+/// Whether any of OpenCode's providers is signed in: `engine`, its accounts as Accounts
+/// describes them.
+pub(super) fn engine_ready(engine: &[(Value, Value)]) -> bool {
+    engine.iter().any(|(account, facts)| facts["listed"] == true && facts["kind"] == "provider" && account["id"] != WORK_QUEUE && facts["state"] == "signedIn")
 }
 
 /// What `account` is, and whether Accounts lists it: every provider, never a search service or
@@ -967,5 +953,15 @@ mod tests {
             assert_eq!(said.get("added"), case.get("added"), "{}", case["about"]);
             assert_eq!(is_plan(&case["offered"]), case["plan"] == true, "{}", case["about"]);
         }
+    }
+
+    #[test]
+    fn opencode_is_ready_by_its_providers_never_by_work_queues_github() {
+        let provider = |id: &str, state: &str| (json!({ "id": id }), json!({ "listed": true, "kind": "provider", "state": state }));
+        assert!(engine_ready(&[provider("github-copilot", "signedIn")]));
+        assert!(!engine_ready(&[provider("github-copilot", "signedOut")]));
+        assert!(!engine_ready(&[provider(WORK_QUEUE, "signedIn")]));
+        let unlisted = (json!({ "id": "tavily" }), json!({ "listed": false, "kind": "search", "state": "signedIn" }));
+        assert!(!engine_ready(&[unlisted]));
     }
 }

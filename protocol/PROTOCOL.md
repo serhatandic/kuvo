@@ -2224,9 +2224,8 @@ What a client must know that the routes don't say.
   call. Absence is not a request to create one, including on a joined computer. `primaryComing`
   (`true`, optional) beside no `primaryBot`: it's still being made, or its computer's bots are still
   being read, so a client that opens it waits, for a while at most.
-  With `bots.primary.dismiss`, `primaryOnboardingDone` is optional: true stays true, false means
-  still getting started, absence means unknown or no primary. Dismiss with
-  `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
+  `primaryOnboardingDone` is optional: true stays true, false means still getting started, absence
+  means unknown or no primary.
   `primaryGuide` (optional; absent from an older box: draw nothing extra) says what to draw
   around Chief's conversation. `signIn` while Chief's computer says no coding agent is signed in
   there and he isn't on a model of OpenCode's, on the computer `computer` names where Chief lives
@@ -2304,19 +2303,9 @@ What a client must know that the routes don't say.
   kuvo/agents/api/kuvo/accounts/<its own id>`. A row with `section: "addCodingAgent"` is removed
   there: drawn apart, under Add a Coding Agent; its `install` adds it back. A conversation's model
   whose agent was removed says `missing: "removed"`, with `action.do: "add"`.
-- **The first run's agents** (#5629), for apps up to 0.8.0-beta.104: a newer one's first minutes go by
-  the account catalog. `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
-  ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
-  `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
-  it goes). A client draws every ready row (#5653: a box before it may send `readyFold`, which a
-  client ignores); with `installFold`, it puts the rows to install behind that fold. It also draws the
-  `title`, `line` and `next` (`quiet`: a quiet button) as sent. Sign In and Install run the
-  account's own sign-in and install, as Accounts does. A signed-out row's `words` say why ("Signed
-  out", "Sign-in ended", "Couldn’t check"). There's no `welcome` from a box before #5629, where the
-  agents can't be read just now (a client keeps the rows it shows), or where no agent is listed.
-  The card has no row for the computer once its Kuvo is ready. While it starts, or if it
-  couldn't, the row says `kuvo/info`'s `thisComputer` words (`starting`, `failed`, with Try
-  Again), kept from the box's last answer, since it can't say them while it's down.
+- **This computer as its Kuvo starts.** While it starts, or if it couldn't, the first run says
+  `kuvo/info`'s `thisComputer` words (`starting`, `failed`, with Try Again), kept from the box's last
+  answer, since it can't say them while it's down.
 - **What to do first** (feature `first.jobs`). `GET kuvo/first-jobs` answers three cards for Chief's
   "What should we do first?", found in the person's own projects on that computer and worded by the box:
   `line` goes above them, and `jobs` holds them in the order they're shown. The first `found` of them

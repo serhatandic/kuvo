@@ -137,7 +137,6 @@ async function run(t, scenario, kind, features, worktrees) {
       // Wait for the expected projection once it can answer, without replaying mutations.
       // (An agent's tool that only reads, too.)
       const projection = method === "GET" && ["kuvo/named", "kuvo/worktrees", "kuvo/work/unanswering", "kuvo/work/background", "kuvo/notices"].includes(route.split("?")[0])
-        || method === "GET" && route === "kuvo/setup/ready"
         || route === "kuvo/agent-tools" && ["list_sessions", "list_projects", "list_models", "list_agents", "read_conversation", "list_wake_ups"].includes(step.body?.name);
       if (projection && answer.status === expect.status && mismatch(expect.json, answer.json)) {
         await until(async () => {

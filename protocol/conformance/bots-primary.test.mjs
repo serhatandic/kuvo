@@ -119,13 +119,14 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   // independent creation receipt. The existing bot itself is then the receipt.
   const receipt = path.join(a.home, "run", "primary-bots", bot.id + ".json");
   fs.unlinkSync(receipt);
+  // Its getting-started list was put away with × in beta 104, which leaves this.
+  const description = path.join(a.home, "bots", bot.id, "bot.json");
+  write(description, JSON.stringify({ ...readJSON(description), onboardingDismissed: true, jobPending: true }));
   process = a.start();
   ask = a.connect(await process.ready());
   assert.equal((await primary(ask)).id, bot.id);
   assert.ok(fs.existsSync(receipt));
   assert.deepEqual((await transcript(ask, bot.session)).filter(row => row.type === "assistant").flatMap(row => row.content.map(part => part.text)), [welcome]);
-  const dismissed = await ask("PATCH", `kuvo/bots/${bot.id}`, { onboardingDismissed: true }, headers);
-  assert.equal(dismissed.status, 200, dismissed.text);
   assert.equal((await ask("GET", "kuvo/bots")).json.primaryOnboardingDone, true);
   assertCoordinator(instructions(a, bot));
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around|show them around/);
@@ -941,14 +942,6 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
     if (used && !brokenJob) {
       await until(async () => (await member("GET", "kuvo/bots")).json?.primaryBot === own.id,
         "The joined computer did not restore the primary after restart.");
-      // A remote user can dismiss the retained setup's onboarding, just like Edit Bot.
-      const dismissed = await member("PATCH", `kuvo/bots/${own.id}`, { onboardingDismissed: true }, headers);
-      assert.equal(dismissed.status, 202, dismissed.text);
-      await until(async () => (await member("GET", "kuvo/bots")).json?.primaryOnboardingDone === true,
-        "The remote dismissal did not reach the primary's computer.");
-      await until(() => !instructions(a, own).includes("setup-state.json"), "Chief did not receive the dismissed instructions.");
-      assertCoordinator(instructions(a, own));
-      assert.doesNotMatch(instructions(a, own), /setup-state\.json|shows new users around/);
     }
   });
 }

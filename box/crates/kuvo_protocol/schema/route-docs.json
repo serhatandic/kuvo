@@ -451,10 +451,6 @@
       "area": "box",
       "description": "Kuvo on this computer says it uses this box in place (said on its card from then on)."
     },
-    "GET kuvo/setup/ready": {
-      "area": "box",
-      "description": "For apps up to 0.8.0-beta.104: whether a first run has anything to ask about your accounts here, or goes on to where to work; and the welcome's coding agents (`welcome`): one row each, ready first, with the folds' words and the card's title, line and way on."
-    },
     "GET kuvo/first-jobs": {
       "area": "box",
       "description": "Three things to do first, found in your own projects on this computer and worded for the agents signed in now: changes not committed, a branch to merge, where you left off; and other ways to begin where fewer are found. It only reads, answers within a few seconds, and what it found stands for a minute."

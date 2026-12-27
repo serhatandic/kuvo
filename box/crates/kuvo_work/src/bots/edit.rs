@@ -29,7 +29,6 @@ const EDITED_FIELDS: &[&str] = &[
     "model",
     "effort",
     "work",
-    "onboardingDismissed",
 ];
 /// How long a field's time is kept.
 const EDITED_KEPT: i64 = 30 * 86_400_000;
@@ -452,20 +451,6 @@ impl Bots {
         }
         let described = here.described.clone();
         let mut changed = described.clone();
-        // COMPAT(2027-06-27): × on the getting-started list an app up to 0.8.0-beta.104 has under
-        // Chief's greeting; goes with them.
-        let dismiss = given.contains_key("onboardingDismissed");
-        if dismiss {
-            if given.get("onboardingDismissed") != Some(&Value::Bool(true))
-                || here.field("primarySetup").is_none()
-                || here.field("primarySetup") != self.inner.setup.setup_id().as_deref()
-                || !super::primary::is_primary(id)
-            {
-                return no(400, super::primary::DISMISS_ERROR);
-            }
-            changed.insert("onboardingDismissed".into(), Value::Bool(true));
-            changed.insert("jobPending".into(), Value::Bool(true));
-        }
         if given.contains_key("name") {
             let name = plain_name_of(given.get("name"));
             if name.is_empty() {
@@ -682,9 +667,9 @@ impl Bots {
         }
         // Even an identical repeated edit may be finishing a previous commit
         // whose projection or conversation update was interrupted.
-        let new_job = dismiss || job.is_some() || described.get("jobPending") == Some(&Value::Bool(true));
+        let new_job = job.is_some() || described.get("jobPending") == Some(&Value::Bool(true));
         let personality_changed = changed.get("personality") != described.get("personality");
-        let retold = renamed || personality_changed || new_job || dismiss;
+        let retold = renamed || personality_changed || new_job;
         let switched = !same_model(changed.get("model"), described.get("model"));
         let looks = ["color", "shape", "face"].iter().any(|part| {
             changed.get("look").and_then(|look| look.get(part))

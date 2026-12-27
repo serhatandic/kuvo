@@ -330,7 +330,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     // Goes when all supported peers, clients and rollback releases use the replacement.
     let retired = [
         "box.backups", "box.backups.relay", "box.backups.status", "groups", "groups.delete", "groups.edit", "groups.joinable",
-        "groups.make", "groups.mentions", "groups.seats", "groups.task-title", "mcp.catalog",
+        "groups.make", "groups.mentions", "groups.seats", "groups.task-title", "mcp.catalog", "setup.ready",
     ];
     if baseline.iter().any(|name| !retired.contains(name) && !features.iter().any(|feature| feature == name)) {
         return Err("FEATURES is missing a baseline feature".into());

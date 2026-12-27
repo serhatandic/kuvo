@@ -229,7 +229,7 @@ test("OpenCode's shared server releases only after the last conversation, and is
     // Ordinary client reads must not start OpenCode, or keep it alive after a turn.
     const normalReads = async () => {
       for (const route of ["kuvo/info", "kuvo/sessions/list", "kuvo/models/offered",
-        "kuvo/settings/agents", "kuvo/settings/mcp", "kuvo/setup/ready",
+        "kuvo/settings/agents", "kuvo/settings/mcp",
         "kuvo/sign-in/accounts?agents=1", "kuvo/accounts/catalog?agents=1", "kuvo/agents/api/kuvo/limits",
         "kuvo/agents/api/kuvo/usage?zone=UTC", "kuvo/marketplace", "api/session/active"]) {
         const answer = await call("GET", route);
