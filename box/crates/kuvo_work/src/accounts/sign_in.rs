@@ -5,6 +5,7 @@
 use super::{account_facts, first_run_agents, provider_reads::{Known, ProviderReads}, providers, returns};
 use crate::queue::{GitHubSignIn, local_work_queue_app};
 use http::{HeaderMap, StatusCode};
+use kuvo_agents::sign_in::keys::Keys;
 use kuvo_server::{Caller, Refusal};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -30,6 +31,8 @@ pub struct SignIn {
     provider_reads: ProviderReads,
     /// The sign-ins under way here, for Chief's getting-started checklist.
     signing_in: super::SigningIn,
+    /// The keys being added to OpenCode's providers.
+    adding_keys: Keys,
 }
 
 impl SignIn {
@@ -191,16 +194,26 @@ impl SignIn {
                     return Err(Refusal::new(StatusCode::BAD_REQUEST, "Name the account and what to do."));
                 }
                 if let Some(provider) = provider(&call.request.path) {
-                    let action = Action::parse(&body).ok_or_else(|| {
+                    let mut action = Action::parse(&body).ok_or_else(|| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
                     let side = service.side(&call.request, call.dispatcher())?;
                     let added_key = matches!(&action, Action::AddKey { .. });
                     let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
+                    // (OpenCode knows no key's name: its providers' are given up here.)
+                    let adding = match &mut action {
+                        Action::AddKey { attempt, .. } if !side.agents() => Some(service.adding_keys.begin(&provider, attempt.take())),
+                        Action::Cancel { attempt } if !side.agents() && Keys::named(attempt) => {
+                            service.adding_keys.cancel(&provider, attempt);
+                            return typed(json!({}));
+                        }
+                        _ => None,
+                    };
+                    let stop = adding.as_ref().map(|adding| adding.stop().clone()).unwrap_or_default();
                     let (method, path, body) = action.request(&provider);
                     // (An agent's key may wait for what the agent needs, which ends by itself.)
                     let wait = Duration::from_secs(if side.agents() && added_key { 30 * 60 } else { 60 });
-                    let answer = side.call(method, &path, body.as_ref(), wait).await.map_err(|why| {
+                    let answer = side.call_until(method, &path, body.as_ref(), wait, &stop).await.map_err(|why| {
                         // Never surface an upstream error that might echo the pasted key.
                         if !side.agents() && added_key {
                             let words = if why.status() == StatusCode::GATEWAY_TIMEOUT {
@@ -273,6 +286,7 @@ impl SignIn {
             github,
             provider_reads: ProviderReads::default(),
             signing_in: super::SigningIn::default(),
+            adding_keys: Keys::default(),
         }
     }
 
@@ -767,7 +781,7 @@ fn provider(path: &str) -> Option<String> {
 enum Action {
     Cancel { attempt: String },
     Complete { attempt: String, code: String },
-    AddKey { key: String, answer: Option<Value> },
+    AddKey { key: String, answer: Option<Value>, attempt: Option<String> },
     External { method: String, answer: Option<Value> },
 }
 
@@ -778,7 +792,7 @@ impl Action {
         Some(match body["action"].as_str()? {
             "cancel" => Self::Cancel { attempt: text("attempt")? },
             "complete" => Self::Complete { attempt: text("attempt")?, code: body["code"].as_str()?.to_owned() },
-            "addKey" => Self::AddKey { key: body["key"].as_str()?.to_owned(), answer },
+            "addKey" => Self::AddKey { key: body["key"].as_str()?.to_owned(), answer, attempt: text("attempt") },
             "external" => Self::External { method: text("methodID")?, answer },
             _ => return None,
         })
@@ -796,7 +810,11 @@ impl Action {
         match self {
             Self::Cancel { attempt } => (http::Method::DELETE, format!("{base}/oauth/{}", providers::segment(&attempt)), None),
             Self::Complete { attempt, code } => (http::Method::POST, format!("{base}/oauth/{}/complete", providers::segment(&attempt)), Some(json!({"code": code}))),
-            Self::AddKey { key, answer } => (http::Method::POST, format!("{base}/key"), with(json!({"key": key}), answer)),
+            Self::AddKey { key, answer, attempt } => {
+                let mut body = json!({"key": key});
+                if let Some(attempt) = attempt { body["attempt"] = attempt.into(); }
+                (http::Method::POST, format!("{base}/key"), with(body, answer))
+            }
             Self::External { method, answer } => (http::Method::POST, format!("{base}/external"), with(json!({"methodID": method}), answer)),
         }
     }

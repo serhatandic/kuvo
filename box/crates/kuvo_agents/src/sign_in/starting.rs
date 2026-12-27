@@ -35,19 +35,6 @@ pub(crate) async fn loading<F: Future>(work: F) -> F::Output {
     work.await
 }
 
-/// `work` a person waits for, given up by `cancel` only while it still loads: a key it's saving goes on.
-pub(crate) async fn given_up_while_loading<T>(cancel: CancellationToken, work: impl Future<Output = io::Result<T>>) -> io::Result<T> {
-    let (sender, mut loads) = watch::channel(false);
-    let work = LOADING.scope(sender, kuvo_os::process::while_someone_waits(work));
-    tokio::select! {
-        done = work => done,
-        () = async {
-            cancel.cancelled().await;
-            if loads.wait_for(|loads| *loads).await.is_err() { std::future::pending::<()>().await }
-        } => Err(io::Error::new(io::ErrorKind::Interrupted, "It was started again.")),
-    }
-}
-
 #[derive(Clone)]
 enum Stands {
     Starting,

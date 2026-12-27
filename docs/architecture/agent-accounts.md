@@ -86,7 +86,13 @@ a time limit:
   A maker's installer starts from nothing. What Kuvo loads itself (Grok Build's runtime and SDK,
   OpenCode on Windows and rented computers) goes on from what's there (`download.rs`).
 - **The box starting over in the middle:** `run/agents/installs/<agent>.json` names the installer. The
-  next box stops it and installs again, once.
+  next box stops it and installs again, once. What the program's files are isn't known until that install
+  has looked at them; then everyone finds them, before clients are told.
+- **A key given up is never saved** (`sign_in/keys.rs`). Its client names it as it adds it, and cancels it
+  by that name as it does a sign-in; a cancel that overtakes its key counts. Everything before the save is
+  dropped at once: the download, the program's start, the look-up of whose key it is. The adapter asks
+  (`saving`) right before it writes, and from there on it's too late. An added account's key is also taken
+  out of its folder until the account is made. OpenCode is handed no key given up while it starts.
 - **Half a program is no program** (`program_updates/whole.rs`). Antigravity's installer copies straight
   to where `agy` goes, so a full disk, Cancel or a restart can leave half of it. After an installer ran,
   however it ended, the program counts only once it says its version. A file that doesn't is kept by its

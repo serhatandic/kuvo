@@ -4,13 +4,13 @@
 use std::{
     collections::HashMap,
     fs, io,
-    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex as Plain, OnceLock},
     time::Duration,
 };
 
 use futures_util::StreamExt;
+use kuvo_store::files::append_unflushed;
 
 use crate::why::Why;
 
@@ -75,11 +75,9 @@ async fn once(client: &reqwest::Client, url: &str, part: &Path, had: u64, most: 
     }
     let goes_on = answer.status() == http::StatusCode::PARTIAL_CONTENT;
     let answer = answer.error_for_status().map_err(io::Error::other)?;
-    let mut file = if goes_on {
-        fs::OpenOptions::new().append(true).open(part)?
-    } else {
-        fs::File::create(part)?
-    };
+    if !goes_on {
+        append_unflushed(part, 0, &[])?;
+    }
     let mut total = if goes_on { had } else { 0 };
     let too_large = || Why::Damaged.error("The download is larger than expected.");
     if answer.content_length().is_some_and(|more| total.saturating_add(more) > most) {
@@ -88,15 +86,15 @@ async fn once(client: &reqwest::Client, url: &str, part: &Path, had: u64, most: 
     let mut stream = answer.bytes_stream();
     while let Some(bytes) = stream.next().await {
         let bytes = bytes.map_err(io::Error::other)?;
-        total += bytes.len() as u64;
-        if total > most {
-            drop(file);
+        if total.saturating_add(bytes.len() as u64) > most {
             let _ = fs::remove_file(part);
             return Err(too_large());
         }
-        file.write_all(&bytes)?;
+        // (Its check finds what a power cut left of it wanting.)
+        append_unflushed(part, total, &bytes)?;
+        total += bytes.len() as u64;
     }
-    file.flush()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -157,7 +155,7 @@ mod tests {
     async fn one_that_gives_nothing_ends_and_keeps_what_it_has_for_the_next_try() {
         let folder = tempfile::tempdir().unwrap();
         let part = folder.path().join("part");
-        fs::write(&part, [7; 10]).unwrap();
+        append_unflushed(&part, 0, &[7; 10]).unwrap();
         let (url, asked) = server(vec![7; 400], 0, true).await;
         let started = std::time::Instant::now();
         let error = load_within(&url, &part, 1000, QUIET).await.unwrap_err();

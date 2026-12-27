@@ -584,7 +584,7 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
         async move {
             let (provider, name) = agent(&agents, call.param("provider"))?;
             agents
-                .sign_in_with_key(&provider, call.body.key)
+                .sign_in_with_key(&provider, call.body.key, call.body.attempt)
                 .await
                 .map_err(|error| sign_in_refusal(name, Step::Direct, error))?;
             let answer = serde_json::from_value(json!({})).map_err(|error| refuse(error.into()))?;

@@ -255,7 +255,8 @@ pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::C
     if !result.installed {
         return result;
     }
-    let Some(found) = definition(home) else {
+    // (What its installer wrote included, which an install that goes on after a restart still hides.)
+    let Some(found) = whole::halves_too(|| definition(home)) else {
         return InstallResult {
             installed: false,
             message: Some("OpenCode isn't on PATH after installation.".into()),
