@@ -32,9 +32,10 @@ struct Sent {
     awaiting_pull: bool,
     pending: Option<Cursor>,
     next_page: i64,
-    // The last page we received still has a continuation. Only the next
-    // screen read may request it, even if we already have the cursor.
+    // Only another screen read can request a continuation at screen speed.
     more: bool,
+    copy_at: i64,
+    copying: bool,
     // A legacy receiver ignores check. Give it one offer from the
     // last cursor it acknowledged if it doesn't request a page.
     resume: Option<i64>,
@@ -182,6 +183,8 @@ async fn page(
 // twenty seconds once caught up. Neither interval schedules a pull here.
 const NEXT_PAGE: i64 = 2_000;
 const LOOK_AGAIN: i64 = 15_000;
+// A daily copy drains a backlog at most one hundred records per minute.
+const COPY_PAGE: i64 = 60_000;
 
 /// How soon after it was read a change reads this computer's usage again (ms). The TypeScript box
 /// tells it after each round, five minutes apart.
@@ -451,14 +454,12 @@ pub async fn follow(
                 wake(next_push);
             }
             for (id, host) in &hosts {
-                // A read, never a timer, reconnect or incoming page, starts
-                // a pull. Take the next page only while the screen keeps
-                // asking. The committed cursor survives closing and restart.
                 let sent = told.entry(id.clone()).or_default();
                 let interval = if sent.more { NEXT_PAGE } else { LOOK_AGAIN };
                 let due = pulled.get(id).is_none_or(|at| now.saturating_sub(*at) >= interval);
                 if (force || looking && due) && !view.away(&host.key) {
                     pulled.insert(id.clone(), now);
+                    sent.copying = false;
                     // Don't ask twice at the same cursor if this page is
                     // slow. Only an advancing answer enables the fast pace.
                     sent.more = false;
@@ -467,6 +468,27 @@ pub async fn follow(
                     }
                 }
                 if on_demand.contains(id) {
+                    // A screen read takes priority. Never include account
+                    // hours or request a recount in the daily cursor probe.
+                    if !view.away(&host.key) && view.confirmed_announcement(id).is_some() {
+                        let recent = pulled.get(id).copied().unwrap_or(0).saturating_add(LOOK_AGAIN);
+                        if now >= sent.copy_at.max(recent) {
+                            let worker = service.clone();
+                            let peer = id.clone();
+                            if let Some((at, cursor)) = blocking(move || worker.daily_copy(&peer, now)).await {
+                                sent.copy_at = at;
+                                if let Some(cursor) = cursor {
+                                    let mail = Mail::Pull { cursor, refresh: false };
+                                    sent.copying = send_insight(&relay, host.clone(), mail, false, now).await;
+                                    sent.more = false;
+                                    pulled.insert(id.clone(), now);
+                                }
+                            } else {
+                                sent.copy_at = now.saturating_add(COPY_PAGE);
+                            }
+                        }
+                        wake(sent.copy_at.max(recent));
+                    }
                     if sent.pending.is_some() && now < sent.next_page {
                         wake(sent.next_page);
                     } else if let Some(cursor) = sent.pending.take() {
@@ -605,10 +627,15 @@ pub async fn follow(
                                 }
                                 mail@Mail::Page{more,..}=>{
                                     let worker=service.clone();let id_copy=id.clone();
+                                    let sent = told.entry(id).or_default();
+                                    let next = std::mem::take(&mut sent.copying).then(|| now.saturating_add(COPY_PAGE));
                                     // The last nonempty page already confirms freshness.
                                     // An extra pull would only get an empty answer.
-                                    if let Some(Some(_)) = blocking(move || worker.take_page(&id_copy, mail)).await {
-                                        told.entry(id).or_default().more = more;
+                                    if let Some(Some(_)) = blocking(move || worker.take_page_for_copy(&id_copy, mail, next)).await {
+                                        sent.more = more;
+                                        if more && let Some(at) = next {
+                                            sent.copy_at = at;
+                                        }
                                     }
                                 }
                             }

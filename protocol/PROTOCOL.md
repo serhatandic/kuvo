@@ -2527,9 +2527,10 @@ What a client must know that the routes don't say.
   missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
   known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
   `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
-  can ask the others for what changed since the saved cursor. Only another read or an explicit
-  refresh starts a new pull. Ordinary reads are coalesced for 15 seconds, or two seconds
-  while a page has `more: true`. A final page already confirms receipt of all records
+  can ask the others for what changed since the saved cursor. Ordinary reads are coalesced for
+  15 seconds, or two seconds while a page has `more: true`. A manual refresh can ask at once.
+  The daily copy uses the same pull with just the receiver's committed cursor, at most one
+  page a minute while there is more. A final page already confirms receipt of all records
   through its cursor. The next screen read can use that cursor without an extra empty-page
   exchange. Older readers may still request a final confirmation.
   `updatingComputers` (`id`, `name`, `at`) are those whose latest is on its way: ask again shortly,

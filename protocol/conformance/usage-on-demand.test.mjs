@@ -1,5 +1,5 @@
-// What one computer used goes to another when somebody looks at it there, and not before. The figures
-// kept until then say they're being updated, and those of a computer that can't be asked how old they are.
+// What one computer used goes to another when somebody looks, and once a day for safekeeping.
+// The screen distinguishes figures being updated from those of a computer that can't be reached.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -41,7 +41,7 @@ async function pair(t, calls = 1) {
     const run = runs[name] = boxes[name].start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
     createInterface({ input: run.child.stderr }).on("line", line => {
       const kind = line.match(/^relay-frame (seat\.\S+)/)?.[1];
-      if (kind === "seat.insights") frames.push({ name, bytes: Number(line.split(" ").at(-1)) });
+      if (kind === "seat.insights") frames.push({ name, bytes: Number(line.split(" ").at(-1)), at: performance.now() });
       if (kind === "seat.insights" || kind === "seat.usage") said.push(`${name} ${kind}`);
     });
     ask[name] = boxes[name].connect(await run.ready());
@@ -126,6 +126,73 @@ test("usage goes to another computer when it's looked at there, and says so unti
   await until(async () => { off = await look("studio"); return off.computerNotes; }, "never said Lab is off", 60_000, 1000);
   assert.ok(off.behindComputers[0].at > 0 && off.behindComputers[0].away, JSON.stringify(off.behindComputers));
   assert.equal(off.totals.tokens, 150);
+});
+
+test("a day without looking saves just the new calls at the committed cursor", { timeout: 410000 }, async t => {
+  const { boxes, runs, start, frames } = await pair(t, 101);
+  const index = name => path.join(boxes[name].home, "agents/usage/insights-2.sqlite");
+  const calls = (name, tokens) => {
+    const db = new DatabaseSync(index(name), { readOnly: true });
+    try { return db.prepare("SELECT COUNT(*) AS n FROM event WHERE tokens=?").get(tokens).n; }
+    finally { db.close(); }
+  };
+  // Advance just the daily clock in the stopped reader's home. Nobody opens
+  // Insights, even for the first copy. Never change the committed cursor.
+  const tomorrow = async () => {
+    await runs.studio.stop();
+    const db = new DatabaseSync(index("studio"));
+    let after;
+    try {
+      after = db.prepare("SELECT CAST(body AS INTEGER) AS n FROM state WHERE key LIKE 'cursor/%'").get()?.n;
+      const aged = db.prepare("UPDATE state SET body=CAST(body-? AS INTEGER) WHERE key LIKE 'peer-whole/%' OR key LIKE 'peer-copy/%' RETURNING json_type(body) AS type")
+        .all(24 * 60 * 60_000);
+      assert.deepEqual(aged.map(row => row.type), ["integer"]);
+    } finally { db.close(); }
+    frames.length = 0;
+    await start("studio");
+    return after;
+  };
+  await until(() => {
+    const db = new DatabaseSync(index("studio"), { readOnly: true });
+    try { return db.prepare("SELECT 1 FROM state WHERE key LIKE 'peer-copy/%'").get(); }
+    finally { db.close(); }
+  }, "no first daily deadline", 80000, 250);
+  assert.deepEqual(frames, []);
+  await tomorrow();
+  // A restarted reader can wait for the next minute's announcement to
+  // confirm that the other computer is present and supports the daily pull.
+  await until(() => calls("studio", 40) === 100, "missing first page", 80000, 250);
+  await until(() => calls("studio", 40) === 101, "missing continuation", 80000, 250);
+  const pulls = frames.filter(frame => frame.name === "studio");
+  const pages = frames.filter(frame => frame.name === "lab");
+  assert.deepEqual([pulls.length, pages.length], [2, 2]);
+  assert.ok(pulls[1].at - pulls[0].at >= 59_000, "background pages came less than a minute apart");
+  assert.ok(pulls.every(frame => frame.bytes <= 256));
+  assert.ok(pages[0].bytes <= 512 + 100 * 16 && pages[1].bytes <= 512 + 512);
+
+  await runs.lab.stop();
+  used(boxes.lab, 7);
+  await start("lab");
+  await until(() => calls("lab", 7) === 1, "Lab didn't count the new call", 30000);
+
+  for (const changed of [true, false]) {
+    const after = await tomorrow();
+    await until(() => frames.some(frame => frame.name === "lab") && calls("studio", 7) === 1,
+      "the daily copy never came", 80000, 250);
+    await delay(4500); // Two chances to fall back into the two-second catch-up.
+    assert.deepEqual(frames.map(frame => frame.name).sort(), ["lab", "studio"]);
+    const db = new DatabaseSync(index("lab"), { readOnly: true });
+    try {
+      const requested = db.prepare("SELECT json_extract(body, '$.after') AS n FROM state WHERE key LIKE 'served/%'").get();
+      assert.equal(requested.n, after, "the copy must start at the reader's committed cursor");
+    } finally { db.close(); }
+    const sent = ["studio", "lab"].map(name => frames.find(frame => frame.name === name).bytes);
+    t.diagnostic(`daily, ${changed ? "one new call" : "unchanged"}, cursor and answer ${JSON.stringify(sent)} bytes`);
+    assert.ok(sent[0] <= 256); // One cursor and epoch, including the encrypted envelope.
+    // No change fits the uncompressed empty page (250 ASCII bytes with a
+    // 64-digit epoch and three-digit offsets), its seal, frame and address.
+    assert.ok(sent[1] <= (changed ? 512 + 512 : 250 + 48 + 5 + 17));
+  }
 });
 
 test("an idle minute with thirty pages of Insights waiting costs nothing", { timeout: 220000 }, async t => {
