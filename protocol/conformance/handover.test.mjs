@@ -707,6 +707,9 @@ test("a lost main computer is erased as it comes back, by the only one that's le
 }, async t => {
   const { id, studio, lab, relay, leases } = await usedInTurn(t, { canonical: true, names: ["Studio", "Lab"] });
   await lab.leads(2);
+  // (What it says as it starts isn't of the removal: on a slow machine that goes on for seconds.)
+  let sent;
+  await until(() => sent === (sent = relay.carried(lab.address).frames), "Lab never stopped talking", 60_000, 3_000);
   const removed = leases.calls.length, before = relay.carried(lab.address);
   await lab.removes(studio, true);
   await until(() => leases.removals.get(id)?.[studio.key], "Lab left nothing for Studio", 60_000, 250);
