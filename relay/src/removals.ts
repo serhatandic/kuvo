@@ -1,8 +1,7 @@
 // What a setup's main left for a computer it removed, until that one has heard it: encrypted for that
 // computer and signed inside by the main, so the relay can't read, change or make one. One small file
-// for each setup that has any, and nothing for one that has none. Leases never wait for anything here
-// but a main's list that may bring one of these back (`WITHIN_MS` at most), and where a file can't be
-// read or written, it's as if nothing was left.
+// for each setup that has any, and nothing for one that has none. Leases never wait for anything here,
+// and where a file can't be read or written, it's as if nothing was left.
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { readFile, rm, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -23,9 +22,10 @@ const LOOKED_AT_ONCE = 32;
 /** A computer's own signed word about its removal, as it's told on to its main. */
 export type Proof = { d: string; s: string };
 // `at`: when it was left, by the relay's clock. `asked`: when its main said so, by its own. `sign`: what
-// the computer it's for signs with. Then what's left for it, until it says that this operation is done
-// (`completed`). Its word that it can't yet stays beside it.
-type Row = { at: number; asked: number; sign: string; operation: string; note?: string; done?: Proof; completed?: true };
+// the computer it's for signs with. Then what's left for it and who left it, leading then (`by`), until it
+// says that this operation is done (`completed`). Its word that it can't yet stays beside it.
+type Row = { at: number; asked: number; sign: string; by?: Leader; operation: string; note?: string; done?: Proof; completed?: true };
+type Leader = { holder: string; sign: string; term: number };
 type Rows = Record<string, Row>;
 // Of a file, in memory: when its newest row was left (the file's time), and the rest once it was read.
 type Known = { newest: number; oldest?: number; done?: boolean };
@@ -143,7 +143,7 @@ export class Removals {
 
   /** Leaves `note` for `computer`, in place of what was left before; without one, takes that back. Answers
       whether it's so. Never one its main asked for earlier than what's there (`asked`): a request sent twice. */
-  async leave(setup: string, computer: string, asked: number, left?: { sign: string; operation: string; note: string }): Promise<'saved' | 'done' | undefined> {
+  async leave(setup: string, computer: string, asked: number, left?: { sign: string; operation: string; note: string; by: Leader }): Promise<'saved' | 'done' | undefined> {
     return await this.step(async () => {
       const { rows } = await this.load(setup);
       const before = rows[computer];
@@ -167,8 +167,8 @@ export class Removals {
       if (!theirs(row.sign)) return 'refused';
       if (row.operation !== operation) return 'none';
       if (row.completed || row.done?.d === done.d) return 'kept';
-      const { note, ...rest } = row;
-      rows[computer] = completed ? { ...rest, done, completed } : { ...rest, note, done };
+      const { note, by, ...rest } = row;
+      rows[computer] = completed ? { ...rest, done, completed } : { ...rest, by, note, done };
       await this.save(setup, rows, computer);
       return 'kept';
     });
@@ -181,9 +181,6 @@ export class Removals {
 
   /** Whether a removed computer of this setup said something, as far as it's known without a look. */
   anySaid(setup: string): boolean { return this.kept.get(setup)?.done === true; }
-
-  /** Whether anything was left for a computer of this setup's, as far as it's known without a look. */
-  hasAny(setup: string): boolean { return this.kept.has(setup); }
 
   /** Deletes what's a year old, and reads what this run hasn't yet: a few setups at a time. */
   async settle() {
