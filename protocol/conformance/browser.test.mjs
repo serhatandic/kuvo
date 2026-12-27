@@ -603,7 +603,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
   const {computer}=await bench(t);const fs=await import("node:fs");const {write,until}=await import("./adapter.mjs");
   const pageRequests=[],url=await webPage(t,pageRequests);
   const box=await computer("Chrome",undefined,()=>({KUVO_BROWSER_IDLE:"15",KUVO_BROWSER_TAB_IDLE:"3600"}));
-  const work=path.join(box.home,"work"),upload=path.join(work,"local.txt"),pdf=path.join(work,"page.pdf");
+  const work=path.join(box.home,"bots","bot_browser","workspace"),upload=path.join(work,"local.txt"),pdf=path.join(work,"page.pdf");
   write(upload,"local upload");conversation(box,{id:"ses_browser",title:"Browser",directory:work});
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
