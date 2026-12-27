@@ -278,6 +278,186 @@ fn next_frame(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Compare all drawn rows, including any that enter or leave the viewport.
+struct RowPositions(Vec<(&'static str, Option<Bounds<Pixels>>)>);
+
+impl RowPositions {
+    fn record(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Self {
+        let keys = view.read_with(cx, |view, _| view.entries().iter().map(|row| format!("entry-{}", row.key())).collect::<Vec<_>>());
+        Self(keys.into_iter().map(|key| {
+            let selector: &'static str = Box::leak(key.into_boxed_str());
+            (selector, cx.debug_bounds(selector))
+        }).collect())
+    }
+
+    #[track_caller]
+    fn check(&self, cx: &mut VisualTestContext) {
+        for (key, before) in &self.0 {
+            assert_eq!(cx.debug_bounds(key), *before, "{key} moved");
+        }
+    }
+}
+
+fn point(cx: &mut VisualTestContext, position: gpui::Point<Pixels>) {
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn point_at_each_row(view: &Entity<ConversationView>, cx: &mut VisualTestContext) {
+    let away = at(cx, "composer-card").center();
+    point(cx, away);
+    let rows = RowPositions::record(view, cx);
+    let top = view.read_with(cx, |view, _| view.list().list_state().viewport_bounds().top());
+    let bottom = at(cx, "composer-stack").top();
+    let mut visited = 0;
+    for (_, row) in &rows.0 {
+        let Some(row) = row.filter(|row| row.center().y > top && row.center().y < bottom) else { continue };
+        point(cx, row.center());
+        rows.check(cx);
+        point(cx, away);
+        rows.check(cx);
+        visited += 1;
+    }
+    assert!(visited > 1);
+}
+
+/// Enough turns that the list follows its end, including when the message box is one line.
+fn pointing(session: &str, cx: &mut TestAppContext) {
+    use futures::{FutureExt as _, StreamExt as _};
+    // Count redraws from the chat without the bot faces animating on their own.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut messages = Vec::new();
+    for i in 0..10 {
+        let age = (10 - i) as f64 * 60_000.;
+        messages.extend([
+            you(&format!("question-{i}"), age),
+            said_with(&format!("answer-{i}"), age - 1000., json!([words("The build passed.")])),
+            over(&format!("over-{i}"), age - 2000.),
+        ]);
+    }
+    let (view, cx) = open(session, &messages, false, cx);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let list = view.read_with(cx, |view, _| view.list().clone());
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    let suggest = |cx: &mut VisualTestContext, text: Option<&str>| {
+        let offer = text.map(|text| kuvo_box::suggestion::Suggestion { id: "answer-9".into(), text: text.into() });
+        composer.update(cx, |composer, cx| composer.set_suggestion(offer, cx));
+        cx.run_until_parked();
+        at(cx, "composer-field").size.height
+    };
+    let one = at(cx, "composer-field").size.height;
+    assert_eq!(suggest(cx, Some("Run the tests.")), one);
+    point_at_each_row(&view, cx);
+    let rows = RowPositions::record(&view, cx);
+    let two = suggest(cx, Some("Check the release notes.\nThen run the tests."));
+    assert!(two > one + px(10.));
+    rows.check(cx);
+    let away = at(cx, "composer-card").center();
+    let words = at(cx, "words-answer-9");
+    point(cx, words.center());
+    rows.check(cx);
+    let stack = at(cx, "composer-stack");
+    for button in ["message-copy-answer-9", "message-quote-answer-9"] {
+        let bounds = at(cx, button);
+        assert!(bounds.bottom() <= stack.top(), "{button} clear of the composer: {bounds:?} {stack:?}");
+        point(cx, bounds.center());
+        rows.check(cx);
+    }
+    point(cx, away);
+    rows.check(cx);
+
+    // A stationary pointer near the edge used to cross the row boundary on every frame.
+    let mut y = words.center().y;
+    while y <= stack.top() {
+        point(cx, gpui::point(words.center().x, y));
+        let mut changed = cx.notifications(&view);
+        for _ in 0..20 {
+            next_frame(cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            rows.check(cx);
+        }
+        assert!(changed.next().now_or_never().is_none(), "the chat kept redrawing at {y:?}");
+        y += px(1.);
+    }
+    if session == BOT {
+        // The bot's MessageActions stay in the tab order without the pointer.
+        point(cx, away);
+        cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx));
+        for key in ["shift-tab", "shift-tab", "enter"] {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });
+            cx.run_until_parked();
+            rows.check(cx);
+        }
+        assert_eq!(view.read_with(cx, |view, _| view.copied_row()).as_deref(), Some("answer-9"));
+    }
+    point_at_each_row(&view, cx);
+    list.scroll_by(px(-240.));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(!list.is_following());
+    point_at_each_row(&view, cx);
+    list.jump_to_latest();
+    assert!(suggest(cx, Some("One\nTwo\nThree\nFour")) > two);
+    point_at_each_row(&view, cx);
+    assert_eq!(suggest(cx, None), one);
+    point_at_each_row(&view, cx);
+
+    let wrap = "Check the release notes and run the final tests before we ship.";
+    assert_eq!(suggest(cx, Some(wrap)), one);
+    cx.simulate_resize(size(px(650.), px(900.)));
+    cx.run_until_parked();
+    assert!(at(cx, "composer-field").size.height > one);
+    point_at_each_row(&view, cx);
+    let last = at(cx, "words-answer-9");
+    point(cx, last.center());
+    click(cx, "message-copy-answer-9");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("The build passed."));
+    click(cx, "message-quote-answer-9");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.quotes().len()), 1);
+    composer.update(cx, |composer, cx| composer.unquote_all(cx));
+    cx.simulate_resize(size(px(1080.), px(900.)));
+    suggest(cx, None);
+    field.update(cx, |field, cx| field.set_text("One\nTwo\nThree\nFour\nFive", cx));
+    cx.run_until_parked();
+    point_at_each_row(&view, cx);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    composer.update(cx, |composer, cx| composer.attach([file.path().to_owned()], cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "attachments"));
+    point_at_each_row(&view, cx);
+
+    messages.push(you("again", 500.));
+    take(&view, conversation(session, &messages, true), cx);
+    assert!(shown(cx, "entry-working"));
+    point_at_each_row(&view, cx);
+    let queue = json!({"paused": false, "bar": {"idle": {}, "running": {}}, "items": [{"id":"wake", "words":"Watch the build", "delivery":"steer", "on":"engine", "shownIn":"composer", "held":true}]});
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(queue).unwrap(), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "queued-wake"));
+    point_at_each_row(&view, cx);
+    let mut permission = kuvo::stand_in::redis_permission();
+    permission["session"] = json!(session);
+    view.update(cx, |view, cx| view.take_asks(serde_json::from_value(json!({ "asks": [permission] })).unwrap(), cx));
+    cx.run_until_parked();
+    // An ask that arrives while typing is folded until Shift-Tab opens it.
+    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx));
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert!(shown(cx, "ask-card"));
+    point_at_each_row(&view, cx);
+}
+
+#[gpui::test]
+fn pointing_at_a_bots_messages_keeps_the_chat_still(cx: &mut TestAppContext) {
+    pointing(BOT, cx);
+}
+
+#[gpui::test]
+fn pointing_at_a_sessions_messages_keeps_the_chat_still(cx: &mut TestAppContext) {
+    pointing(SESSION, cx);
+}
+
 /// You write while it's at work by itself: from the frame your message is in, its line is right under
 /// it and stays there, through what was said just before and still comes, up to its answer.
 #[gpui::test]
