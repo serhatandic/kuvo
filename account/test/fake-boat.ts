@@ -86,6 +86,8 @@ export class FakeBoat {
   exportStaleNewest = false;
   base = "";
   loseCreate = false;
+  /** The create commits, but the response describes a different machine. */
+  wrongCreateReply = false;
   refuseAfterCreate = false;
   hideMachines = false;
   /** Sandboxes per list page (boat's default is 100, at most 200). */
@@ -247,6 +249,7 @@ export class FakeBoat {
       this.machines.set(id, machine);
       if (this.refuseAfterCreate) { this.refuseAfterCreate = false; return fail(402, "billing_required"); }
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
+      if (this.wrongCreateReply) return reply(202, { ...sample("create-sandbox.202"), sandbox: sample("sandbox") });
       return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
     }
     if (url.pathname === "/saved-snapshots" && method === "POST") {

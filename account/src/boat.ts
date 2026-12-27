@@ -47,6 +47,14 @@ export interface Machine {
   id: string; state: string; labels?: Record<string, string>;
 }
 
+function machineIn(value: unknown): Machine {
+  const machine = value as Partial<Machine> | null;
+  if (!machine || typeof machine.id !== "string" || !machine.id || typeof machine.state !== "string" || !machine.state) {
+    throw new Error("Incomplete Boat machine");
+  }
+  return machine as Machine;
+}
+
 /** Where the guest's service finds its rental, written once by boat at first start (`files`). */
 export const RENTAL_ENV_FILE = "/tmp/kuvo-rental.env";
 
@@ -66,6 +74,11 @@ export class BoatError extends Error {
     if (this.status === 0) return "unreachable";
     return `${this.status} ${this.code ?? "no code"}${this.action ? ` action=${this.action}` : ""}`;
   }
+}
+
+/** A proxy or a missing route can also answer 404. Neither says the disk is gone. */
+function machineMissing(error: unknown): boolean {
+  return error instanceof BoatError && error.status === 404 && (error.code === "not_found" || error.code === "sandbox_not_found");
 }
 
 /** A scope or action name as boat writes them, and nothing else (never free text from a body). */
@@ -168,9 +181,10 @@ export class BoatClient {
       const answer = await this.request("GET", `/sandboxes?${query}`);
       if (!Array.isArray(answer.sandboxes)) throw new Error("Boat list without sandboxes");
       // A cancelled machine is deleted for good: it is no rental's machine any more.
-      matches.push(...(answer.sandboxes as Machine[]).filter((m) => m.labels?.["kuvo-rental"] === rental && m.state !== "cancelled"));
+      matches.push(...answer.sandboxes.map(machineIn).filter((m: Machine) => m.labels?.["kuvo-rental"] === rental && m.state !== "cancelled"));
       const next = answer.pageInfo?.hasMore === true ? answer.pageInfo.nextCursor : null;
-      if (typeof next !== "string" || !next) break;
+      if (answer.pageInfo?.hasMore === false) break;
+      if (typeof next !== "string" || !next) throw new Error("Incomplete Boat page");
       if (next === cursor) throw new Error("Boat pagination did not advance");
       cursor = next;
     }
@@ -195,13 +209,17 @@ export class BoatClient {
       labels: { "kuvo-rental": rental }, name: rental,
       files: [{ path: RENTAL_ENV_FILE, content: Object.entries(settings).map(([k, v]) => `${k}=${v}\n`).join(""), encoding: "utf8" }],
     }, { "idempotency-key": idempotencyKey }));
-    if (typeof answer.sandbox?.id !== "string") throw new Error("Boat create without a sandbox");
-    return answer.sandbox;
+    // An uncertain create is recovered by the rental label. Never keep an
+    // unrelated machine ID for later stops, export or permanent deletion.
+    const machine = machineIn(answer.sandbox);
+    if (machine.labels?.["kuvo-rental"] !== rental) throw new Error("Boat create for a different rental");
+    return machine;
   }
   async get(id: string): Promise<Machine> {
     const answer = await this.request("GET", this.path(id));
-    if (typeof answer.sandbox?.state !== "string") throw new Error("Boat sandbox without a state");
-    return answer.sandbox;
+    const machine = machineIn(answer.sandbox);
+    if (machine.id !== id) throw new Error("Boat read for a different machine");
+    return machine;
   }
   /** Snapshots the disk and stops. 202 while it saves, 200 when already stopped. */
   async stop(id: string): Promise<void> { await this.request("POST", `${this.path(id)}/stop`, {}); }
@@ -213,7 +231,7 @@ export class BoatClient {
   /** Deletes the machine and its disk for good (boat answers 202 and finishes on its own). */
   async delete(id: string): Promise<void> {
     try { await this.request("DELETE", this.path(id), undefined, { "x-ascii-confirm-delete": id }); }
-    catch (error) { if (!(error instanceof BoatError) || error.status !== 404) throw error; }
+    catch (error) { if (!machineMissing(error)) throw error; }
   }
   /**
    * The latest completed snapshot as the export's files: one `generation-NNNNNN.tar.zst` per
@@ -422,7 +440,7 @@ export class BoatProvider implements SandboxProvider {
       return { id: machineId, state: machineState(machine.state) };
     }
     catch (error) {
-      if (error instanceof BoatError && error.status === 404) return { id: machineId, state: "gone" };
+      if (machineMissing(error)) return { id: machineId, state: "gone" };
       throw providerError(error, "read a machine's state");
     }
   }

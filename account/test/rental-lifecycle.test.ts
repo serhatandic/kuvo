@@ -138,3 +138,38 @@ it("a claimed computer stopped while its owner was away wakes for the invitation
   assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 1);
   assert.deepEqual([...boat().machines.keys()], [machine.id]);
 });
+
+it("a create reply for another rental is recovered by label without acting on the wrong machine", async () => {
+  await setCapacity(1);
+  const token = await signIn("wrong-reply@example.com");
+  const { sandboxId } = await buy(token, "starter");
+  const path = `/v1/rentals/${sandboxId}`;
+  assert.equal((await call("POST", `${path}/bind`, { token, body: { setupId: "setup" } })).status, 200);
+  boat().wrongCreateReply = true;
+  await minuteJob();
+  const [made] = boat().machines.values();
+  await restart();
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(boat().calls.some(c => c.path.startsWith("/sandboxes/") && c.path !== `/sandboxes/${made.id}`), false);
+  assert.equal(boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").length, 1);
+  await registerMachine(sandboxId);
+  assert.ok((await call("GET", path, { token })).json.computerKey);
+});
+
+it("an unrelated or malformed provider reply cannot revoke a disk kept for export", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  await minuteJob();
+  const id = r.machine.id;
+  // The reply to GET our machine describes a different machine that was deleted.
+  Object.assign(r.machine, { id: "another", state: "cancelled" });
+  await minuteJob();
+  assert.equal((await r.read()).revoke, false);
+  Object.assign(r.machine, { id, state: "archived" });
+  boat().failNext = { prefix: `/sandboxes/${id}`, status: 404, code: "route_not_found" };
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).revoke, false);
+  assert.equal((await call("GET", `${r.path}/export?format=chunks-v1`, { token: r.token })).status, 200);
+});

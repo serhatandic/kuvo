@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A provider reply about a different sandbox can no longer take away access to your files.
 - A new sandbox that stopped while your main computer was away wakes to finish joining when the invitation arrives.
 - Kuvo keeps checking that a sandbox is gone after its provider accepts a deletion request, even if the account service restarts.
 - A late payment confirmation no longer starts a countdown to delete a renewing sandbox. Kuvo checks for the renewal as soon as its paid period ends.
