@@ -212,6 +212,20 @@ fn a_long_one_wraps_and_taking_it_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(places(cx), before, "put away, the box is as it was");
 }
 
+#[gpui::test]
+fn tab_writes_even_the_lines_beyond_the_preview(cx: &mut TestAppContext) {
+    let (_, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), "ses_recipes", false);
+    let height = |cx: &mut VisualTestContext| bounds(cx, "composer-field").size.height;
+    suggest(&composer, cx, "msg_r1", "One\nTwo");
+    let two = height(cx);
+    let all = "One\nTwo\nThree\nFour\nFive";
+    suggest(&composer, cx, "msg_r1", all);
+    assert_eq!(height(cx), two);
+    press(cx, "tab");
+    assert_eq!(written(&composer, cx), (all.into(), all.len()));
+    assert!(height(cx) > two);
+}
+
 /// Followed on the box's own route while it's on screen, and not after; sent, it's over.
 #[gpui::test]
 fn it_comes_from_the_box_while_the_conversation_is_open(cx: &mut TestAppContext) {

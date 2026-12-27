@@ -14,6 +14,7 @@ use gpui::{
     TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative, size,
 };
 use smallvec::SmallVec;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{InlineBlock, TextField};
 use crate::theme::{ActiveTheme, MONO_FONT, TextRole, TypeSize, UI_FONT};
@@ -367,6 +368,32 @@ fn shape_runs(
 type Shaped = (SmallVec<[WrappedLine; 1]>, Vec<usize>, Vec<Pixels>, Pixels);
 type BlockRows = Vec<(usize, Range<usize>, Pixels)>;
 
+/// The conversation leaves room for one extra row above the empty field.
+const OFFER_ROWS: usize = 2;
+
+/// Only the preview is shortened. Use the field's own line breaks, including ones
+/// the writer put there, and make room for the ellipsis in the same font.
+fn shape_offer(text: &str, color: Hsla, width: Option<Pixels>, kind: FieldType, window: &Window) -> Shaped {
+    let lay_out = |words: &str| shape(words, None, color, width, kind, window);
+    let full = lay_out(text);
+    let (lines, starts, _, _) = &full;
+    let overflow = lines.iter().zip(starts).flat_map(|(line, &start)| {
+        Layout::row_starts(line).into_iter().map(move |offset| start + offset)
+    }).nth(OFFER_ROWS);
+    let Some(end) = overflow else { return full };
+    let before = &text[..end];
+    let mut prefix = before.strip_suffix('\n').unwrap_or(before);
+    loop {
+        prefix = prefix.trim_end_matches([' ', '\t', '\r']);
+        let preview = lay_out(&format!("{prefix}…"));
+        if preview.3 <= kind.size.line_height() * OFFER_ROWS as f32 {
+            return preview;
+        }
+        let Some((last, _)) = prefix.grapheme_indices(true).next_back() else { return preview };
+        prefix = &prefix[..last];
+    }
+}
+
 fn shape_editor(
     text: &str, marked: Option<&Range<usize>>, color: Hsla, width: Option<Pixels>,
     kind: FieldType, window: &Window, blocks: &[InlineBlock], links: &[(Range<usize>, Apart)], accent: Hsla,
@@ -461,7 +488,9 @@ impl Element for TextElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         };
-        let text = field.offered().map_or_else(|| field.content.clone(), ToString::to_string);
+        let offer = field.offered();
+        let max_lines = if offer.is_some() { max_lines.min(OFFER_ROWS) } else { max_lines };
+        let text = offer.map_or_else(|| field.content.clone(), ToString::to_string);
         let block_sizes = field.blocks().iter().map(|block| (block.range.clone(), block.height.clone())).collect::<Vec<_>>();
         let height_limit = field.height_limit();
         let layout_id = window.request_measured_layout(style, move |known, available, window, _cx| {
@@ -518,8 +547,11 @@ impl Element for TextElement {
             // (A chip's words after its gap, in the accent, on its pill.)
             let mut links: Vec<_> = field.links().iter().map(|link| (link.range.clone(), Apart::Link)).chain(atoms.iter().map(|atom| (pill_of(atom), Apart::Chip))).collect();
             links.sort_by_key(|(range, _)| range.start);
-            let ((lines, starts, tops, content_height), block_rows) =
-                shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, kind, window, field.blocks(), &links, colors.accent_text);
+            let ((lines, starts, tops, content_height), block_rows) = if field.offered().is_some() {
+                (shape_offer(&text, color, wrap, kind, window), Vec::new())
+            } else {
+                shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, kind, window, field.blocks(), &links, colors.accent_text)
+            };
             let line_height = field.kind.size.line_height();
 
             // Keep the caret in view: vertically for many lines, sideways for one.
@@ -535,7 +567,7 @@ impl Element for TextElement {
                 kind,
                 wrap,
                 origin: bounds.origin,
-                // (An offer is as tall as its words; a placeholder is one line.)
+                // An offer takes up to two rows. A placeholder takes one.
                 content_height: if showing_placeholder && field.offered().is_none() { line_height } else { content_height },
                 masked: field.masked,
             };
@@ -704,6 +736,24 @@ impl Element for TextElement {
 mod tests {
     use super::*;
     use gpui::{Font, transparent_black, transparent_white};
+
+    #[gpui::test]
+    fn only_an_offer_that_runs_past_two_rows_ends_in_an_ellipsis(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let (_, cx) = cx.add_window_view(|_, cx| TextField::new(cx).multi_line(1, 10));
+        cx.update(|window, _| {
+            let preview = |text: &str| {
+                let (lines, _, _, height) = shape_offer(text, gpui::black(), Some(px(120.)), FieldType::default(), window);
+                assert_eq!(height, TypeSize::Body.line_height() * 2.);
+                lines.iter().map(|line| line.text.as_ref()).collect::<Vec<&str>>().join("\n")
+            };
+            assert_eq!(preview("One\nTwo"), "One\nTwo");
+            assert_eq!(preview("One\nTwo\nThree"), "One\nTwo…");
+            assert_eq!(preview("One\n\nThree"), "One\n…");
+            let long = "Check the preview on mobile and desktop and send me the link.";
+            assert!(long.starts_with(preview(long).strip_suffix('…').unwrap()));
+        });
+    }
 
     fn run(len: usize) -> TextRun {
         TextRun { len, font: Font::default(), color: transparent_black(), background_color: None, underline: None, strikethrough: None }
