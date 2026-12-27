@@ -1,8 +1,7 @@
 # Usage readings
 
 How plan usage is read, merged and shown. Kuvo reads on the computer where someone signed in;
-neither the desktop app nor another computer receives the credentials. For where each agent's
-reading comes from see [agent accounts](agent-accounts.md).
+neither the desktop app nor another computer receives the credentials. See [agent accounts](agent-accounts.md) for sign-in ownership.
 
 ## Per provider
 
@@ -25,7 +24,7 @@ reading comes from see [agent accounts](agent-accounts.md).
   credentials. Read settings hourly when billing omits the plan. An explicit team-only quota
   removes an older personal ring.
 - **Antigravity:** never its sign-in: Kuvo doesn't read it, send it anywhere or renew it, and asks
-  no Google host (#5778). It's read from agy's own local server, which runs only while agy does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
+  no Google host. It's read from agy's own local server, which runs only while agy does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
   its ten minutes like any other; a reader with nothing to ask never greys it. Its windows are its
   groups' ("Gemini Models"): which model IDs a group counts comes from agy itself (the group's
   "Models within this group" and each model's label and ID in its status), never a list of ours.

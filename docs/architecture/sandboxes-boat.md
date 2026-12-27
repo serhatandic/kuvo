@@ -9,9 +9,8 @@ Boot plan-sized Ubuntu with the signed Rust box and keeper enabled by systemd.
 A short-lived, single-use claim bound to the rental, setup and new computer key
 redeems the main's encrypted installer invitation through [existing enrollment](how-kuvo-works.md).
 If the main is away, retry. Keep the computer identity on disk; one Computers row
-with its plan (“Getting ready…” until joined). The service owns provider state; the main owns membership. Extend
-account ownership to exclude rentals: the eligible non-rental peer holds the account
-bearer, with existing safe handover rules.
+with its plan (“Getting ready…” until joined). The service owns provider state; the main owns membership. Only a personal computer can hold
+the account session. Follow the [ownership and handover rules](account-plans.md).
 
 **Sleep and work.** The broker sets the idle window (60 minutes on boat). Idle means
 that whole time without a running turn, queued
@@ -35,11 +34,9 @@ legitimate long-running work renews the lease throughout.
 
 **Wake on use.** Any paired computer can request wake with scoped authorization.
 Opening a live session, terminal or files, sending or starting work wakes it, not
-browsing cached lists. Extend [message delivery](message-delivery.md): the nearest
-box durably accepts the send at once in its conversation outbox and requests wake.
-Add bounded relay custody of encrypted pending sends so they reach the owner even
-if the sender leaves; until custody is confirmed the sender remains responsible.
-Retry the same operation ID; owner deduplicates, preserves order and acknowledges.
+browsing cached lists. The nearest box accepts a send in its [durable outbox](message-delivery.md#who-retries)
+and requests a wake. Even when the relay [holds encrypted mail](../../relay/README.md),
+keep the outbox entry until the owner acknowledges. Retry with the same operation ID.
 A connected guest waiting to sleep can withdraw its drain on the next heartbeat
 when a session start arrives. Only a paid broker reply allowing work after
 withdrawal or a new authorized demand reopens admission. A start can wait up
@@ -62,13 +59,10 @@ UTC and synchronized guest clocks, monotonic idle/lease timers; warn above 30 se
 skew and stay awake until synchronized. Watches check on their own computer:
 minute-cadence watches and frequent routines keep it warm, not a start every minute.
 
-**Data.** boat [stop](https://docs.boat.dev/snapshots/stop) saves disk, not reliable
-RAM ([exclusions](https://docs.boat.dev/snapshots/whats-saved)); public retention is at
-least 14 days, cleanup report-only today. Refresh paid rentals still stopped on
-day seven with one start/stop (confirm with boat); alert on failure, save a named snapshot by day 12
-if still stopped. No separate backups: Kuvo's own state already copies to the
-user's main computer and projects live in git. Disk loss loses uncommitted
-changes; never silently replace it with a blank machine under the old identity.
+**Disk.** Stopping preserves disk. Don't rely on RAM. The service briefly wakes stopped
+machines to refresh disk retention. There is no second backup. Losing the disk can lose
+uncommitted work. Never substitute a blank machine under the same identity.
+See [the broker's rules](../../account/README.md#the-brokers-routes).
 
 **Cost and failures.** One in-flight start per rental; coalesce wakes, reserve capacity
 for paid users and retry at boat's retry time with bounded backoff and jitter.
@@ -79,15 +73,12 @@ won't change (the key's scopes, a setting) stops: the rental is failed with its 
 paused, the admin is mailed, and the app says it couldn't be made and that Kuvo has been told. A
 paid one's plan ends at once and its payment is refunded through Creem by itself (the app says so
 once Creem confirms it); a granted one is tried again when the account service restarts. Any other
-call boat refuses for good pauses boat too, and the admin is mailed what was refused. Paid ones that can't be made for two different accounts within a day pause every provider until the admin ends it (a run of failures: `checkFailureRun` in `account/src/pauses.ts`). Two boat keys: the sandbox key makes and
-manages machines and never reads the account; the account key (the Vault item
-`BOAT_SUPER_KEY` on the server) reads boat's limits and never touches a sandbox. Without it, or
-when it can't read them, the admin is alerted and nothing is paused. If boat is down or full, queue work and show retry status. If renewal fails or
-the plan ends, refuse new turns and checkpoint/stop at expiry, interrupt unfinished
-turns without silently replaying. Keep the machine for a 3-day export window from
-expiry regardless of last stop date (renew/export only, no normal wakes; emails days
-0 and 2), then revoke membership and delete the machine. Refund or
-dispute: revoke and delete immediately.
+call boat refuses for good pauses boat too, and the admin is mailed what was refused. Paid ones that can't be made for two different accounts within a day pause every provider until the admin ends it (a run of failures: `checkFailureRun` in `account/src/pauses.ts`). Keep the machine and account keys separate
+(`BOAT_API_KEY` and `BOAT_ACCOUNT_KEY`). See [rental settings](../../account/README.md#rented-computers-on-boatdev).
+
+The normal export window is three days. If the last heartbeat still says this computer
+is main, erasure can wait up to seven more days for handover. A chargeback or explicit
+erase bypasses that hold. See `account/src/rentals.ts` before changing expiry.
 
 **Security.** No boat key or account bearer in guests or keys in images/logs. The
 service holds billing, mapping, deadlines and lifecycle-only boat credentials
@@ -115,22 +106,10 @@ remain trusted. Setup installs this policy and `/opt/kuvo-rental/prepare` once.
 The latter runs as root on each service start. Keeper updates replace neither.
 
 **Updates.** Never wake just to update. On wake the resident asks the keeper to check
-the installed channel immediately and refreshes stale announcements. The shell keeper
-runs rescue inside the rental service on startup and every 20 rounds (about five
-minutes). Cron is disabled there. Checks and downloads leave the idle clock alone.
-Local preparation can run alongside turns. The keeper selects a signed release only
-between turns, at or after its signed switch time. Preparation, switching and trial
-can delay standby for up to three minutes past the idle deadline, including retries.
-The usual trial and rollback rules apply. A sandbox from before these updates needs
-a release containing the updater installed once, or a fresh rental from an updated
-template. Waking it alone does not upgrade that older release.
-
-**Built.** A real boat client, on only with every setting valid and `BOAT_LIVE=1`; admin grants so
-the owner rents through the normal flow without paying; the template build
-(`account/boat-template/`); the broker host; and the acceptance checklist, all in
-[the account README](../../account/README.md#rented-computers-on-boatdev). Existing
-Computers/session screens draw these states; boxes supply them. Every rental
-starts from the saved template (`BOAT_TEMPLATE`); without one, rentals are off.
+the installed channel immediately and refreshes stale announcements. Keep rescue independent of cron
+inside the rental service. Checks and downloads leave the idle clock alone. Follow
+[trial and rollback](updates-unstoppable.md). See the [template and acceptance
+checks](../../account/README.md#the-template) before changing the installed release.
 
 **To confirm with boat before sales:** stopped-disk retention/refresh and snapshot restore,
 extra-start charges and quotas ([limits](https://docs.boat.dev/limits)), and host-enforced tenant

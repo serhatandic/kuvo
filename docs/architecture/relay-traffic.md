@@ -16,80 +16,17 @@ one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
 Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
 computer (one more, only while it asks that computer something).
 
-### Costs (December 24, 4,000 connected, µs of processor)
+### Measuring idle traffic
 
-| | Relay | nginx |
-|---|---:|---:|
-| Message to itself (none since December 25) | 62 | 69 |
-| Mail of 400 B | 58 | 73 |
-| Mail of 48 KB | 435 | 599 |
-| Mail to one who is away | 55 | 67 |
-| Ping and its answer | about 60 | about 70 |
-| Lease read or renewed (HTTP; 250 of it is checking the signature) | 880 | 330 |
-| Lease renewed with more numbers (and 4 KB of disk) | 2,142 | 397 |
-| A rented computer asking for held mail (HTTP) | 1,113 | 260 |
-| A new connection | 1,362 | 1,815 |
+Run the same plan on both builds. Match the number of computers, their histories and the time
+connected. For a large setup use `--size real`. Compare CPU runs on the same host in turn.
+Count both ends of a connection and say whether HTTP, WebSocket framing and TLS are included.
+A quiet app and a view following another computer's conversation are different workloads.
 
-An open connection takes 9 KB of the relay's memory and 54 KB of nginx's.
-
-At a few hundred messages a second each costs about twice the first rows, as fewer are handled at
-once. A whole load of 4,000 idle computers, as percent of one core:
-
-| | Relay | nginx |
-|---|---:|---:|
-| All alone on their account | 6.1 | 5.9 |
-| All in pairs | 16.5 | 10.8 |
-
-The live relay may use one core and takes 24,000 connections: all in pairs would nearly fill it.
-
-On December 25 both loads in pairs were measured again, one after the other. Everything cost about a
-quarter of the above that day, on the same rented computer after a restart, so compare only these two:
-
-| All in pairs, percent of one core | Relay | nginx |
-|---|---:|---:|
-| As beta.103 says it | 4.1 | 3.1 |
-| As said since December 25 | 2.2 | 1.5 |
-
-Then with the lease on the main's connection, again only to compare with each other. Two runs of each,
-taking turns, 120 seconds of load a run, on another rented computer that others used too:
-
-| All in pairs, percent of one core | Relay | nginx |
-|---|---:|---:|
-| Each renewal a signed request | 3.2, 2.4 | 1.8, 1.5 |
-| Each renewal on the connection | 1.7, 1.5 | 1.3, 1.3 |
-
-A run sent 17,199 mails and 6,000 renewals. None of the 12,000 on a connection was refused (`refused` in
-the output, which counts only those). In `relay/`, with `"pass":0.75` in place of `renew` for the second row:
+In `relay/`, compare a signed lease renewal with a renewal on the open connection by
+running this once with `renew` and once with `pass`.
 
     node --experimental-strip-types measure-fleet.mjs --computers 4000 --seconds 120 --nginx --only mix --mix '{"mail":2.15,"mailBytes":424,"renew":0.75}'
-
-### Said by each computer in ten minutes, with nobody at work
-
-The main has 2,000 sessions, 270 worktrees and 1,500 Work Queue items, the other 400 sessions. A
-computer alone was measured with 20. First 0.8.0-beta.103, then since December 25:
-
-| | Alone | Main of two | Other of two |
-|---|---:|---:|---:|
-| To itself | 60 → 0 | 60 → 0 | 60 → 0 |
-| Answers to the relay's ping (every 30 s) | 19 → 0 | 20 → 20 | 20 → 20 |
-| Lease (every 40 s) | – | 15 renewed → 15 | 15 read → 0 |
-| Mail about the lease | – | 15 → 15 | 15 → 0 |
-| `activity`, the minute's sign of life and marks | – | 10 → 10 | 11 → 10 |
-| Usage and Insights | – | 6 → 1 | 6 → 1 |
-| `agents`, the directory again after ten minutes | – | 1 (33 KB) → 0 | 1 (23 KB) → 0 |
-| Other mail | – | 3 → 3 | 2 → 3 |
-
-The rows about the ping and the lease are from before the lease went on the main's connection. That
-changed the main only. In two idle minutes, both ways, with the WebSocket's and HTTP's own bytes but not TLS's:
-
-| | Before | Since |
-|---|---:|---:|
-| The main's lease and pings | 14 / 3,749 B | 8 / 170 B |
-| One computer, everything | 0 | 0 |
-| Two computers, everything | 39 / 11,120 B | 33 / 7,541 B |
-| Five computers, everything | 182 / 68,059 B | 175 / 63,180 B |
-
-An app open here or there changes none of this, nor does an agent at work that nobody follows.
 
 ### What keeps it low
 
@@ -101,11 +38,8 @@ An app open here or there changes none of this, nor does an agent at work that n
   after a new connection. Otherwise a few bytes and their answer, which take the place of a ping
   (`relay/src/leases.ts`, `renewOnConnection`; `lease.rs`, `renew_on_connection`). The relay so knows
   which connection is a main computer's; before, it knew only the address its requests came from.
-  Its 60 seconds count asleep too (`kuvo_os::clock`). That was judged on December 25 from what each
-  system says of its clock, not by a computer that slept: Apple's header says `mach_continuous_time`
-  "advances during sleep", and `CLOCK_MONOTONIC_RAW` read the same within 42 ns on a Mac that hadn't
-  slept since it started; Linux documents `CLOCK_BOOTTIME`, and Windows `GetTickCount64`, as counting
-  suspended time. The tests move the clock themselves.
+  Its 60 seconds count sleep too (`kuvo_os::clock`). Tests advance a clock. They don't
+  measure an actual suspend on each system.
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
@@ -164,12 +98,10 @@ An app open here or there changes none of this, nor does an agent at work that n
   command offer. Only a message waiting for commands gets a stop value. The wait ID adds 33
   bytes including the separator to each such action, independent of the transcript length.
 - **A sign-in on another computer is told when there's news.** The app's ask is held for up to 20 seconds
-  and answered once the sign-in says something else (`kuvo/sign-in/status?wait=20`); before, the app asked each
-  second. A Grok Build sign-in with 20 seconds of download and 60 on its page: 34 messages from that
-  computer instead of 162, 5 reads instead of 50 (December 26). Where the app's
+  and answered once the sign-in says something else (`kuvo/sign-in/status?wait=20`). Before, the app asked each
+  second. Where the app's
   own computer waits for the page's return (Codex), how that goes is news it has already: it says so
-  at once itself, and the ask is held all the same. A Codex sign-in with 60 seconds on its page: 32
-  messages instead of 174, 4 reads instead of 55 (December 27). A download's progress is never sent,
+  at once itself. The ask is still held. A download's progress is never sent,
   only that there is one.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
@@ -178,19 +110,6 @@ An app open here or there changes none of this, nor does an agent at work that n
 `protocol/conformance/relay-targets.test.mjs` fails when a computer alone, two at rest or a followed
 conversation say more than they may. Run it after changing what computers send each other (five
 minutes, `npm ci` in `relay/` first; it's skipped without).
-
-An hour of each computer, in messages and lease requests, from `relay-bill.mjs`:
-
-| | beta.103 | Since December 25 |
-|---|---:|---:|
-| Alone | 474 | 0 |
-| Two, idle | 690 + 90 | 249 + 45 (249 + 0 with the lease on the connection) |
-| Three, idle | 844 + 90 | 352 + 30 |
-| An agent at work on another computer, not in view | 1,206 + 84 | 234 + 42 |
-| The same, its conversation in view | 13,992 + 96 | 6,210 + 42 |
-| A quiet conversation in view | 2,382 + 96 | 558 + 42 |
-| In the three minutes after the main restarted, KB said by both | 725 | 57 |
-| A chat with 20 MB of pictures moved, MB said | 26.2 | 19.8 |
 
 ## Traffic by kind on three computers
 
@@ -207,43 +126,9 @@ header, by the resident's traffic counter. This includes sends to absent recipie
 It excludes control frames, self-addressed fences, HTTP leases and transport overhead.
 Multipart copies count once per part. Heartbeat timing and reconnect order vary between runs.
 
-Each cell shows baseline (`86183c883e` with the debug counter) → revised (`de1550ad95`).
-A dash means zero. The counter groups unclassified mail, including setup authority messages,
-under `other`. It counts a directory carrying a request under its directory kind.
-
-| Kind | Idle | One | All |
-|---|---:|---:|---:|
-| activity | 12/2028 → 6/1014 | 6/1014 → 8/1352 | 12/2028 → 12/2028 |
-| agents | – → – | 6/78576 → – | 12/157482 → – |
-| agentsAt | – → – | – → 6/828 | – → 12/1686 |
-| archiveCopy | 12/5640 → 6/2820 | 6/2820 → 8/3760 | 12/5640 → 12/5640 |
-| ask | – → – | 4/440 → 4/440 | 10/1100 → 10/1100 |
-| docs | 110/102140 → 26/14780 | 8/7094 → 2/854 | 48/43630 → 11/5462 |
-| libraryCopy | – → – | 4/908 → 4/908 | 6/1362 → 7/1589 |
-| limits | – → – | 4/1154 → 4/1154 | 8/2330 → 8/2330 |
-| noticeCopy | 12/2040 → 6/1020 | 6/1020 → 8/1360 | 12/2040 → 12/2040 |
-| noticeMarks | 12/1848 → 6/924 | 6/924 → 8/1232 | 12/1848 → 12/1848 |
-| other | 20/4770 → 20/4770 | 7/1030 → 7/1030 | 19/3024 → 19/3024 |
-| seat | 6/5796 → 6/5796 | 10/5538 → 10/5538 | 26/14092 → 26/14092 |
-| setupLists | – → – | 6/84874 → – | 12/170353 → – |
-| setupListsAck | 12/1656 → 6/828 | 6/828 → 8/1104 | 10/1380 → 10/1380 |
-| setupListsDelta | 12/2016 → 6/1008 | – → 8/1344 | – → 12/2016 |
-| vaultCopies | – → – | 1/280 → 1/280 | 2/560 → 2/560 |
-| workQueue | 22/4410 → 22/4410 | 5/949 → 5/949 | 18/3415 → 18/3415 |
-| Total | 230/132344 → 110/37370 | 85/187449 → 91/22133 | 219/410284 → 183/48210 |
-
-Session lists and agent directories together made up 80% of the relay restart bytes.
-Neither was sent whole on either warm reconnect after the change. The Work Queue already
-exchanged positions. Its 300 items went across at startup, then stayed on each computer.
-Idle traffic averaged 14,705 → 4,152 bytes per computer per minute. Signed setup documents
-accounted for most of the savings. Heartbeats still check document digests, queue positions
-and list freshness, including activity, archives and notices. The shorter run can include
-different numbers of these heartbeats, so differences of one round are timing noise.
-
-These runs model lost connections with residents still running. A resident restart loses
-its in-memory send history. Unknown revisions, a peer missing its base, or an older peer
-can still require whole copies. The measurements do not establish the cause of production
-bursts with other data sizes, release combinations or active clients.
+Use the counts from this run. One extra heartbeat can change the totals in a short sample.
+The harness drops connections while residents keep running. Test a process restart separately.
+The saved base can survive a restart. If the bases disagree, expect a repair.
 
 ## Work Queue edits and recovery
 

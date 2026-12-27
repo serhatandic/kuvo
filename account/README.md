@@ -1,23 +1,13 @@
 # Kuvo Account
 
-The service behind Kuvo's hosted sandboxes (cloud Linux computers on monthly plans) and the work
-licence. It's a small Node server with one SQLite file, run in its own capped container on the
-VPS beside the relay. It does:
+Run the account service beside the relay. One Node process uses one SQLite database.
+The [owner panel](owner-panel.md) controls new rentals and work licences independently.
+Both start closed. See [plans](src/plans.ts) for prices, sizes and which include a licence.
+Keep an existing Small plan's `licence_kept` when checking entitlement.
 
-- **sign-in by email code**: an 8-character code, no passwords; the account is made when a code checks out;
-- **sessions**: listable and revocable, only their hashes stored;
-- **plans and capacity**: Small, Medium and Large (`src/plans.ts`), units held atomically while someone pays;
-- **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
-  always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
-  chargebacks and the billing portal;
-- **the work licence**: $12 a month or $120 a year per person, included with Medium and Large (`includesLicence` in `src/plans.ts`; a Small bought while it included one keeps it until its plan changes);
-- **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
-- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when Kuvo is
-  out, which the owner sends from the panel, with a one-click unsubscribe;
-- **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
-- **[the owner panel](owner-panel.md)** at `/admin` for counts, sales, rentals and service health. New paid rentals and the work licence each have a switch, both off by default. Grants, and checkouts opened before, still start.
-- **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
-- **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
+For clients, see [routes](#routes) and [how the box handles plans](../docs/architecture/account-plans.md).
+For operators, see [deployment](#deploy-it-beside-the-relay), [backups](#backups),
+[release email](#the-release-email) and [rented computers](#rented-computers-on-boatdev).
 
 Where rented computers come from is a seam (`src/providers.ts`): each provider is one file (boat's
 is `src/boat.ts`) and one line in `src/adapters.ts`; rentals and billing see only its normalized
@@ -34,9 +24,9 @@ Node 24 or later; no dependencies to run, TypeScript only to typecheck.
 
 ```sh
 cd account
-npm install            # typescript and @types/node, for npm run typecheck
+npm ci                 # TypeScript and Node types for npm run typecheck
 cp .env.example .env   # then fill in SIGNIN_SECRET, ADMIN_KEY and the Creem values
-npm run dev            # http://localhost:8791, data in ./data, mail printed to the log
+HOST=127.0.0.1 npm run dev  # http://127.0.0.1:8791
 ```
 
 Everything stays in this folder (`data/`, `backups/`, `.env`, all git-ignored). Locally the
@@ -150,7 +140,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Sign-in** (`src/signin.ts`): codes from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, typed with any case,
   spaces or hyphens. Each challenge has ten minutes, one use and five wrong tries of its own.
   A later request leaves the earlier challenge valid. Stored as an HMAC with `SIGNIN_SECRET`.
-- **Sessions don't expire** (`src/sessions.ts`): a desktop app stays signed in until the person
+- **Sessions** (`src/sessions.ts`). Web sessions expire after 12 hours. A desktop app stays signed in until the person
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
 - **Feedback** (`src/feedback.ts`) accepts 10–5,000 characters after trimming, one optional reply address and optional version and OS. Every 15 minutes allow 5 submissions per installation and 20 per IP. The mailer uses a fixed sender and recipient. SQLite holds content only until mail acceptance or the final failure. A minute job retries failures after 1, 5, 30 and 120 minutes with the same provider key. It logs one generic line on exhaustion. Backups exclude pending mail. Only an opaque duplicate receipt survives for up to a day, with no content or contact information.
@@ -353,11 +343,11 @@ cd account
 cp .env.example .env                   # fill in; add COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml
 chmod 600 .env
 mkdir -p backups && chown 1000:1000 backups
+# Skip these two steps if the edge project already made and attached the network.
 docker network create edge-kuvoaccount
-docker network connect edge-kuvoaccount <the edge proxy's container>   # or add it to its compose file
+docker network connect edge-kuvoaccount "${EDGE_PROXY:?Set EDGE_PROXY to the edge container name}"
 ```
 
-The edge project provisions the `edge-kuvoaccount` network in `scripts/create-networks.sh`.
 Roll out the edge changes in this order.
 
 1. Check the edge's `cloudflare-aop.conf`. Enable Cloudflare's client certificates for
@@ -381,9 +371,9 @@ challenges and redirects to HTTPS. In Cloudflare:
 `api.kuvo.run` proxied (orange cloud), SSL mode Full (strict), and a custom rule that blocks `/v1/admin`
 and `/v1/admin/*` there: the admin API is used only on the server. `/admin` stays reachable.
 
-For the network limits, include `relay/src/address.ts` in the account build context. Back up
-SQLite before the first start with migration 0024. It adds a nullable challenge column and
-keeps existing sessions and codes. Earlier service images refuse a newer schema. Install
+Build from the repository root. The [Dockerfile](Dockerfile) also copies the relay address
+parser, the telemetry catalog and pricing snapshots. Back up SQLite before each schema
+upgrade. Follow the [rollback rules](owner-panel.md#account-container). Install
 `relay/nginx/01-kuvo-common.conf`, `relay/nginx/kuvo-link-proxy.conf`, `account/nginx/kuvo-account.conf`
 and `account/nginx/kuvo-sandbox-broker.conf` together. The zones have new names for a graceful
 reload. Run `nginx -t` in the edge container before reloading it.
@@ -392,7 +382,7 @@ To start or update:
 
 ```sh
 cd /root/projects/kuvo-link && git pull --ff-only
-git sparse-checkout add relay docs box/resources/usage/pricing  # also for existing installs
+git sparse-checkout add account relay docs box/resources/usage/pricing
 cd account
 docker compose build account && docker compose up -d --no-deps --force-recreate --wait account
 ```
@@ -938,7 +928,7 @@ secret and carries the guest's next wake deadline and whether it has drained. A 
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's
 array; an older box sends neither, and what was last said stays. While the last heartbeat says
 it's main, the erase at the export window's end waits, at most 7 more days, and the owner is
-mailed once to open Kuvo on their Mac. A heartbeat saying it isn't lets the next minute erase it,
+mailed once to open Kuvo. A heartbeat saying it isn't lets the next minute erase it,
 but a stopped rental can't send one, so the owner's computers end the hold instead (see
 `Kuvo-Main-Computer` below). A chargeback or an asked-for erase (a full refund, a revoke with
 erase) never waits.

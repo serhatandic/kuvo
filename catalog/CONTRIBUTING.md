@@ -34,13 +34,8 @@ Review the diff and commit the source changes, `catalog/build.ts` and
 
 ## Publish
 
-Every Kuvo reads the Marketplace list from
-`https://api.kuvo.run/v1/marketplace/signed`, and takes it only signed with
-the Marketplace key; the snapshot built into each release is
-only a fallback when the server cannot be reached. The source stays in
-`catalog/` in this repository, and the list is not served from GitHub or the
-website. The edge serves the published file as-is: cached for five minutes,
-with noindex, no request logging and no account.
+See [how the app selects a list](README.md) and [the publication procedure](../account/README.md#marketplace-list).
+The edge serves the published file as-is, cached for five minutes, without an account.
 
 Once publication is approved, sign the list where the key is, with
 `node scripts/marketplace-list.mjs sign` ([how](../account/README.md#marketplace-list)),

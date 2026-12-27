@@ -1,8 +1,7 @@
 # Upstreams
 
-Kuvo is built on other projects, and keeps up with them. **Kuvo Watchman checks every upstream below each Monday at 10:00** and tells the user what it found. Other sessions don't check them at their start: they update one only when their task needs it. Either way, this is how to check and update each.
-
-Versions aren't repeated here: the file named beside each upstream holds its pin.
+Update an upstream only when the task calls for it. Read the version at its pin.
+Check the adapter or build script against the change before moving the pin.
 
 ## Coding agents
 
@@ -55,16 +54,12 @@ Check that the three addresses still answer in the shape `price_feed.rs` reads, 
 - **oo7** (the keyring on Linux): a revision in `gpui/kuvo/Cargo.toml`.
 - **Other Rust crates**: `gpui/Cargo.lock` and `box/Cargo.lock`, two separate workspaces.
 - **Zig and llvm-mingw**, which build the box for Linux and Windows: versions and SHA-256 in `scripts/rust-release.sh`.
-- **Sparkle**, the Mac app's updater: version and SHA-256 in `scripts/sparkle.sh`. Test updates through the local desktop update rehearsal (`scripts/try-desktop-update.sh`).
+- **Sparkle**, the update path for older Mac apps: version and SHA-256 in `scripts/sparkle.sh`. Test updates through the local desktop update rehearsal (`scripts/try-desktop-update.sh`).
 - **dmgbuild**: `scripts/build-dmg.sh`.
 - **Bun and Node for the Windows checks**: `scripts/windows-checks/pins.json`. This Bun is apart from Cursor's.
 - **The relay and Kuvo Account**: Node's image in `relay/Dockerfile` and `account/Dockerfile`, npm packages in each one's `package-lock.json`.
-- **kuvo-web**'s npm packages (`npm outdated` there), when you work on the site. Pushing kuvo-web deploys kuvo.run, so push only when the user says so.
-
-## Retired
-
-**Mermaid** is no longer used: neither `box/` nor `gpui/` depends on it, and agents aren't told to draw with it. Don't check it.
+- **kuvo-web**'s npm packages (`npm outdated` there), when you work on the site.
 
 ## Every update
 
-Its own commit, never mixed into the user's task. Build, and run the affected tests. `scripts/third-party-licenses.sh` writes `THIRD_PARTY_LICENSES.txt`: change the versions typed in it where they moved, run it and commit both. For a Rust crate, update `gpui/LICENSES-DEPS.md` too. Update any doc page or README that names the version, and add a `CHANGELOG.md` line when people would notice. If you can't check for updates (no network), say so instead of skipping silently.
+Its own commit, never mixed into the user's task. Build, and run the affected tests. `scripts/third-party-licenses.sh` writes `THIRD_PARTY_LICENSES.txt`: change the versions typed in it where they moved, run it and commit both. For a Rust crate, update `gpui/LICENSES-DEPS.md` too. Update any doc page or README that names the version, and add a line under Unreleased in [every change](every-change.md) when people would notice. If you can't check for updates (no network), say so instead of skipping silently.

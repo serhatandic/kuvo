@@ -1,8 +1,9 @@
 # Adding a page to Your settings
 
-Your settings are the desktop app's own, on one device (Settings' left side, "Your settings"). A
-computer's settings belong to its box (`kuvo/settings/<id>`, drawn by `described.rs`): never put one
-of those here. All paths are in `gpui/kuvo/src`.
+Start with ownership. `YOURS` lists pages from several sources. Only preferences local
+to this desktop belong in `yours::Store`. For a computer's settings use its
+`kuvo/settings/<id>` page. See [automatic archiving](#automatic-session-archiving) for a
+setup-wide example. Desktop source paths below are relative to `gpui/kuvo/src`.
 
 1. **The list entry**: `settings/rows.rs`. Add the page's `listed(...)` line to `YOURS` (its id, icon and
    search keywords: add words people would search for).
@@ -26,12 +27,12 @@ of those here. All paths are in `gpui/kuvo/src`.
    `panel/files.rs`). What only the operating system does goes behind a function in `yours::desk` /
    `yours/mac.rs` (elsewhere a no-op or `None`), through an injectable `Effects` where tests must see
    it without touching the real system.
-5. **The tests**: `kuvo/tests/yours.rs`. Each test calls `yours::init(Some(<temp folder>), cx)`,
+5. **The tests**: [the desktop tests](../gpui/kuvo/tests/yours.rs). Each test calls `yours::init(Some(<temp folder>), cx)`,
    clicks the row through the window (`row-<x>-switch`, `row-<x>-menu` then `menu-item-<label>`,
    `row-<x>-<button>`), asserts what the app then does, and reads `Store::read(path)` for the next
    run. Store unit tests are in `yours/mod.rs`.
-6. **Shots**: a `settings-yours-<id>` screen in `kuvo/src/bin/shots.rs`
-   (`../scripts/cargo-locked.sh run -p kuvo --features shots --bin shots -- settings-yours-<id>`),
+6. **Shots**: a `settings-yours-<id>` screen in `bin/shots.rs`
+   (from `gpui/`, `../scripts/cargo-locked.sh run -p kuvo --features shots --bin shots -- settings-yours-<id>`),
    light and dark.
 7. **Agents**: a setting an agent may change too gets its row in `yours/agents.rs` (named as on the
    page: a test compares them) and in `ROWS` of `box/crates/kuvo_services/src/settings/app.rs`, which
@@ -42,7 +43,7 @@ of those here. All paths are in `gpui/kuvo/src`.
 ## Automatic session archiving
 
 **Archive sessions nobody used** in Settings › Sessions is one choice made of the two preferences below.
-The computer describes it (`kuvo_protocol::settings_pages::models`) and keeps what it can't name.
+See `kuvo_setup/src/auto_archive.rs` for the accepted values.
 
 The setup-wide preferences use the existing
 `GET/PUT kuvo/agents/api/kuvo/usage/settings` contract (independently versioned

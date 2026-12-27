@@ -18,12 +18,9 @@ See the [Kuvo Link protocol](../protocol/PROTOCOL.md).
 
 ## Run it
 
-```sh
-npm ci
-npm start          # listens on 8790
-npm test
-npm run typecheck
-```
+From `relay/` on Node 24, run `npm ci`. Start a local relay with
+`HOST=127.0.0.1 npm start` (port 8790 by default). Run `npm test` and
+`npm run typecheck` separately. Tests start their own listeners.
 
 Settings come from the environment:
 
@@ -138,10 +135,10 @@ stopped in the last few minutes before going back may only be taken over once th
 ## Deploy
 
 `docker compose up -d --build` runs it on `127.0.0.1:8790`, for a proxy in front that ends
-TLS, passes WebSocket upgrades, `/setup-lease` and `/custody` through, and sets `X-Forwarded-For`, so devices connect to
+TLS, passes WebSocket upgrades, `/setup-code`, `/setup-lease` and `/custody` through, and sets `X-Forwarded-For`, so devices connect to
 `wss://<your host>/`. Settings go in `.env` (see `.env.example`).
 
-The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
+The public relay is `wss://link.kuvo.run/`, behind
 `/root/projects/edge-proxy` with no published port: `.env` adds
 `COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml`, and nginx reaches it on the
 `edge-kuvolink` network as `kuvolink-http:8790`. `nginx/kuvo-link.conf` is that proxy's part:
@@ -151,8 +148,7 @@ Boxes move a saved old default address to `link.kuvo.run` when they start; an ad
 The shared http-level settings (load once) are in `nginx/01-kuvo-common.conf` and
 the shared server settings in `nginx/kuvo-link-proxy.conf` (the edge includes it from
 `/opt/edge/nginx/`). The container is capped at one CPU, 1 GB and 32,768 open files. These and the relay's
-24,000 connections are ceilings that fit the server's 4 shared cores and 7.6 GB, not a measured
-capacity; each WebSocket also takes two connections of the edge's nginx, whose own limit
+24,000 connections are configured ceilings. Measure capacity separately. Remember that each WebSocket also takes two connections of the edge's nginx, whose own limit
 (`worker_connections`) is set in the edge project.
 
 For the custody rollout, the existing writable `/data` volume also needs room for the bounded

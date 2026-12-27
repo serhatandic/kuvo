@@ -10,12 +10,11 @@ and skills. New Bot and Marketplace use the same bot list.
 - `skills/<id>/skill.json` describes a skill. The builder packages its `SKILL.md`.
 
 [build.ts](build.ts) combines these entries into [index.json](index.json).
-This directory is the source; the published file is not served from GitHub or
-the website. Every Kuvo reads the Marketplace list from
+Current boxes read the Marketplace list from
 `https://api.kuvo.run/v1/marketplace/signed`, checking once a day and whenever
 Marketplace opens, so new entries appear without a Kuvo update. The snapshot
 built into each release is only a fallback used when the server cannot be
-reached. A downloaded list is used only when it's signed with the Marketplace key
+reached. A downloaded list is used only when it's signed with an [accepted key](../docs/architecture/security.md#the-marketplace-lists-key)
 and its `revision` is higher than the built-in one and the saved copy; a broken,
 unsigned or older answer changes nothing. An add names the entry as it was shown,
 so one that changed meanwhile is looked at again first.

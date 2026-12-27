@@ -5,9 +5,9 @@ How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's des
 through the paired relay. A computer is added with a code and an approval, never over SSH. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
-**What's where.** The route schema and descriptions live in `box/crates/kuvo_protocol`: each route names its
-feature, what it takes and answers, and what it is for. `scripts/build-built.sh`
-writes them into `protocol/ROUTES.md`, a readable list kept out of git. This file holds only what a route can't say:
+Run `scripts/route-shapes.sh` from the root for `protocol/ROUTES.md` (kept out of Git).
+It combines the [baseline schema](../box/crates/kuvo_protocol/schema/README.md) with the Rust
+additions. Check the feature on the serving box before calling a route. This file holds only what a route can't say:
 the principles, the wire below the routes, and the few rules per area that a client must know.
 Add a rule here only when the route can't say it, and keep it to a few lines. Shared test vectors
 are in `vectors/`.
@@ -484,7 +484,7 @@ copy on, and no clock decides anything.
   takes over a setup larger than it would make goes on writing it. A checkpoint never omits the
   library: released versions take that as an empty one. Where skills are over the previous limits
   (100 files and 64 KiB each), it has the same revision without them, named in `skillsLeftOut`. See
-  [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: `vectors/docs.json`.
+  [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: [fixture](../box/test/fixtures/docs.json).
 - **Which copy wins.** A verified copy wins when it comes from an origin this box takes that kind
   from and has a higher `n`. At equal `n`, the copy whose bytes' SHA-256 sorts first wins, so every
   box keeps the same one. A box that sees its own document further on than it knew moves its count
@@ -813,8 +813,8 @@ delivered once.
   follower with fewer parts, or that gets no answer to two, opens again; the owner ends what nobody
   kept for 75 seconds.
 - **Agents mail** (`agents`: `at`, `list`, `features`, `setup`, `computer`, `owns`, `moved`, `zone`)
-  goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
-  sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
+  follows the [list revision rules](#setup-wide-lists). The announcement lists up to 120 entries,
+  bots first, then recent sessions. See `told_agents_here` in `kuvo_peers/src/setup_lists/view.rs`. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
   computer finds an older conversation. A box that just connected adds `ask: "agents"`, and its
   peers answer at once (each at most once per 10 s). Only the first 1,000 feature names are kept
   (300 up to 0.8.0-beta.60; a box now sends more). Past that, the list counts as unknown, and a
@@ -964,8 +964,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
 
 ## Moves
 
-A client asks the source once and can then go away; the boxes finish the move by peer mail. One
-thing moves at a time.
+Ask the source while both computers are connected. Only a top-level chat without a project
+or a bot working in its own folder can move. Side chats go with their parent. A background
+command or subagent in any of them blocks the move. Show the destination's confirmation
+from `moves/listing.rs`. Sessions it started and unanswered asks stay on the source, as do
+Vault items, integrations and browser sign-ins. Wake-ups move with the conversation.
+
+After the request the client can go away. The boxes finish one move at a time by peer mail.
 
 1. `check`: the destination says whether it can run the item. Nothing is held yet.
 2. The source holds the item, lets it settle (a minute at most) and packs it (1 GB at most).
@@ -1033,7 +1038,7 @@ every client, and with no client connected.
 - A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)
   in the conversation, wherever it waits, until the conversation has it. The queue over the
   composer is what waits for the run to end.
-- **What's offered** (#5616): each message says where it's drawn (`shownIn`: `composer` or
+- **What's offered**: each message says where it's drawn (`shownIn`: `composer` or
   `conversation`) and `actions`, and the queue says `bar`, each for both of the conversation's
   states, `running` and `idle`. A client draws the state its conversation is in, as the box says
   whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
@@ -1053,7 +1058,7 @@ every client, and with no client connected.
   "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
   `message`. Where the agent takes nothing partway through its turn, `bar.running.menu`
   offers `queue`: a client queues whatever is sent meanwhile, and offers no Steer on one on its way
-  there. One steered all the same is read once the run ends. A box before #5616 says none of these: a client offers Steer while the run goes on,
+  there. One steered all the same is read once the run ends. On a box without these fields, offer Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
 - **Given to the turn under way**: a message the agent has, or is being given, waits in the
@@ -1161,10 +1166,10 @@ A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked 
 for not now.
 
 The box words every card. A client never makes the first answer of the box's own asks the default.
-A card says the answers its keys give (#5617): `keys: {return?, escape?}`, each a choice's `answer`
+A card says the answers its keys give: `keys: {return?, escape?}`, each a choice's `answer`
 (none where a key gives none, as Return on the box's own asks). Where more than one ask waits, each
-says where it is (`of`, "2 of 3"), and so does each of a question's several questions. A box before
-#5617 says none of these: Return answers a permission with its first choice, and Escape picks
+says where it is (`of`, "2 of 3"), and so does each of a question's several questions. On a box without
+these fields, Return answers a permission with its first choice and Escape picks
 `instead`, else `reject`. In the app Escape only puts the card away, folded to a line on the
 message box: it gives no answer.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
@@ -1303,7 +1308,7 @@ of `line.words` drawn as waiting on you; with `line.waking`, a client that can't
 `line.kept` (none: the job). `mark.kind` is open: none is drawn for one a client doesn't know. A
 refused change with `reason: "explained"` says all there is to say in its `message`: shown alone.
 
-A conversation's page says what a client would otherwise word or count (#5615). A turn's end
+A conversation's page says what a client would otherwise word or count. A turn's end
 (`idle`) has `line` and `tone` (`danger`, `quiet`), both `null` where it shows nothing; a step
 that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's tool steps and
 thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
@@ -1351,7 +1356,7 @@ JSON, including quotes for a string. A missing part or failed check asks for the
 keeping the displayed content until it arrives. An ordinary whole turn still ends with a page
 read for the final outcome and marks. Nothing about how a page is stored or verified changes.
 
-In a bot's own chat the box decides once what each turn is (#6628), for its pages, its notices, its
+In a bot's own chat the box decides once what each turn is, for its pages, its notices, its
 list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
 they didn't start, only what is for them is on a page: words the bot marked for them, a question, a
 card with what it says of it, a picture or a file, a changed job, a failure with its reason, and the
@@ -1418,7 +1423,7 @@ computer in `GET kuvo/marketplace/apps/:id?computer=` (`signIns`), never the ste
 
 An agent's own to-do tool (Claude Code's `TodoWrite`, Codex's `update_plan`, OpenCode's
 `todowrite`) is an ordinary step of its conversation, and Kuvo says nothing of the list to the
-agent (#5750). A box from beta.61 to #5750 also sends `plan` on a page, `plan` and `planLine` on a
+agent. Some older boxes also send `plan` on a page, `plan` and `planLine` on a
 list row and `session.plan.updated` events, and serves `POST …/plan/dismiss` (`agents.plan`): a
 client ignores them all.
 
@@ -1622,7 +1627,7 @@ of its steps, which opens them.
 
 ### What's at work
 
-One rule, the box's (#5601, #5606, #5751): a subagent is at work while its agent keeps it going in
+One rule, the box's: a subagent is at work while its agent keeps it going in
 the background, or while its own turn runs and what started it is at work; any other conversation
 while its own turn runs or a subagent of it is at work. A command one of them only left running
 never makes it so (`running` still says it, for what waits for all of it to end: the command is in
@@ -1703,7 +1708,7 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 - What the agent reads, in order: the words, then blocks for the answered widget, the agents named with `@` (`<named-agents>`, from everyone the box lists then),
   the review comments, and the files note. A `@` name the box doesn't list is refused (`409`), never
   dropped. For a group chat, a client sends only the words (and the `pasted` marks of them), and the chat's own computer writes the
-  block. Vectors: `vectors/message-parts.json`, `vectors/routes/names/agent-naming.json`.
+  block. Vectors: `vectors/message-parts.json`, [fixture](../box/test/fixtures/routes/names/agent-naming.json).
 - Older messages have no parts: `POST kuvo/messages/parts` reads them, once each, before the page
   shows.
 - **A message's files.** The box says what each of your messages carries as `attachments` (on its
@@ -1744,6 +1749,18 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 - **Subagents.** A subagent's session is a session: read it, `steer` it, `…/interrupt` it. Never
   interrupt one to change its model. A coding agent's subagent says how it takes messages in
   `metadata.kuvo.messages.via`: `direct`, `parent` (relayed through its parent), or `none`.
+
+## Conversation outputs
+
+The setup Outputs route and its events stream report `total` (all matching rows) and
+`imageTotal` (matching pictures) before pagination. They do not change with `before`;
+`kind=picture` has equal totals. Follow `next` to retrieve more rows, without adding
+the counts across pages. Absent counts mean an exact total is not available (for
+example an away computer or an older computer with an incomplete page), not zero.
+
+A conversation's pasted pictures are listed as soon as they're found and recorded afterwards.
+A row's `latest.hash` is null until recording finishes. Its ID, version and bytes already work,
+and the events stream sends the rows again with their hashes.
 
 ## Work
 
@@ -1917,6 +1934,45 @@ historical runtime). New Rust releases probe `selftest` alone and never fetch th
 catalogue. Remove these fields and the obsolete invocation when updates from those readers are
 no longer supported. Historical Mac import reads the 2.2.6 schema as data.
 
+## Usage
+
+### Usage settings from any computer
+
+PUT `kuvo/agents/api/kuvo/usage/settings` works on every computer. One that isn't the setup's main
+one sends the units it's given to it as one edit (`scopedOfflineEdit`, whose `fields` are all kept or none)
+and answers once the receipt (`offlineEditReceipt`) and the main computer's copy are back. If that computer
+is away or doesn't answer in 8 s, the edit is taken back and the PUT is refused (`503`), its message
+naming the computer; one whose Kuvo doesn't know the unit gives `409`. A unit changed meanwhile is in
+`stale`, and then none of them is kept. An agent's change (`settings_change`) isn't taken back: it's
+made once the main computer has it.
+
+### User-set usage caps (`usage.pause-caps`)
+
+Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from Usage's row IDs),
+and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
+Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
+The pinned usage card reads `data.accountCaps` (`default`, `accounts`, `based`) from GET
+`kuvo/agents/api/kuvo/usage/settings`. When present, PUT the same route with
+`{accountCap:{account,minutes,percent,based}}` for one row ID and 300 or 10080 minutes.
+Use 5 through 95 in steps of five, or zero for Off. An explicit account choice applies to
+all conversations on the account. A stale version returns 409.
+For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
+`data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
+`&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and
+`meter` (`used`, 0 to 1; `near` its cap) or, with no current reading, `unread` (why, in words): never
+draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absent where it's off, and
+`stricter` says whose it is where it isn't the row's own or Settings'. Read again on each line of
+`limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
+`{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
+`inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
+answers 409 when `based` is stale. Members send the edit to the main computer and return
+the accepted version. If confirmation takes too long, a 409 can still be followed by acceptance.
+Read again on 409 and keep following limits events. Settings › Usage rows are typed the same way.
+The box decides each effective cap and uses accepted readings, not projected Usage meters.
+A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
+optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;
+draw `line` and `limit.said` as for other limits, and keep the existing Send Now action.
+
 ## The usage note
 
 - `GET kuvo/analytics` says when the first-launch usage note is due (`noteDue`) and gives its
@@ -2000,7 +2056,7 @@ no longer supported. Historical Mac import reads the 2.2.6 schema as data.
   `bellCount` counts the merged rows with `data.bell != "0"` (less what `hide` leaves out);
   `unseenCount` counts those without `data.seen: "1"`. Use the former for the header and the
   latter for the dot.
-- `bell` (#5619) is the bell itself, newest first: list its rows as given, never `notices`.
+- `bell` is the bell itself, newest first: list its rows as given, never `notices`.
   Each row has its words (`title`, `detail`), where it opens (`computer`, `session`), `seen`, the
   agent's mark (`service`), an update's `computerName` (to lead a client's own failure, as `detail`
   leads the box's), and at most one `action` (`open`, or `update` with the agent's
@@ -2038,7 +2094,7 @@ and removals to it by peer mail, and the main checks the asker again before it s
 - `kuvo-box uninstall` first has the main revoke this computer's desktop key, and reports the
   uninstall unfinished until that revocation and the cleanup are confirmed.
 
-## Windows box primitives (#699)
+## Windows box primitives
 
 - **WSL.** A WSL 2 box is a Linux box (Linux paths, process records, Unix sockets), which knows
   it's in WSL by the kernel release (`microsoft-standard`, `WSL2`). `kuvo/info`, `kuvo/computers`
@@ -2061,7 +2117,8 @@ and removals to it by peer mail, and the main checks the asker again before it s
   `run/socket.key`, of `kuvo-local-ipc-v1`, NUL, the user SID, NUL, and `ssh` or `holder:<id>`.
   Pipes are made with a user-only DACL and `PIPE_REJECT_REMOTE_CLIENTS`. The client checks the
   server's SID before it sends a key. Framing and keys are as on Unix.
-- Auto isn't on Windows yet: it says `reason: "windows"`, in the box's words.
+- Auto is unavailable. Its reason is `windows` on Windows and the legacy `sandbox` elsewhere.
+  Show the words the box supplies.
 
 ## This computer's box
 
@@ -2206,7 +2263,7 @@ What a client must know that the routes don't say.
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.
 - **Personalities.** One library, met box to box. For each personality, a removal wins over any
   change and stays noted; otherwise the change counted highest wins, then the words that sort last
-  (`vectors/personalities.json`).
+  ([fixture](../box/test/fixtures/personalities.json)).
 - **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
   `fullAccess` (only once confirmed on that computer). A mode picked in a session is that session's alone; how new
   ones start is picked in Settings, for every computer or for one, and Full Access picked there is
@@ -2295,15 +2352,18 @@ What a client must know that the routes don't say.
   marked `onlyHere` stays on its own computer, and the activity stays in each box's own journal
   ([vault-08](../docs/architecture/vault-08.md)). No answer an agent or another computer can get holds
   a value: the box fills an item into a page, a command's environment or a temporary file. The vault's
-  files are signed and counted by generation; one that goes back pauses agents' use.
+  files are signed and counted by generation. Going back pauses agents' use. Only the local
+  app can request `vault.export`. The box writes an unencrypted file and returns the path,
+  count and exclusions. Never offer the retired `vault.backup` routes.
 - **Artifacts and the Library.** Each box keeps its agents' outputs and
-  what was handed to you. The box passes those routes on as they are.
+  what was handed to you. See [counts and pending hashes](#conversation-outputs).
 - **Kuvo Account plans.** `kuvo/account/availability` decides what is on sale: with `sales: paused`
   sandboxes can't be bought and the waitlist stays. A plan's `includesLicence` says whether the work
   licence comes with it (Medium and Large).
   A plan's `pitch`, `points`, `note` and `recommended` are its words on Plans, drawn as sent; a
   plan without them (an older box or service) shows its name, price and size alone, none raised.
-  `licence.available` says whether the licence alone can be picked; without it, while sales are open.
+  Use `licence.onSale` independently of sandbox sales. When absent, require open sandbox
+  sales and a `licence.available` that isn't false.
 - **Signing in.** An account's state, line, actions and words are the box's. A client groups by
   `state` (an unknown one is `signedOut`), shows only `listed` accounts and unknown actions
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
@@ -2453,11 +2513,16 @@ What a client must know that the routes don't say.
   then base64, a `key` of `engine`, `kuvo` or `native` standing for the hash the reader makes from
   the record. A page never has both, so a computer that can't read it refuses it and asks again.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
-  `usr_you`). Every item is kept by the setup's main (#5340): every other box keeps a read copy and
+  `usr_you`). The main keeps the queue. Each member keeps a read copy and
   makes each write there, so lists and reads work with the main away; a write made while it's away
-  is shown at once with `waitingFor` (the main's name) and made there once it's back. A box that kept
-  items of its own from before sends them, with their files, to the main once (`copyMove`), and
-  until it has, the others show them as it last told them (`told`, unchangeable). The statuses are
+  is shown at once with `waitingFor` (the main's name). For a waiting write, keep the operation
+  ID across attempts. Give a new call a fresh mail time. Replays of the refused call with the
+  original time get the same refusal while the main remembers it (`queue/acts/records.rs`).
+  A computer bringing its own queue sends pages (`copyMove`) and file chunks (`copyMoveFile`).
+  Until then the others show its last report (`told`, read-only). Only set aside the items named
+  by the acknowledgement (`copyMoved`) once the read copy has caught up. A change in flight
+  needs a new move. Changing main within the same setup doesn't make a former main's copy
+  a queue to import again (`queue/items/moving.rs`). The statuses are
   fixed (open:
   `needs-you`, `in-review`, `in-progress`, `waiting`, `todo`, `backlog`; closed: `done`,
   `canceled`), set by you or an agent. A session that took an item up shows it as `in-progress`
@@ -2470,7 +2535,7 @@ What a client must know that the routes don't say.
   "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a
   change of queue, made on the main like any other. A list row says where it's drawn (`under`,
   `depth`), and `counts.lanes` counts each status as drawn.
-  The box words the queue (#5622): a list's `empty` is what it says when it lists nothing, for what
+  The box words the queue: a list's `empty` is what it says when it lists nothing, for what
   narrowed it; an item's `activity` is its history, oldest first, each line in words (`words`) or a
   comment (`note`, its id among `notes`, with its replies' ids in `replies`); `finish` is its page's main button
   (none: no such button). `counts.badge` is its count, of Needs you items changed since the
@@ -2633,53 +2698,3 @@ takes in has been taken in.
 
 **Layout 4 setups:** older standby proposals carry the full projection, leadership certificates may
 carry devices beside the roster, and a standby can be chosen before setup checkpoints exist. <!-- compat: layout.4 setup -->
-
-## Conversation outputs
-
-The setup Outputs route and its events stream report `total` (all matching rows) and
-`imageTotal` (matching pictures) before pagination. They do not change with `before`;
-`kind=picture` has equal totals. Follow `next` to retrieve more rows, without adding
-the counts across pages. Absent counts mean an exact total is not available (for
-example an away computer or an older computer with an incomplete page), not zero.
-
-A conversation's pasted pictures are listed as soon as they're found and recorded afterwards.
-A row's `latest.hash` is null until recording finishes. Its ID, version and bytes already work,
-and the events stream sends the rows again with their hashes.
-
-
-### Usage settings from any computer
-
-PUT `kuvo/agents/api/kuvo/usage/settings` works on every computer. One that isn't the setup's main
-one sends the units it's given to it as one edit (`scopedOfflineEdit`, whose `fields` are all kept or none)
-and answers once the receipt (`offlineEditReceipt`) and the main computer's copy are back. If that computer
-is away or doesn't answer in 8 s, the edit is taken back and the PUT is refused (`503`), its message
-naming the computer; one whose Kuvo doesn't know the unit gives `409`. A unit changed meanwhile is in
-`stale`, and then none of them is kept. An agent's change (`settings_change`) isn't taken back: it's
-made once the main computer has it.
-
-### User-set usage caps (`usage.pause-caps`)
-
-Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from Usage's row IDs),
-and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
-Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
-The pinned usage card reads `data.accountCaps` (`default`, `accounts`, `based`) from GET
-`kuvo/agents/api/kuvo/usage/settings`. When present, PUT the same route with
-`{accountCap:{account,minutes,percent,based}}` for one row ID and 300 or 10080 minutes.
-Use 5 through 95 in steps of five, or zero for Off. An explicit account choice applies to
-all conversations on the account. A stale version returns 409.
-For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
-`data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
-`&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and
-`meter` (`used`, 0 to 1; `near` its cap) or, with no current reading, `unread` (why, in words): never
-draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absent where it's off, and
-`stricter` says whose it is where it isn't the row's own or Settings'. Read again on each line of
-`limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
-`{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
-`inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
-answers 409 when `based` is stale. Members send the edit to the main computer and return
-the accepted version. If confirmation takes too long, a 409 can still be followed by acceptance.
-Read again on 409 and keep following limits events. Settings › Usage rows are typed the same way.
-The box decides each effective cap and uses accepted readings, not projected Usage meters.
-A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
-optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;
-draw `line` and `limit.said` as for other limits, and keep the existing Send Now action.

@@ -1,13 +1,11 @@
 # The box in Rust
 
-The box's shape and contract: its processes, how each coding agent is driven without a JavaScript
-runtime, what it keeps for released versions, and the rules that keep it idle when there is no work.
+The box's shape and contract: its processes, how it runs each coding agent, what it keeps for released versions, and the rules that keep it idle when there is no work.
 Build and test commands are in [the box README](../../box/README.md); the crates are `box/crates/*`.
 
 The box (`box/`) is one program for macOS, Linux and Windows (native and WSL2). It speaks the
 protocol of released versions, reads every layout a release left, and does the move from older
-releases itself. Memory and CPU use are why it is Rust ([small computer](small-computer.md)); it also
-shares types, rules and test vectors with the desktop.
+releases itself. It shares types, rules and test vectors with the desktop.
 
 ## 1. Shape
 
@@ -50,9 +48,9 @@ shares types, rules and test vectors with the desktop.
   `pending_permission_requests` only the asks it hasn't shown, by ID (mid-turn that's all it does:
   the turn under way and what ended meanwhile are left as they are).
 - `keep`: the keeper. `route`, `route-to`: the SSH entries. `mcp`: the stdio MCP forwarder agents start.
-  `fence-exec`: the Linux sandbox shim. Install and uninstall modes.
+  Installation and removal also run in this binary.
 
-Separate: OpenCode (unmodified, on demand), Chrome for Testing, the agents' CLIs, Kuvo Helper on a Mac,
+Separate: OpenCode (unmodified, on demand), Chrome, the agents' CLIs, Kuvo Helper on a Mac,
 the relay service (`relay/`).
 
 **Budget:** resident at most 40 MiB PSS idle, a holder 3 MiB, the whole box without OpenCode 50 MiB, the
@@ -69,7 +67,7 @@ binary 20 MB stripped.
 - Credential Manager is not reachable from an SSH sign-in, so Linux and Windows keep secrets in
   wrapped-key files; a Mac keeps them in the Keychain through Kuvo Helper.
 
-## 2. Agents without a JavaScript runtime
+## 2. How the box runs agents
 
 | Agent | How the box drives it |
 |---|---|
@@ -140,7 +138,7 @@ lookup and the model catalog; keep account state and held-worker state separate.
   home snapshot; seed an existing identity so keys and signed documents compare
   ([testing](../testing.md#box-conformance)).
 - **Kept byte for byte:** what 0.5–0.7.2 and 0.8.0-beta.1 Macs send and read; `hold/1` transcripts;
-  canonical-JSON digests of signed documents; Seatbelt and Landlock policy text; the keeper's records
+  canonical-JSON digests of signed documents; the keeper's records
   (`serve.json`, `link.pid`, demand markers); the relay, link and Noise vectors. Golden homes (a
   0.5–0.7.2 Mac and its machine, a beta.1 Mac and machine, a layout-23 home with every stored family)
   must open and end at the layout the box writes ([fixtures](../../protocol/conformance/compat/README.md)).
@@ -171,28 +169,24 @@ lookup and the model catalog; keep account state and held-worker state separate.
   access (`data.scoped-forward`).
 - After a takeover the new main numbers Work Queue items strictly above the old main's relay high mark:
   numbers are never reused.
-- The Work Queue never caps another computer's rows: a view asks each computer for its own filtered,
-  counted part. The snapshot is only the offline summary (open work first, about 1 MB) and a change
-  signal. An item move retires the source copy only after the destination saved the item and its receipt;
-  a changed source attachment stops the switch and rolls the destination back.
+- Work Queue lists read the local copy. The main accepts writes, with operation IDs for
+  retries. On a change of main, preserve the relay high mark and the saved copy's setup.
+  [Queue storage](stored-formats.md#the-work-queues-database) and [mail](relay-traffic.md#work-queue-edits-and-recovery)
+  cover offline edits and recovery.
 - A move needs both computers online: asked while one is offline, the box refuses at once, so nothing
   waits half begun. The source keeps the retired original until its backup is saved; if a switched
   source cannot export it, it keeps the original, reports cleanup pending (the location already points
   at the destination) and retries on an interval. A destination that cannot delete a dropped copy keeps
   it held and replays the same drop proof on a late switch.
 - Chrome is driven over a child pipe only (inherited handles on Windows), never a network debugging
-  port. Listing browser tools starts no Chrome; it starts on use and exits when tools and viewer leave.
+  port. Listing browser tools leaves Chrome idle. A tool or viewer can start it on demand.
 
 ## 4. Released versions and the move
 
-- **Release.** The signed `box/1` manifest has one pack per target (macOS aarch64 and x86_64, Linux
-  x86_64 and aarch64 on musl, Windows x86_64) and a `launch` field; `kuvo-start` launches
-  `bin/kuvo-box serve` when `launch` says so. Keep each release's `box.json` beside `bin` with a
-  top-level `launch: "rust"`.
-- **Keeper.** On Mac and Linux the shell keeper stays: its switch-and-judge path (rename `bin`, wait for
-  `kuvo/info`, rename back) keeps rollback safe. `kuvo-box keep` is native Windows' keeper, with a plain
-  selector file instead of a junction. Updates keep running turns: the resident adopts its own holders
-  and the running OpenCode.
+- **Release and keeper.** Keep the signed pack, manifest and launch information together.
+  The [keeper](updates-unstoppable.md) selects the release and decides a trial. A resident
+  restart must adopt existing holders. Keep [older launch and rollback paths](one-client-process.md#launch-and-rollback)
+  readable while supported releases use them.
 - **Move from 0.5–0.7.2 and 0.8.0-beta.1.** `kuvo-install`, or the first start, finds older data (a Mac's
   app folder, a machine without a bridge, a beta.1 home) and moves it into `~/.kuvo-code` at the frozen
   layout, automatically and resumable. `kuvo_move` carries the items PROTOCOL.md "For released Macs"
@@ -210,17 +204,18 @@ lookup and the model catalog; keep account state and held-worker state separate.
     beta.1 its own trust in the Mac's key). A machine trusting another Mac, or already in a setup, is
     updated and stays as it is; its conversations and work stay either way. The update waits quietly
     while the Mac can't write its setup and while the machine is off.
-- **Auto and the sandbox.** Mac: `sandbox-exec` with the generated profile. Linux: Landlock applied by
-  `kuvo-box fence-exec` (single-threaded start; it calls `unshare` itself). Windows (native and WSL2)
-  has no sandbox: those computers answer as Ask First.
-- **Left out on purpose** (no released version needs it): the phone app, the Swift app's Mac front
-  (`link/mac/*`, `toApp`, `kuvo/machines`, `kuvo/hosts`), the app-folder Mac box, setup merge, the old
-  update path (trial, engine swap, renewal), unconverted setup authority, split launch (the resident owns
-  services: [one client process](one-client-process.md)), goal cards, typed keywords and slash commands
-  (the 0.7.x `/typed` route stays), letters' `peerOf` and `moved` (ported onto `ownerOf`), the bridge as
-  its own process. Both SSH verbs and the `serve.json` / `link.pid` records stay.
+- **Approvals.** Auto is unavailable. Saved Auto falls back to Ask First. Keep the old
+  reason codes for readers (`kuvo_work/src/approval.rs`). Recheck the current computer's
+  permissions when deciding an ask (`kuvo_store/src/session_rules.rs`).
+- The bridge runs in the resident. Keep both SSH verbs and the `serve.json` and
+  `link.pid` records for older installations.
 
 ## 5. Idle work
+
+Keep the resident, keeper and any agent holders separate from on-demand workers. A session,
+a due wake-up or explicit provider discovery or sign-in can start OpenCode. Reading a list
+must neither start it nor keep it running. See [OpenCode](opencode-agent.md). Chrome starts
+for a browser tool or view. An idle MCP connection alone mustn't keep it open.
 
 The resident does nothing until there is useful work. This changes when work happens, never which
 computer owns it or the route shapes.
@@ -229,9 +224,15 @@ computer owns it or the route shapes.
 channel, relay mail, native process exit) or a real deadline (retry, expiry, next due date) that exists
 only while its work does. Count a completed branch, not a registered deadline: the debug-only counter is
 `kuvo_os::timer_fires` and `scripts/measure-idle-box.mjs` measures a resident (and keeper) in a private
-fixture. A quiet resident shows only the relay keepalives; a connected line adds its heartbeats and one
-usage demand deadline; no application timer, agent start, OpenCode start or setup-lease call. The
-filesystem polling fallback is not an application timer.
+fixture. For a Mac sample, use a debug executable with timer reporting. In a clean shell
+without inherited agent or Kuvo variables, run this from the root.
+
+    KUVO_BOX_BIN="$PWD/box/target/debug/kuvo-box" scripts/heavy.sh box node scripts/measure-idle-box.mjs
+
+The script reports Mac RSS and timer activity. Measure proportional memory separately on
+a small Linux computer. The idle budget there is 300 MiB peak summed PSS and 5% of one
+core over five minutes on two CPUs, 2 GB RAM, no swap and an empty home. Count short-lived
+upkeep and sampler CPU. Leave the sampler out of memory totals.
 
 - **Idle conversations:** one deadline, 15 minutes after the last work; if commands or subagents still
   run, check again in 15 minutes, else release every agent thread (the next message resumes the saved
@@ -279,7 +280,7 @@ filesystem polling fallback is not an application timer.
   isn't asked for a backup's run proof until it returns. A fully held or known-away owner waits for a
   routing event.
 - **Everything else** (held bot edits, queue limits, late answers, peer waiting, sign-ins, holders, Git,
-  backups, skill trash, Vault SSH agents, followed lists) uses store, session, process and filesystem
+  skill trash, Vault SSH agents, followed lists) uses store, session, process and filesystem
   changes, and an actual expiry or retry only.
 
 **Shared file watches.** Each runtime owns one native watcher, opened lazily (one inotify instance, one
@@ -308,7 +309,7 @@ move and reconnect intents; Connect waits for its published state before answeri
   client contract.
 - Usage: connected-peer digests, grant/away expiry, rate-limit reset and demand deadlines, the Grok Build HTTP
   refresh for a connected client, the price lookup; none with no reachable members.
-- Installer, shared numbering forward, backup relay, release and keeper handover: transaction
+- Installer, shared numbering forward, release and keeper handover: transaction
   resend or timeout, only while the transaction exists.
 - Move data-stream keepalives; lock, stop and settlement waits inside their calls; native agent RPC
   acknowledgements, turn deadlines, steer receipts, model-tool retries and active terminal list reads.
@@ -335,5 +336,4 @@ and at startup, and runs one update per program at a time.
 
 - One box: no release mixes TypeScript and Rust boxes; the move is the box's own. Rust is the sole box
   source; the signed transition pack for the last TypeScript beta stays and is never rebuilt.
-- Windows builds stay unsigned until the code-signing certificate or service is bought just before
-  release.
+- Follow [Windows signing](../releases.md) when packaging the desktop.

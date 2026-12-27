@@ -710,6 +710,8 @@ then on its file never counts again. The files stay as they were.
 
 ## Managed files in backups and moves
 
+Daily backups and paired restores are retired. Keep the checks for removals already in progress and the [safety copy before switching runtimes](membership-lifecycle.md#removal-and-recovery).
+
 ### Publishing a moved conversation
 
 The source journal binds the transcript digest to the generation and hash before offering a bundle. A change to its conversation family is saved before settling the new family. The destination saves the family and attachment names before installing anything. With no attachments this can be the save that claims the wake folder. Native placement has its own undo journal, so the digest of a placed chat is saved with its arrival before acknowledging it.
@@ -732,13 +734,11 @@ Before removing the first original, the source records both the completed backup
 - A move inventories both attachment roots for the root session and carried children, plus managed references in exports and waiting prompts. Each file has its own identity, size and SHA-256, and a missing managed reference blocks the move. Installation assigns an absolute path under the destination session's attachment folder and rewrites known paths in engine exports, bridge transcripts, session metadata and the waiting queue: in generated notes only absolute-path lines of the final attachment block change; bare prose paths and provider-private native files keep their text. Moved payloads are exempt from the 14-day upload cleanup.
 - A payload-bearing or prepared-removal move needs a peer that acknowledges byte verification and format-aware relocation. The destination re-checks bytes at activation and on replay after a lost reply, and an interrupted import clears only its own files.
 - Wipe readiness binds the current names and bytes, and is re-checked by a fresh check just before erasure; a missing or changed file withholds the erase, and an incomplete export stops in review without a wipe grant. The readiness hash has its own domain. An updated primary withdraws unversioned grants rather than resending them; the withdrawn generation still accepts a late authenticated completion, while cancel and revise stay closed because the grant may have reached the source.
-- Restore stages files at their logical addresses, upgrades the layout, then reads the same inventory. Legacy archives restore the bytes they have and report missing or short queue payloads.
 
 ## Insights origins
 
 - Each Insights event keeps its original key, computer and observed account, so a retired computer's history survives. The link publishes historical origin keys and labels from accepted computer history; removal saves the display name (older retirements fall back to a rename, a removal record, or the key prefix). Coverage and plan-limit readings, the peer envelope and every page sender still need current membership.
 - A change in the historical origin set restarts each peer stream at zero. The optional SQLite state key `export-epoch` keeps the previous release’s stream epoch for the same index, setup, local identity and historical origins. Adding another reader starts only its own copy at zero. Older senders ignore the key and can replay history after a roster change. A `pull` says `packed` if its sender reads packed pages (compressed records); a release before them never says so and gets plain ones, and nothing packed is stored. An accepted origin wins a duplicate-key conflict, historical copies prefer complete observations, and an observed account, once set, stays pinned.
-- Paired restore admits only origin keys accepted in the current setup. A populated replacement merges by event ID in one SQLite transaction and keeps its own sync state; a fresh restore drops rows without an accepted origin. A pre-enrollment alias has no authenticated binding, so the restore journal gives the replacement a fresh fallback tied to its membership. If SQLite rejects reconciliation the archived index is held for review. The restore approval proof excludes display names so the previous version can still verify it.
 - An Insights detail asks the box for the conversation's current destination (accepted ownership, moves, current roster); a backup match alone does not prove a conversation was restored.
 
 ## Kuvo Account service

@@ -4,13 +4,16 @@ How a message, a tool call or a list change gets from a client to the box that o
 
 ## Three rules
 
-1. **Send once, deliver once.** Every send and every tool call gets its id when the user presses Send. A client offers the same id again until its box confirms it. The box keeps each id once: asked again, it gives the same answer. An id it was partway through at a restart is settled: delivered if it arrived, sent now if not. Nothing says "unknown".
+1. **Send once, deliver once.** Give a send its ID before handing it to the box. Reuse it
+   if the answer is lost. A restart must settle a pending operation from its receipt or
+   resume delivery under the same ID.
 2. **One open line per client.** A client opens one stream per box (`kuvo/line`). The box pushes each change on it (sessions, queues, conversations, asks, bots, the Work Queue, computers) and the client draws the last state it received. A request only changes something; the result comes back on the line. A computer is offline only after its line has been silent for a while (the box sends a heartbeat). A slow answer is never read as offline.
 3. **The box answers from what it knows.** Requests are answered from state the box already keeps (where each session runs, the session list, its queue). Slow or blocking work (git, OpenCode, fsync, sweeps) runs off the request path and its result arrives on the line. The link's loop never waits on a lock or a child process.
 
 ## Who retries
 
-The box retries a message; the app never decides when to send one again. A message the user sent is never lost, never sent twice, never needs sending by hand.
+Before acceptance, the client keeps the ID and retries when it hears from its box again.
+After acceptance, the box owns retries. A timeout alone never proves the message failed.
 
 - **What can fail.** The hand-off to this computer's box (restarting, updating, path down); delivery to the conversation (its agents are starting, or its computer is away, asleep or on an older Kuvo: the relay says "unreachable" = not handed on, or a try goes and its answer is lost = it may be there); the box restarting mid-try.
 - **Where pending deliveries live.** The box saves each draft in its outbox (`run/owned-data/outbox/<operation>.json`) before it answers `202`, and moves it to `message-receipts/` once settled. Lanes read the outbox at start, so a message survives an app or box restart. A first try to another computer is marked `tried` before it goes and cleared if the relay says it wasn't handed on; a try a restart cuts short is settled by that computer, which takes each operation once. The app keeps nothing durable for a send (its row comes back from the box's queue); it keeps a removal's receipt so an unanswered removal can be offered again.
@@ -107,8 +110,8 @@ Answered by whichever process took the request: the resident serve, or the relay
 - Each box mails its session summaries, waiting items and queues, and its new-session model and agent catalog, to its peers, and keeps the newest copy from each (`run/peers/<key>/lists-v1.json`). The line carries the merged lists from the box nearest the app. An off computer shows its last copy, marked with when it was seen; its actions are hidden.
 - **Runs on:** the new-session composer picks the computer; the start goes to that box, which checks its identity before starting.
 - The nearest box can open a bot's chat or a session on another computer and carry its live turn, queue and asks on the same line; it queues messages in its durable outbox and delivers them to the owner. It keeps the newest page it carried of each such conversation (`run/peers/<key>/conversations/`, no inline attachments) and answers it marked `away` while that computer is restarting, updating or off, so the desktop shows the last transcript with one quiet line (`line.kept-conversation`, PROTOCOL.md).
-- Per-session things (files, terminals, browser, Changes) follow the session's computer and use that box's routes. Settings live under Computers › that computer.
+- Per-session things (files, terminals, browser, Changes) follow the session's computer and use that box's routes. For settings that belong to one computer, pick it in Settings.
 
-## Resident process
-
-[one-client-process.md](one-client-process.md) gives every computer one resident box process, with SSH piped into it; the line comes from it. Rule 3 keeps it free to answer, and its pipe should queue a call until the process is ready rather than fail after 5 s. Tool calls wait for the resident box; sends, session starts, Work Queue edits and approved commands keep restart receipts.
+The [resident](one-client-process.md) serves the line even with no desktop open. Keep
+blocking work off its request loop. Tool calls wait for it. Sends, starts, Work Queue edits
+and approved commands use receipts to survive a restart.

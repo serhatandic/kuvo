@@ -122,8 +122,7 @@ gone. A decision that fails refuses the ask and tells the agent why; only a resi
 away leaves it, for the next one. A command that has no shell though nothing is asked about it was
 never started, and after 10 minutes the session is reported as stuck.
 
-The retired engine-conversation test (`engine-steering.test.mjs`) no longer applies: Kuvo
-does not run turns through that path. `agents-opencode.test.mjs` checks next-step steering on
+`agents-opencode.test.mjs` checks next-step steering on
 the computer's OpenCode server, including a tool finishing while a turn is still running.
 The captured beta inventory and paused queue are checked through today's session list and
 queue routes by `engine-golden.test.mjs`, without starting OpenCode. Raw engine session paging
@@ -165,7 +164,7 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   OpenCode runs, from `session/new`'s model choices and after a sign-in. On a computer where it
   never ran, the picker shows OpenCode as an agent to set up, like any other.
 - **MCP servers for other agents.** The box reads `box/opencode.json` and each project's own file
-  itself, instead of asking OpenCode (`engine_servers.rs`), so no agent's turn starts OpenCode.
+  itself, instead of asking OpenCode (`kuvo_agents/src/tool_relay/settings_servers.rs`), so no agent's turn starts OpenCode.
   OAuth for a remote MCP server is the box's own (`kuvo_agents::mcp_oauth`): discovery, client
   registration, PKCE, the code exchange and refresh, with the tokens in `keys/mcp-oauth.json`
   (0600, behind a store interface the vault can take over). The tools relay adds them to every
@@ -228,19 +227,17 @@ Disconnect in either place affect both. Cache and temp stay inside Kuvo's folder
   to `run/agents/opencode-plugin`) deletes them from the server's own environment, and Kuvo uses a
   server only once it has. OpenCode's own terminals (`api/pty`) would still have them: Kuvo opens none,
   as the app's terminals are the box's.
-- Only Kuvo's own conversations are listed, read for Insights, backed up and moved (owned rows by
-  recorded ID); the terminal's sessions and their titles never are. Backups exclude credentials,
-  terminal rows and unrelated children. Removing a Kuvo conversation removes Kuvo's record and
-  ownership receipt only; OpenCode keeps its row.
+- Only conversations Kuvo owns by recorded ID belong in its list, Insights and moves.
+  Leave terminal sessions and titles alone. Removing a Kuvo conversation removes its
+  record and ownership receipt. OpenCode keeps its row.
 - Concurrent OAuth refresh relies on OpenCode's own cross-process lock in
   `XDG_STATE_HOME/opencode/locks`. Never renew a real token in a test; use synthetic keys.
 - A credential whose provider, method or endpoint can't be verified is not activated in the
   terminal's account: Kuvo shows a reconnect notice instead. A remote MCP that differs from the
   terminal's definition gets no native OAuth grant or headers. Kuvo's relayed MCP servers use its
   relay credentials with native OAuth disabled.
-- The earlier private OpenCode store (`engine/` runtime and its database) stays untouched as a
-  rollback source and is never a second live credential store. Never revert to stale credentials
-  or history after new work.
+- For the old store's checks and cleanup see [the migration](#3-what-stays-outside-the-agent).
+  Never fall back to stale credentials or history after new work.
 
 ## 6. Risks
 
