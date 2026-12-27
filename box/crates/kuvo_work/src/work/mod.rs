@@ -54,6 +54,7 @@ enum Follow { Asks, Oversight, Changes }
 enum OpenAsk {
     Vault(kuvo_services::vault::VaultWaiting),
     Work(Value),
+    Mac(Value),
     /// What an agent proposes: no work depends on it, so its notice makes no sound.
     Offer(Value),
     GroupChat(crate::group_chats::OpenAsk),
@@ -64,7 +65,7 @@ impl OpenAsk {
     fn key(&self) -> (&str, &str, i64) {
         match self {
             Self::Vault(ask) => (&ask.id, &ask.session, ask.at.min(i64::MAX as u64) as i64),
-            Self::Work(ask) | Self::Offer(ask) => (
+            Self::Work(ask) | Self::Mac(ask) | Self::Offer(ask) => (
                 ask["id"].as_str().unwrap_or_default(),
                 ask["session"].as_str().unwrap_or_default(),
                 ask["at"].as_i64().unwrap_or_default(),
@@ -121,6 +122,7 @@ pub struct Work {
     limits: Option<kuvo_services::usage::limits::Service>,
     resets: Option<kuvo_services::usage::resets::Resets>,
     work_asks: session_asks::WorkAsks,
+    mac_asks: Option<kuvo_services::mac_permissions::MacAsks>,
     group_chat_asks: crate::group_chats::OpenAsks,
     /// What agents propose for you to approve, and the skills they read and propose.
     proposing: Option<(kuvo_services::proposals::Proposals, std::sync::Arc<kuvo_services::marketplace::routes::MarketplaceService>)>,
@@ -159,6 +161,7 @@ impl Work {
             notices,
             limits: None,
             resets: None,
+            mac_asks: None,
             work_asks: session_asks::WorkAsks::new(home, settings.clone()),
             group_chat_asks: Default::default(),
             proposing: None,
@@ -236,6 +239,11 @@ impl Work {
 
     pub fn with_suggestions(mut self, settings: kuvo_services::usage::settings::Service) -> Self {
         self.suggestions = Some(settings);
+        self
+    }
+
+    pub fn with_mac_asks(mut self, asks: kuvo_services::mac_permissions::MacAsks) -> Self {
+        self.mac_asks = Some(asks);
         self
     }
 
@@ -348,6 +356,16 @@ impl Work {
         }))
     }
 
+    /// One notice per switch, no matter how many agents are waiting for it.
+    pub fn follow_mac_asks(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let mac = self.mac_asks.as_ref()?;
+        Some(tokio::spawn(self.clone().tell_open_asks(mac.waiting(), |open| {
+            open.iter().map(|ask| OpenAsk::Mac(serde_json::json!({
+                "id":ask.id, "session":ask.session, "at":ask.at,
+            }))).collect()
+        })))
+    }
+
     /// What its agents offer (a skill, a setting), told the same way, without a sound.
     pub fn follow_offers(&self) -> Option<tokio::task::JoinHandle<()>> {
         let (proposals, _) = self.proposing.clone()?;
@@ -392,6 +410,13 @@ impl Work {
                 let notice = match ask {
                     OpenAsk::Vault(ask) => news.vault_notice(ask).await,
                     OpenAsk::Work(ask) => news.work_notice(ask, &work.work_asks.words(ask).0).await,
+                    OpenAsk::Mac(ask) => match &work.mac_asks {
+                        Some(mac) => match mac.title(id).await {
+                            Some(title) => news.work_notice(ask, &title).await,
+                            None => None,
+                        },
+                        None => None,
+                    },
                     OpenAsk::Offer(ask) => match &work.proposing {
                         Some((proposals, _)) => match proposals.asks(ask["id"].as_str().unwrap_or_default()).await {
                             Some(asks) => news.work_notice(ask, &asks).await.map(crate::notices::Notice::without_sound),

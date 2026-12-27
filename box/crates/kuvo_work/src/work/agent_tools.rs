@@ -51,6 +51,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "switch_model",
     "resume_session",
     "answer_ask",
+    "mac_ask",
     "settings_read",
     "settings_change",
     "computers_read",
@@ -655,6 +656,19 @@ impl Work {
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
             "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args, resources).await,
+            "mac_ask" => match (&self.mac_asks, &caller) {
+                (Some(asks), Some(caller)) => tokio::select! {
+                    biased;
+                    // A stop can arrive while the Helper checks the permission.
+                    _ = cancel.cancelled() => refused("The conversation stopped before Kuvo could ask."),
+                    result = asks.request(&caller.session, args) => match result {
+                        Ok(words) => said(words),
+                        Err(why) => refused(why),
+                    },
+                },
+                (None, _) => said("This computer doesn’t offer macOS permission requests."),
+                (_, None) => refused("Only a conversation on this computer can ask for a macOS permission."),
+            },
             "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
             "bot_propose" => self.bot_propose_tool(caller.as_ref(), args).await,

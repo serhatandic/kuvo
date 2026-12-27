@@ -98,7 +98,7 @@ pub struct Shown {
     /// Who asks and why, or what it is, under the title.
     #[serde(default)]
     pub line: Option<String>,
-    /// What it's about, only for its icon: a word this app doesn't know draws the plain one.
+    /// How to draw the card. An unknown subject gets the plain icon and the usual actions.
     pub about: String,
     /// Something stands still until it's answered.
     pub waits: bool,

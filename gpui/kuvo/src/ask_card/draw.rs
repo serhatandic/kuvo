@@ -137,13 +137,20 @@ impl AskCard {
                 _ => button.ghost(),
             };
             let instead = choice.answer == "instead";
+            let finder = choice.item.as_deref() == Some("finder") && self.says().about == "macPermission";
             let button = button.on_click(cx.listener(move |this, _, window, cx| {
                 // A refresh can put a different item at this position.
                 if this.presentation == presentation && this.choices().get(at) == Some(&choice) {
                     this.choose(at, window, cx);
                 }
             }));
-            frame = if instead { frame.aside(button.label_color(cx.theme().colors.text_muted)) } else { frame.action(button) };
+            frame = if finder {
+                frame.part(div().flex().child(button.outlined()))
+            } else if instead {
+                frame.aside(button.label_color(cx.theme().colors.text_muted))
+            } else {
+                frame.action(button)
+            };
         }
         match page {
             Some(page) => frame.action(page),
@@ -154,6 +161,9 @@ impl AskCard {
     pub(super) fn permission(&self, permission: &Permission, window: &Window, cx: &mut Context<Self>) -> AskFrame {
         let shown = self.says();
         let mut frame = self.frame(&shown, window, cx);
+        if shown.about == "macPermission" && let Some(line) = &permission.message {
+            frame = frame.part(SharedString::from(line.clone()));
+        }
         // What it would run, change or reach.
         if let Some(command) = &permission.command {
             frame = frame.part(OutputWell::new(SharedString::from(self.named(&format!("ask-command-{}", permission.id))), command.clone()));

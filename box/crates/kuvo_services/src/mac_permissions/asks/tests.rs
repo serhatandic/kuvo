@@ -1,0 +1,184 @@
+use super::*;
+use kuvo_engine::ExternalCard;
+
+#[test]
+fn the_rest_of_an_answer_survives_a_restart_and_not_now_has_an_end() {
+    let home = tempfile::tempdir().unwrap();
+    let key = Permission::FullDiskAccess;
+    let other = Permission::Accessibility;
+    let mut book = Book::read(home.path());
+    for session in ["ses_first", "ses_second"] {
+        book.add(key, session, "Check the sample.".into(), 100).unwrap();
+    }
+    book.add(other, "ses_first", "Click the button.".into(), 101).unwrap();
+    assert_eq!(book.waiting().len(), 2);
+    let mut book = Book::read(home.path());
+    let first = book.get(key).owner().unwrap().clone();
+    assert_eq!(first.session, "ses_first");
+    let second = book.get(key).waiters[1].id.clone();
+    book.decide(key, false, 200).unwrap();
+    book.forget(key, &first.id).unwrap();
+    let mut book = Book::read(home.path());
+    assert_eq!(book.waiting().len(), 1, "only the unrelated switch is open");
+    assert_eq!(
+        book.get(key).waiters[0].id,
+        second,
+        "same answer message id after restart"
+    );
+    let decision = book.get(key).decision.unwrap();
+    assert!(!decision.allowed);
+    assert!(!decision.expired(200 + 86_400_000));
+    assert!(decision.expired(200 + 7 * 86_400_000));
+    book.forget(key, &second).unwrap();
+    book.clear_settled(key, false, 201).unwrap();
+    assert!(book.get(key).decision.is_some());
+    book.clear_settled(key, false, 200 + 86_400_000).unwrap();
+    assert!(Book::read(home.path()).get(key).decision.is_none());
+}
+
+fn viewer() -> DispatchRequest {
+    DispatchRequest {
+        method: http::Method::GET,
+        path: "kuvo/sessions/ses_first/asks".into(),
+        body: Default::default(),
+        headers: Default::default(),
+        caller: Caller::Local(Transport::Http {
+            origin: LocalOrigin::App,
+            internal: false,
+        }),
+    }
+}
+
+#[test]
+fn a_long_wait_uses_the_settings_rows_help_and_the_released_permission_shape() {
+    let home = tempfile::tempdir().unwrap();
+    let mut book = Book::read(home.path());
+    for key in Permission::ALL {
+        book.add(key, "ses_first", "Check one thing.".into(), 123).unwrap();
+        let owner = book.get(key).owner().unwrap();
+        let mut view = View::default();
+        let draw = |view: &View| {
+            let card = view.card(owner, 1, "Studio", &viewer()).ok().unwrap();
+            let ExternalCard::Mac(card) = card.card else {
+                panic!("wrong kind")
+            };
+            json!(card)
+        };
+        for at in [
+            None,
+            Some(AtScreen::Someone),
+            Some(AtScreen::Nobody),
+            Some(AtScreen::You),
+        ] {
+            view.at = at;
+            assert_eq!(
+                draw(&view)["choices"].as_array().unwrap().len(),
+                1,
+                "unknown is never off"
+            );
+            view.allowed = Some(false);
+            let card = draw(&view);
+            assert_eq!(card["posted"], true);
+            assert_eq!(card["shown"]["title"], key.question("Studio"));
+            assert_eq!(card["shown"]["why"], "Check one thing.");
+            assert_eq!(
+                card["choices"][0]["answer"],
+                if at == Some(AtScreen::You) { "once" } else { "reject" }
+            );
+            view.allowed = None;
+        }
+        let row = key.row(Some(false), true, true, Some(Duration::from_secs(21)));
+        let view = View::from_row(&row, Some(AtScreen::You), true);
+        let card = draw(&view);
+        assert_eq!(card["kind"], "permission");
+        assert_eq!(card["choices"][0]["title"], "Open Again");
+        assert_eq!(card["choices"][1]["item"], "finder");
+        assert_eq!(
+            card["message"].as_str().unwrap().contains("Quit & Reopen"),
+            key.reopens()
+        );
+        assert!(card["message"].as_str().unwrap().contains('−'));
+    }
+}
+
+#[cfg(feature = "agent-runtime-fixture")]
+#[tokio::test]
+async fn a_skipped_setup_and_duplicate_calls_still_need_just_one_real_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let say = |allowed: bool| {
+        fs::write(
+            home.path().join("test-mac.json"),
+            json!({
+                "at":"you", "screenRecording":allowed, "accessibility":false,
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    say(false);
+    let service = register(&mut Registry::new(), home.path(), true, || "Studio".into());
+    let key = Permission::ScreenRecording;
+    service
+        .0
+        .service
+        .keep_later(&Later {
+            later: BTreeSet::from([key.name().into()]),
+        })
+        .unwrap();
+    let args = json!({"permission":"screen","why":"Check the warning."});
+    let request = |id| service.request(id, args.as_object().unwrap());
+    let mut changes = service.waiting();
+    assert!(request("ses_first").await.unwrap().contains("on a card"));
+    let id = changes.borrow_and_update()[0].id.clone();
+    assert!(request("ses_first").await.unwrap().contains("already waiting"));
+    assert!(!changes.has_changed().unwrap());
+    request("ses_other").await.unwrap();
+    assert_eq!(changes.borrow().len(), 1);
+    service.forget_session("ses_first").await;
+    assert_ne!(changes.borrow()[0].id, id);
+    say(true);
+    assert!(request("ses_other").await.unwrap().contains("already allowed"));
+    assert!(changes.borrow().is_empty());
+    let saved = Book::read(home.path());
+    assert!(saved.get(key).decision.unwrap().allowed);
+    assert_eq!(saved.get(key).waiters.len(), 1);
+}
+
+#[cfg(feature = "agent-runtime-fixture")]
+#[tokio::test]
+async fn only_a_live_card_needs_the_helper_and_only_a_change_reaches_the_stream() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let say = |at: &str, on: bool| {
+        fs::write(
+            home.path().join("test-mac.json"),
+            json!({"at":at, "screenRecording":on, "accessibility":on}).to_string(),
+        )
+        .unwrap()
+    };
+    say("you", false);
+    let service = register(&mut Registry::new(), home.path(), true, || "Studio".into());
+    assert_eq!(service.round(&engine).await, None);
+    for permission in ["screen", "accessibility"] {
+        let args = json!({"permission":permission,"why":"Check the alert."});
+        service.request("ses_first", args.as_object().unwrap()).await.unwrap();
+    }
+    let mut changes = service.waiting();
+    assert_eq!(changes.borrow_and_update().len(), 2);
+    assert_eq!(service.round(&engine).await, Some(Duration::from_secs(1)));
+    assert!(!changes.has_changed().unwrap());
+    say("nobody", false);
+    assert_eq!(service.round(&engine).await, Some(Duration::from_secs(15)));
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(changes.borrow_and_update().len(), 2);
+    service.round(&engine).await;
+    assert!(!changes.has_changed().unwrap());
+    say("you", true);
+    service.round(&engine).await;
+    assert!(changes.borrow_and_update().is_empty());
+    // The engine has no agent yet. Only delivery needs a retry, even at the screen.
+    assert_eq!(service.round(&engine).await, Some(Duration::from_secs(15)));
+    assert!(!changes.has_changed().unwrap());
+    service.forget_session("ses_first").await;
+    assert_eq!(service.round(&engine).await, None);
+}

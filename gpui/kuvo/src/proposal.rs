@@ -16,7 +16,7 @@ type Press = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The icon for what one is about.
 pub(crate) fn icon(kind: &str) -> IconName {
     match kind {
-        "setting" => IconName::Settings,
+        "setting" | "macPermission" | "macPermissionLater" => IconName::Settings,
         "bot" => IconName::Bot,
         "skill" => IconName::Library,
         "service" => IconName::Grid,
@@ -305,6 +305,7 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
                 _ => card.said(Some(Tone::Success), first.words.clone()),
             };
         }
+        None if record.kind == "macPermissionLater" => card = card.said(None, record.words.clone()),
         None => card = card.said(Some(Tone::Success), record.words.clone()),
     }
     let of_bot = matches!(opened, Some(Opens::Bot(_)));

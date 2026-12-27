@@ -38,6 +38,41 @@ impl kuvo_services::browser::tools::BotSessions for Bots {
     }
 }
 
+// The same MCP guide reaches a conversation's own agent and OpenCode's shared connection.
+// The full definition costs nothing on an ordinary step, even for bots.
+#[tokio::test]
+async fn mac_asks_are_found_when_needed_by_plain_bot_and_shared_connections() {
+    let home = tempfile::tempdir().unwrap();
+    for mac in [true, false] {
+        let server = ToolServer::new(home.path().to_owned(), mac).unwrap();
+        server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
+        for session in [Some("ses_plain"), Some("ses_bot"), None] {
+            let request = async |method: &str, params: serde_json::Value| {
+                let call = json!({"id":1, "method":method, "params":params});
+                server.request(session, session.is_some(), call, CancellationToken::new(), None).await["result"].clone()
+            };
+            let init = request("initialize", json!({})).await;
+            let guide = init["instructions"].as_str().unwrap();
+            assert_eq!(guide.contains("mac_ask"), mac, "mac={mac}, session={session:?}");
+            assert!(!request("tools/list", json!({})).await["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "mac_ask"));
+            let found = request("tools/call", json!({"name":"find_tools","arguments":{"query":"mac_ask"}})).await;
+            let described: serde_json::Value = serde_json::from_str(found["content"][0]["text"].as_str().unwrap().lines().next().unwrap()).unwrap();
+            assert_eq!(described[0]["name"], "mac_ask");
+            assert_eq!(described[0]["inputSchema"]["required"], json!(["permission", "why"]));
+        }
+        if !mac {
+            let call = json!({"id":2,"method":"tools/call","params":{"name":"mac_ask","arguments":{"permission":"screen","why":"Check the layout."}}});
+            let reply = server.request(Some("ses_plain"), true, call, CancellationToken::new(), None).await;
+            assert_eq!(reply["result"]["content"][0]["text"], "macOS permissions don’t apply to Kuvo on this computer.");
+            // The machine Helper offers Files only, and can arrive after the server started.
+            std::fs::create_dir_all(home.path().join("run")).unwrap();
+            std::fs::write(home.path().join("run/machine-helper"), b"").unwrap();
+            let init = server.request(None, false, json!({"id":3,"method":"initialize"}), CancellationToken::new(), None).await;
+            assert_eq!(init["result"]["instructions"].as_str().unwrap().contains("mac_ask"), cfg!(target_os="macos"));
+        }
+    }
+}
+
 /// The names find_tools gives a conversation when asked for nothing: every tool it may run.
 async fn findable(server: &ToolServer, session: Option<&str>) -> Vec<String> {
     let call = json!({"id":3,"method":"tools/call","params":{"name":"find_tools","arguments":{}}});

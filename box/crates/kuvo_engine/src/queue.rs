@@ -1313,6 +1313,9 @@ async fn hold_admitted(
             .await
             .map_err(save_failed)?;
     }
+    if how != Hold::Queue && let Some(asks) = &engine.external_asks {
+        asks.stopped(session).await?;
+    }
     let initial = inbox(engine, target, session).await.map_err(queue_failed)?;
     let mut held = Vec::new();
     for id in given.iter().chain(

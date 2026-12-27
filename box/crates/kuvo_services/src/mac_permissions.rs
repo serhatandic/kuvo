@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod asks;
+pub use asks::MacAsks;
+
 use crate::integrations::host::HostInterface;
 use http::StatusCode;
 use kuvo_protocol::{
@@ -38,7 +41,7 @@ const WAITED: Duration = Duration::from_secs(600);
 /// be ended, five for itself, and some to say how it went.
 const ASKS_WITHIN: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 enum Permission {
     ScreenRecording,
@@ -141,11 +144,22 @@ pub trait Screen: Send + Sync {
     fn at_screen(&self) -> Option<AtScreen>;
     /// Opens one of System Settings' own addresses (`x-apple.systempreferences:…`) here.
     fn open(&self, address: &str) -> std::io::Result<()>;
+    /// Select the local Helper in the Finder when it isn't listed.
+    fn reveal(&self, _bundle: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// This Mac's own screen.
 pub fn screen() -> Arc<dyn Screen> {
     Arc::new(platform::OwnScreen)
+}
+
+/// A Mac joined as a machine can still offer Files through its own Helper.
+pub(crate) fn machine_helper(home: &Path) -> bool {
+    #[cfg(feature = "agent-runtime-fixture")]
+    if fixture::active(home) { return true; }
+    cfg!(target_os = "macos") && (home.join("run/machine-helper").exists() || platform::machine_available(home))
 }
 
 /// The System Settings pane each permission is allowed in, by its id (`fullDiskAccess`): only
@@ -251,6 +265,8 @@ impl Service {
         }
     }
     fn kind(&self) -> Kind {
+        #[cfg(feature = "agent-runtime-fixture")]
+        if fixture::active(&self.home) { return fixture::kind(&self.home); }
         if !cfg!(target_os = "macos")
             || crate::config::started_by_mac_app(&self.home)
         {
@@ -258,15 +274,15 @@ impl Service {
         }
         if self.own_mac {
             Kind::OwnMac
-        } else if self.home.join("run/machine-helper").exists()
-            || platform::machine_available(&self.home)
-        {
+        } else if machine_helper(&self.home) {
             Kind::Machine
         } else {
             Kind::None
         }
     }
     fn note(&self, kind: Kind) -> Option<Observation> {
+        #[cfg(feature = "agent-runtime-fixture")]
+        if fixture::active(&self.home) { return fixture::note(&self.home); }
         let note: Observation =
             serde_json::from_slice(&fs::read(self.home.join("run/permissions.json")).ok()?).ok()?;
         // Keep fractional milliseconds and reject a pre-epoch clock for this observation.
@@ -440,8 +456,16 @@ fn unkept() -> Refusal {
     )
 }
 
-pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
+#[cfg(feature = "agent-runtime-fixture")]
+mod fixture;
+
+pub fn register(registry: &mut Registry, home: &Path, is_mac: bool, name: impl Fn() -> String + Send + Sync + 'static) -> MacAsks {
     let own_mac = cfg!(target_os = "macos") && crate::config::is_own_home_mac(home, is_mac);
+    let screen = screen();
+    #[cfg(feature = "agent-runtime-fixture")]
+    let (own_mac, screen) = if fixture::active(home) {
+        (false, Arc::new(fixture::Display(home.to_owned())) as Arc<dyn Screen>)
+    } else { (own_mac, screen) };
     let service = Arc::new(Service {
         home: home.to_owned(),
         own_mac,
@@ -450,6 +474,7 @@ pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
         asked: Mutex::default(),
         copy: Mutex::default(),
     });
+    let asks = MacAsks::new(service.clone(), screen, name);
     let reading = service.clone();
     registry.register::<read::Spec, _, _>(Access::Any, move |_| {
         let reading = reading.clone();
@@ -476,6 +501,7 @@ pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
             }))
         }
     });
+    asks
 }
 
 #[cfg(target_os = "macos")]
@@ -496,6 +522,10 @@ mod platform {
             } else {
                 AtScreen::Someone
             })
+        }
+        fn reveal(&self, bundle: &Path) -> std::io::Result<()> {
+            let status = std::process::Command::new("/usr/bin/open").arg("-R").arg(bundle).status()?;
+            if status.success() { Ok(()) } else { Err(std::io::Error::other("Finder didn't open.")) }
         }
         fn open(&self, address: &str) -> std::io::Result<()> {
             let opened = std::process::Command::new("/usr/bin/open")
@@ -546,6 +576,10 @@ mod platform {
             .is_some_and(|started| (started - began).abs() <= 3.)
     }
     pub(super) fn machine_available(home: &Path) -> bool {
+        let bundle = home.join("bin/Kuvo Helper.app");
+        if !bundle.join("Contents/MacOS/Kuvo Helper").is_file() {
+            return false;
+        }
         let real = Account::current()
             .ok()
             .and_then(|account| account.home.join(".kuvo-code").canonicalize().ok())
@@ -553,9 +587,7 @@ mod platform {
         let tools = std::env::var_os("KUVO_TEST_UNINSTALL_TOOLS")
             .map(PathBuf::from)
             .is_some_and(|path| path.is_absolute());
-        let bundle = home.join("bin/Kuvo Helper.app");
         (real || tools)
-            && bundle.join("Contents/MacOS/Kuvo Helper").is_file()
             && fs::read_to_string(bundle.join("Contents/Info.plist"))
                 .ok()
                 .and_then(|plist| {
