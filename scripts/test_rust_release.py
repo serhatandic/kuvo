@@ -367,6 +367,12 @@ PY
             " ".join(TARGETS[:2]), "session", " ".join(TARGETS[2:4]), " ".join(TARGETS[4:]),
         ])
 
+    def test_a_release_gone_on_with_later_scripts_is_built_from_the_commit_it_was_started_from(self):
+        started = "0123456789abcdef" * 2 + "01234567"
+        run = self.run_release("0.9.0-beta.1", self.scratch / "cargo.json", {"RELEASE_COMMIT": started})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((self.out / "0.9.0-beta.1/built-from").read_text().startswith(f"commit {started}\n"))
+
     def test_retry_reuses_same_tool_paths_and_wrappers_work_with_spaces(self):
         log1 = self.scratch / "cargo-run1.json"
         log2 = self.scratch / "cargo-run2.json"

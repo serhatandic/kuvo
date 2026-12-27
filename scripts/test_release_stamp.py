@@ -97,7 +97,13 @@ class Stamp(unittest.TestCase):
             check = [str(home / "copy/scripts/rust-release.sh"), "check-stamp", str(programs), commit]
             subprocess.run(check, env=env, check=True)
             linux = programs / "rust-program-x86_64-unknown-linux-musl/kuvo-box"
-            for held, why in [(PIN + marketplace_fixture.PLACEHOLDER, "signed with the test key"), ("", "with the pinned key")]:
+            def pieces(key):
+                return "|".join(key[at:at + 8] for at in range(0, len(key), 8))
+            linux.write_text(commit[:12] + pieces(PIN))
+            subprocess.run(check, env=env, check=True)
+            for held, why in [(PIN + marketplace_fixture.PLACEHOLDER, "signed with the test key"), ("", "with the pinned key"),
+                              (PIN + pieces(marketplace_fixture.PLACEHOLDER), "signed with the test key"),
+                              (pieces(PIN)[:-5], "with the pinned key")]:
                 linux.write_text(commit[:12] + held)
                 refused = subprocess.run(check, env=env, capture_output=True, text=True)
                 self.assertNotEqual(refused.returncode, 0)

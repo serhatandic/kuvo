@@ -175,7 +175,7 @@ goes_on_from() {
     head=$(git rev-parse HEAD)
     [[ "$head" != "$built" ]] || return 0
     git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
-    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/rust-release\.sh|scripts/marketplace-pin\.sh|scripts/release-check\.mjs|scripts/test_[a-z_]+\.py|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
     [[ -z "$changed" ]] || return 1
     say "Going on with the release scripts of $head; what's built is $built's."
 }
@@ -214,7 +214,7 @@ EOF
 # The six box programs, from scripts/rust-release.sh: checked there to be each system's and from the commit.
 build_rust() {
     rm -rf "$R/rust"
-    OUT="$R/rust" ./scripts/rust-release.sh "$VERSION" "$(json "$R/meta.json" bridge)"
+    RELEASE_COMMIT="$COMMIT" OUT="$R/rust" ./scripts/rust-release.sh "$VERSION" "$(json "$R/meta.json" bridge)"
     ./scripts/rust-release.sh check "$R/rust/$VERSION/programs" "$COMMIT"
 }
 programs() { echo "$R/rust/$VERSION/programs/rust-program-$1"; }
