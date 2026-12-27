@@ -586,7 +586,7 @@ which the stand-in `test/fake-boat.ts` answers with):
 | Stop | `POST /sandboxes/:id/stop` → 202 (saving its disk) or 200 (already stopped) |
 | Start | `POST /sandboxes/:id/resume {type, ttlSeconds}` → 202; `409 sandbox_stopping` while a stop finishes |
 | Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202 pending. Keep the machine ID until a read confirms removal |
-| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour); each generation becomes one file of the export, `generation-NNNNNN.tar.zst`, base first; the whole chain with every chunk's size and digest, or nothing; boat's inventory (no size or digest) is left out |
+| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download`. The buyer receives the signed final inventory link, the whole chain in order, each chunk's size, digest and link, and the opening information for sealed layers. Only the buying computer builds the archive. |
 | Alarms | `GET /limits` (with `BOAT_ACCOUNT_KEY`): `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
 
 Errors are `{ok: false, code, error: {code, message, details}}`; every 429 carries `Retry-After`,
@@ -646,7 +646,7 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_ACCOUNT_KEY` | A boat key that can read the account (`account.read`): `GET /limits` (the funds, start and capacity checks each minute), `GET /me`, and at start `GET /api-keys` (whether `BOAT_API_KEY` has `network.write`). Only ever read calls, and never a sandbox call. On the server it's the Vault item `BOAT_SUPER_KEY`. Unset: those checks are off, nothing is paused for it, and the admin gets one alert, `boat account key not set: limits unchecked` |
 | `BOAT_TEMPLATE` | The saved image every rental starts from (`kuvo-rental`, made by `boat-template/build.mjs`). Without it rentals are off, and the log says so |
 | `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
-| `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the first refused host |
+| `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the failed check without the address |
 
 For boat's OVH buckets, one pattern covers the base bucket and new numbered shards.
 
@@ -919,7 +919,8 @@ bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a s
 https link. The service checks every provider's manifest whole before passing it on
 (`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
 files, 8192 chunks and 1 TiB) and never fetches the bytes. The format must be named.
-For `layout: "tar-zstd"`, entries are consecutive snapshot layers. `inventory` names the latest
+For `layout: "tar-zstd"`, entries are consecutive snapshot layers. `expiresInSeconds` is the
+provider's lifetime for these links when supplied. `inventory` names the latest
 snapshot and the signed URL of its final file list. A layer's `sourceId` comes from the original
 storage path, which a cloned image keeps even if its snapshot ID changes. Sizes and digests cover the
 downloaded bytes. When sealed, each entry carries `seal: {snapshotId, key}` for that layer only.

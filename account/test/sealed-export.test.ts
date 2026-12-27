@@ -30,6 +30,7 @@ it("only the purchasing setup gets a sealed export and old boxes receive an expl
   assert.ok(!other.json.entries);
   const current = await get("chunks-v2");
   assert.equal(current.status, 200);
+  assert.equal(current.json.expiresInSeconds, 3600);
   assert.equal(current.headers.get("cache-control"), "no-store");
   assert.ok(current.json.inventory?.url.startsWith(boat().base + "/export-inventory?"));
   assert.ok(current.json.inventory.snapshotId === current.json.entries.at(-1).seal.snapshotId);

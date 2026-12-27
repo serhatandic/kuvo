@@ -254,8 +254,7 @@ export class BoatClient {
       const standIn = !this.config.live && parsed.protocol === "http:" && parsed.origin === this.config.base.origin && parsed.hostname === "127.0.0.1";
       if (parsed.username || parsed.password || parsed.hash || !(parsed.protocol === "https:" || standIn)) throw new Error("Unexpected snapshot storage origin");
       if (!this.config.exportHosts.some(rule => matchesExportHost(parsed.hostname, rule))) {
-        // The host alone (never the signed link), so the owner can add it to BOAT_EXPORT_HOSTS.
-        console.error(`Rental export refused: snapshot download host ${parsed.hostname} isn't in BOAT_EXPORT_HOSTS`);
+        console.error("Rental export refused at snapshot storage validation. Check BOAT_EXPORT_HOSTS.");
         throw new Error("Unexpected snapshot storage origin");
       }
       return parsed.toString();
@@ -291,7 +290,7 @@ export class BoatClient {
         sourceId, ...(keys ? { seal: { snapshotId: sourceId, key: keys[sourceId] } } : {}) };
     });
     const inventory = { snapshotId: snapshot.id, url: url(manifest.inventory?.signedUrl) };
-    return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", inventory, entries });
+    return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", expiresInSeconds: manifest.expiresInSeconds, inventory, entries });
   }
   /** An account read, with the account key only. */
   private account(path: string): Promise<any> { return this.request("GET", path, undefined, {}, "account"); }
