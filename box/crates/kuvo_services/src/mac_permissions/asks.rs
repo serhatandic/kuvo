@@ -332,7 +332,7 @@ impl MacAsks {
         drop(book);
         drop(_order);
         for (who, decision) in deliveries {
-            if self.deliver(engine, &who, decision).await || decision.expired(now()) {
+            if decision.expired(now()) || self.deliver(engine, &who, decision).await {
                 let mut book = self.0.book.lock().await;
                 if let Err(error) = book
                     .forget(who.permission, &who.id)
@@ -354,9 +354,6 @@ impl MacAsks {
         let Some(wake) = engine.agents_wake_engine() else {
             return false;
         };
-        if wake.stopped_by_you(&who.session).await {
-            return true;
-        }
         if !self
             .0
             .book

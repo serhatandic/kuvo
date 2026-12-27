@@ -26,10 +26,10 @@ pub(super) struct Decision {
 }
 
 impl Decision {
-    // The same retry window as a proposal whose conversation is unavailable.
+    // An unreachable conversation cannot extend the decision for everyone else.
     // An unanswered card has no deadline.
     pub fn expired(self, now: u64) -> bool {
-        now.saturating_sub(self.at) >= 7 * DAY
+        now.saturating_sub(self.at) >= DAY
     }
 }
 
@@ -177,11 +177,16 @@ impl Book {
     // The Not Now after joining is independent. A refusal in conversation quiets this
     // switch for all agents for a day, or until it is seen allowed, whichever comes first.
     pub fn clear_settled(&mut self, key: Permission, allowed: bool, now: u64) -> io::Result<()> {
-        let switch = self.get(key);
-        if switch.waiters.is_empty()
-            && let Some(decision) = switch.decision
-            && (decision.allowed || allowed || now.saturating_sub(decision.at) >= DAY)
-        {
+        let Some(decision) = self.get(key).decision else { return Ok(()) };
+        let expired = decision.expired(now);
+        if expired {
+            // A new request can beat the next retry. Retire the old waiters first
+            // so even a restart between removals cannot reopen their question.
+            while let Some(id) = self.get(key).waiters.last().map(|w| w.id.clone()) {
+                self.forget(key, &id)?;
+            }
+        }
+        if self.get(key).waiters.is_empty() && (decision.allowed || allowed || expired) {
             remove(&self.folder.join(format!("{}.json", key.name())))?;
             self.get_mut(key).decision = None;
         }

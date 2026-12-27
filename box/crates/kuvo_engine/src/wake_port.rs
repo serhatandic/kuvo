@@ -145,6 +145,7 @@ impl WakeEngine {
 
     /// A conversation archived while it waits on you stops, as a phone's Archive has it.
     pub async fn stop_if_waiting(&self, session: &str) {
+        self.engine.withdraw_mac_request(session).await;
         if let Ok(Some(source)) = self.theirs(session).await {
             let _ = source.stop_if_waiting(session).await;
         }

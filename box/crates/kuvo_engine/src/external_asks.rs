@@ -114,9 +114,9 @@ pub trait ExternalAsks: Send + Sync {
     ) -> AskResult<'a, Vec<ExternalAsk>>;
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()>;
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
-    /// A stop can come after the agent has posted its question and ended its turn.
-    fn stopped<'a>(&'a self, _session: &'a str) -> AskResult<'a, ()> {
-        Box::pin(async { Ok(()) })
+    /// A Mac permission belongs to this computer, even when the conversation moves.
+    fn withdraw_mac_request<'a>(&'a self, _session: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
     }
     /// A proposal turned down, open again.
     fn reopen(&self, _session: &str, _id: &str) -> Result<(), Refusal> {
@@ -148,6 +148,12 @@ pub trait ExternalAsks: Send + Sync {
 }
 
 impl crate::Engine {
+    pub(crate) async fn withdraw_mac_request(&self, session: &str) {
+        if let Some(asks) = &self.external_asks {
+            asks.withdraw_mac_request(session).await;
+        }
+    }
+
     pub fn with_external_asks(mut self, source: Arc<dyn ExternalAsks>) -> Self {
         self.external_asks = Some(source);
         self

@@ -27,13 +27,15 @@ fn the_rest_of_an_answer_survives_a_restart_and_not_now_has_an_end() {
     );
     let decision = book.get(key).decision.unwrap();
     assert!(!decision.allowed);
-    assert!(!decision.expired(200 + 86_400_000));
-    assert!(decision.expired(200 + 7 * 86_400_000));
-    book.forget(key, &second).unwrap();
-    book.clear_settled(key, false, 201).unwrap();
+    // The second agent never comes back. It cannot extend Not Now for anyone else.
+    book.clear_settled(key, false, 199 + 86_400_000).unwrap();
     assert!(book.get(key).decision.is_some());
+    assert_eq!(book.get(key).waiters[0].id, second);
     book.clear_settled(key, false, 200 + 86_400_000).unwrap();
-    assert!(Book::read(home.path()).get(key).decision.is_none());
+    let book = Book::read(home.path());
+    assert!(book.get(key).decision.is_none());
+    assert!(book.get(key).waiters.is_empty());
+    assert_eq!(book.get(other).owner().unwrap().session, "ses_first");
 }
 
 fn viewer() -> DispatchRequest {

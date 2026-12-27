@@ -89,9 +89,11 @@ replaces the running turn and keeps its card. The usual asks stream conveys chan
 other computer follows the Helper. A missing observation during Quit & Reopen keeps the
 request open. On restart the resident loads the waiters from `run/mac-asks`. It saves the
 decision before delivering each answer through `WakeEngine::tell_answer` with a stable id.
-If a conversation is unreachable, Kuvo retries the answer for up to seven days without
-checking the Helper again. Stop or deletion withdraws just that conversation and the next
-waiter gets the card.
+If a conversation is unreachable, Kuvo retries for up to a day without checking the Helper
+again. A paused conversation keeps its answer in the queue until it resumes. Stopping,
+archiving, deleting or moving a conversation off the Mac withdraws just its request. The
+next conversation waiting for that switch gets the card. A Stop for an earlier turn
+leaves the current turn's card alone.
 
 ## Other Mac behavior
 

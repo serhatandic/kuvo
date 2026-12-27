@@ -156,11 +156,8 @@ impl ExternalAsks for VaultAsks {
         self.waiting.clone()
     }
 
-    fn stopped<'a>(&'a self, session: &'a str) -> AskResult<'a, ()> {
-        Box::pin(async move {
-            self.mac.forget_session(session).await;
-            Ok(())
-        })
+    fn withdraw_mac_request<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.mac.forget_session(session))
     }
 
     fn reopen(&self, session: &str, id: &str) -> Result<(), Refusal> {
@@ -282,6 +279,45 @@ fn joined(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "agent-runtime-fixture")]
+    #[tokio::test]
+    async fn retiring_a_moved_conversation_hands_its_mac_card_to_the_next_waiter() {
+        use kuvo_engine::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+        use kuvo_server::Registry;
+
+        struct Sessions;
+        impl AgentSessionSource for Sessions {
+            fn inventory(&self) -> AgentSessionRead<'_> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+                Box::pin(async move {
+                    assert_eq!(id, "ses_moved");
+                    Ok(true)
+                })
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::write(path.join("test-mac.json"), r#"{"at":"you","screenRecording":false}"#).unwrap();
+        let mac = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
+        let vault = Resident::new_fixture(path, path.to_owned(), path, None);
+        let work = WorkAsks::new(path, kuvo_work::work::WorkSettings::new(path, path, false));
+        let asks = VaultAsks::new(vault, work, BrowserAsks::for_home(path), Proposals::new(path), mac.clone());
+        let engine = Engine::new(path.to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(Arc::new(Sessions)).with_external_asks(Arc::new(asks));
+        let args = json!({"permission":"screen","why":"Check the layout."});
+        for session in ["ses_moved", "ses_here"] {
+            mac.request(session, args.as_object().unwrap()).await.unwrap();
+        }
+        assert_eq!(mac.waiting().borrow()[0].session, "ses_moved");
+        engine.agent_move().unwrap().remove_retired("ses_moved").await.unwrap();
+        assert_eq!(mac.waiting().borrow()[0].session, "ses_here");
+        let restarted = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
+        assert_eq!(restarted.waiting().borrow()[0].session, "ses_here");
+    }
 
     #[cfg(feature = "agent-runtime-fixture")]
     #[tokio::test(start_paused = true)]

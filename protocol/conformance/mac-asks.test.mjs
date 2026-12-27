@@ -143,6 +143,50 @@ test("a stopped owner hands the switch to the next conversation, even after its 
   assert.equal((await receipt(listener, other)).length, 1);
 });
 
+test("archiving the owner hands its card to the next conversation", options, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  facts(box);
+  for (const id of [session, other]) box.agents.seed(id, { directory: box.home, ...full });
+  const ask = box.connect(await box.start().ready());
+  await call(ask);
+  await call(ask, other);
+  const [first] = await cards(ask);
+  const archive = archived => ask("POST", "kuvo/sessions/" + session + "/archive", { archived }, headers);
+  assert.equal((await archive(true)).status, 200);
+  const [next] = await cards(ask, other);
+  assert.equal(next?.session, other);
+  assert.equal((await archive(false)).status, 200);
+  assert.deepEqual(await cards(ask), []);
+  assert.equal((await answer(ask, first, "reject")).status, 404);
+  assert.equal((await cards(ask, other))[0].id, next.id);
+});
+
+test("a paused conversation keeps its answer until Resume", options, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  facts(box);
+  box.agents.seed(session, { directory: box.home, ...full });
+  const ask = box.connect(await box.start().ready());
+  const base = "kuvo/sessions/" + session;
+  await box.agents.holdTurn(session);
+  await call(ask);
+  const [card] = await cards(ask);
+  const queued = await ask("POST", base + "/send", { id: "msg_later", words: "Later.", delivery: "queue" }, headers);
+  assert.equal(queued.status, 200, queued.text);
+  assert.equal((await ask("POST", base + "/queue/hold", {}, headers)).json.paused, true);
+  await box.agents.finishTurn(session);
+  assert.equal((await answer(ask, card, "reject")).status, 200);
+  const answers = () => box.agents.prompts().filter(text => text.includes("Not Now"));
+  await until(async () => {
+    const queue = (await ask("GET", base + "/queue", undefined, headers)).json;
+    return queue.paused && queue.waiting?.some(row => row.text.includes("Not Now"));
+  }, "The answer never reached the paused queue.");
+  assert.equal(answers().length, 0);
+  assert.equal((await ask("POST", base + "/queue/resume", {}, headers)).json.paused, false);
+  await until(() => answers().length === 1, "The paused agent missed the answer after Resume.", 20000);
+});
+
 test("Send Now from the composer or queue keeps the same card until a real Stop", options, async t => {
   const { computer } = await bench(t, { agents: true });
   const box = await computer("Studio");
@@ -185,6 +229,9 @@ test("Send Now from the composer or queue keeps the same card until a real Stop"
   const ends = async () => (await box.agents.rows(listener, session)).filter(row => row.type === "idle");
   assert.deepEqual((await ends()).map(row => row.reason), ["superseded", "superseded"]);
   assert.equal((await cards(ask))[0]?.id, card.id);
+  const late = await ask("POST", base + "/stop", { turn: "msg_first" }, headers);
+  assert.equal(late.status, 200, late.text);
+  assert.equal((await cards(ask))[0]?.id, card.id, "a late Stop belongs to the old turn");
   const stop = await ask("POST", base + "/stop", {}, headers);
   assert.equal(stop.status, 200, stop.text);
   await until(async () => (await ends()).length === 3, "The last turn didn't stop.", 20000);
