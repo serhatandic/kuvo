@@ -216,9 +216,8 @@ impl Turn {
             }
             "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
                 let Some(mut tool) = data.get("tool").cloned() else {
-                    // A fast writer may already have moved past the step
-                    // when asked for its label. The ordinary event still
-                    // carries the input and the result in full.
+                    // An older writer or a gap can leave an ordinary event.
+                    // It still carries the input and the result in full.
                     for field in ["input", "content", "metadata", "error"] {
                         self.words.collect(&data[field]);
                     }
@@ -345,9 +344,7 @@ mod tests {
     use crate::page::{Given, whole, whole_with};
 
     #[test]
-    fn a_fast_agent_can_finish_before_its_tool_is_worded() {
-        // The writer was already past this step. Even its ordinary
-        // completion event told the reader the full command output.
+    fn an_ordinary_completion_still_supplies_the_full_command_output() {
         let mut turn = Turn::default();
         let output = "command output ".repeat(1_000);
         let result = json!([{"type":"text","text":output}]);
