@@ -514,6 +514,386 @@ fn a_passed_clock_cannot_confirm_an_older_app(cx: &mut TestAppContext) {
 const RELEASE: &str = "0.8.0-beta.44";
 const PREVIOUS: &str = "0.8.0-beta.43";
 
+/// The open app watches four computers switch while reading a conversation on one of them.
+/// The stand-ins supply the individual answers, including the interval between reconnecting
+/// and hearing the first complete lists. Record the window at each change, before comparing.
+#[gpui::test]
+fn the_window_stays_in_place_through_the_whole_update(cx: &mut TestAppContext) {
+    use kuvo::fleet::Phase;
+    use kuvo::stand_in::update_card;
+
+    #[derive(Debug)]
+    struct Frame {
+        second: u32,
+        heading: String,
+        progress: Vec<(String, u8, String)>,
+        places: Vec<(&'static str, Option<gpui::Point<Pixels>>)>,
+        card: Option<Bounds<Pixels>>,
+        notices: Vec<&'static str>,
+        line: Option<String>,
+        queue: usize,
+    }
+
+    installed(cx, PREVIOUS, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    here.queue_needs(2);
+    here.fleet_phase(0);
+    let peer = here.peer_box("key_devbox").unwrap();
+    here.move_bot("bot_inbox", "devbox");
+    here.change_bots(|bots| bots.pins = Some(vec!["bot_release".into(), "bot_scout".into(), "bot_wren".into()]));
+    let (home, cx) = open(cx, here.clone());
+    let work = workspace(&home, cx);
+    let session = "ses_releases";
+    work.update_in(cx, |w, window, cx| w.open_read_at_once(session, window, cx));
+    cx.run_until_parked();
+    click(cx, "fleet-chip");
+
+    let mut frames = Vec::new();
+    let mut record = |second: u32, cx: &mut VisualTestContext| {
+        home.update_in(cx, |home, _, cx| {
+            home.set_now(NOW + f64::from(second) * 1000., cx);
+            home.read_at_once(cx);
+            // After the server is back the answers come separately. Its new version can
+            // be known before the first current page replaces the conversation's copy.
+            if second != 31 {
+                work.update(cx, |w, cx| w.read_open_at_once(session, cx));
+            }
+        });
+        cx.run_until_parked();
+        let (heading, rows, line, queue) = work.read_with(cx, |w, cx| {
+            let view = w.conversation().unwrap().read(cx);
+            let note = view.composer().read(cx).note().map(|note| note.text.to_string());
+            let (heading, rows) = update_card(w, cx).expect("the update card");
+            (heading, rows, note, w.waiting().queue)
+        });
+        let places = [
+            "fleet-row-app", "fleet-row-key_stand_in", "fleet-row-key_devbox", "fleet-row-key_studio", "fleet-row-key_old",
+            "pin-bot_release", "pin-bot_scout", "pin-bot_wren", "bot-bot_mira", "elsewhere-bot_inbox", "bot-bot_docs",
+            "group-group_chat_grplaunch", "project-Billing", "column-queue", "ring-0",
+        ].into_iter().map(|key| (key, bounds(cx, key).map(|b| b.origin))).collect();
+        let notices = ["group-chats-error", "pins-failed", "conversation-problem", "conversation-notices-more", "conversation-checking"]
+            .into_iter().filter(|id| shown(cx, id)).collect::<Vec<_>>();
+        let progress = rows.into_iter().skip(1).map(|row| {
+            let line = row.standing.line;
+            let rank = match line.phase {
+                Some(Phase::GettingReady(_)) => 1,
+                Some(Phase::Ready) => 2,
+                Some(Phase::Switching) => 3,
+                Some(Phase::Done) => 4,
+                _ => 0,
+            };
+            (row.key, rank, line.brief)
+        }).collect::<Vec<_>>();
+        frames.push(Frame { second, heading, progress, places, card: bounds(cx, "fleet-card"), notices, line, queue });
+    };
+    record(0, cx);
+    here.fleet_phase(1);
+    record(3, cx);
+    here.fleet_phase(2);
+    record(6, cx);
+    // An older announcement and read mustn't undo the preparation already seen.
+    here.fleet_phase(1);
+    record(7, cx);
+    here.fleet_phase(2);
+    peer.set_down(true);
+    here.setup_away("key_devbox", NOW + 8_000., true);
+    here.setup_back_at("key_devbox", NOW + 19_000.);
+    record(8, cx);
+    record(19, cx);
+    // Contact returns before this conversation can be read again.
+    here.setup_present("key_devbox");
+    record(20, cx);
+    // The local server stops, its replacement is discovered, then the lists return separately.
+    here.set_down(true);
+    record(21, cx);
+    here.replace_server();
+    record(22, cx);
+    here.set_down(false);
+    here.fleet_phase(3);
+    here.bots_held_sayable(false);
+    let mut elsewhere = Vec::new();
+    here.change_bots(|bots| {
+        std::mem::swap(&mut elsewhere, &mut bots.elsewhere);
+        bots.pins_down = true;
+    });
+    record(27, cx);
+    here.change_bots(|bots| {
+        bots.elsewhere = elsewhere;
+        bots.pins_down = false;
+    });
+    here.bots_held_sayable(true);
+    record(28, cx);
+    // A second connection change mustn't undo a confirmed step while the others switch.
+    here.replace_server();
+    here.set_down(true);
+    record(29, cx);
+    here.set_down(false);
+    record(30, cx);
+    peer.set_down(false);
+    here.fleet_phase(5);
+    record(31, cx);
+    record(36, cx);
+
+    let first = &frames[0];
+    let mut last = [0; 4];
+    assert!(first.card.is_some() && first.places.iter().all(|(_, point)| point.is_some()), "{first:?}");
+    for Frame { second, heading, progress, places, card, notices, line, queue } in &frames {
+        assert_eq!(places, &first.places, "a row moved at {second}s");
+        assert_eq!(card, &first.card, "card changed size at {second}s");
+        assert!(notices.is_empty(), "brief interruption at {second}s: {notices:?}");
+        assert_eq!(*queue, 2, "queue count changed at {second}s");
+        let expected = match second {
+            0..=5 => "Preparing",
+            6..=7 => "ready on",
+            8..=30 => "switching versions",
+            _ => "open app",
+        };
+        assert!(heading.contains(expected), "wrong heading at {second}s: {heading}");
+        assert_eq!(progress.len(), last.len());
+        for (i, (key, rank, label)) in progress.iter().enumerate() {
+            assert_eq!(key, &first.progress[i].0);
+            assert!(*rank > 0 && *rank >= last[i], "{key} went backwards at {second}s");
+            assert!(label.contains(if *rank == 4 { "beta.44" } else { "beta.43" }), "{key} lost its version at {second}s");
+            last[i] = *rank;
+        }
+        if (8..36).contains(second) {
+            assert_eq!(line.as_deref(), Some("devbox is updating"), "lost the switch at {second}s");
+        } else {
+            assert_eq!(line, &None);
+        }
+    }
+    assert_eq!(last, [4; 4]);
+}
+
+#[gpui::test]
+fn a_switch_reported_only_by_the_conversation_outlasts_first_contact(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let peer = here.peer_box("key_devbox").unwrap();
+    let (home, cx) = open(cx, here.clone());
+    let work = workspace(&home, cx);
+    work.update_in(cx, |w, window, cx| w.open_read_at_once("ses_releases", window, cx));
+    cx.run_until_parked();
+    let line = |cx: &mut VisualTestContext| {
+        work.update(cx, |w, cx| w.read_open_at_once("ses_releases", cx));
+        cx.run_until_parked();
+        work.read_with(cx, |w, cx| w.conversation().unwrap().read(cx).composer().read(cx).note().map(|n| n.text.to_string()))
+    };
+    peer.set_down(true);
+    here.setup_away("key_devbox", NOW, true);
+    assert_eq!(line(cx).as_deref(), Some("devbox is updating"));
+    here.setup_present("key_devbox");
+    assert_eq!(line(cx).as_deref(), Some("devbox is updating"));
+    // A first summary late in the same interruption gives it no extra time.
+    here.fleet_phase(2);
+    home.update_in(cx, |home, _, cx| home.set_now(NOW + 590_000., cx));
+    read_again(&home, cx);
+    assert_eq!(line(cx).as_deref(), Some("devbox is updating"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(line(cx).as_deref(), Some("devbox isn’t answering"));
+    peer.set_down(false);
+    assert_eq!(line(cx), None);
+}
+
+#[gpui::test]
+fn a_rollback_supersedes_an_updating_message_on_the_saved_page(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    here.fleet_phase(2);
+    let peer = here.peer_box("key_devbox").unwrap();
+    let (home, cx) = open(cx, here.clone());
+    let work = workspace(&home, cx);
+    work.update_in(cx, |w, window, cx| w.open_read_at_once("ses_releases", window, cx));
+    cx.run_until_parked();
+    let line = |cx: &mut VisualTestContext| work.read_with(cx, |w, cx| {
+        w.conversation().unwrap().read(cx).composer().read(cx).note().map(|n| n.text.to_string())
+    });
+    peer.set_down(true);
+    here.setup_away("key_devbox", NOW, true);
+    work.update(cx, |w, cx| w.read_open_at_once("ses_releases", cx));
+    cx.run_until_parked();
+    assert_eq!(line(cx).as_deref(), Some("devbox is updating"));
+    here.setup_present("key_devbox");
+    peer.set_down(false);
+    peer.info_says("releaseStep", json!("found"));
+    peer.info_says("releaseProblem", json!("Startup failed"));
+    peer.info_says("rolledBackTo", json!(PREVIOUS));
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip-warning"));
+    assert!(!line(cx).is_some_and(|line| line.contains("updating")));
+}
+
+#[gpui::test]
+fn a_switch_in_place_ends_at_a_confirmed_rollback(cx: &mut TestAppContext) {
+    let (current, target) = ("0.8.0-beta.105", "0.8.0");
+    installed(cx, current, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.computers_alone();
+    here.fleet_release(2, target, current);
+    let (home, cx) = open(cx, here.clone());
+    click(cx, "fleet-chip");
+    let row = bounds(cx, "fleet-row-key_stand_in").unwrap();
+    assert!(!shown(cx, "fleet-row-key_devbox"));
+    here.set_down(true);
+    here.replace_server();
+    read_again(&home, cx);
+    assert_eq!(bounds(cx, "fleet-row-key_stand_in"), Some(row));
+    assert!(!shown(cx, "fleet-here-ways") && !shown(cx, "fleet-card-check"));
+    here.set_down(false);
+    here.fleet_release(6, target, current);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip-warning") && shown(cx, "fleet-why-key_stand_in"));
+}
+
+#[gpui::test]
+fn a_switch_in_place_has_one_deadline_even_if_the_connection_keeps_changing(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    here.fleet_phase(2);
+    here.more_computers(1);
+    let peer = here.peer_box("key_devbox").unwrap();
+    let (home, cx) = open(cx, here.clone());
+    let work = workspace(&home, cx);
+    work.update_in(cx, |w, window, cx| w.open_read_at_once("ses_releases", window, cx));
+    cx.run_until_parked();
+    click(cx, "fleet-chip");
+    let peer_row = bounds(cx, "fleet-row-key_devbox").unwrap();
+    assert!(shown(cx, "fleet-row-key_more_0"));
+    peer.set_down(true);
+    here.setup_away("key_devbox", NOW, true);
+    for seconds in [0, 599, 600, 601, 1200] {
+        if seconds > 0 {
+            here.setup_present("key_devbox");
+            peer.replace_server();
+        }
+        home.update_in(cx, |home, _, cx| {
+            home.set_now(NOW + f64::from(seconds) * 1000., cx);
+            home.read_at_once(cx);
+            work.update(cx, |w, cx| w.read_open_at_once("ses_releases", cx));
+        });
+        cx.run_until_parked();
+        let line = work.read_with(cx, |w, cx| w.conversation().unwrap().read(cx).composer().read(cx).note().unwrap().text.to_string());
+        assert_eq!(line, if seconds < 600 { "devbox is updating" } else { "devbox isn’t answering" });
+        assert_eq!(title(&home, cx).contains("Waiting for"), seconds >= 600);
+        assert_eq!(bounds(cx, "fleet-row-key_devbox"), Some(peer_row));
+        assert!(!shown(cx, "conversation-notices-more"));
+    }
+    here.computers_alone();
+    here.more_computers(0);
+    read_again(&home, cx);
+    assert!(!shown(cx, "fleet-row-key_devbox") && !shown(cx, "fleet-row-key_more_0"));
+}
+
+#[gpui::test]
+fn settings_keeps_the_update_in_place_while_this_computer_switches(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_phase(2);
+    here.row_says("key_devbox", json!({ "status": { "tone": "busy", "words": "Prepared" } }));
+    here.setup_update(json!({
+        "state": "ready", "version": RELEASE, "away": [],
+        "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": { "key_devbox": "Prepared" }
+    }));
+    let (home, cx) = open(cx, here.clone());
+    computers(&home, cx);
+    click(cx, "settings-computer-key_devbox");
+    let page = workspace(&home, cx).read_with(cx, |w, cx| w.area_view(Area::Settings).unwrap().read(cx).computers_page().unwrap().clone());
+    let notice = page.read_with(cx, |page, _| page.said("notice-behind")).expect("the peer's update");
+    let before = bounds(cx, "settings-computer-key_devbox-standing").unwrap();
+    for down in [true, false] {
+        here.set_down(down);
+        read_again(&home, cx);
+        assert_eq!(page.read_with(cx, |page, _| page.said("notice-behind")), Some(notice.clone()));
+        assert_eq!(bounds(cx, "settings-computer-key_devbox-standing"), Some(before));
+        assert!(!shown(cx, "settings-computers-unchecked"));
+        if down {
+            assert!(page.read_with(cx, |page, _| page.unchecked().is_some() && page.head_menu().is_empty()));
+            assert!(!shown(cx, "notice-behind-action"));
+        }
+    }
+}
+
+/// The setup can still say "away" while its update row confirms a switch. The
+/// card needn't have been opened (which would ask that computer directly).
+#[gpui::test]
+fn settings_uses_the_known_switch_even_with_the_card_closed(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_phase(3);
+    here.row_says("key_devbox", json!({ "reach": "away", "status": { "tone": "away", "words": "Offline" } }));
+    here.peer_box("key_devbox").unwrap().set_down(true);
+    let (home, cx) = open(cx, here.clone());
+    computers(&home, cx);
+    click(cx, "settings-computer-key_devbox");
+    let settings = workspace(&home, cx).read_with(cx, |w, cx| w.area_view(Area::Settings).unwrap().read(cx).settings().unwrap().clone());
+    let line = settings.read_with(cx, |view, cx| view.head_said(cx)).unwrap();
+    assert_eq!(line.words, "devbox is updating");
+    assert!(!shown(cx, "notice-away-action") && !shown(cx, "fleet-card"));
+}
+
+#[gpui::test]
+fn a_release_remembered_from_one_computer_never_tells_another_to_check(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_phase(5);
+    here.info_says("releaseTarget", json!("0.8.0-beta.45"));
+    here.info_says("releaseStep", json!("ready"));
+    let (home, cx) = open(cx, here.clone());
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-card-check"));
+    here.set_down(true);
+    read_again(&home, cx);
+    assert!(title(&home, cx).contains("switching versions"));
+    assert!(!shown(cx, "fleet-card-check"));
+}
+
+#[gpui::test]
+fn a_local_switch_that_never_finishes_keeps_its_row_and_can_be_checked_again(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_phase(2);
+    let (home, cx) = open(cx, here.clone());
+    click(cx, "fleet-chip");
+    let row = bounds(cx, "fleet-row-key_stand_in").unwrap();
+    here.set_down(true);
+    read_again(&home, cx);
+    assert!(!shown(cx, "fleet-here-again"));
+    for seconds in [600, 620] {
+        home.update_in(cx, |home, _, cx| home.set_now(NOW + f64::from(seconds) * 1000., cx));
+        read_again(&home, cx);
+        assert_eq!(bounds(cx, "fleet-row-key_stand_in"), Some(row));
+        assert!(shown(cx, "fleet-here-again"));
+        assert!(shown(cx, "fleet-row-key_devbox"));
+    }
+    here.set_down(false);
+    here.fleet_phase(5);
+    click(cx, "fleet-here-again");
+    assert!(!shown(cx, "fleet-here-again"));
+    assert!(shown(cx, "fleet-mark-checklist-key_stand_in-done"));
+}
+
+#[gpui::test]
+fn a_kept_failure_does_not_keep_permission_to_retry(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_sample(true, false, NOW);
+    let (home, cx) = open(cx, here.clone());
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-card-update-key_devbox"));
+    let peer = here.peer_box("key_devbox").unwrap();
+    peer.set_down(true);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-why-key_devbox"));
+    assert!(!shown(cx, "fleet-card-update-key_devbox"));
+    assert!(here.seen_at("POST", "kuvo/update/retry").is_empty());
+    peer.set_down(false);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-card-update-key_devbox"));
+}
+
 fn installed(cx: &mut TestAppContext, version: &str, rollback: bool) {
     let app = kuvo::updates::stand_in::StandIn::installed(version, None);
     if rollback {

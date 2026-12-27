@@ -469,6 +469,24 @@ fn search_opens_over_the_window_at_every_width_and_goes_to_what_it_finds(cx: &mu
 }
 
 #[gpui::test]
+fn a_partial_read_keeps_the_places_but_only_a_current_list_can_change_them(cx: &mut TestAppContext) {
+    let stand_in = with_pins(&["bot_mira", "bot_docs"]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let before = pinned(cx);
+    assert_eq!(before, ["bot_mira", "bot_docs"]);
+    stand_in.change_bots(|bots| bots.pins_down = true);
+    read_again(&workspace, cx);
+    assert_eq!(pinned(cx), before);
+    menu(cx, "pin-bot_mira");
+    assert!(!shown(cx, "menu-item-Unpin") && !shown(cx, "menu-item-Move Later"));
+    cx.simulate_keystrokes("escape");
+    stand_in.change_bots(|bots| bots.pins_down = false);
+    set_pins(&stand_in, &[]);
+    read_again(&workspace, cx);
+    assert!(pinned(cx).is_empty() && shown(cx, "bot-bot_mira"));
+}
+
+#[gpui::test]
 fn a_box_from_before_pins_lists_its_bots_and_offers_none(cx: &mut TestAppContext) {
     let stand_in = with_pins(&["bot_mira"]);
     stand_in.set_lacks(&[kuvo_box::bots::PINS]);

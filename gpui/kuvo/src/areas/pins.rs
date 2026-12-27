@@ -67,6 +67,8 @@ pub(crate) fn pin_menu(items: Vec<MenuItem>, cx: &mut App) -> gpui::Entity<Menu>
 
 #[derive(Default)]
 pub(super) struct PinChanges {
+    /// Positions only, while Kuvo is restarting. Never used to make a change.
+    last_order: Option<Vec<String>>,
     /// Made here and not answered yet, the first being sent.
     changes: VecDeque<Change>,
     sending: Option<Task<()>>,
@@ -118,16 +120,22 @@ impl AreaView {
     }
 
     fn pins_said(&self) -> Option<&Pins> {
-        ready(&self.bots).and_then(|bots| bots.pins.as_ref()).filter(|_| self.keeps_pins())
+        ready(&self.bots).and_then(|bots| bots.pins.as_ref()).filter(|_| self.has_fresh_bots() && self.keeps_pins())
     }
 
     /// What's pinned, by id, with the changes on their way.
     pub(crate) fn pin_order(&self) -> Vec<String> {
-        let mut order = self.pins_said().map(|pins| pins.order.clone()).unwrap_or_default();
+        let mut order = self.pins_said().map(|pins| pins.order.clone())
+            .or_else(|| self.kept_order().cloned()).unwrap_or_default();
         for change in &self.pins.changes {
             change.on(&mut order);
         }
         order
+    }
+
+    fn kept_order(&self) -> Option<&Vec<String>> {
+        // An omitted list says nothing about removal. A present, empty list unpins everyone.
+        self.pins.last_order.as_ref().filter(|_| self.client.gate() == kuvo_box::Gate::Unknown || self.keeps_pins())
     }
 
     /// The key of the pinned one in place `at`, as its face picks it.
@@ -182,6 +190,7 @@ impl AreaView {
     fn take_pins(&mut self, answer: kuvo_box::Result<Pins>, cx: &mut Context<Self>) {
         match answer {
             Ok(pins) => {
+                self.pins.last_order = Some(pins.order.clone());
                 let done = match self.pins.changes.pop_front() {
                     Some(Change::Unpin(_)) => "Unpinned",
                     Some(Change::Pin { id, .. }) if self.pins_said().is_some_and(|before| before.order.contains(&id)) => "Moved",
@@ -223,6 +232,11 @@ impl AreaView {
 
     /// As the box says its pins again: once nothing waits, the next wait is said again.
     pub(super) fn pins_heard(&mut self) {
+        if let Some(pins) = self.pins_said() {
+            self.pins.last_order = Some(pins.order.clone());
+        } else if self.client.gate() != kuvo_box::Gate::Unknown && !self.keeps_pins() {
+            self.pins.last_order = None;
+        }
         if self.pins_said().is_some_and(|pins| pins.waiting.is_none()) {
             self.pins.told = None;
         }
@@ -233,7 +247,7 @@ impl AreaView {
     }
 
     fn pins_unread(&self) -> bool {
-        self.keeps_pins() && ready(&self.bots).is_some() && self.pins_said().is_none()
+        self.keeps_pins() && ready(&self.bots).is_some() && self.pins_said().is_none() && self.kept_order().is_none()
     }
 
     /// The same where there's only room for its mark: what's wrong is said when it's pointed at.

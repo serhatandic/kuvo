@@ -198,9 +198,9 @@ fn a_switching_computers_conversation_says_its_updating_and_when_its_back(cx: &m
     stand_in.setup_back_at("key_devbox", NOW + 2.0 * MINUTE);
     assert_eq!(note(cx).as_deref(), Some("devbox is updating · back in about 2m"));
 
-    // Past that: said so, still updating.
+    // Past the estimate: still updating, no second warning or misleading countdown.
     stand_in.setup_back_at("key_devbox", NOW - MINUTE);
-    assert_eq!(note(cx).as_deref(), Some("devbox is updating · taking longer than last time"));
+    assert_eq!(note(cx).as_deref(), Some("devbox is updating"));
 }
 
 #[gpui::test]

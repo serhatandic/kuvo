@@ -566,6 +566,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
     let busy = retrying.is_some();
 
     let mut checklist: Vec<AnyElement> = Vec::new();
+    let mut here = menu.here.as_ref();
     for row in rows {
         let line = &row.standing.line;
         let off = line.phase == Some(crate::fleet::Phase::Off);
@@ -625,7 +626,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
             )
         });
         if row.key == HERE_ROW {
-            checklist.extend(menu.here.as_ref().and_then(|here| here_ways(here, busy, cx)));
+            checklist.extend(here.take().and_then(|here| here_ways(here, busy, cx)));
             continue;
         }
         if (wants_you && row.key != "app") || button.is_some() {
@@ -647,6 +648,8 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
             );
         }
     }
+    // When the local switch times out, its retry follows the list so no row moves.
+    checklist.extend(here.and_then(|here| here_ways(here, busy, cx)));
     let divider = || kuvo_ui::Divider::popover().my(space::S1);
     let middle = div().id("fleet-card-rows").min_h_0().max_h(space::S8 * 12.).overflow_y_scroll().flex().flex_col()
         .child(div().flex_none().flex().flex_col().children(checklist));
@@ -669,8 +672,16 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
                 .flex()
                 .flex_col()
                 .gap(space::S0_5)
-                .child(div().debug_selector(|| "fleet-card-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).child(menu.heading.title.clone()))
-                .children(menu.heading.detail.clone().map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(words))),
+                .child(div().debug_selector(|| "fleet-card-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).truncate().child(menu.heading.title.clone()))
+                // Reserve the second line before a longer explanation arrives.
+                .child(div().h(TypeSize::Caption.line_height() * 2.).flex_none().children(menu.heading.detail.clone().map(|words| {
+                    div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).line_clamp(2).child(words)
+                })))
+                .id("fleet-heading")
+                .when(menu.heading.title.chars().count() > ROW_FITS || menu.heading.detail.as_ref().is_some_and(|s| s.chars().count() > ROW_FITS * 2), |d| {
+                    let words = [Some(menu.heading.title.clone()), menu.heading.detail.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                    d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
+                }),
         )
         .child(divider())
         .child(middle)

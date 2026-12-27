@@ -47,6 +47,11 @@ pub(crate) enum Event {
     Session(String),
 }
 
+pub(crate) enum ListProblem {
+    Refreshing,
+    Failed(kuvo_box::Error),
+}
+
 pub(crate) struct GroupChats {
     client: BoxClient,
     live: bool,
@@ -55,7 +60,7 @@ pub(crate) struct GroupChats {
     focus: FocusHandle,
     pub list: Option<GroupChatList>,
     pub wake: u64,
-    pub problem: Option<String>,
+    pub problem: Option<ListProblem>,
     listing: Option<Task<()>>,
     form: create::Form,
     chats: HashMap<String, Entity<Chat>>,
@@ -184,8 +189,8 @@ impl GroupChats {
             if self.selected.as_deref() == Some(NEW) {
                 self.form.disconnected();
             }
-            if self.list.is_some() {
-                self.problem = Some("Reconnecting…".into());
+            if self.list.is_some() && self.problem.is_none() {
+                self.problem = Some(ListProblem::Refreshing);
             }
             if let Some(chat) = &self.active {
                 chat.update(cx, |v, cx| v.show(false, cx));
@@ -233,11 +238,13 @@ impl GroupChats {
                             return;
                         }
                         _ => {
-                            this.update(cx, |v, cx| {
-                                v.problem = Some("Refreshing group chats…".into());
+                            // The last list is no longer current, but a refresh isn't a failure.
+                            if this.update(cx, |v, cx| {
+                                v.problem = Some(ListProblem::Refreshing);
                                 cx.notify();
-                            })
-                            .ok();
+                            }).is_err() {
+                                return;
+                            }
                             break;
                         }
                     }
@@ -288,7 +295,7 @@ impl GroupChats {
                 self.problem = None;
             }
             Err(e) => {
-                self.problem = Some(e.to_string());
+                self.problem = Some(ListProblem::Failed(e));
                 self.listing = None;
             }
         }

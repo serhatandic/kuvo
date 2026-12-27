@@ -350,7 +350,11 @@ impl AreaView {
     }
 
     fn led_group_chats(&self, cx: &App) -> Vec<kuvo_box::group_chats::GroupChatSummary> {
-        self.led_view(cx).and_then(|chats| chats.list.as_ref()).map(|list| list.group_chats.clone()).unwrap_or_default()
+        // A new server hasn't said what it supports yet. Keep the rows it already listed,
+        // but only the negotiated view can open a chat or subscribe to it.
+        self.led_view(cx).or_else(|| {
+            self.group_chats.as_ref().filter(|_| self.client.gate() == kuvo_box::Gate::Unknown).map(|view| view.read(cx))
+        }).and_then(|chats| chats.list.as_ref()).map(|list| list.group_chats.clone()).unwrap_or_default()
     }
 
     fn led_view<'a>(&'a self, cx: &'a App) -> Option<&'a GroupChats> {
@@ -362,7 +366,7 @@ impl AreaView {
         use kuvo_box::group_chats::Freshness;
         self.led_view(cx).is_some_and(|chats| match &chats.list {
             Some(list) => list.computers.iter().any(|computer| computer.freshness == Freshness::Checking),
-            None => chats.problem.is_none(),
+            None => !matches!(chats.problem, Some(group_chats::ListProblem::Failed(_))),
         })
     }
 
@@ -564,8 +568,11 @@ impl AreaView {
         list.extend(chat_rows.into_iter().map(|entry| self.row(entry, cx)));
         // (How another computer stands is said on its bots' rows and in Settings, not here.)
         if let Some(chats) = self.led_view(cx) {
-            if let Some(why) = &chats.problem {
-                list.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats", why, cx));
+            if let Some(group_chats::ListProblem::Failed(error)) = &chats.problem {
+                let lost = error.not_now() && error.refusal().is_none_or(|r| r.action.is_none());
+                if !(lost && self.switching && chats.list.is_some()) {
+                    list.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats", &error.to_string(), cx));
+                }
             } else if chats.list.is_none() {
                 list.push(loading("group-chats-loading", "Loading group chats…"));
             }

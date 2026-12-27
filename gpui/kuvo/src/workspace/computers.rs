@@ -486,7 +486,7 @@ impl Workspace {
 
     pub(super) fn reach_again_now(&mut self, cx: &mut Context<Self>) {
         self.box_state = BoxState::Connecting;
-        self.update_reads = Default::default();
+        self.update_reads.forget_requests();
         self.reaching_again = true;
         cx.notify();
         let client = self.client.clone();
@@ -650,7 +650,7 @@ impl Workspace {
 
     /// Try Again where this computer's Kuvo gave no answer: every computer in the card is asked now.
     pub(crate) fn ask_updates_again(&mut self, cx: &mut Context<Self>) {
-        self.update_reads = Default::default();
+        self.update_reads.forget_requests();
         self.read_computers(cx);
         cx.notify();
     }

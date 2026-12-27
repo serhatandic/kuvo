@@ -96,6 +96,11 @@ pub struct StandIn {
     inner: Arc<Inner>,
 }
 
+/// The rows drawn in the open update card, including the answers from individual computers.
+pub fn update_card(workspace: &crate::workspace::Workspace, cx: &gpui::App) -> Option<(String, Vec<crate::workspace::FleetRow>)> {
+    workspace.updates_menu(cx).map(|menu| (menu.heading.title, menu.rows))
+}
+
 struct Inner {
     state: Mutex<State>,
     replies: Replies,
@@ -106,6 +111,8 @@ struct Inner {
 #[derive(Default)]
 struct State {
     at: u64,
+    /// The server behind this transport can change before the new one answers.
+    generation: u64,
     /// What it says of removing Kuvo from its computer (`kuvo/removal`, #5111), and whether a
     /// removal was asked: none, it doesn't describe one.
     removal: Option<Value>,
@@ -954,6 +961,11 @@ impl StandIn {
     /// It stops answering (asleep, off, offline), or answers again.
     pub fn set_down(&self, down: bool) {
         self.state().down = down;
+    }
+
+    /// A new server at the same computer, as after switching releases.
+    pub fn replace_server(&self) {
+        self.state().generation += 1;
     }
 
     /// It keeps `count` messages for each computer that's away.
@@ -6908,6 +6920,10 @@ impl SocketOut for Viewer {
 }
 
 impl Transport for StandIn {
+    fn refresh(&self) -> u64 {
+        self.state().generation
+    }
+
     fn runs(&self) -> bool {
         !self.state().stopped
     }
