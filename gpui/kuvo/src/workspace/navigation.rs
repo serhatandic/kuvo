@@ -1162,8 +1162,10 @@ impl Workspace {
     /// Notes, on the place the window is leaving, how far down its conversation is read.
     fn note_reading(&mut self, cx: &App) {
         let Some(step) = self.history.get(self.at) else { return };
-        let read = self.conversation_of(&step.nav).and_then(|view| view.read(cx).read_at());
-        self.history[self.at].read = read;
+        let Some(view) = self.conversation_of(&step.nav).map(|view| view.read(cx)) else { return };
+        self.history[self.at].read = view.read_at();
+        let folds = view.open_folds();
+        self.history[self.at].folds = (!folds.is_empty()).then(|| (view.session().to_owned(), folds));
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -1261,7 +1263,8 @@ impl Workspace {
             }
         };
         debug_assert!(self.history[current].nav == here);
-        let Step { nav, read } = self.history[at].clone();
+        let Step { nav, read, folds } = self.history[at].clone();
+        let existing = self.conversation_of(&nav).map(|view| view.entity_id());
         let history = std::mem::take(&mut self.history);
         match &nav {
             Nav::Landing => self.new_session(None, window, cx),
@@ -1295,8 +1298,16 @@ impl Workspace {
         self.history = history;
         self.at = at;
         // Read as far down as it was when it was left (a conversation opened anew starts at its latest).
-        if let (Some(read), Some(view)) = (read, self.conversation_of(&nav).cloned()) {
-            view.update(cx, |view, cx| view.read_from(&read, cx));
+        if let Some(view) = self.conversation_of(&nav).cloned() {
+            let new = Some(view.entity_id()) != existing;
+            view.update(cx, |view, cx| {
+                if new && let Some((session, folds)) = folds && session == view.session() {
+                    view.restore_folds(&folds, cx);
+                }
+                if let Some(read) = read {
+                    view.read_from(&read, cx);
+                }
+            });
         }
         cx.notify();
     }

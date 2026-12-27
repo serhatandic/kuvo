@@ -825,6 +825,11 @@ impl TextField {
         self.error.as_ref()
     }
 
+    /// An empty field may still have an input method composition or recoverable edits.
+    pub fn has_edits(&self) -> bool {
+        !self.content.is_empty() || self.marked.is_some() || !self.undo.is_empty() || !self.redo.is_empty()
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }

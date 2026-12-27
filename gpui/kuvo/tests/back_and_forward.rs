@@ -193,3 +193,93 @@ fn back_to_a_conversation_is_back_where_it_was_read(cx: &mut TestAppContext) {
     assert_eq!(place(&workspace, cx).2.as_deref(), Some("ses_cms"));
     assert!(reading(&workspace, cx).1, "left at its latest, back at its latest");
 }
+
+#[gpui::test]
+fn leaving_many_chats_keeps_only_a_few_idle_editors_and_preserves_drafts(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_signup";
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    workspace.update_in(cx, |ws, window, cx| ws.open_read_at_once(SESSION, window, cx));
+    cx.run_until_parked();
+    let draft = workspace.read_with(cx, |ws, cx| ws.conversation().unwrap().read(cx).composer().clone());
+    draft.read_with(cx, |draft, _| draft.field().clone()).update(cx, |field, cx| field.set_text("A draft", cx));
+    let draft = draft.downgrade();
+    let mut idle = Vec::new();
+    for index in 0..30 {
+        let composer = workspace.update_in(cx, |ws, window, cx| {
+            ws.open_session(&format!("ses_plain_{index}"), window, cx);
+            ws.conversation().unwrap().read(cx).composer().downgrade()
+        });
+        idle.push(composer);
+        cx.run_until_parked();
+    }
+    let left = idle.iter().filter(|composer| composer.upgrade().is_some()).count();
+    assert!(left <= 8, "{left} idle editors kept");
+    let recent = idle.last().unwrap().clone();
+    workspace.update_in(cx, |ws, window, cx| ws.open_read_at_once(SESSION, window, cx));
+    cx.run_until_parked();
+    assert!(recent.upgrade().is_some(), "the previous chat stays warm");
+    workspace.read_with(cx, |ws, cx| {
+        let composer = ws.conversation().unwrap().read(cx).composer();
+        assert_eq!(draft.upgrade().as_ref(), Some(composer));
+        assert_eq!(composer.read(cx).field().read(cx).text(), "A draft");
+    });
+}
+
+#[gpui::test]
+fn back_restores_open_steps_without_keeping_their_view(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_signup";
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    workspace.update_in(cx, |ws, window, cx| ws.open_read_at_once(SESSION, window, cx));
+    cx.run_until_parked();
+    use kuvo_box::{Conversation, ConversationUpdate, Where};
+    let mut chat = Conversation::new(SESSION, Where::Agents);
+    let rows = json!([
+        {"type":"assistant","id":"check","time":{"created":2,"completed":3},"content":[
+            {"type":"tool","id":"t","name":"read","state":{"status":"completed","content":[
+                {"type":"file","uri":"data:image/png;base64,iVBORw0KGgo=","mime":"image/png"}]}},
+            {"type":"text","text":"Here it is"}]},
+        {"type":"user","id":"start","time":{"created":1},"text":"Check this"}
+    ]);
+    chat.catch_up(serde_json::from_value(rows).unwrap(), None, &[], Some(false));
+    let view = workspace.read_with(cx, |ws, _| ws.conversation().unwrap().clone());
+    view.update(cx, |v, cx| {
+        v.take(ConversationUpdate::Conversation(chat.clone()), cx);
+        assert!(v.all_pictures().is_empty());
+        v.open_step("check", 0, cx);
+        assert_eq!(v.all_pictures().len(), 1);
+    });
+    let previous = view.downgrade();
+    drop(view);
+    workspace.update_in(cx, |ws, window, cx| ws.open_read_at_once("ses_dark", window, cx));
+    cx.run_until_parked();
+    assert!(previous.upgrade().is_none());
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.go_back(window, cx);
+        assert_eq!(ws.opened(), Some(SESSION));
+        ws.conversation().unwrap().clone().update(cx, |v, cx| {
+            v.take(ConversationUpdate::Conversation(chat), cx);
+            assert_eq!(v.all_pictures().len(), 1, "the open step should still show its picture");
+        });
+    });
+}
+
+#[gpui::test]
+fn a_queue_edit_in_flight_restores_into_the_editor_you_return_to(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    workspace.update_in(cx, |ws, window, cx| ws.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    // The removal can't answer until this frame ends. Leave, fill the recent
+    // list and reopen the chat before the editor gets its words back.
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.conversation().unwrap().clone().update(cx, |view, cx| view.unqueue("msg_q1".into(), true, cx));
+        for n in 0..9 {
+            ws.open_session(&format!("ses_other_{n}"), window, cx);
+        }
+        ws.open_read_at_once("ses_signup", window, cx);
+    });
+    cx.run_until_parked();
+    conversation(&workspace, cx).read_with(cx, |view, cx| {
+        let editor = view.composer().read(cx);
+        assert!(editor.field().read(cx).text().starts_with("Then do the same"));
+    });
+}

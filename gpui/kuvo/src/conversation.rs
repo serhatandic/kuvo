@@ -1823,11 +1823,13 @@ impl ConversationView {
         let (client, session) = (self.client.clone(), self.session.clone());
         let composer = self.composer.clone();
         let delivery = composer.read(cx).delivery_box().clone();
+        let keep = composer.read(cx).keep_for_result();
         // Asked once: its box answers once whatever was out to the agent is answered (PROTOCOL.md,
         // "Sending without waiting"). One its box didn't take now (no answer, or busy) is offered
         // again, under its receipt, once that box is next heard from: never on a timer of the app's own.
         let heard = delivery.client.clone();
         cx.spawn(async move |this, cx| {
+            let _keep = keep;
             let result = loop {
                 let (reader, session_id, item_id, receipt) = (client.clone(), session.clone(), item.clone(), pending.receipt().map(str::to_owned));
                 let delivery = delivery.clone();
@@ -3000,6 +3002,22 @@ impl ConversationView {
             Entry::Steps { items, .. } => items.iter().any(|(step, n)| matches!(&step.content[*n], Content::Tool { name, state, .. } if entries::live_output(name, state).is_some())),
             _ => false,
         });
+    }
+
+    pub(crate) fn open_folds(&self) -> Rc<[Fold]> {
+        self.open.difference(&self.waiting_asks).cloned().collect()
+    }
+
+    /// Back to a view that was released. Restore before the first frame, including
+    /// when the conversation's rows come from its computer later.
+    pub(crate) fn restore_folds(&mut self, folds: &[Fold], cx: &mut Context<Self>) {
+        self.open.extend(folds.iter().cloned());
+        if !self.entries.is_empty() {
+            self.follow_outputs(cx);
+            self.find_pictures();
+            self.read_pictures(cx);
+        }
+        cx.notify();
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.
