@@ -156,7 +156,7 @@ impl Workspace {
                 card
             }
         };
-        card.update(cx, |card, cx| card.set_shown(true, cx));
+        card.update(cx, |card, cx| card.set_shown(self.content_visible, cx));
         self.activity = Some((now, card));
     }
 

@@ -50,6 +50,7 @@ pub struct SubagentsView {
     opened: Option<(String, Entity<Transcript>)>,
     on_screen: bool,
     focus: FocusHandle,
+    hide: Option<Task<()>>,
     _follow: Option<Follow<Followed<Subagents>>>,
     _task: Option<Task<()>>,
 }
@@ -58,7 +59,7 @@ impl EventEmitter<SubagentsEvent> for SubagentsView {}
 
 impl SubagentsView {
     pub fn new(client: BoxClient, live: bool, session: String, cx: &mut Context<Self>) -> SubagentsView {
-        SubagentsView { client, live, session, list: Load::Loading, older: Older::default(), _older: None, scroll: gpui::ScrollHandle::new(), done_rows: Default::default(), opened: None, on_screen: false, focus: cx.focus_handle(), _follow: None, _task: None }
+        SubagentsView { client, live, session, list: Load::Loading, older: Older::default(), _older: None, scroll: gpui::ScrollHandle::new(), done_rows: Default::default(), opened: None, on_screen: false, focus: cx.focus_handle(), hide: None, _follow: None, _task: None }
     }
 
     pub fn list(&self) -> &Load<Subagents> {
@@ -76,8 +77,24 @@ impl SubagentsView {
             return;
         }
         self.on_screen = on_screen;
-        self._follow = None;
-        self._task = None;
+        if self.live {
+            if !on_screen {
+                let wait = cx.background_executor().timer(crate::conversation::HIDE_AFTER);
+                self.hide = Some(cx.spawn(async move |this, cx| {
+                    wait.await;
+                    this.update(cx, |this, cx| {
+                        this._follow = None;
+                        this._task = None;
+                        if let Some((_, transcript)) = &this.opened {
+                            transcript.update(cx, |view, cx| view.set_shown(false, cx));
+                        }
+                    }).ok();
+                }));
+                return;
+            }
+            self.hide = None;
+            if self._follow.is_some() { return; }
+        }
         if let Some((_, transcript)) = &self.opened {
             transcript.update(cx, |transcript, cx| transcript.set_shown(on_screen, cx));
         }
@@ -341,8 +358,10 @@ impl Transcript {
             return;
         }
         self.on_screen = on_screen;
-        self._follow = None;
-        self._task = None;
+        if let Some(follow) = &self._follow {
+            follow.set_visible(on_screen);
+            return;
+        }
         if !on_screen {
             return;
         }

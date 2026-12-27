@@ -4,6 +4,7 @@
 //! relay server and its leases, and each computer's coding agent (the scripted Antigravity, `acp.mjs`).
 
 mod harness;
+mod traffic;
 
 use std::time::Duration;
 

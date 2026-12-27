@@ -187,6 +187,22 @@ Feature `line`. A client opens one stream to each box, and everything it follows
 - **Older box.** A `404` for `kuvo/line` means a box from before the line, which is updating. Retry
   as after a drop, keep what each topic last said, and never show the `404`.
 
+For `kuvo/work/background/<session>/events`, `kuvo/work/subagents/<session>/events` and
+`kuvo/wakes/<session>/events`, a topic can ask for `?changes=fields`. Its first `d` is
+`{revision, page}`. The page has times in place of changing age words. Session and command
+times are Unix milliseconds, wake and watch times Unix seconds. The reader uses the same
+display words as the box. The box still decides which jobs have ended and when a row expires.
+
+Later `d` values are `{since, revision, changes}`. Apply changes to the raw page at `since`.
+A `set` replaces one value. A `fields` object maps keys to changes, with null removing a key.
+A `rows` array holds ordered edits, each with one key. `remove` takes an index, `insert` and
+`edit` take an index paired with a row or change, and `move` takes the old and new indices.
+Indices start at zero and refer to the result of all preceding edits. A returning view
+can append `&since=<revision>`. The same caller may resume the same route while the box
+retains that revision. Otherwise it gets the current page. A reader missing a base or
+edit requests just that topic anew without `since`. A reader omitting `changes` gets the
+usual fully worded states. An older box ignores the query and sends those same states.
+
 Setup-wide topics publish the kept peer copies in their first state. `pendingComputers`
 names reachable setup members whose first copy is still coming. An empty copy is complete.
 Away peers keep their last-seen rows and cannot act on this line.

@@ -1,5 +1,6 @@
 //! The shared Rust contract for Kuvo routes. Transport and storage live outside this crate.
 
+pub mod activity;
 pub mod approval;
 pub mod bot_words;
 pub mod bot_memory;

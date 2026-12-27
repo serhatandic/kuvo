@@ -1,3 +1,5 @@
+mod activity;
+
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -135,6 +137,7 @@ struct Listener {
 }
 
 struct Topic {
+    page: Option<std::sync::Arc<activity::Page>>,
     route: String,
     id: u64,
     _stop: DropGuard,
@@ -173,6 +176,7 @@ struct TopicRefusal {
 }
 
 struct Hub {
+    pages: activity::Recent,
     lines: HashMap<String, Line>,
     serial: u64,
     dispatch: Weak<Registry>,
@@ -334,6 +338,7 @@ impl PendingHub {
     pub(crate) fn run(mut self, dispatch: Weak<Registry>) {
         let (topics, mut events) = mpsc::channel(128);
         let mut hub = Hub {
+            pages: activity::Recent::default(),
             lines: HashMap::new(),
             serial: 0,
             dispatch,
@@ -495,7 +500,14 @@ impl Hub {
         let n = line.n;
         let t = event.name.clone();
         let value = match event.value {
-            TopicValue::State(d) => get::Status200::Object2(Data { t, n: n.into(), d }),
+            TopicValue::State(mut d) => {
+                let topic = line.topics.get_mut(&event.name).expect("checked above");
+                if kuvo_protocol::activity::asked(&topic.route) {
+                    let revision = format!("{}-{n}", event.line);
+                    d = self.pages.tell(&line.caller, &topic.route, &mut topic.page, revision, d);
+                }
+                get::Status200::Object2(Data { t, n: n.into(), d })
+            }
             TopicValue::Gap => get::Status200::Object4(Gap {
                 t,
                 n: n.into(),
@@ -618,6 +630,7 @@ fn set_topics(
         line.topics.insert(
             name,
             Topic {
+                page: None,
                 route,
                 id: serial,
                 _stop: stop.clone().drop_guard(),

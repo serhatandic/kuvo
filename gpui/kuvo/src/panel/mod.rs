@@ -169,6 +169,7 @@ pub struct SidePanel {
     conversations: HashMap<Option<String>, Conversation>,
     /// The conversation in view.
     key: Option<String>,
+    visible: bool,
     shown: bool,
     /// The last tab number given.
     next: u64,
@@ -203,6 +204,7 @@ impl SidePanel {
             live,
             conversations: HashMap::new(),
             key: None,
+            visible: true,
             shown: false,
             next: 0,
             tab_scroll: gpui::ScrollHandle::new(),
@@ -327,15 +329,17 @@ impl SidePanel {
     /// beside the others, the tab showing left as it is. Asked once a conversation (and again where
     /// its computer changes); a tab closed since stays closed.
     fn discover_side_chats(&mut self, cx: &mut Context<Self>) {
+        if !self.visible { return; }
         let Some(main) = self.session().map(str::to_owned) else { return };
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
         if !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
             return;
         }
         let conversation = self.conversation(cx);
-        if std::mem::replace(&mut conversation.sides_discovered, true) {
-            return;
-        }
+        let restore = !conversation.sides_discovered;
+        if !restore && conversation.sides_follow.is_some() { return; }
+        if !restore && !self.live { return; }
+        self.conversation(cx).sides_discovered = true;
         let key = self.key.clone();
         if !self.live {
             let read = client.side_chats(&main);
@@ -346,7 +350,7 @@ impl SidePanel {
         let follow = client.follow_side_chats(&main);
         let updates = follow.updates().clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut first = true;
+            let mut first = restore;
             while let Ok(update) = updates.recv().await {
                 let read = match update {
                     kuvo_box::follow::Followed::Now(sides) => Ok(sides),
@@ -625,6 +629,12 @@ impl SidePanel {
     }
 
     /// Whether it's on screen: what's hidden asks the box nothing.
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible { return; }
+        self.visible = visible;
+        self.tell(cx);
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
@@ -1105,9 +1115,11 @@ impl SidePanel {
     fn tell(&mut self, cx: &mut Context<Self>) {
         self.ensure_view(cx);
         let key = self.key.clone();
-        let shown = self.shown;
-        for (at, conversation) in &self.conversations {
+        let shown = self.shown && self.visible;
+        if shown { self.discover_side_chats(cx); }
+        for (at, conversation) in &mut self.conversations {
             let here = shown && *at == key;
+            if !here { conversation.sides_follow = None; }
             let active = conversation.strip.active();
             for (id, view) in &conversation.views {
                 let on = here && *id == active.id;

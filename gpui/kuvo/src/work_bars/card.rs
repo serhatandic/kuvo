@@ -151,6 +151,7 @@ pub struct ActivityCard {
     /// Customize shows in its place: a switch a section.
     customizing: bool,
     /// Its tab isn't on screen: it follows nothing meanwhile.
+    hide: Option<Task<()>>,
     paused: bool,
     /// What it keeps in place while it's open, and each session's row as last heard (one its box
     /// says nothing of any more is still drawn).
@@ -269,6 +270,7 @@ impl ActivityCard {
             }),
             sections,
             customizing: false,
+            hide: None,
             paused: false,
             held: Held::default(),
             held_rows: HashMap::new(),
@@ -760,21 +762,25 @@ impl ActivityCard {
     /// Whether its column is on screen: hidden, it follows nothing (shown again, what its sections
     /// need is followed again), and its conversation's button says which.
     pub fn set_shown(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.paused != !on {
-            self.paused = !on;
-            if on {
-                self.held = Held::default();
-                self.start_waiting(cx);
+        if on {
+            self.hide = None;
+            if std::mem::take(&mut self.paused) {
                 self.follow_shown(cx);
-            } else {
-                self._outputs = None;
-                self._output_pictures = None;
-                self._side = None;
-                self._subagents = None;
-                self._wakes = None;
-                self._waits = None;
-                self.hovered = false;
             }
+        } else if self.live && self.hide.is_none() && !self.paused {
+            let wait = cx.background_executor().timer(crate::conversation::HIDE_AFTER);
+            self.hide = Some(cx.spawn(async move |this, cx| {
+                wait.await;
+                this.update(cx, |this, _| {
+                    this.paused = true;
+                    this._outputs = None;
+                    this._output_pictures = None;
+                    this._side = None;
+                    this._subagents = None;
+                    this._wakes = None;
+                    this.hovered = false;
+                }).ok();
+            }));
         }
         self.activity.update(cx, |bars, cx| bars.set_shown(on, cx)).ok();
     }

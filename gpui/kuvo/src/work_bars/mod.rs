@@ -96,8 +96,6 @@ pub struct WorkBars {
     now: Option<f64>,
     stopping: HashSet<String>,
     failure: Option<String>,
-    /// The latest read of each, so an older one coming back late is left.
-    background_reads: u64,
     opener: Option<Opener>,
     group_opener: Option<GroupOpener>,
     /// The group chats as they are now, and how one opens.
@@ -105,6 +103,7 @@ pub struct WorkBars {
     _group_chats: Option<Subscription>,
     panel: Option<PanelOpener>,
     bot_look: Option<BotLook>,
+    _background_task: Option<Task<()>>,
     _background_follow: Option<Follow<Followed<Background>>>,
     /// Where the conversation lives on its box, once known (its context is read there).
     place: Option<Where>,
@@ -157,13 +156,13 @@ impl WorkBars {
             now: None,
             stopping: HashSet::new(),
             failure: None,
-            background_reads: 0,
             opener: None,
             group_opener: None,
             group_chats: None,
             _group_chats: None,
             panel: None,
             bot_look: None,
+            _background_task: None,
             _background_follow: None,
             place: None,
             context: None,
@@ -178,19 +177,28 @@ impl WorkBars {
             tasks: Vec::new(),
         };
         if live {
-            // What runs for it, now and as the box says it changes (one past the counts' limit too).
-            let follow = client.follow_session_background(&bars.session);
-            let updates = follow.updates().clone();
-            bars._background_follow = Some(follow);
-            bars.tasks.push(cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
-                    if this.update(cx, |this, cx| this.take_background_update(update, cx)).is_err() {
-                        break;
-                    }
-                }
-            }));
+            bars.follow_background(cx);
         }
         bars
+    }
+
+    pub(crate) fn pause_background(&mut self) {
+        self._background_follow = None;
+        self._background_task = None;
+    }
+
+    pub(crate) fn follow_background(&mut self, cx: &mut Context<Self>) {
+        // What runs for it, now and as the box says it changes (one past the counts' limit too).
+        let follow = self.client.follow_session_background(&self.session);
+        let updates = follow.updates().clone();
+        self._background_follow = Some(follow);
+        self._background_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                if this.update(cx, |this, cx| this.take_background_update(update, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn spawn<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut WorkBars, T, &mut Context<Self>) + 'static) {
@@ -285,31 +293,6 @@ impl WorkBars {
         cx.notify();
     }
 
-    /// What it asks changed (a subagent waiting on you, or not): what runs is read again.
-    pub fn asks_changed(&mut self, cx: &mut Context<Self>) {
-        if self.live && self.activity().is_some_and(|activity| !activity.sessions.is_empty()) {
-            self.read_background(cx);
-        }
-    }
-
-    /// Reads what runs for it once, where it isn't followed: a followed list is its box's, kept
-    /// by it (a command listed a second after it ended), and a single read would undo that.
-    fn read_background(&mut self, cx: &mut Context<Self>) {
-        if self._background_follow.is_some() {
-            return;
-        }
-        self.background_reads += 1;
-        let read = self.background_reads;
-        let (client, session) = (self.client.clone(), self.session.clone());
-        self.spawn(cx, move || client.session_background(&session), move |this, background, cx| {
-            if this.background_reads == read
-                && let Ok(background) = background
-            {
-                this.take_background(background, cx);
-            }
-        });
-    }
-
     fn take_background_update(&mut self, update: Followed<Background>, cx: &mut Context<Self>) {
         match update {
             Followed::Now(background) => self.take_background(background, cx),
@@ -317,7 +300,6 @@ impl WorkBars {
             Followed::Failed(_) => {
                 self.background_heard = true;
                 self.background_failed = true;
-                self.background_reads += 1;
                 cx.notify();
             }
         }
@@ -682,12 +664,8 @@ impl WorkBars {
     }
 
     fn after_stop(&mut self, cx: &mut Context<Self>) {
-        if self.live {
-            self.read_background(cx);
-        } else {
-            #[cfg(feature = "stand-in")]
-            self.read_at_once(cx);
-        }
+        #[cfg(feature = "stand-in")]
+        if !self.live { self.read_at_once(cx); }
         cx.notify();
     }
 
