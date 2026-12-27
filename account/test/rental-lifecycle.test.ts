@@ -6,11 +6,11 @@ import { boat, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, HOUR, ma
 
 useService({}, true);
 
-async function joined() {
+async function joined(plan = "starter") {
   await setCapacity(6);
   const email = "tenant@example.com";
   const token = await signIn(email);
-  const { sandboxId, subscriptionId } = await buy(token, "starter");
+  const { sandboxId, subscriptionId } = await buy(token, plan);
   const path = `/v1/rentals/${sandboxId}`;
   const read = async () => (await call("GET", path, { token })).json;
   const subscription = async () => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
@@ -214,4 +214,92 @@ it("a restart after fencing a stop and before sending it still lets the next wak
   assert.equal(r.machine.state, "ready");
   assert.deepEqual(boat().calls.filter(c => c.method === "POST" && c.path.startsWith("/sandboxes/")).map(c => c.path),
     [`/sandboxes/${r.machine.id}/stop`, `/sandboxes/${r.machine.id}/resume`]);
+});
+
+async function resizable(plan: string) {
+  const r = await joined(plan);
+  const wakes = () => boat().calls.filter(c => c.path.endsWith("/resume")).map(c => c.body.type);
+  const change = async (plan: string) => {
+    const answer = await call("POST", `/v1/subscriptions/${r.subscriptionId}/change`, { token: r.token, body: { plan, billing: "monthly" } });
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.sandbox;
+  };
+  const sleepOutside = async () => {
+    r.machine.state = "archived";
+    await restart();
+    await minuteJob();
+    assert.equal((await r.subscription()).sandbox.sleeping, true);
+  };
+  const wake = async () => {
+    assert.equal((await r.own("wake")).status, 202);
+    await minuteJob();
+    assert.equal(r.machine.state, "ready");
+    assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
+  };
+  return { r, sleepOutside, wake, wakes, change };
+}
+
+it("an immediate upgrade resizes the same disk on the first wake after an external stop", async () => {
+  const { r, sleepOutside, wake, wakes, change } = await resizable("starter");
+  const up = await change("pro");
+  assert.deepEqual([up.plan, up.pendingPlan], ["pro", null]);
+  assert.equal(r.machine.type, "small");
+  assert.deepEqual(wakes(), []);
+  assert.equal(creem().upgrades()[0].behavior, "proration-charge-immediately");
+  await sleepOutside();
+  await wake();
+  assert.deepEqual(wakes(), ["default"]);
+});
+
+it("a downgrade while asleep stays pending until renewal and wakes the original disk at the new size", async () => {
+  const { r, sleepOutside, wake, wakes, change } = await resizable("pro");
+  assert.equal(r.machine.type, "default");
+  clock.at = creem().sub(r.subscriptionId).periodEnd - HOUR;
+  await sleepOutside();
+  const down = await change("starter");
+  assert.deepEqual([down.plan, down.pendingPlan, down.sleeping], ["pro", "starter", true]);
+  assert.deepEqual(creem().upgrades().map(c => c.behavior), ["proration-none"]);
+  assert.deepEqual(wakes(), []);
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  await deliver(creem().renew(r.subscriptionId));
+  await restart();
+  await minuteJob();
+  const renewed = (await r.subscription()).sandbox;
+  assert.deepEqual([renewed.plan, renewed.pendingPlan, renewed.computerKey], ["starter", null, r.computerKey]);
+  await wake();
+  assert.deepEqual(wakes(), ["small"]);
+});
+
+it("a failed renewal leaves three days to export the sleeping disk and payment restores it", async () => {
+  const r = await joined();
+  r.machine.state = "archived";
+  clock.at = creem().sub(r.subscriptionId).periodEnd - MINUTE;
+  await deliver(creem().setStatus(r.subscriptionId, "past_due"));
+  await minuteJob();
+  assert.equal((await r.read()).paid, true, "the paid period still runs");
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).paid, false);
+  await deliver(creem().setStatus(r.subscriptionId, "unpaid"));
+  await restart();
+  await minuteJob();
+  const until = clock.now() + 3 * DAY;
+  assert.equal((await r.read()).exportUntil, until);
+  assert.equal((await r.subscription()).sandbox.resumable, false);
+  assert.equal((await r.own("wake")).status, 409);
+  const exportPath = `${r.path}/export?format=chunks-v1`;
+  assert.equal((await call("GET", exportPath, { token: r.token })).status, 200);
+  assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 0);
+  clock.at = until - MINUTE;
+  await deliver(creem().renew(r.subscriptionId));
+  await restart();
+  await minuteJob();
+  assert.equal((await r.read()).exportUntil, null);
+  assert.equal((await call("GET", exportPath, { token: r.token })).status, 409);
+  assert.equal((await r.own("wake")).status, 202);
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(r.machine.state, "ready");
+  assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
+  assert.equal((await r.subscription()).sandbox.computerKey, r.computerKey);
 });
