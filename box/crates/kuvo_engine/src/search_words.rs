@@ -288,8 +288,7 @@ impl SearchWords {
             match work(db) {
                 Err(error) if again && sqlite::is_damaged(&error) => {
                     again = false;
-                    *held = None;
-                    sqlite::remove_derived(&self.file)?;
+                    if let Some(db) = held.take() { sqlite::remove_damaged(&self.file, db)?; }
                     self.wake();
                 }
                 done => return done.map_err(io::Error::other),
