@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Look;
@@ -659,8 +660,9 @@ impl Opening {
         if self.step == Step::Plans {
             let words: SharedString = self.says(cx).words.into();
             if self.said.now != words {
-                self.say(words.clone(), self.said.now.is_empty());
-                self.announce(words);
+                let first = self.said.now.is_empty();
+                self.announce(if first { format!("{} {words}", plans::TITLE).into() } else { words.clone() });
+                self.say(words, first);
             }
             self.tell_him(cx);
         }
@@ -872,6 +874,9 @@ impl Render for Opening {
         div()
             .id("opening")
             .debug_selector(|| "opening".into())
+            // (The keyboard's place while it's at nothing in it: a screen reader says what he says.)
+            .role(gpui::Role::Group)
+            .aria_label(self.announced.clone())
             .track_focus(&self.focus_handle(cx))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !kuvo_ui::tab_order::moves_focus(event, window, cx) {

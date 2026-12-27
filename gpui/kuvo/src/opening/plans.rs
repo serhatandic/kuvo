@@ -24,6 +24,7 @@ use super::example::{self, HANDS, Telling};
 use super::key::{Card, maker_name};
 use super::{Opening, Step, WAITS_FROM, puts, title, under_title};
 
+pub(super) const TITLE: &str = "Now with your own agents.";
 /// How long the example's three take to become the plans that ran them.
 const MORPH: f32 = 0.75;
 /// From the last plan to the makers, and from those to the foot.
@@ -144,7 +145,7 @@ impl Opening {
         self.see_keyboard(&rows, window, cx);
         let said = self.says(cx);
         let mut all = Vec::new();
-        all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title("Now with your own agents.", &lay, cx)));
+        all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title(TITLE, &lay, cx)));
         all.extend(self.his_words(time, stay, cx));
 
         // The example's three become the plans that ran them.
