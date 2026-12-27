@@ -32,7 +32,10 @@ pub fn routes(answers: Answers, docs: &serde_json::Value) -> Result<String, Stri
         } else if let Some(bytes) = size.as_u64().filter(|&n| n > 0) {
             format!("Bytes({bytes})")
         } else {
-            "Missing".to_owned()
+            return Err(format!(
+                "{} needs a positive byte count or \"file\" for relayBytes in route-docs.json",
+                route.route
+            ));
         };
         writeln!(modules, "pub mod {module} {{").unwrap();
         writeln!(
