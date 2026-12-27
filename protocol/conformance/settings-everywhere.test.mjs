@@ -5,9 +5,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { until, write } from "./adapter.mjs";
+import { boxBinary, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { standInCodex } from "./codex.mjs";
+import { stopPids } from "./claude.mjs";
+import { agentsOn } from "./acp.mjs";
+import { seedClaudeAuth, standInClaude } from "./stand-ins/claude-stand-in.mjs";
+import { seedCursorAuth, writeStandInCursorSdk, resolveCursorBun } from "./cursor.mjs";
+import { seedCodexAuth, standInCodex } from "./codex.mjs";
 import { opencodePid, standInOpenCode } from "./opencode-model.mjs";
 import { registry } from "./stand-ins/npm-registry.mjs";
 
@@ -91,6 +95,211 @@ async function joins(leases, main, computer) {
   const process = computer.start();
   const ask = computer.connect(await process.ready());
   return { process, ask, key: (await ask("GET", "kuvo/setup")).json.you.key };
+}
+
+const older = process.env.KUVO_LEAD_BIN ? boxBinary(process.env.KUVO_LEAD_BIN) : undefined;
+const unix = process.platform === "win32" && "The stand-in OpenCode is a Unix script.";
+const section = "every-account";
+const plan = ["github-copilot", "GitHub Copilot", "oauth"];
+
+// Both residents and the relay protocol are real. OpenCode's own executable forwards to the
+// fixture on this computer. Its first provider answer can take longer than a page read.
+async function pair(t, providers, { reverse = false, slowStart = false, partial = false, agents = false, removed, unread = false } = {}) {
+  const { computer, leases } = await bench(t);
+  const laptop = await computer("Laptop", reverse ? undefined : older);
+  const mini = await computer("mini-local", reverse ? older : undefined);
+  for (const box of [laptop, mini]) Object.assign(box.env, {
+    PATH: "/usr/bin:/bin", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
+    CODEX_HOME: path.join(box.env.HOME, ".codex"), CLAUDE_CONFIG_DIR: path.join(box.env.HOME, ".claude"),
+    KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1", KUVO_TEST_USAGE_BASE: "http://127.0.0.1:1/",
+  });
+  if (agents) {
+    const root = mini.env.HOME;
+    Object.assign(mini.env, agentsOn(mini.home, mini.env).env, { KUVO_CODEX_ROOT: root, KUVO_CURSOR_BUN: resolveCursorBun(root) });
+    standInCodex(root);
+    standInClaude({ root, signedIn: false });
+    seedClaudeAuth(root, mini.env.CLAUDE_CONFIG_DIR);
+    writeStandInCursorSdk(mini.home, root);
+    seedCursorAuth(mini.home);
+    if (removed) write(path.join(mini.home, "agents/removed.json"), JSON.stringify({ agents: [removed] }));
+    write(path.join(mini.home, "agents/accounts.json"), JSON.stringify([{ formatVersion: 1 }, { kind: "codex", id: "second" }]));
+    seedCodexAuth(path.join(mini.home, "agents/codex/accounts/second"), { type: "apiKey" });
+  }
+  mini.engine.integrations = providers.map(([id, name, method, count = 1]) => ({
+    id, name, methods: [{ type: method, id: "device" }],
+    connections: Array.from({ length: count }, (_, i) => {
+      const credential = "cred_" + mini.engine.credentials.length;
+      mini.engine.credentials.push({ id: credential, integrationID: id, active: !i, value: { type: method } });
+      return { id: credential, type: "credential", method };
+    }),
+  }));
+  const deleted = [];
+  // OpenCode always has a model list. Without it the picker can't keep the remaining
+  // providers when the server parks between changes.
+  mini.engine.providers = [{ id: "opencode" }];
+  mini.engine.models = [{ providerID: "opencode", id: "free", name: "Free" }];
+  mini.engine.credentialDeleted = entry => deleted.push(entry.id);
+  standInOpenCode(mini, `
+    if (at === "/api/integration" && ${unread}) return res.writeHead(504).end();
+    if (at === "/api/integration" && ${partial} && !globalThis.checked) {
+      globalThis.checked = true;
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        data: [{ id: "other", name: "Other", methods: [], connections: [] }],
+      }));
+    }
+    const upstream = http.request({ hostname: "127.0.0.1", port: ${mini.engine.record.port},
+      method: req.method, path: req.url, headers: req.headers }, reply => {
+      res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+    });
+    upstream.on("error", () => res.writeHead(502).end());
+    res.on("close", () => upstream.destroy());
+    if (at === "/api/integration" && ${slowStart}) {
+      globalThis.ready ??= Date.now() + 1800;
+      setTimeout(() => req.pipe(upstream), Math.max(0, globalThis.ready - Date.now()));
+    } else req.pipe(upstream);`);
+  const ask = laptop.connect(await laptop.start().ready());
+  const remote = await joins(leases, ask, mini);
+  t.after(async () => {
+    const pid = opencodePid(mini.home);
+    if (pid) await stopPids([pid]);
+  });
+  return { mini, ask, remote, deleted };
+}
+
+const accountOn = (row, id) => row.value?.on?.find(on => on.account === id);
+async function offered(ask, id) {
+  let rows;
+  return until(async () => {
+    rows = await rowsOf(ask, section);
+    return rows.find(row => accountOn(row, id) && button(row, "signOut") && !button(row, "signOut").can?.why);
+  }, () => "Sign Out never offered for " + id + ": " + JSON.stringify(rows.flatMap(row => row.value?.on ?? [])), 20000, 200);
+}
+
+for (const state of ["ready", "slow", "partially loaded", "already signed out"]) {
+  test(`sign out a remote OpenCode provider when it is ${state}`, { skip: unix, timeout: 90000 }, async t => {
+    const { mini, ask, remote, deleted } = await pair(t, [plan], { slowStart: state === "slow", partial: state === "partially loaded" });
+    const row = await offered(ask, plan[0]);
+    assert.deepEqual(row.value.on, [{ account: plan[0], computer: remote.key, side: "engine", out: "disconnect", rename: false }]);
+    assert.equal(opencodePid(mini.home), undefined);
+    if (state === "already signed out") {
+      mini.engine.integrations[0].connections = [];
+      mini.engine.credentials = [];
+    }
+    await presses(ask, section, row, "signOut");
+    assert.deepEqual(deleted, state === "already signed out" ? [] : ["cred_0"]);
+    assert.equal(mini.engine.credentials.length, 0);
+    await gone(ask, section, row.id, "The laptop still lists the signed-out account.");
+  });
+}
+
+test("a local sign-out joins a slow read and a repeated request does nothing", { skip: unix, timeout: 60000 }, async t => {
+  const { mini, remote, deleted } = await pair(t, [plan]);
+  const row = await offered(remote.ask, plan[0]);
+  // While the read is held a page can show its last known list, without any actions.
+  const { promise: finish, resolve } = Promise.withResolvers();
+  const { promise: reading, resolve: entered } = Promise.withResolvers();
+  const read = { finish, entered };
+  Object.defineProperty(mini.engine, "holdIntegrationRead", { configurable: true, get: () => read, set() {} });
+  const first = presses(remote.ask, section, row, "signOut");
+  try {
+    await Promise.race([reading, first]);
+    const shown = await rowOf(remote.ask, section, row.id);
+    assert.ok(shown && !button(shown, "signOut"));
+    assert.deepEqual(deleted, []);
+  } finally {
+    delete mini.engine.holdIntegrationRead;
+    resolve();
+  }
+  await first;
+  await presses(remote.ask, section, row, "signOut");
+  assert.deepEqual(deleted, ["cred_0"]);
+  assert.equal(await rowOf(remote.ask, section, row.id), undefined);
+});
+
+test("the single-computer Accounts page also accepts a repeated disconnect", { skip: unix, timeout: 60000 }, async t => {
+  const { remote, deleted } = await pair(t, [plan]);
+  const row = await shows(remote.ask, "accounts", "account-engine-" + plan[0], "No local provider.", row => button(row, "disconnect"));
+  await presses(remote.ask, "accounts", row, "disconnect");
+  await presses(remote.ask, "accounts", row, "disconnect");
+  assert.deepEqual(deleted, ["cred_0"]);
+  assert.equal(await rowOf(remote.ask, "accounts", row.id), undefined);
+});
+
+test("the remote install action adds a removed coding agent back", { skip: unix, timeout: 60000 }, async t => {
+  // Grok Build ships with Kuvo. Adding it back uses the install action without any downloads.
+  const { ask, remote } = await pair(t, [plan], { agents: true, removed: "cursor" });
+  const add = row => button(row, "add")?.menu.find(item => item.id === "add-cursor");
+  const row = await shows(ask, section, "add-account", "No option to add the agent back.", row =>
+    add(row)?.form?.fields[0].choices.some(choice => choice.id === remote.key && choice.submit === "Install"));
+  const reply = await ask("POST", `kuvo/settings/${section}/add-account/add-cursor`, {
+    was: add(row).form.revision, values: { computer: remote.key },
+  }, app, 60000);
+  assert.equal(reply.status, 200, reply.text);
+  assert.equal(accountOn(await offered(ask, "cursor"), "cursor").computer, remote.key);
+});
+
+test("a replaced sign-in in the same remote slot is left alone", { skip: unix, timeout: 60000 }, async t => {
+  const { mini, ask, deleted } = await pair(t, [plan]);
+  const row = await offered(ask, plan[0]);
+  mini.engine.integrations[0].connections[0].label = "Replacement";
+  const reply = await ask("POST", `kuvo/settings/${section}/${encodeURIComponent(row.id)}/signOut`, { was: row.revision }, app);
+  assert.equal(reply.status, 502);
+  assert.match(reply.json.message, /sign-in changed/);
+  assert.deepEqual(deleted, []);
+});
+
+test("a remote provider can still be there but no longer offer the action", { skip: unix, timeout: 60000 }, async t => {
+  const { mini, ask, deleted } = await pair(t, [plan]);
+  const row = await offered(ask, plan[0]);
+  mini.engine.integrations[0].connections = [{ type: "env", name: "FIXTURE_KEY" }];
+  mini.engine.credentials = [];
+  const reply = await ask("POST", `kuvo/settings/${section}/${encodeURIComponent(row.id)}/signOut`, { was: row.revision }, app);
+  assert.equal(reply.status, 502);
+  assert.match(reply.json.message, /action isn’t available/);
+  assert.deepEqual(deleted, []);
+});
+
+test("a failed account read leaves the sign-in alone and asks to try again", { skip: unix, timeout: 60000 }, async t => {
+  const { mini, ask, deleted } = await pair(t, [plan], { unread: true });
+  const row = await offered(ask, plan[0]);
+  const reply = await ask("POST", `kuvo/settings/${section}/${encodeURIComponent(row.id)}/signOut`, { was: row.revision }, app, 60000);
+  assert.equal(reply.status, 502);
+  assert.match(reply.json.message, /still reading its accounts/);
+  assert.deepEqual(deleted, []);
+  assert.equal(mini.engine.credentials.length, 1);
+});
+
+const kinds = [plan, ["keyed", "Keyed", "key"], ["github-copilot-enterprise", "work.example.test", "oauth"], ["two", "Two accounts", "oauth", 2]];
+for (const reverse of older ? [false, true] : [false]) {
+  test("account actions across computers for every agent and provider" + (reverse ? " with the older owner" : ""), { skip: unix, timeout: 180000 }, async t => {
+    const { mini, ask, remote, deleted } = await pair(t, kinds, { reverse, agents: true });
+    const agents = ["claude-code", "codex-cli", "cursor", "antigravity"];
+    const added = "codex-cli@second";
+    const list = await remote.ask("GET", "kuvo/accounts/catalog?agents=1&deferVersions=1", undefined, app);
+    assert.deepEqual(list.json.agents.map(row => row.id).sort(), [...agents, "opencode-agent", added].sort());
+    const expected = [added, ...agents, ...kinds.map(([id]) => id)];
+    for (const id of expected) {
+      let row = await offered(ask, id);
+      assert.equal(row.value.on.length, 1);
+      assert.equal(row.value.on[0].computer, remote.key);
+      // An invitation to sign in elsewhere acts on the empty computer, outside this account.
+      const actions = row.actions.map(action => action.id).filter(id => !id.startsWith("signIn@"));
+      assert.deepEqual(actions, id === added ? ["rename", "signOut"] : ["signOut"], id);
+      if (actions.includes("rename")) {
+        const was = button(row, "rename").form.revision;
+        const renamed = await ask("POST", `kuvo/settings/${section}/${encodeURIComponent(row.id)}/rename`, { was, values: { label: "Work" } }, app);
+        assert.equal(renamed.status, 200, renamed.text);
+        row = await offered(ask, id);
+        assert.equal(button(row, "rename").form.fields[0].value, "Work");
+      }
+      const left = mini.engine.credentials.filter(c => c.integrationID !== id);
+      await presses(ask, section, row, "signOut");
+      await gone(ask, section, row.id, "The signed-out row stayed for " + id);
+      assert.deepEqual(mini.engine.credentials, left, id);
+    }
+    assert.deepEqual(deleted.sort(), ["cred_0", "cred_1", "cred_2", "cred_3", "cred_4"]);
+    assert.equal(heard(mini, "logout"), 2, "each Codex account signed out once");
+  });
 }
 
 /** Whether `words` are anywhere in what a computer keeps in Kuvo's folder. */

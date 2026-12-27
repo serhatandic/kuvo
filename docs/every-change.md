@@ -11,6 +11,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long names now fit inside buttons. Point at a shortened browser tab title to see it in full. Tabs without a preview show the address and the site’s saved icon when available.
 - After Kuvo restarts or updates, an agent can keep using the Work Queue and its other tools, even in a conversation that was idle during the update.
 
+- Signing out in Accounts waits for the computer with the account to finish checking it. If it’s already signed out, the row goes away without an error.
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Long conversations use less memory while you read them and while a reply streams in.
 

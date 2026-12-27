@@ -187,6 +187,28 @@ impl Engine {
         Ok(providers)
     }
 
+    /// A cold server can list some plugins before the one we're checking. The credential
+    /// inventory is independent of plugin loading. While a saved sign-in is still there,
+    /// wait for its provider to describe it, within the caller's account read deadline.
+    pub async fn confirm_provider(&self, provider: &str, plans: &mut Vec<Value>) -> Result<(), Refusal> {
+        if active(plans, provider).is_some() {
+            return Ok(());
+        }
+        let lease = self.opencode(Demand::Existing).await.ok_or_else(not_running)?;
+        if credential_ids(&lease, provider).await?.is_empty() {
+            return Ok(());
+        }
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let next = list(self, &lease, "api/integration").await?;
+            if active(&next, provider).is_some() {
+                plans.retain(|row| row["id"] != provider);
+                plans.extend(next.into_iter().filter(|row| row["id"] == provider));
+                return Ok(());
+            }
+        }
+    }
+
     /// Disconnect a provider: remove only the credentials for that plan. A change you asked for,
     /// so OpenCode starts for it where it has stopped since its plans were read.
     pub async fn forget_plan(&self, provider: &str) -> Result<(), Refusal> {

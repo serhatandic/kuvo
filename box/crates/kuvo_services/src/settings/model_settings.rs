@@ -46,12 +46,91 @@ pub(super) async fn coding_agents(ctx: &Context) -> Result<Vec<Value>, Refusal> 
 }
 
 async fn catalog_at(ctx: &Context, route: &'static str) -> Result<Value, Refusal> {
+    if let Some(checked) = &ctx.checked_accounts {
+        return Ok(checked.as_ref().clone());
+    }
     let mut catalog = ctx.primary(route).await?;
     if !ctx.searching {
         let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");
         accounts::remember_agents(&mut catalog, &mut last);
     }
     Ok(catalog)
+}
+
+/// Internal to the dispatcher. A page can show the last known rows while an account read runs.
+/// A change joins that read. Its deadline leaves room for the action and reply on the 60 s lane.
+#[derive(Clone)]
+pub struct CheckAccounts {
+    pub account: Option<String>,
+}
+
+impl CheckAccounts {
+    pub const WAIT: Duration = Duration::from_secs(45);
+}
+
+pub(super) fn reading() -> Refusal {
+    refused(StatusCode::SERVICE_UNAVAILABLE, "This computer is still reading its accounts. Try again in a moment.")
+}
+
+pub(super) fn check_side(catalog: &Value, side: &str) -> Result<(), Refusal> {
+    let down = &catalog[if side == "engine" { "engineDown" } else { "agentsDown" }];
+    if matches!(down["reason"].as_str(), Some("timedOut" | "providersReading" | "providersRefreshing")) {
+        return Err(reading());
+    }
+    if down.is_object() || !catalog[side].is_array() {
+        return Err(refused(StatusCode::SERVICE_UNAVAILABLE, down["message"].as_str().unwrap_or("Accounts couldn’t be read.")));
+    }
+    Ok(())
+}
+
+pub(super) fn unchecked(row: &Value) -> bool {
+    row["state"] == "unchecked" || row["metadata"]["unchecked"] == true
+}
+
+pub(super) async fn confirm(ctx: &Context, providers: bool, account: Option<String>) -> Result<Value, Refusal> {
+    let route = if providers { "kuvo/accounts/catalog?layout=rows&deferVersions=1" } else { "kuvo/accounts/catalog?agents=1&deferVersions=1" };
+    let mut extensions = http::Extensions::new();
+    extensions.insert(CheckAccounts { account });
+    tokio::time::timeout(CheckAccounts::WAIT, ctx.ask_with(Method::GET, route, None, extensions))
+        .await.map_err(|_| reading())?
+}
+
+/// Validate a change using the same account facts for the page revision and the action.
+/// The targets from a previous page only narrow what to wait for. The new page decides
+/// whether the change is allowed and which computers will actually receive it.
+pub(super) async fn check_for_change(
+    ctx: &mut Context, section: Section, id: &str, action: Option<&str>, was: &Value,
+) -> Result<Option<Vec<every_account::Target>>, Refusal> {
+    let Some(action) = action else { return Ok(None) };
+    let targets = match (section, action) {
+        (_, "startAgents") => return Ok(None),
+        (Section::EveryAccount | Section::Accounts, _) => ctx.settings.account_rows.targets(id, action, was),
+        (Section::Updates, "update") => None,
+        _ => return Ok(None),
+    };
+    let (providers, account) = if let Some(on) = &targets {
+        let Some(local) = on.iter().find(|at| at.here) else { return Ok(targets) };
+        (local.side == "engine", Some(local.account.clone()))
+    } else if section == Section::Updates {
+        (false, id.strip_prefix("agent-").map(str::to_owned))
+    } else {
+        (true, None)
+    };
+    let catalog = confirm(ctx, providers, account.clone()).await?;
+    check_side(&catalog, "agents")?;
+    if providers && account.is_some() {
+        check_side(&catalog, "engine")?;
+    }
+    if let Some(id) = account
+        && catalog["agents"].as_array().into_iter().flatten().any(|row| {
+            (row["id"] == id || row["service"] == id && row["added"] != true)
+                && (row["side"] == "engine") == providers && unchecked(row)
+        })
+    {
+        return Err(reading());
+    }
+    ctx.checked_accounts = Some(Arc::new(catalog));
+    Ok(targets)
 }
 
 pub async fn accounts(ctx: &Context) -> Value {
@@ -69,7 +148,11 @@ pub async fn accounts(ctx: &Context) -> Value {
             );
         }
     };
-    stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
+    let mut page = stamped(accounts::page(&catalog, super::pages::from_here(ctx)));
+    if !ctx.searching {
+        ctx.settings.account_rows.remember(&mut page);
+    }
+    page
 }
 
 /// Why the picked model makes no suggestions here, and the way out where there's one. One this computer
@@ -418,9 +501,16 @@ pub async fn act_account(
         ),
         _ => return Err(no_action()),
     };
-    let answer = ctx
-        .ask(method, &path, (!body.is_null()).then_some(body))
-        .await?;
+    let body = (!body.is_null()).then_some(body);
+    let answer = if action["id"] == "disconnect" {
+        // Once committed to disconnecting, finish all of this provider's saved sign-ins
+        // and invalidate the read even if the peer stops waiting partway through.
+        let ctx = ctx.clone();
+        tokio::spawn(async move { ctx.ask(method, &path, body).await })
+            .await.map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "Couldn’t confirm the sign-out. Check Accounts."))??
+    } else {
+        ctx.ask(method, &path, body).await?
+    };
     if action["id"] == "install" && answer["data"]["installed"] != true && answer["data"]["cancelled"] != true {
         return Err(refused(
             StatusCode::BAD_GATEWAY,

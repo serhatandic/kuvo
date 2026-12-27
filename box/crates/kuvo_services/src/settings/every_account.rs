@@ -1,6 +1,7 @@
 //! Accounts across all of a person's computers: what each tells of its own (`kuvo_peers`), this
 //! one's as they are now, and what's done to an account carried out on each computer that has it.
 use kuvo_agents::accounts::AgentKind;
+use serde::Deserialize;
 use kuvo_peers::{lists::accounts::Told, memory_read::{Error, Kind, Read}};
 use kuvo_protocol::settings_pages::every_account::{self as page, Computer, Standing};
 
@@ -30,6 +31,94 @@ pub(super) fn standing_of<'a>(standing: &kuvo_peers::reach::Standing, older: boo
 
 fn rows(catalog: &Value, side: &str) -> Vec<Value> {
     catalog[side].as_array().cloned().unwrap_or_default()
+}
+
+/// A merged row's id can change with the login or name. Keep the targets of recent
+/// revisions so a page change can wait for just that account, and can distinguish a
+/// sign-out that already happened from a renamed or replaced row. Never authorizes a write.
+#[derive(Default)]
+pub(super) struct Recent(std::sync::Mutex<std::collections::VecDeque<Seen>>);
+
+struct Seen {
+    id: String,
+    revision: String,
+    rename: Option<String>,
+    targets: Vec<Target>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+pub(super) struct Target {
+    #[serde(default)]
+    pub here: bool,
+    #[serde(default)]
+    computer: String,
+    pub account: String,
+    pub side: String,
+    out: Option<String>,
+}
+
+impl Recent {
+    pub(super) fn remember(&self, page: &mut Value) {
+        let mut recent = self.0.lock().expect("account rows");
+        for row in kuvo_protocol::settings_pages::rows_mut(page) {
+            let (Some(id), Some(was)) = (row["id"].as_str(), row["revision"].as_str()) else { continue };
+            let value = &row["value"];
+            let targets = if let Some(on) = value["on"].as_array() {
+                let Ok(targets) = on.iter().map(Target::deserialize).collect::<Result<Vec<_>, _>>() else { continue };
+                targets
+            } else if let (Some(account), Some(side)) = (value["id"].as_str(), value["side"].as_str()) {
+                // The single-computer Accounts page has just one target per row.
+                let out = ["disconnect", "signOut", "remove"].into_iter().find(|id| find_action(row, id).is_some());
+                vec![Target { here: true, computer: String::new(), account: account.into(), side: side.into(), out: out.map(str::to_owned) }]
+            } else {
+                continue;
+            };
+            if recent.iter().any(|seen| seen.id == id && seen.revision == was) { continue; }
+            let rename = find_action(row, "rename").and_then(|action| action["form"]["revision"].as_str()).map(str::to_owned);
+            if recent.len() == 256 { recent.pop_front(); }
+            recent.push_back(Seen { id: id.into(), revision: was.into(), rename, targets });
+        }
+    }
+
+    pub(super) fn targets(&self, id: &str, action: &str, was: &Value) -> Option<Vec<Target>> {
+        let was = was.as_str()?;
+        let recent = self.0.lock().expect("account rows");
+        let seen = recent.iter().rev().find(|seen| seen.id == id && if action == "rename" {
+            seen.rename.as_deref() == Some(was)
+        } else {
+            seen.revision == was
+        })?;
+        Some(seen.targets.clone())
+    }
+}
+
+pub(super) fn already_out(ctx: &Context, on: &[Target], action: &str, page: &Value) -> Result<bool, Refusal> {
+    let peers = &ctx.settings.peers;
+    let told = peers.view().accounts(peers.now());
+    let mut checked = false;
+    for target in on {
+        let Some(out) = &target.out else { continue };
+        if action != "signOut" && action != out { return Ok(false); }
+        let present = if target.here {
+            let catalog = ctx.checked_accounts.as_ref().ok_or_else(model_settings::reading)?;
+            let change = Change { does: out.clone(), account: target.account.clone(), side: target.side.clone(), ..Change::default() };
+            change.target(catalog, true)?.is_some()
+        } else {
+            let Some(at) = told.iter().find(|at| target.computer == at.origin.computer.id) else { return Ok(false) };
+            let Some(accounts) = &at.accounts else { return Err(model_settings::reading()) };
+            if standing(at, None) != Standing::Answers || (target.side == "engine" && accounts.unread.is_some()) {
+                return Err(model_settings::reading());
+            }
+            let row = accounts.rows.iter().chain(&accounts.apart).find(|row| {
+                row["id"] == target.account.as_str() && row["side"].as_str().unwrap_or("agents") == target.side
+            });
+            if row.is_some_and(model_settings::unchecked) { return Err(model_settings::reading()); }
+            row.is_some_and(|row| row["state"] != "signedOut")
+        };
+        if present { return Err(stale(page.clone())); }
+        checked = true;
+    }
+    Ok(checked)
 }
 
 pub async fn read(ctx: &Context) -> Value {
@@ -68,7 +157,11 @@ pub async fn read(ctx: &Context) -> Value {
             down: here && down.is_object(),
         }
     }).collect();
-    stamped(page::page(&computers, &down))
+    let mut page = stamped(page::page(&computers, &down));
+    if !ctx.searching {
+        ctx.settings.account_rows.remember(&mut page);
+    }
+    page
 }
 
 /// One thing done to an account on one computer: `does` is an account action's id (`signOut`,
@@ -190,39 +283,111 @@ pub(super) async fn ask(ctx: &Context, at: &Told, area: &str, item: &str, body: 
     Ok(answer.value)
 }
 
-/// `change` on this computer, to an account it has now and only as it offers. `asker_here`: whether
-/// who asked is at this computer.
-async fn here(ctx: &Context, change: &Change, name: &str, asker_here: bool) -> Result<Value, Refusal> {
-    let gone = || refused(StatusCode::CONFLICT, "That account isn’t there any more.");
-    // (OpenCode's providers are listed only where one of them is what's changed.)
-    let listed = if change.side == "engine" {
-        let catalog = model_settings::catalog(ctx).await?;
-        rows(&catalog, "agents").into_iter().chain(rows(&catalog, "engine")).collect::<Vec<_>>()
-    } else {
-        model_settings::coding_agents(ctx).await?
-    };
-    let offers = |row: &Value, does: &str| row["actions"].as_array().into_iter().flatten().any(|action| action["id"] == does && (asker_here || action["here"] != true));
-    let act = async |row: &Value| model_settings::act_account(ctx, &json!({ "value": { "id": row["id"] } }), &json!({ "id": change.does }), &json!({ "label": change.label })).await;
-    if change.does != "install" {
-        let row = listed.iter()
-            .find(|row| row["id"] == change.account.as_str() && row["side"].as_str().unwrap_or("agents") == change.side)
-            .ok_or_else(gone)?;
-        if !matches!(change.does.as_str(), "signOut" | "disconnect" | "remove" | "rename" | "update") || !offers(row, &change.does) {
-            return Err(gone());
+fn offers(row: &Value, does: &str, here: bool) -> bool {
+    row["actions"].as_array().into_iter().flatten().any(|action| action["id"] == does && (here || action["here"] != true))
+}
+
+impl Change {
+    fn known(&self) -> Result<(), Refusal> {
+        match self.does.as_str() {
+            "install" if !self.service.is_empty() => Ok(()),
+            "signOut" | "disconnect" | "remove" | "rename" | "update"
+                if !self.account.is_empty() && matches!(self.side.as_str(), "engine" | "agents") => Ok(()),
+            _ => Err(bad("This computer doesn’t recognize that account action.")),
         }
-        act(row).await?;
+    }
+
+    /// None means already signed out or already installed. Never infer that from a partial list.
+    fn target<'a>(&self, catalog: &'a Value, here: bool) -> Result<Option<&'a Value>, Refusal> {
+        let installing = self.does == "install";
+        let engine = self.side == "engine";
+        model_settings::check_side(catalog, "agents")?;
+        if engine {
+            model_settings::check_side(catalog, "engine")?;
+        }
+        let rows = |key: &str| catalog[key].as_array().into_iter().flatten();
+        let found = rows("agents").chain(rows("engine")).find(|row| {
+            if installing {
+                row["side"] != "engine" && row["added"] != true && row["service"] == self.service.as_str()
+            } else {
+                row["id"] == self.account.as_str() && row["side"].as_str().unwrap_or("agents") == self.side
+            }
+        });
+        let Some(row) = found else {
+            if installing {
+                return Err(missing("This computer can’t run that agent."));
+            }
+            if engine && rows("agents").any(|row| row["service"] == AgentKind::OpenCode.name()
+                && row["side"] != "engine" && (row["section"] == "addCodingAgent" || row["state"] == "notInstalled"))
+            {
+                return Err(refused(StatusCode::CONFLICT, "OpenCode isn’t installed here to check this account."));
+            }
+            if matches!((self.side.as_str(), self.does.as_str()), ("engine", "disconnect") | ("agents", "signOut" | "remove")) {
+                return Ok(None);
+            }
+            return Err(refused(StatusCode::CONFLICT, "That account isn’t there any more."));
+        };
+        if model_settings::unchecked(row) {
+            return Err(model_settings::reading());
+        }
+        if offers(row, &self.does, here) {
+            return Ok(Some(row));
+        }
+        if (installing && row["state"] != "notInstalled" && row["section"] != "addCodingAgent")
+            || (row["state"] == "signedOut" && matches!(self.does.as_str(), "signOut" | "disconnect"))
+            || (self.does == "remove" && row["section"] == "addCodingAgent")
+        {
+            return Ok(None);
+        }
+        Err(refused(StatusCode::CONFLICT, "That action isn’t available for this account."))
+    }
+}
+
+/// Check and act on the computer that owns the account. A local change already checked the
+/// revision against this same read. A request from another computer carries only the action.
+async fn here(ctx: &Context, change: &Change, name: &str, asker_here: bool) -> Result<Value, Refusal> {
+    change.known()?;
+    let advertised = if asker_here || matches!(change.does.as_str(), "install" | "update") {
+        None
+    } else {
+        let peers = &ctx.settings.peers;
+        peers.view().accounts(peers.now()).into_iter().find(|at| at.origin.here).and_then(|at| at.accounts)
+    };
+    let read;
+    let catalog = match ctx.checked_accounts.as_deref() {
+        Some(checked) => checked,
+        None => {
+            let account = if change.does == "install" { &change.service } else { &change.account };
+            read = model_settings::confirm(ctx, change.side == "engine", Some(account.clone())).await?;
+            &read
+        }
+    };
+    if let Some(row) = change.target(catalog, asker_here)? {
+        // A provider or an agent's default slot can now hold a different sign-in than
+        // the one advertised before discovery started. Don't act on its replacement.
+        if let Some(before) = advertised.as_ref().and_then(|accounts| accounts.rows.iter().chain(&accounts.apart)
+            .find(|old| old["id"] == row["id"] && old["side"] == row["side"]))
+            && before["state"] == "signedIn" && row["state"] == "signedIn"
+            && (before["metadata"]["accountName"] != row["metadata"]["accountName"] || before["line"] != row["line"])
+        {
+            return Err(refused(StatusCode::CONFLICT, "The sign-in changed. Check Accounts and try again."));
+        }
+        model_settings::act_account(ctx, &json!({ "value": { "id": row["id"] } }), &json!({ "id": change.does }), &json!({ "label": change.label })).await?;
+    } else if change.does != "install" && let Some(feed) = &ctx.settings.agent_feed {
+        // The peer still saw this account. Reconcile the sign-in list even though there was
+        // nothing left to delete (the ordinary change notification won't fire).
+        feed.emit("integration.updated", json!({ "integrationID": change.account }));
+    }
+    if change.does != "install" {
         return Ok(json!({}));
     }
-    let own = |listed: &[Value]| listed.iter().find(|row| row["side"] != "engine" && row["added"] != true && row["service"] == change.service.as_str()).cloned();
-    let row = own(&listed).ok_or_else(|| missing("This computer can’t run that agent."))?;
-    if offers(&row, "install") {
-        act(&row).await?;
+    let providers = change.service == AgentKind::OpenCode.name();
+    let after = model_settings::confirm(ctx, providers, (!providers).then(|| change.service.clone())).await?;
+    model_settings::check_side(&after, "agents")?;
+    if providers {
+        model_settings::check_side(&after, "engine")?;
     }
-    let rows = if change.service == AgentKind::OpenCode.name() {
-        rows(&model_settings::catalog(ctx).await?, "agents")
-    } else {
-        model_settings::coding_agents(ctx).await?
-    };
+    let rows = rows(&after, "agents");
     let id = ctx.settings.peers.view().roster.local().id;
     let at = Computer { id: &id, name, here: asker_here, rental: false, standing: Standing::Answers, rows: Some(&rows), apart: &[], unread: None, down: false };
     Ok(json!({ "accountAction": page::sheet_after_install(&at, &change.service) }))
@@ -247,6 +412,33 @@ impl ArchiveHandle {
                 let status = error.status().as_u16();
                 (status, json!({ "message": said(error, "It couldn’t be done.").await }))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_confirmed_absence_can_complete_a_sign_out_without_acting() {
+        let action = |does: &str| Change { does: does.into(), side: "agents".into(), account: "codex-cli@second".into(), ..Change::default() };
+        let remove = action("remove");
+        let mut catalog = json!({ "agents": [], "engine": [] });
+        assert!(matches!(remove.target(&catalog, false), Ok(None)));
+        let gone = action("rename").target(&catalog, false).err().unwrap();
+        let unknown = action("future").known().err().unwrap();
+        catalog["agentsDown"] = json!({ "reason": "timedOut" });
+        assert_eq!(remove.target(&catalog, false).err().unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        catalog["agentsDown"] = Value::Null;
+        catalog["agents"] = json!([{ "id": remove.account, "state": "signedIn", "actions": [{ "id": "remove", "here": true }] }]);
+        let unavailable = remove.target(&catalog, false).err().unwrap();
+        assert!(matches!(remove.target(&catalog, true), Ok(Some(_))));
+        catalog["agents"][0]["metadata"] = json!({ "unchecked": true });
+        assert_eq!(remove.target(&catalog, true).err().unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        let mut reasons = std::collections::BTreeSet::new();
+        for error in [gone, unknown, unavailable, model_settings::reading()] {
+            assert!(reasons.insert(said(error, "").await));
         }
     }
 }
