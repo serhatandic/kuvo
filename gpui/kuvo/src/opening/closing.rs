@@ -31,13 +31,17 @@ const OVER: f32 = 1.35;
 const GOES_IN: f32 = 0.25;
 /// The plans are all there by then.
 const PLANS_THERE: f32 = 1.;
+/// How long his chat may take to be laid out: something else may have come in its place.
+const LAID_OUT_IN: f32 = 2.;
 
 /// The app behind it, which it closes into.
 pub(super) struct Closing {
     /// Chief, as the app has him.
     him: (SharedString, Look),
-    /// Where his first message stands in his chat, once that's laid out.
+    /// Where his first message stands in his chat, once that's laid out; and since when it's waited
+    /// for.
     at: Option<Jobs>,
+    asked: f64,
     /// The plans that become its cards on the way.
     cards: Vec<SharedString>,
 }
@@ -46,7 +50,7 @@ impl Opening {
     /// Looks for the first jobs, as soon as there's a box to ask, and again whenever who's signed in
     /// changes: that says who does each.
     pub(super) fn look_for_jobs(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone().filter(|_| self.closing.is_none()) else { return };
+        let Some(client) = self.client.clone().filter(|_| self.closing.is_none() && !self.over_app) else { return };
         let with = self.sign_ins.read(cx).signed_in();
         if self.looked_with.as_ref() == Some(&with) {
             return;
@@ -76,7 +80,7 @@ impl Opening {
             jobs.set_chief(bot, look, cx);
             jobs.hold(true, cx);
         });
-        self.closing = Some(Closing { him: (bot.to_owned().into(), look.clone()), at: None, cards: Vec::new() });
+        self.closing = Some(Closing { him: (bot.to_owned().into(), look.clone()), at: None, asked: self.clock.now, cards: Vec::new() });
         cx.notify();
     }
 
@@ -129,9 +133,15 @@ impl Opening {
     pub(super) fn begin_closing(&mut self, time: &Time, cx: &mut Context<Self>) -> bool {
         let at = self.jobs.as_ref().and_then(|jobs| jobs.read(cx).places(self.lay));
         let rests = if self.from.is_some() { AFTER_HIM } else { 0. } + PLANS_THERE;
+        let now = self.clock.now;
         let Some(closing) = self.closing.as_mut() else { return false };
         closing.at = at.or(closing.at);
         if self.step == Step::Closing {
+            return false;
+        }
+        if at.is_none() && (now - closing.asked) as f32 >= LAID_OUT_IN {
+            self.closing = None;
+            self.go_away(cx);
             return false;
         }
         if at.is_none() || time.t < rests {

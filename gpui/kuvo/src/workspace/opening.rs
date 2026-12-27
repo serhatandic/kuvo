@@ -119,6 +119,8 @@ impl Workspace {
         }
         let live = self.live;
         let sign_ins = self.sign_ins.as_ref().map(|(sign_ins, _)| sign_ins.clone()).unwrap_or_else(|| cx.new(|cx| SignIns::new(live, cx)));
+        // (One may have been signed in to elsewhere since they were last read.)
+        sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx));
         let view = cx.new(|cx| Opening::over_app(sign_ins, live, cx));
         self.take_opening(view, cx);
     }
@@ -374,8 +376,12 @@ impl Workspace {
             return;
         };
         let look = self.bot_look(&bot, cx);
-        let stands: Vec<_> = jobs.read(cx).asked().iter().map(|asked| (asked.id.clone(), self.job_stands(asked, &bot, &view, cx))).collect();
+        let mut theirs = HashSet::new();
+        let (back, asked): (Vec<_>, Vec<_>) = jobs.read(cx).asked().iter().partition(|asked| view.read(cx).never_went(&asked.message, cx));
+        let back: Vec<_> = back.into_iter().map(|asked| asked.id.clone()).collect();
+        let stands: Vec<_> = asked.into_iter().map(|asked| (asked.id.clone(), self.job_stands(asked, &bot, &view, &mut theirs, cx))).collect();
         jobs.update(cx, |jobs, cx| {
+            back.iter().for_each(|id| jobs.take_back(id, cx));
             if let Some(look) = look {
                 jobs.set_chief(&bot, &look, cx);
             }
@@ -398,14 +404,16 @@ impl Workspace {
     }
 
     /// How a job Chief was asked to do stands: as the session he started for it does, once there's
-    /// one; before, as his chat does.
-    fn job_stands(&self, asked: &first_jobs::Asked, chief: &str, chat: &Entity<ConversationView>, cx: &App) -> Standing {
-        let there = |facts: &&Facts| {
+    /// one; before, as his chat does. `theirs`: the sessions of the jobs asked for before it.
+    fn job_stands(&self, asked: &first_jobs::Asked, chief: &str, chat: &Entity<ConversationView>, theirs: &mut HashSet<String>, cx: &App) -> Standing {
+        let there = |(id, facts): &(&String, &Facts)| {
             facts.bot.as_deref() == Some(chief)
                 && facts.created >= asked.at
+                && !theirs.contains(*id)
                 && asked.project.as_ref().is_some_and(|project| facts.project.as_ref() == Some(project) || facts.directory == *project)
         };
-        if let Some(session) = self.listing.sessions().values().filter(there).min_by(|a, b| a.created.total_cmp(&b.created)) {
+        if let Some((id, session)) = self.listing.sessions().iter().filter(there).min_by(|(_, a), (_, b)| a.created.total_cmp(&b.created)) {
+            theirs.insert(id.clone());
             return if session.asked.is_some() {
                 Standing::Back("Asks you something".into())
             } else if session.blocked.is_some() {
@@ -419,6 +427,9 @@ impl Workspace {
         if chat.read(cx).was_answered(&asked.message) {
             return Standing::Done("Answered below".into());
         }
+        if chat.read(cx).couldnt_go(&asked.message, cx) {
+            return Standing::Back("Not sent".into());
+        }
         let guide = self.primary_bot(cx).map(|primary| primary.guide).unwrap_or_default();
         match guide.comes {
             Some(comes) => Standing::Waits(format!("Waits for {}", comes.name).into()),
@@ -429,24 +440,27 @@ impl Workspace {
 
     fn first_job_asked(&mut self, asks: first_jobs::Asks, window: &mut Window, cx: &mut Context<Self>) {
         use first_jobs::{Asks, told_of};
+        // (His, whatever's in the window by the time a folder is picked.)
+        let Some((jobs, chat)) = self.first_jobs().cloned().zip(self.bot_chat().filter(|(bot, _)| self.is_chief_here(bot, cx)).map(|(_, chat)| chat.clone())) else { return };
         match asks {
-            Asks::Say { id, project, words } => self.tell_chief(&id, project, words, window, cx),
+            Asks::Say { id, project, words } => self.tell_chief(&jobs, &chat, &id, project, words, window, cx),
             Asks::Folder { id, words } => {
                 let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
                 self.tasks.push(cx.spawn_in(window, async move |this, cx| {
-                    let Ok(Ok(Some(folders))) = picked.await else { return };
+                    let picked = picked.await;
+                    jobs.update(cx, |jobs, _| jobs.picked());
+                    let Ok(Ok(Some(folders))) = picked else { return };
                     let Some(folder) = folders.into_iter().next() else { return };
-                    this.update_in(cx, |this, window, cx| this.tell_chief(&id, Some(folder.to_string_lossy().into_owned()), told_of(&folder, &words), window, cx)).ok();
+                    this.update_in(cx, |this, window, cx| this.tell_chief(&jobs, &chat, &id, Some(folder.to_string_lossy().into_owned()), told_of(&folder, &words), window, cx)).ok();
                 }));
             }
-            Asks::Dropped { id, folder, words } => self.tell_chief(&id, Some(folder.to_string_lossy().into_owned()), told_of(&folder, &words), window, cx),
+            Asks::Dropped { id, folder, words } => self.tell_chief(&jobs, &chat, &id, Some(folder.to_string_lossy().into_owned()), told_of(&folder, &words), window, cx),
             Asks::Begin(words) => {
-                let Some((_, chat)) = self.bot_chat() else { return };
                 if chat.read(cx).chief().is_some_and(crate::chief::Shown::signing_in) {
                     return self.open_plans(cx);
                 }
                 let composer = chat.read(cx).composer().clone();
-                let begun = self.first_jobs().is_some_and(|jobs| jobs.read(cx).begins_with(composer.read(cx).field().read(cx).text()));
+                let begun = jobs.read(cx).begins_with(composer.read(cx).field().read(cx).text());
                 composer.update(cx, |composer, cx| {
                     if begun {
                         composer.field().clone().update(cx, |field, cx| field.set_text("", cx));
@@ -461,9 +475,12 @@ impl Workspace {
 
     /// Chief is told `words` for the job `id`. Where nothing answers him yet they wait there for
     /// what will, and the plans open.
-    fn tell_chief(&mut self, id: &str, project: Option<String>, words: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((jobs, (_, chat))) = self.first_jobs().zip(self.bot_chat()) else { return };
-        let (jobs, chat) = (jobs.clone(), chat.clone());
+    #[allow(clippy::too_many_arguments)]
+    fn tell_chief(&mut self, jobs: &Entity<FirstJobs>, chat: &Entity<ConversationView>, id: &str, project: Option<String>, words: String, window: &mut Window, cx: &mut Context<Self>) {
+        if jobs.read(cx).has_asked(id) {
+            return;
+        }
+        let (jobs, in_view) = (jobs.clone(), self.bot_chat().is_some_and(|(_, now)| now == chat));
         let (session, composer) = (chat.read(cx).session().to_owned(), chat.read(cx).composer().clone());
         let draft = Draft::new(BoxClient::new_id(), words);
         let message = draft.id.clone();
@@ -471,7 +488,9 @@ impl Workspace {
         let from = jobs.read(cx).leaves_from(window, cx);
         composer.update(cx, |composer, cx| composer.queue_first(&session, draft, Vec::new(), cx));
         chat.update(cx, |chat, cx| chat.comes_from(message, from, cx));
-        window.focus(&chat.focus_handle(cx), cx);
+        if in_view {
+            window.focus(&chat.focus_handle(cx), cx);
+        }
         jobs.update(cx, |jobs, cx| jobs.look_at_asked(window, cx));
         self.tasks.push(cx.spawn_in(window, async move |_, cx| {
             cx.background_executor().timer(LOOKS).await;

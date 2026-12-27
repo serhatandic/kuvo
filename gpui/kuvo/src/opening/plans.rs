@@ -373,7 +373,7 @@ impl Opening {
             div().flex().flex_none().items_center().gap(px(3.)).text_ui(TypeSize::Small).text_color(muted).child(asks).child(button.ghost().size(ButtonSize::Small))
         };
         let mut ways = div().flex_1().min_w_0().flex().items_center().gap(px(22.));
-        if self.client.is_some() {
+        if self.can_join == Some(true) && !self.over_app {
             ways = ways.child(aside("Kuvo on another computer?", Button::new("opening-join", "Join It").accessible_name("Kuvo on another computer? Join It").on_click(cx.listener(|this, _, _, cx| this.join(cx)))));
         }
         let free = self.free.clone().filter(|_| self.sign_ins.read(cx).known());
@@ -451,8 +451,13 @@ impl Opening {
     // MARK: A free model
 
     pub(super) fn want_free_model(&mut self, learns: bool, cx: &mut Context<Self>) {
-        self.ask_box(cx, move |client| {
-            client.want_free_model(learns).ok();
+        let Some(client) = self.client.clone() else { return };
+        crate::live::run(self, self.live, cx, move || client.want_free_model(learns), |this, asked, cx| {
+            // (How it goes from here its box says by itself. Refused, or never heard, it says nothing.)
+            if let Err(why) = asked {
+                let why = kuvo_box::accounts::said(&why);
+                this.set_free(Some(FreeModel { state: FreeState::Failed, words: Some(why), now: None, label: Some("Try Again".into()) }), cx);
+            }
         });
     }
 

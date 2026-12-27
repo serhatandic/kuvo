@@ -312,6 +312,9 @@ pub struct ConversationView {
     beside: crate::ask_card::Beside,
     /// The whole conversation's, so the card can tell the keyboard is somewhere in it.
     focus: FocusHandle,
+    /// What stands in the composer's place, and whether the composer was there as last drawn.
+    in_place: FocusHandle,
+    had_composer: bool,
     /// What's selected in its messages, and the keyboard for it (⌘C, ⌘A) once you select there.
     selection: SelectionState,
     search: Option<find::Search>,
@@ -415,7 +418,7 @@ pub fn bind_keys(cx: &mut App) {
 
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
+        if self.has_composer() { self.composer.focus_handle(cx) } else { self.focus.clone() }
     }
 }
 
@@ -518,6 +521,8 @@ impl ConversationView {
             asks_failed: None,
             beside: Default::default(),
             focus: cx.focus_handle(),
+            in_place: cx.focus_handle(),
+            had_composer: true,
             selection: SelectionState::new(),
             search: None,
             transcript: cx.focus_handle(),
@@ -1007,6 +1012,33 @@ impl ConversationView {
 
     pub fn chief(&self) -> Option<&crate::chief::Shown> {
         self.chief.as_ref()
+    }
+
+    /// Whether there's a composer to write in: nothing stands in its place.
+    fn has_composer(&self) -> bool {
+        self.refuses.is_none() && !self.chief.as_ref().is_some_and(crate::chief::Shown::signing_in)
+    }
+
+    /// The keyboard goes with what's there to use: to the page as something takes the composer's
+    /// place, where the composer had it, and to the composer once it's back.
+    fn keyboard_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has = self.has_composer();
+        if std::mem::replace(&mut self.had_composer, has) == has {
+            return;
+        }
+        let at = if has { self.focus.is_focused(window) || self.in_place.contains_focused(window, cx) } else { self.composer.focus_handle(cx).contains_focused(window, cx) };
+        if at {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+    }
+
+    /// Whether the message `id` was taken back from here before it went, or couldn't go.
+    pub(crate) fn never_went(&self, id: &str, cx: &App) -> bool {
+        self.composer.read(cx).took_back(id)
+    }
+
+    pub(crate) fn couldnt_go(&self, id: &str, cx: &App) -> bool {
+        self.composer.read(cx).outgoing().iter().any(|outgoing| outgoing.id == id && outgoing.failed.is_some())
     }
 
     /// What Chief asks first, which his chat shows in his greeting's place from then on.
@@ -1767,6 +1799,7 @@ impl ConversationView {
                 // The composer lives in the workspace even when the conversation view has closed.
                 cx.update(|cx| composer.update(cx, |composer, cx| {
                     composer.let_go(&item, cx);
+                    composer.take_back(&item, cx);
                     if let (true, Some(removed)) = (pending.removal.edit, removed) {
                         composer.restore_queue_removal(removed, cx);
                     }
@@ -3010,13 +3043,14 @@ impl ConversationView {
                 .on_click(move |_, _, cx| {
                     now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), None, cx));
                 }))))
-            .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+            // (It's written in the composer: not while there's none.)
+            .when(self.has_composer(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |this, cx| {
                     this.edit_waiting(edit_id.clone(), false, cx);
                     let focus = this.composer.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
                 });
-            })))
+            }))))
             .child(div().debug_selector(move || remove_selector).child(Button::new(SharedString::from(format!("remove-waiting-{id}")), "Remove").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                 remove.update(cx, |this, cx| this.unqueue(remove_id.clone(), false, cx));
             })))
@@ -3033,11 +3067,11 @@ impl ConversationView {
         div()
             .flex()
             .gap(space::S1)
-            .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-unsent-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+            .when(self.has_composer(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-unsent-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |composer, cx| composer.edit_unsent(&edit_id, cx));
                 let focus = edit.focus_handle(cx);
                 window.focus(&focus, cx);
-            })))
+            }))))
             .child(div().debug_selector(move || remove_selector).child(Button::new(SharedString::from(format!("remove-unsent-{id}")), "Remove").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                 remove.update(cx, |composer, cx| composer.remove_unsent(&remove_id, cx));
             })))
@@ -3369,6 +3403,7 @@ impl Render for ConversationView {
         self.wire_asks(cx);
         self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         self.give_back_keys(window, cx);
+        self.keyboard_follows(window, cx);
         // (↓ was pressed over a stretch.)
         if self.back.is_some() && !self.list.is_apart() {
             self.show_newest(cx);
@@ -3843,7 +3878,7 @@ impl ConversationView {
                     } else {
                         self.composer.update(cx, |composer, cx| composer.row(notices, window, cx))
                     };
-                    div().debug_selector(|| "composer-in-place".into()).w_full().min_h_0().flex().flex_col().child(in_place).child(row).into_any_element()
+                    div().debug_selector(|| "composer-in-place".into()).track_focus(&self.in_place).w_full().min_h_0().flex().flex_col().child(in_place).child(row).into_any_element()
                 }
                 None => {
                     let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));

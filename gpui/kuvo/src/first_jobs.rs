@@ -4,7 +4,7 @@
 //!
 //! What's found, how it's said and which agent each goes to is his box's (`kuvo/first-jobs`).
 
-use std::{cell::Cell, path::{Path, PathBuf}, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, rc::Rc, time::Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
@@ -118,6 +118,8 @@ pub struct FirstJobs {
     reads: u64,
     asked: Vec<Asked>,
     pressed: Option<Instant>,
+    /// The system's dialog is open for one's folder.
+    picking: bool,
     /// The apps with bots of the person's own.
     bots: Vec<String>,
     /// The card the pointer is on, and the one that's lit.
@@ -148,6 +150,7 @@ impl FirstJobs {
             reads: 0,
             asked: Vec::new(),
             pressed: None,
+            picking: false,
             bots: Vec::new(),
             hovered: None,
             lit: None,
@@ -238,7 +241,12 @@ impl FirstJobs {
     fn press(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(job) = self.jobs().get(ix).filter(|job| !self.is_asked(job)).cloned() else { return };
         match (job.message, job.begins) {
-            (Some(words), _) if words.contains(FOLDER) => cx.emit(Asks::Folder { id: job.id, words }),
+            // (One dialog at a time.)
+            (Some(words), _) if words.contains(FOLDER) => {
+                if !std::mem::replace(&mut self.picking, true) {
+                    cx.emit(Asks::Folder { id: job.id, words });
+                }
+            }
             (Some(words), _) => cx.emit(Asks::Say { id: job.id, project: job.project, words }),
             (None, Some(words)) => cx.emit(Asks::Begin(words)),
             (None, None) => {}
@@ -252,7 +260,16 @@ impl FirstJobs {
     }
 
     fn is_asked(&self, job: &FirstJob) -> bool {
-        self.asked.iter().any(|asked| asked.id == job.id)
+        self.has_asked(&job.id)
+    }
+
+    pub fn has_asked(&self, id: &str) -> bool {
+        self.asked.iter().any(|asked| asked.id == id)
+    }
+
+    /// The dialog for a folder is closed, whatever came of it.
+    pub fn picked(&mut self) {
+        self.picking = false;
     }
 
     /// Whether what's written is only how one of them begins: another's may take its place.
@@ -292,6 +309,15 @@ impl FirstJobs {
 
     pub fn asked(&self) -> &[Asked] {
         &self.asked
+    }
+
+    /// What Chief was told for the job `id` was taken back before it went: it can be asked for again.
+    pub fn take_back(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.asked.retain(|asked| asked.id != id);
+        if self.asked.is_empty() {
+            self.pressed = None;
+        }
+        cx.notify();
     }
 
     /// How the job `id` stands now, as the window knows it.
@@ -548,12 +574,18 @@ fn mark(job: &FirstJob) -> Option<Mark> {
     Mark::of_service(job.service.as_deref()?)
 }
 
-/// The folder held over the window, where it's one and nothing else.
+/// The folder held over the window, where it's one and nothing else. (Looked at once for each thing
+/// held: its disk may be slow to say, and the pointer moves on.)
 fn one_folder(paths: &ExternalPaths) -> Option<&Path> {
-    match paths.paths() {
-        [folder] if folder.is_dir() => Some(folder),
-        _ => None,
+    thread_local! {
+        static LAST: RefCell<Option<(PathBuf, bool)>> = const { RefCell::new(None) };
     }
+    let [held] = paths.paths() else { return None };
+    let is_folder = LAST.with_borrow_mut(|last| match last {
+        Some((path, is_folder)) if path == held => *is_folder,
+        _ => last.insert((held.clone(), held.is_dir())).1,
+    });
+    is_folder.then_some(held.as_path())
 }
 
 fn holds_one_folder(held: &dyn std::any::Any, _: &mut Window, _: &mut App) -> bool {

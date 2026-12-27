@@ -274,6 +274,10 @@ impl Opening {
     /// Something is to be said in place of the example and the plans.
     pub(super) fn say_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
         (self.looking, self.setting_up) = (false, false);
+        // (A way on pressed before this was there to read isn't one past it.)
+        if !self.shows_app() {
+            self.starting = None;
+        }
         let moving = matches!(screen, Screen::Moving(_));
         let screens = &mut self.screens;
         screens.moves_again |= moving && matches!(screens.said, Some(Screen::Stopped(_)));
@@ -367,6 +371,20 @@ impl Opening {
             return self.follow_screen(cx);
         }
         self.go(Step::Screen, cx);
+    }
+
+    /// Whether this computer can join others is asked until it's known: one that's together with some
+    /// already can't, and isn't offered it.
+    pub(super) fn see_whether_it_joins(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone().filter(|_| self.can_join.is_none() && !self.over_app) else { return };
+        crate::live::run(self, self.live, cx, move || client.desktop_join("status", None), |this, stands, cx| {
+            this.can_join = match stands {
+                Ok(DesktopJoin::Blocked { .. }) => Some(false),
+                Ok(DesktopJoin::Offline) | Err(_) => None,
+                Ok(_) => Some(true),
+            };
+            cx.notify();
+        });
     }
 
     /// The code's screen, before there's a box to ask: it was there as the app was closed.

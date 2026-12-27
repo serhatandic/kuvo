@@ -177,6 +177,8 @@ pub struct SignIns {
     stopped: HashMap<String, Stopped>,
     /// What a sign-in drawn here takes the keyboard from, never from another one's field.
     focus: FocusHandle,
+    /// The free model asked for waits for OpenCode's install too.
+    free_comes: bool,
     tasks: Vec<Task<()>>,
 }
 
@@ -198,12 +200,17 @@ impl SignIns {
             attempts: HashMap::new(),
             stopped: HashMap::new(),
             focus: cx.focus_handle(),
+            free_comes: false,
             tasks: Vec::new(),
         }
     }
 
     pub fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub fn free_model_comes(&mut self, comes: bool) {
+        self.free_comes = comes;
     }
 
     /// The box answers: what's signed in to is asked.
@@ -609,7 +616,9 @@ impl SignIns {
         self.drop_attempt(key, cx);
         let program = if entry.side == Side::Agents { &entry.integration.id } else { welcome::OPENCODE };
         let program = self.accounts.as_ref().and_then(|accounts| accounts.find(Side::Agents, program));
-        match program.filter(|program| self.offer(program).is_some_and(|action| action.id == "install")).cloned() {
+        // (One on its way already is joined.)
+        let comes = |program: &&AccountEntry| self.offer(program).is_some_and(|action| action.id == "install") || program.program_install() == Some(ProgramInstall::Installing);
+        match program.filter(comes).cloned() {
             Some(program) => self.wait_for_install(key.to_owned(), &program, false, cx),
             None => self.open_sign_in(&entry, cx),
         }
@@ -620,19 +629,26 @@ impl SignIns {
     /// asked for now, or (`found`) one the box said is under way.
     fn wait_for_install(&mut self, key: String, program: &AccountEntry, found: bool, cx: &mut Context<Self>) {
         let (account, name) = (program.integration.id.clone(), program.integration.name.clone());
+        // (Without a live box nothing can wait: what it says next settles one on its way.)
+        let settles = !self.live && (found || program.program_install() == Some(ProgramInstall::Installing));
         let waits_for = |found| Attempt::Installing { program: account.clone(), _wait: None, found, cancelling: false };
-        self.attempts.insert(key.clone(), waits_for(found));
+        self.attempts.insert(key.clone(), waits_for(found || settles));
         let lost = waits_for(true);
-        // (Without a live box nothing can wait: what it says next settles it.)
-        if found && !self.live {
+        if settles {
             return;
         }
         let Some(client) = self.client.clone() else { return };
         let waits = key.clone();
+        // (Another's, given up, may still be stopping: this would join that one, and end with it.)
+        let again = program.clone();
+        let joins_stopping = self.attempts.iter().any(|(other, attempt)| *other != key && matches!(attempt, Attempt::Installing { program, cancelling: true, .. } if *program == account));
         let task = crate::live::run(self, self.live, cx,
             move || if found { client.join_agent_install(&account) } else { client.install_agent(&account) },
             move |this, done, cx| {
                 this.attempts.remove(&key);
+                if joins_stopping && matches!(&done, Ok(done) if done.cancelled) {
+                    return this.wait_for_install(key, &again, false, cx);
+                }
                 match done {
                     Ok(done) if done.installed => {
                         this.attempts.insert(key, Attempt::Installed);
@@ -698,14 +714,15 @@ impl SignIns {
     }
 
     /// An account's Cancel: its sign-in given up, or the install it waits for stopped on the box,
-    /// unless another account here waits for the same one.
+    /// unless another account here, or the free model, waits for the same one.
     pub fn cancel(&mut self, key: &str, cx: &mut Context<Self>) {
         let waits_for = |attempt: &Attempt| match attempt {
             Attempt::Installing { program, .. } => Some(program.clone()),
             _ => None,
         };
         let program = self.attempts.get(key).and_then(waits_for);
-        let shared = program.is_some() && self.attempts.iter().any(|(other, attempt)| other != key && waits_for(attempt) == program);
+        let shared = program.is_some() && (self.attempts.iter().any(|(other, attempt)| other != key && waits_for(attempt) == program)
+            || self.free_comes && program.as_deref() == Some(welcome::OPENCODE));
         let Some(program) = program.filter(|_| !shared) else { return self.drop_attempt(key, cx) };
         if let Some(Attempt::Installing { cancelling, .. }) = self.attempts.get_mut(key) {
             *cancelling = true;
@@ -751,6 +768,8 @@ impl SignIns {
         if let Some(Attempt::SignIn { sheet, _watch }) = self.attempts.remove(key) {
             drop(_watch);
             sheet.update(cx, |sheet, cx| sheet.close(cx));
+            // (A key may have gone in as it closed.)
+            self.read(cx);
         }
         cx.notify();
     }

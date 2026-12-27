@@ -24,7 +24,7 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Look;
-use kuvo_box::bots::FreeModel;
+use kuvo_box::bots::{FreeModel, FreeState};
 use kuvo_ui::{
     ActiveTheme as _, Button, ButtonSize, Display, Icon, IconName, IconSize, StyledType as _, TypeSize,
     bot::State,
@@ -209,12 +209,15 @@ pub struct Opening {
     asked: HashSet<String>,
     /// How it stands with a model that needs no account, as the box says it.
     free: Option<FreeModel>,
+    /// Whether this computer can join others, once its box said.
+    can_join: Option<bool>,
     scroll: ScrollHandle,
     /// How tall the plans that come with a key are, as last drawn.
     keys_h: Rc<Cell<f32>>,
     /// The plans don't fit: their foot stays in view while they scroll.
     bar: bool,
     wants_focus: Option<FocusHandle>,
+    _lost: Option<Subscription>,
     frame: bool,
     wake: Option<(Instant, Task<()>)>,
     _watch: [Subscription; 2],
@@ -283,10 +286,12 @@ impl Opening {
             card: None,
             asked: HashSet::new(),
             free: None,
+            can_join: None,
             scroll: ScrollHandle::new(),
             keys_h: Rc::default(),
             bar: false,
             wants_focus: Some(focus),
+            _lost: None,
             frame: false,
             wake: None,
             _watch: watch,
@@ -394,6 +399,7 @@ impl Opening {
                 if !self.knows_app {
                     self.sign_ins.update(cx, |sign_ins, cx| sign_ins.set_up(client, cx));
                     self.look_for_jobs(cx);
+                    self.see_whether_it_joins(cx);
                 }
                 self.screen_is_up(cx);
             }
@@ -404,7 +410,9 @@ impl Opening {
     /// How it stands with a model that needs no account (none: that isn't for this computer now).
     pub fn set_free(&mut self, free: Option<FreeModel>, cx: &mut Context<Self>) {
         if self.free != free {
+            let comes = free.as_ref().is_some_and(|free| free.state == FreeState::Coming);
             self.free = free;
+            self.sign_ins.update(cx, |sign_ins, _| sign_ins.free_model_comes(comes));
             self.tick(cx);
             self.follow_sign_ins(cx);
             cx.notify();
@@ -656,7 +664,10 @@ impl Opening {
         }
         self.ready = ready.or(self.ready);
         self.look_for_jobs(cx);
-        self.follow_cards(cx);
+        // (What one asks for is drawn beside the plans alone.)
+        if self.step == Step::Plans && self.gone.is_none() {
+            self.follow_cards(cx);
+        }
         if self.step == Step::Plans {
             let words: SharedString = self.says(cx).words.into();
             if self.said.now != words {
@@ -789,7 +800,7 @@ impl Opening {
                 self.answer(if key == "1" { 0 } else { 1 }, cx);
                 true
             }
-            (Step::Plans, "enter") if self.focus_handle(cx).is_focused(window) => {
+            (Step::Plans, "enter") if self.card.is_none() && self.focus_handle(cx).is_focused(window) => {
                 self.start(cx);
                 true
             }
@@ -835,6 +846,13 @@ impl Render for Opening {
         if let Some(focus) = self.wants_focus.take() {
             window.focus(&focus, cx);
         }
+        // (What had the keyboard went, a button pressed or a card's plan: no key would do anything
+        // until the next click.)
+        self._lost.get_or_insert_with(|| cx.on_focus_lost(window, |this, window, cx| {
+            if this.step != Step::Closing && this.gone.is_none() {
+                window.focus(&this.focus_handle(cx), cx);
+            }
+        }));
         let c = cx.theme().colors.clone();
         let still = cx.reduce_motion();
         let mut time = Time::at(self.t());
@@ -900,6 +918,7 @@ impl Render for Opening {
             .text_ui(TypeSize::Body)
             .text_color(c.text)
             .child(div().absolute().size_full().opacity(stays).children(all))
-            .child(div().absolute().top_0().left_0().w_full().child(crate::chrome::plain_bar("opening-title-bar", crate::title_bar::HEIGHT)))
+            // (Over the app its own title bar has the menu.)
+            .child(div().absolute().top_0().left_0().w_full().child(crate::chrome::bar("opening-title-bar", crate::title_bar::HEIGHT, !self.over_app)))
     }
 }

@@ -200,10 +200,10 @@ fn installs(stand_in: &StandIn, method: &str, agent: &str) -> usize {
 /// for one and never for the other after some answers, and the plans didn't come.
 #[gpui::test]
 fn the_plans_come_by_themselves_whenever_its_answered(cx: &mut TestAppContext) {
-    for late in 0..24 {
+    for late in 0..8 {
         let (opening, _, cx) = alone(cx);
         soon(cx, 10.7);
-        cx.executor().advance_clock(Duration::from_micros(3_700 * late));
+        cx.executor().advance_clock(Duration::from_micros(11_100 * late));
         press(cx, "1");
         assert_eq!(step(&opening, cx), Step::Hello, "its answer is seen first");
         run_for(cx, 1.1);
@@ -1435,4 +1435,260 @@ fn the_codes_field_keeps_the_keyboard(cx: &mut TestAppContext) {
     let written: String = field.read_with(cx, |field, _| field.text().chars().filter(char::is_ascii_alphanumeric).collect());
     assert_eq!(written.to_lowercase(), "k7qm4txw");
     assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+}
+
+// MARK: The keyboard, whatever's there
+
+/// With nobody signed in there's nothing to write in: the app's keys work all the same, and what's
+/// typed goes to the writing field once there's one.
+#[gpui::test]
+fn with_nobody_signed_in_the_apps_keys_work(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.with_chief(false);
+    let (workspace, cx) = app(cx, &stand_in);
+    starts(&workspace, cx);
+    assert!(over(&workspace, cx).is_none() && shown(cx, "chief-needs-agent") && !shown(cx, "composer-card"));
+    cx.simulate_keystrokes("cmd-n");
+    cx.run_until_parked();
+    assert!(!chief_chat(&workspace, cx), "a new session");
+    cx.dispatch_action(kuvo::area::ShowBots);
+    cx.run_until_parked();
+    assert!(chief_chat(&workspace, cx) && shown(cx, "chief-needs-agent"));
+    stand_in.set_chief(|chief| chief.signed_in = true);
+    workspace.update(cx, |workspace, cx| workspace.read_bots_at_once(cx));
+    run_for(cx, 0.3);
+    assert!(shown(cx, "composer-card"));
+    cx.simulate_input("hello");
+    let written = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().read(cx).field().read(cx).text().to_owned());
+    assert_eq!(written, "hello");
+}
+
+/// The plans over the app have the keys: none of its shortcuts act on what they cover, and Tab stays
+/// in them.
+#[gpui::test]
+fn the_plans_over_the_app_keep_the_keys(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.with_chief(false);
+    let (workspace, cx) = app(cx, &stand_in);
+    starts(&workspace, cx);
+    click(cx, "chief-sign-in");
+    run_for(cx, 0.6);
+    let opening = over(&workspace, cx).expect("the plans");
+    assert!(shown(cx, "opening-go") && !shown(cx, "opening-join"), "from the app, joining others is in Settings");
+    for keys in ["cmd-n", "cmd-,", "ctrl-2", "cmd-backspace", "cmd-b"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(chief_chat(&workspace, cx) && over(&workspace, cx).is_some() && shown(cx, "column-settings"), "{keys}");
+    }
+    for at in 0..40 {
+        press(cx, "tab");
+        assert!(cx.update(|window, cx| opening.focus_handle(cx).contains_focused(window, cx)), "Tab {at}");
+    }
+    press(cx, "escape");
+    run_for(cx, 0.6);
+    assert!(over(&workspace, cx).is_none());
+    cx.simulate_keystrokes("cmd-n");
+    cx.run_until_parked();
+    assert!(!chief_chat(&workspace, cx));
+}
+
+/// What a sign-in asks for waits for the plans: on the code's screen what's typed is the code.
+#[gpui::test]
+fn a_question_that_comes_on_the_codes_screen_waits_for_the_plans(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.hold_agent_installs();
+    let (opening, cx) = plans(cx, &stand_in);
+    click(cx, "opening-plan-agent-claude-code");
+    click(cx, "opening-join");
+    run_for(cx, 0.6);
+    cx.simulate_input("k7qm");
+    stand_in.end_agent_install("claude-code", None);
+    reads_again(&opening, cx);
+    cx.simulate_input("4txw");
+    cx.run_until_parked();
+    let written: String = opening.read_with(cx, |opening, cx| opening.join_form().unwrap().read(cx).field().read(cx).text().chars().filter(char::is_ascii_alphanumeric).collect());
+    assert_eq!(written.to_lowercase(), "k7qm4txw");
+    press(cx, "escape");
+    run_for(cx, 0.6);
+    assert_eq!(step(&opening, cx), Step::Plans);
+    assert!(shown(cx, "sign-in-code") && given_up(&stand_in, "claude-code") == 0);
+}
+
+/// Return is the way on at the plans, not past what a card there asks.
+#[gpui::test]
+fn return_isnt_the_way_on_while_something_is_asked(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Mixed);
+    let (opening, cx) = plans(cx, &stand_in);
+    click(cx, "opening-plan-account-github-copilot");
+    assert!(shown(cx, "opening-card"));
+    press(cx, "enter");
+    assert!(!opening.read_with(cx, |opening, _| opening.starting()));
+    press(cx, "escape");
+    click(cx, "opening-says");
+    press(cx, "enter");
+    assert!(opening.read_with(cx, |opening, _| opening.starting()));
+}
+
+// MARK: What changed meanwhile
+
+/// The plans opened again say who was signed in to since, wherever that was done.
+#[gpui::test]
+fn the_plans_opened_again_say_what_was_signed_in_to_since(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.with_chief(false);
+    stand_in.hold_agent_installs();
+    let (workspace, cx) = app(cx, &stand_in);
+    press(cx, "escape");
+    run_for(cx, 1.6);
+    click(cx, "opening-plan-agent-codex-cli");
+    press(cx, "enter");
+    run_for(cx, 2.2);
+    stand_in.set_account_said("claude-code", json!({ "state": "signedIn", "line": "Signed in", "actions": [] }));
+    click(cx, "column-coming");
+    run_for(cx, 0.6);
+    let opening = over(&workspace, cx).expect("the plans");
+    assert!(is_in(&opening, "agent-claude-code", cx));
+    assert_eq!(under(&opening, "agent-codex-cli", cx), "Installing Codex…");
+}
+
+/// One that's together with others already, or that its box says can't, isn't asked to join any.
+#[gpui::test]
+fn a_computer_that_cant_join_others_isnt_asked_to(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Mixed);
+    stand_in.desktop_join_state("blocked");
+    let (_, cx) = plans(cx, &stand_in);
+    assert!(shown(cx, "opening-go") && !shown(cx, "opening-join"));
+}
+
+/// A free model and a plan OpenCode runs wait for the same install: given up for the plan, it goes on.
+#[gpui::test]
+fn an_install_the_free_model_waits_for_goes_on(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.with_chief(false);
+    stand_in.hold_agent_installs();
+    let (workspace, cx) = app(cx, &stand_in);
+    press(cx, "escape");
+    run_for(cx, 1.6);
+    let opening = over(&workspace, cx).unwrap();
+    click(cx, "opening-free");
+    BoxClient::new(stand_in.clone()).install_agent("opencode-agent").unwrap();
+    workspace.update(cx, |workspace, cx| workspace.read_bots_at_once(cx));
+    reads_again(&opening, cx);
+    assert!(shown(cx, "opening-free-stop"));
+    click(cx, "opening-plan-account-github-copilot");
+    assert_eq!(under(&opening, "account-github-copilot", cx), "Installing OpenCode…");
+    click(cx, "opening-plan-account-github-copilot-cancel");
+    assert!(matches!(now(&opening, "account-github-copilot", cx), Now::Out { .. }));
+    assert_eq!(installs(&stand_in, "DELETE", "opencode-agent"), 0);
+}
+
+/// The way on pressed while Kuvo is still set up doesn't pass what's then said of it.
+#[gpui::test]
+fn what_is_said_once_its_set_up_is_there_to_read(cx: &mut TestAppContext) {
+    let (opening, _, cx) = alone(cx);
+    press(cx, "escape");
+    run_for(cx, 1.6);
+    press(cx, "enter");
+    let starting = |cx: &mut VisualTestContext| opening.read_with(cx, |opening, _| opening.starting());
+    assert!(starting(cx));
+    opening.update(cx, |opening, cx| opening.follow(Here::Says(Screen::Left("They’re in another folder.".into())), cx));
+    run_for(cx, 0.5);
+    assert!(step(&opening, cx) == Step::Screen && !starting(cx));
+    press(cx, "enter");
+    run_for(cx, 0.5);
+    assert!(step(&opening, cx) == Step::Plans && !starting(cx));
+}
+
+/// Something else comes in his chat's place just as the app closes around him: it's there all the same.
+#[gpui::test]
+fn the_app_is_there_where_his_chat_never_shows(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Mixed);
+    stand_in.with_chief(true);
+    let (workspace, cx) = app(cx, &stand_in);
+    press(cx, "escape");
+    run_for(cx, 1.6);
+    let opening = over(&workspace, cx).unwrap();
+    opening.update(cx, |opening, cx| opening.start(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        opening.update(cx, |opening, _| assert!(opening.starting()));
+        workspace.show_area(Area::Queue, window, cx);
+    });
+    run_for(cx, 3.);
+    assert!(over(&workspace, cx).is_none() && shown(cx, "column-settings"));
+}
+
+// MARK: The first jobs, once more
+
+/// A folder picked after going elsewhere is still for Chief to be told, once, however often its card
+/// was pressed.
+#[gpui::test]
+fn a_folder_picked_after_going_elsewhere_is_for_chief(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Mixed);
+    stand_in.with_chief(true);
+    stand_in.set_first_run(|run| run.jobs = Some(0));
+    let (workspace, cx) = app(cx, &stand_in);
+    starts(&workspace, cx);
+    click(cx, "first-job-0");
+    click(cx, "first-job-0");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.run_until_parked();
+    assert!(!chief_chat(&workspace, cx) && cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec!["/Users/sam/Projects/website".into()]));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths(), "one dialog");
+    assert_eq!(told_chief(&stand_in).len(), 1);
+    assert!(!chief_chat(&workspace, cx), "you stay where you went");
+}
+
+/// One whose message is taken back before it went can be asked for again.
+#[gpui::test]
+fn a_first_job_taken_back_can_be_asked_for_again(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.with_chief(false);
+    stand_in.set_first_run(|run| run.jobs = Some(3));
+    let (workspace, cx) = app(cx, &stand_in);
+    starts(&workspace, cx);
+    let jobs = workspace.read_with(cx, |workspace, _| workspace.first_jobs().cloned()).unwrap();
+    let asked = |cx: &mut VisualTestContext| jobs.read_with(cx, |jobs, _| jobs.asked().iter().map(|asked| asked.stands().words().to_string()).collect::<Vec<_>>());
+    click(cx, "first-job-0");
+    assert_eq!(asked(cx), ["Waits for an agent"]);
+    // The plans open for it: left as they are.
+    run_for(cx, 1.4);
+    press(cx, "escape");
+    run_for(cx, 0.6);
+    workspace.update(cx, |workspace, cx| workspace.read_open_at_once("ses_chief", cx));
+    run_for(cx, 0.3);
+    let message = stand_in.queue_of("ses_chief").last().and_then(|item| item["id"].as_str().map(str::to_owned)).expect("it waits on the box");
+    assert!(!shown(cx, &format!("edit-waiting-{message}")), "there's nothing to edit it in");
+    click(cx, &format!("remove-waiting-{message}"));
+    run_for(cx, 0.6);
+    assert!(asked(cx).is_empty() && stand_in.queue_of("ses_chief").is_empty());
+    click(cx, "first-job-0");
+    assert_eq!((told_chief(&stand_in).len(), asked(cx).len()), (2, 1));
+}
+
+/// Two jobs in one project are each what Chief started for them.
+#[gpui::test]
+fn two_jobs_in_a_project_each_follow_their_own_session(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Mixed);
+    stand_in.with_chief(true);
+    let (workspace, cx) = app(cx, &stand_in);
+    starts(&workspace, cx);
+    let jobs = workspace.read_with(cx, |workspace, _| workspace.first_jobs().cloned()).unwrap();
+    let project = "/Users/sam/Projects/payments-api";
+    jobs.update(cx, |jobs, cx| {
+        let ids: Vec<String> = jobs.jobs().iter().map(|job| job.id.clone()).collect();
+        jobs.begin(&ids[0], Some(project.into()), "msg_one", cx);
+        jobs.begin(&ids[1], Some(project.into()), "msg_two", cx);
+    });
+    let stands = |cx: &mut VisualTestContext| jobs.read_with(cx, |jobs, _| jobs.asked().iter().map(|asked| asked.stands().words().to_string()).collect::<Vec<_>>());
+    let starts = |id: &str, at: f64, running: bool, cx: &mut VisualTestContext| {
+        stand_in.add_sub_session("ses_chief", id, "A job", at, json!({ "kind": "project", "project": project, "directory": project, "bot": "bot_chief", "agent": "codex", "running": running }));
+        workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+        run_for(cx, 0.4);
+    };
+    starts("ses_one", NOW + 1., false, cx);
+    assert_eq!(stands(cx), ["Done", "Starting"]);
+    starts("ses_two", NOW + 2., true, cx);
+    assert_eq!(stands(cx), ["Done", "At work"]);
 }

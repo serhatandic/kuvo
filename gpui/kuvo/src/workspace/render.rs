@@ -249,7 +249,13 @@ impl Render for Workspace {
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));
         let sheet = (self.panel_shown() && !docks).then(|| self.panel_sheet(viewport, window, cx));
-        div()
+        // (Beside the app, not in it: none of its keys act on what the plans cover, and Tab stays in
+        // them. As the app closes around Chief it has its keys already.)
+        let opening = self.opening().cloned().map(|opening| {
+            let covers = opening.read(cx).is_over_app().then(|| kuvo_ui::tab_order::layer("plans-over-app", true, window, cx));
+            div().absolute().inset_0().when_some(covers, |d, covers| d.track_focus(&covers)).child(opening)
+        });
+        let app = div()
             .relative()
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -400,8 +406,8 @@ impl Render for Workspace {
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(self.shortcuts().cloned())
-            .children(self.feedback.clone())
-            .children(self.opening().map(|opening| div().absolute().inset_0().child(opening.clone())))
+            .children(self.feedback.clone());
+        div().relative().size_full().child(app).children(opening)
     }
 }
 
