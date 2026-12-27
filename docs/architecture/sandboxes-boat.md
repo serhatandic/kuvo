@@ -80,6 +80,29 @@ The normal export window is three days. If the last heartbeat still says this co
 is main, erasure can wait up to seven more days for handover. A chargeback or explicit
 erase bypasses that hold. See `account/src/rentals.ts` before changing expiry.
 
+**Export Data.** The service asks for the latest completed snapshot of the stopped
+machine. Only the signed-in holder of the buying setup gets the sealed download's
+opening information, in a non-cacheable `chunks-v2` response. An older reader gets
+an update-required response. The service neither saves the response nor downloads
+the disk. The inventory and chunk addresses use the same storage allowlist.
+
+On the buying computer `rental_export/layers.rs` reads the signed JSON.zst inventory
+and selects only paths beneath `__system__/home/kuvo/`. The inventory names the
+source of each final path. The storage ID after `/snapshots/` in each chunk's
+`r2Key` is the source ID, including for inherited image files. The clone's snapshot
+ID may differ. Each ASCENC1 frame must authenticate under the matching layer key
+and `snapshot-frame:<source ID>`. The transport digest covers the original chunk.
+Without seals the same checks on the chain, digests and inventory still apply.
+
+The computer uses anonymous temporary files for the current compressed layer and
+the final tar. It never extracts guest paths locally. It checks space for both and
+for the destination copy. A transient download failure retries that object once.
+Expired links are replaced only for the same inventory object, layer identities,
+keys and chunk digests. Logs identify the failing step without names or addresses.
+An absent, unreadable or inconsistent source fails the export. There is no independent
+inventory digest in the provider's response. The signed inventory is authoritative
+for deletions, which have no markers inside the individual tar files.
+
 **Security.** No boat key or account bearer in guests or keys in images/logs. The
 service holds billing, mapping, deadlines and lifecycle-only boat credentials
 (no command access), not plaintext conversations or agent sign-ins. A narrow

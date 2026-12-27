@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Export Data saves your sandbox home as one ordinary tar archive. It includes the last version of each file and leaves out deleted files. Kuvo checks available space, retries interrupted downloads and stops if it cannot verify the files.
 - Sandbox exports now include the information needed to open files inherited from the original image and identify which files remain.
 - Kuvo keeps checking a sandbox whose creation was interrupted if its provider returns an incomplete list.
 - An older Kuvo that cannot open a sealed sandbox export is refused the download so it cannot report unreadable files as verified.
