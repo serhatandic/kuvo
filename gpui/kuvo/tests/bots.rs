@@ -167,7 +167,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     click(cx, "bot-chat-settings");
     click(cx, "work-ses_cms");
     assert_eq!(workspace.read_with(cx, |workspace, _| (workspace.area(), workspace.opened().map(str::to_owned))), (Area::Sessions, Some("ses_cms".into())));
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
     assert!(shown(cx, "bot-head"));
@@ -182,7 +182,7 @@ fn a_bots_work_queue_opens_with_only_its_items(cx: &mut TestAppContext) {
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Queue);
     let asked = stand_in.seen_at("GET", "kuvo/work-queue").last().unwrap().path.clone();
     assert!(asked.contains("owners=bot_mira"), "{asked}");
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert!(shown(cx, "bot-head") && shown(cx, "work-queue"));
 }
@@ -314,7 +314,7 @@ fn chat_opens_the_bots_conversation_in_bots_and_back_returns_to_its_page(cx: &mu
     // The strip's arrow goes to its page; Back, to the conversation again, what was written still there.
     click(cx, "bot-chat-settings");
     assert!(shown(cx, "bot-head") && !shown(cx, "bot-chat-title"));
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert!(shown(cx, "bot-chat-title"));
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "How did it go?");
@@ -349,14 +349,14 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     assert_eq!((name.left(), name.right()), (jobs.left(), jobs.right()));
     assert!(bounds(cx, "bot-model-menu").unwrap().top() >= description_row.bottom());
     click(cx, "bot-name-field");
-    cx.simulate_keystrokes("cmd-a backspace enter");
+    cx.simulate_keystrokes("secondary-a backspace enter");
     cx.run_until_parked();
     assert!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").is_empty());
     assert!(shown(cx, "bot-edit-error"));
     assert_eq!(name_and_job(&page, cx).0, "Mira");
 
     click(cx, "bot-name-field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Mira Two");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -442,13 +442,13 @@ fn clicking_away_saves_inline_edits_only_when_they_changed(cx: &mut TestAppConte
     assert!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").is_empty());
 
     click(cx, "bot-name-field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Mira Two");
     click(cx, "bot-works");
     assert_eq!(name_and_job(&page, cx).0, "Mira Two");
 
     click(cx, "bot-job-line");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Keeps the website working");
     click(cx, "bot-works");
     assert!(shown(cx, "bot-job-line"));
@@ -466,7 +466,7 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     click(cx, "bot-job-line");
     assert!(!shown(cx, "bot-sheet"));
     assert!(!shown(cx, "bot-job-details"));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("Ships a beta every Thursday");
     click(cx, "bot-tab-job");
     click(cx, "bot-job-write");
@@ -486,7 +486,7 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     cx.simulate_input("Close the milestone.");
     assert!(bounds(cx, "bot-job-details").unwrap().size.height > field.size.height);
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release"), vec![job_patch.clone()]);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let instructions = "Tag it and wait for the build.\nPost the notes.\nCheck the changelog.\nTell the forum.\nClose the milestone.";
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release"), vec![job_patch, json!({ "jobDetails": instructions, "jobBase": "" })]);
@@ -513,7 +513,7 @@ fn changing_job_keeps_instructions_changed_elsewhere(cx: &mut TestAppContext) {
         job_details: Some("Updated elsewhere.".into()), ..BotChange::default()
     }).unwrap();
     click(cx, "bot-job-line");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Keeps the website working");
     click(cx, "bot-works");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last(), Some(&json!({ "jobLine": "Keeps the website working" })));
@@ -528,7 +528,7 @@ fn an_older_computer_keeps_the_job_draft_and_asks_for_an_update(cx: &mut TestApp
     let page = bot(&workspace, cx, "bot_mira");
     click(cx, "bot-tab-settings");
     click(cx, "bot-job-line");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Keeps the website working");
     cx.simulate_keystrokes("enter");
     assert!(shown(cx, "bot-edit-error-Couldn’t save the change. Its computer needs a newer version of Kuvo. It updates by itself: try again once it has."));
@@ -547,7 +547,7 @@ fn a_bare_refusal_from_a_computer_with_the_job_fields_never_asks_for_an_update(c
     let page = bot(&workspace, cx, "bot_mira");
     click(cx, "bot-tab-settings");
     click(cx, "bot-job-line");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Keeps the website working");
     cx.simulate_keystrokes("enter");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").len(), 1);
@@ -580,7 +580,7 @@ fn overlong_job_and_instructions_keep_their_drafts_and_name_the_limit(cx: &mut T
     click(cx, "bot-tab-settings");
     for (index, selector, submit, limit, message) in [
         (0, "bot-job-line", "enter", 200, "Shorten Job to 200 characters or fewer."),
-        (1, "bot-job-details", "cmd-enter", 8000, "Shorten Instructions to 8,000 characters or fewer."),
+        (1, "bot-job-details", "secondary-enter", 8000, "Shorten Instructions to 8,000 characters or fewer."),
     ] {
         if index == 1 {
             click(cx, "bot-tab-job");
@@ -588,7 +588,7 @@ fn overlong_job_and_instructions_keep_their_drafts_and_name_the_limit(cx: &mut T
         }
         let draft = "x".repeat(limit + 1);
         click(cx, selector);
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         page.update(cx, |page, cx| {
             let fields = page.job_fields();
             let field = if index == 0 { fields.0 } else { fields.1 };
@@ -699,9 +699,9 @@ fn a_custom_personality_can_be_edited_from_the_picker(cx: &mut TestAppContext) {
     click(cx, "bot-personality-menu");
     click(cx, "menu-item-Edit personality…");
     assert!(shown(cx, "personality-edit-name") && shown(cx, "personality-edit-description"));
-    cx.simulate_keystrokes("shift-tab tab cmd-a");
+    cx.simulate_keystrokes("shift-tab tab secondary-a");
     cx.simulate_input("Galley Guide");
-    cx.simulate_keystrokes("tab cmd-a");
+    cx.simulate_keystrokes("tab secondary-a");
     cx.simulate_input("Keeps brief notes.");
     cx.simulate_keystrokes("tab tab enter");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
@@ -748,7 +748,7 @@ fn an_edit_for_a_bot_on_another_computer_is_held_and_says_waiting(cx: &mut TestA
     click(cx, "bot-tab-settings");
     stand_in.move_bot("bot_docs", "studio-mini");
     click(cx, "bot-name-field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Docs Warden");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -904,7 +904,7 @@ fn a_slow_or_failed_read_while_connected_keeps_the_page_normal_and_editable(cx: 
     // Once it answers, an edit goes through as usual.
     owner.set_down(false);
     click(cx, "bot-name-field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Docs Two");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -1037,7 +1037,7 @@ fn deleting_a_bot_is_asked_first(cx: &mut TestAppContext) {
     let head = match &next { Shown::Elsewhere(id) => format!("elsewhere-head-{id}"), _ => "bot-head".to_owned() };
     assert!(shown(cx, &head), "its page");
     // Back doesn't come back to a page for a bot that's gone: it passes over it.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert!(!shown(cx, "bot-gone") && title(&workspace, cx).as_deref() != Some("Docs"));
 }
@@ -1213,7 +1213,7 @@ mod live {
         let write = |cx: &mut VisualTestContext, file: &str, words: &str| {
             click(cx, &format!("bot-note-{file}"));
             click(cx, "bot-note-edit");
-            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_keystrokes("secondary-a backspace");
             cx.simulate_input(words);
             cx.run_until_parked();
         };
@@ -1398,7 +1398,7 @@ mod live {
         cx.run_until_parked();
         click(cx, "bot-tab-settings");
         click(cx, "bot-name-field");
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("Mira Two");
         // Save, and before the box answers: on to another bot, and its Delete asked.
         page.update(cx, |page, cx| {
@@ -1425,7 +1425,7 @@ mod live {
         cx.run_until_parked();
         click(cx, "bot-tab-settings");
         click(cx, "bot-name-field");
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("Mira Two");
         page.update(cx, |page, cx| {
             page.save_editor(cx);
@@ -1742,7 +1742,7 @@ mod live {
         assert!(shown(cx, "bot-held"));
         assert!(!shown(cx, "bot-edit-error"));
         click(cx, "bot-job-line");
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("A later draft");
         cx.simulate_keystrokes("escape enter");
         cx.run_until_parked();

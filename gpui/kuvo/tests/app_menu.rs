@@ -5,7 +5,7 @@
 //! Against the stand-in box (nothing real is reached).
 
 use gpui::{
-    Action, Entity, KeyContext, Keystroke, MenuItem, OperatingSystem, OsAction, OwnedMenu, OwnedMenuItem, SystemMenuType,
+    Action, Entity, KeyContext, Keystroke, MenuItem, OsAction, OwnedMenu, OwnedMenuItem, SystemMenuType,
     TestAppContext, VisualTestContext, px, size,
 };
 use kuvo::area::Area;
@@ -96,11 +96,12 @@ fn choose(cx: &mut VisualTestContext, menu: &str, name: &str) {
 fn shown_key(cx: &mut TestAppContext, menu: &str, name: &str) -> Option<String> {
     let action = action(menu, name);
     cx.update(|cx| {
-        let mut window = KeyContext::new_with_defaults(OperatingSystem::Mac);
+        let os = cx.platform_info().os;
+        let mut window = KeyContext::new_with_defaults(os);
         window.add("Workspace");
-        let mut pane = KeyContext::new_with_defaults(OperatingSystem::Mac);
+        let mut pane = KeyContext::new_with_defaults(os);
         pane.add("Pane");
-        let mut editor = KeyContext::new_with_defaults(OperatingSystem::Mac);
+        let mut editor = KeyContext::new_with_defaults(os);
         editor.add("Editor");
         pane.extend(&editor);
         window.extend(&pane);
@@ -109,13 +110,9 @@ fn shown_key(cx: &mut TestAppContext, menu: &str, name: &str) -> Option<String> 
         let applies = keymap.bindings_for_action(action.as_ref()).find(|binding| binding.predicate().is_none_or(|predicate| predicate.eval(&[window.clone()])));
         let shown = applies
             .or_else(|| keymap.bindings_for_action(action.as_ref()).next())
-            .map(|binding| binding.keystrokes().iter().map(|keystroke| keystroke.inner().unparse(OperatingSystem::Mac)).collect::<Vec<_>>().join(" "));
+            .map(|binding| binding.keystrokes().iter().map(|keystroke| keystroke.inner().unparse(os)).collect::<Vec<_>>().join(" "));
         shown
     })
-}
-
-fn key(source: &'static str) -> Option<String> {
-    Some(Keystroke::parse(source).unwrap().unparse(OperatingSystem::Mac))
 }
 
 #[gpui::test]
@@ -181,31 +178,34 @@ fn check_for_updates_follows_about_where_the_app_updates_itself_and_looks_now(cx
 }
 
 #[gpui::test]
-fn each_item_shows_the_mac_apps_key(cx: &mut TestAppContext) {
+fn each_item_shows_the_platforms_key(cx: &mut TestAppContext) {
     start(cx);
+    let os = cx.read(|cx| cx.platform_info().os);
     for (menu, name, expected) in [
-        ("Kuvo", "Settings…", "cmd-,"),
-        ("Kuvo", "Accounts…", "cmd-shift-k"),
-        ("Kuvo", "Hide Kuvo", "cmd-h"),
-        ("Kuvo", "Hide Others", "cmd-alt-h"),
-        ("Kuvo", "Quit Kuvo", "cmd-q"),
-        ("File", "New Session", "cmd-n"),
-        ("File", "New Project…", "cmd-o"),
-        ("Edit", "Undo", "cmd-z"),
-        ("Edit", "Redo", "cmd-shift-z"),
-        ("Edit", "Cut", "cmd-x"),
-        ("Edit", "Copy", "cmd-c"),
-        ("Edit", "Paste", "cmd-v"),
-        ("Edit", "Select All", "cmd-a"),
-        ("View", "Show Sidebar", "cmd-b"),
-        ("View", "Show Panel", "cmd-alt-0"),
-        ("View", "Show Changes", "cmd-alt-i"),
-        ("View", "Show Files", "cmd-alt-f"),
-        ("View", "Work Queue", "cmd-alt-u"),
-        ("View", "Back", "cmd-["),
-        ("Window", "Minimize", "cmd-m"),
+        ("Kuvo", "Settings…", "secondary-,"),
+        ("Kuvo", "Accounts…", "secondary-shift-k"),
+        ("Kuvo", "Quit Kuvo", "secondary-q"),
+        ("File", "New Session", "secondary-n"),
+        ("File", "New Project…", "secondary-o"),
+        ("Edit", "Undo", "secondary-z"),
+        ("Edit", "Redo", "secondary-shift-z"),
+        ("Edit", "Cut", "secondary-x"),
+        ("Edit", "Copy", "secondary-c"),
+        ("Edit", "Paste", "secondary-v"),
+        ("Edit", "Select All", "secondary-a"),
+        ("View", "Show Sidebar", "secondary-b"),
+        ("View", "Show Panel", "secondary-alt-0"),
+        ("View", "Show Changes", "secondary-alt-i"),
+        ("View", "Show Files", "secondary-alt-f"),
+        ("View", "Work Queue", "secondary-alt-u"),
+        ("View", "Back", "secondary-["),
     ] {
-        assert_eq!(shown_key(cx, menu, name), key(expected), "{menu} › {name}");
+        assert_eq!(shown_key(cx, menu, name), Some(Keystroke::parse_with_os(expected, os).unwrap().unparse(os)), "{menu} › {name}");
+    }
+    // Only macOS binds these. Elsewhere Ctrl+H and Ctrl+M belong to the terminal.
+    for (menu, name, key) in [("Kuvo", "Hide Kuvo", "cmd-h"), ("Kuvo", "Hide Others", "cmd-alt-h"), ("Window", "Minimize", "cmd-m")] {
+        let expected = cfg!(target_os = "macos").then(|| Keystroke::parse(key).unwrap().unparse(os));
+        assert_eq!(shown_key(cx, menu, name), expected, "{menu} › {name}");
     }
     assert_eq!(shown_key(cx, "Window", "Zoom"), None, "Zoom has no key, as on the Mac");
 }

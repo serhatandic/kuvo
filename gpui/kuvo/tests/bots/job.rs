@@ -13,7 +13,7 @@ fn job<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<Workspace>
 }
 
 fn write(cx: &mut VisualTestContext, words: &str) {
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input(words);
     cx.run_until_parked();
 }
@@ -53,7 +53,7 @@ fn a_job_is_read_until_edit_and_only_save_sends_it(cx: &mut TestAppContext) {
     // On with it, and Save.
     click(cx, "bot-job-edit");
     assert_eq!(field(&page, cx), "# Review **releases**");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(bodies(&stand_in, "PATCH", MIRA), vec![json!({ "jobDetails": "# Review **releases**", "jobBase": before })]);
     assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-details") && !shown(cx, "bot-standing-Unsaved changes"));
@@ -100,7 +100,7 @@ fn a_bot_without_a_job_offers_to_write_one(cx: &mut TestAppContext) {
 
     // Emptied again: it has none, and says so.
     click(cx, "bot-job-edit");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     click(cx, "bot-job-save");
     assert_eq!(name_and_job(&page, cx).2, "");
     assert!(shown(cx, "job-empty"));
@@ -157,7 +157,7 @@ fn a_job_changed_meanwhile_is_picked_between_and_neither_is_lost(cx: &mut TestAp
     assert!(!shown(cx, "bot-job-save") && !shown(cx, "bot-job-cancel") && !shown(cx, "bot-edit-error"), "picked first");
     assert_eq!((kept(), field(&page, cx)), ("Theirs".to_owned(), "Mine".to_owned()));
     // Neither the keyboard nor another tab saves over it.
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     click(cx, "bot-tab-settings");
     click(cx, "bot-tab-job");
     assert!(shown(cx, "bot-job-text") && shown(cx, "bot-standing-Unsaved changes"));

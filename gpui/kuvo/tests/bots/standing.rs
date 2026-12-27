@@ -49,7 +49,7 @@ fn docs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Bot
 }
 
 fn write(cx: &mut VisualTestContext, words: &str) {
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input(words);
     cx.run_until_parked();
 }

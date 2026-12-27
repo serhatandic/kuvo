@@ -854,7 +854,7 @@ fn a_field_locked_on_reread_stops_accepting_edits(cx: &mut TestAppContext) {
     vault.becomes(vault_page("l3", Some(("Example", "old", "e3")), 0));
     type_in(&sheet, cx, "name", "Still mine");
     click(cx, "settings-form-username-field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("editable");
     assert_eq!(value(&sheet, cx, "username"), "editable");
 }

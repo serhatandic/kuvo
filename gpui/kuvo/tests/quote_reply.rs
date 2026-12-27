@@ -83,7 +83,7 @@ fn quote_opens_a_reply_box_whose_reply_and_pictures_join_the_message_as_a_chip(c
     let form = folder.path().join("form.png");
     std::fs::write(&form, b"png").unwrap();
     cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths([form.clone()].into_iter().collect()))] });
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     assert_eq!(composer.read_with(cx, |composer, _| composer.reply_attached().to_vec()), [form.clone()], "attached to the reply");

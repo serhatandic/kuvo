@@ -112,7 +112,7 @@ fn of_quick_picks_the_last_is_the_last_its_box_hears_of(cx: &mut TestAppContext)
 fn shift_command_m_opens_it_and_what_is_typed_is_found_and_picked_with_return(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, cx) = conversation(cx, stand_in.clone());
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.run_until_parked();
     assert!(shown(cx, "model-picker"));
     // Every provider's, searched as typed: "gem" is Gemini, wherever it is.
@@ -131,7 +131,7 @@ fn the_arrows_and_command_numbers_pick_from_the_list_shown_and_escape_closes(cx:
     let (_, cx) = conversation(cx, stand_in.clone());
     click(cx, "model-chip");
     // ⌘2: the second of Anthropic's.
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     cx.run_until_parked();
     assert_eq!(picked(&stand_in), vec![json!({ "providerID": "anthropic", "id": "claude-sonnet-5-5" })]);
     click(cx, "model-chip");
@@ -153,7 +153,7 @@ fn return_on_a_star_stars_it_and_picks_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, cx) = conversation(cx, stand_in.clone());
     cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.simulate_input("gpt-6");
     cx.run_until_parked();
     for _ in 0..30 {
@@ -237,7 +237,7 @@ fn hundreds_of_models_open_with_only_those_in_sight_drawn_and_any_is_found(cx: &
     cx.run_until_parked();
     assert!(shown(cx, "model-row-openrouter/model-596"));
     // ⌘1 picks the best match, at the top.
-    cx.simulate_keystrokes("cmd-1");
+    cx.simulate_keystrokes("secondary-1");
     cx.run_until_parked();
     assert_eq!(picked(&stand_in), vec![json!({ "providerID": "openrouter", "id": "model-596" })]);
 }
@@ -416,7 +416,7 @@ fn two_accounts_list_the_models_once_under_a_switch_and_a_new_session_runs_on_th
     assert!(shown(cx, "model-picker"), "and isn't picking a model");
     assert!(shown(cx, "model-row-claude-code@account1/sonnet") && !shown(cx, "model-row-claude-code/sonnet"));
     // ⌘3 is the third model, as with one account: Opus, on Work.
-    cx.simulate_keystrokes("cmd-3");
+    cx.simulate_keystrokes("secondary-3");
     cx.run_until_parked();
     assert!(!shown(cx, "model-picker"));
     let field = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().clone());
@@ -453,7 +453,7 @@ fn a_search_finds_each_accounts_model_and_hides_the_switch(cx: &mut TestAppConte
     assert!(shown(cx, "model-row-claude-code/opus") && shown(cx, "model-row-claude-code@account1/opus"));
     assert!(!shown(cx, "model-account-switch"));
     // By its account's name too.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("haiku work");
     cx.run_until_parked();
     assert!(shown(cx, "model-row-claude-code@account1/haiku") && !shown(cx, "model-row-claude-code/haiku"));
@@ -551,12 +551,14 @@ fn the_columns_header_lines_are_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_search_row_says_its_account_whole_on_a_second_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Ultra"))]);
+    // Both parts must fit even with a wide fallback font. A longer login can hide the plan.
+    let logins = ["sam@a.test", "sam@b.test"];
+    stand_in.claude_accounts(&[(logins[0], Some("Ultra")), (logins[1], Some("Ultra"))]);
     let (_, cx) = landing(cx, stand_in.clone());
     click(cx, "model-chip");
     cx.simulate_input("opus 5.5");
     cx.run_until_parked();
-    for (row, login) in [("claude-code/opus", "sam@example.com"), ("claude-code@account1/opus", "sam@studio.example")] {
+    for (row, login) in [("claude-code/opus", logins[0]), ("claude-code@account1/opus", logins[1])] {
         let whole = bounds(cx, &format!("model-row-{row}")).unwrap();
         let plan = bounds(cx, &format!("model-from-{row}-first")).unwrap_or_else(|| panic!("{row} says where it's from on a second line"));
         let rest = bounds(cx, &format!("model-from-{row}-rest")).unwrap();
@@ -1292,14 +1294,14 @@ fn asking_for_the_models_again_takes_no_room_and_nothing_new_goes_away_by_itself
 
     // By its key, from the search: under way, and not to press twice.
     stand_in.set_look_pressed(look(Some(json!({ "tone": "busy", "title": "Asking" })), None, json!([])));
-    cx.simulate_keystrokes("cmd-r");
+    cx.simulate_keystrokes("secondary-r");
     cx.run_until_parked();
     let asked = stand_in.seen_at("POST", "kuvo/models/look");
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].body, Some(json!({ "provider": "claude-code" })));
     assert!(shown(cx, "model-look-refresh-turning") && shown(cx, "model-look-refresh-note") && !shown(cx, "model-look"));
     click(cx, "model-look-refresh");
-    cx.simulate_keystrokes("cmd-r");
+    cx.simulate_keystrokes("secondary-r");
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/models/look").len(), 1);
 

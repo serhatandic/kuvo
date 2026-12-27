@@ -1028,7 +1028,7 @@ fn the_app_closes_around_chief_with_three_first_jobs(cx: &mut TestAppContext) {
     let (workspace, cx) = app(cx, &stand_in);
     // Nothing of the app is there, nor does it take a key, until then.
     assert!(shown(cx, "opening") && !shown(cx, "column-settings"));
-    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_keystrokes("secondary-n");
     cx.run_until_parked();
     let greeted = || stand_in.seen_at("POST", "kuvo/bots/bot_chief/seen").len();
     assert!(shown(cx, "opening") && !stand_in.welcomed() && greeted() == 0);
@@ -1448,7 +1448,7 @@ fn with_nobody_signed_in_the_apps_keys_work(cx: &mut TestAppContext) {
     let (workspace, cx) = app(cx, &stand_in);
     starts(&workspace, cx);
     assert!(over(&workspace, cx).is_none() && shown(cx, "chief-needs-agent") && !shown(cx, "composer-card"));
-    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_keystrokes("secondary-n");
     cx.run_until_parked();
     assert!(!chief_chat(&workspace, cx), "a new session");
     cx.dispatch_action(kuvo::area::ShowBots);
@@ -1475,7 +1475,7 @@ fn the_plans_over_the_app_keep_the_keys(cx: &mut TestAppContext) {
     run_for(cx, 0.6);
     let opening = over(&workspace, cx).expect("the plans");
     assert!(shown(cx, "opening-go") && !shown(cx, "opening-join"), "from the app, joining others is in Settings");
-    for keys in ["cmd-n", "cmd-,", "ctrl-2", "cmd-backspace", "cmd-b"] {
+    for keys in ["secondary-n", "secondary-,", "ctrl-2", "secondary-backspace", "secondary-b"] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert!(chief_chat(&workspace, cx) && over(&workspace, cx).is_some() && shown(cx, "column-settings"), "{keys}");
@@ -1487,7 +1487,7 @@ fn the_plans_over_the_app_keep_the_keys(cx: &mut TestAppContext) {
     press(cx, "escape");
     run_for(cx, 0.6);
     assert!(over(&workspace, cx).is_none());
-    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_keystrokes("secondary-n");
     cx.run_until_parked();
     assert!(!chief_chat(&workspace, cx));
 }

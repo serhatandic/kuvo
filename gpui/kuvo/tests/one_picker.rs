@@ -129,7 +129,7 @@ fn command_2_picks_the_second_of_the_providers_models(cx: &mut TestAppContext) {
     click(cx, "model-rail-codex");
     // Codex's first seven, then "Show more" for the rest.
     assert!(shown(cx, "model-show-more") && !shown(cx, "model-row-codex-cli/gpt-5.5"));
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     cx.run_until_parked();
     assert!(!shown(cx, "model-picker"));
     let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
@@ -150,7 +150,7 @@ fn a_model_starred_from_a_search_is_kept_in_favourites_by_the_box(cx: &mut TestA
     click(cx, "model-star-codex-cli/gpt-6-luna");
     assert!(shown(cx, "model-picker"), "starring isn't picking");
     assert_eq!(stand_in.starred(), vec![("codex-cli".to_owned(), "gpt-6-luna".to_owned())]);
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     click(cx, "model-rail-starred");
     assert!(shown(cx, "model-row-codex-cli/gpt-6-luna") && !shown(cx, "model-row-anthropic/claude-opus-5-5"));
     assert!(stand_in.seen_at("POST", "kuvo/sessions").is_empty(), "nothing started");

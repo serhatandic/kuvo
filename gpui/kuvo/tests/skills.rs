@@ -101,7 +101,7 @@ fn a_new_skill_starts_in_no_project_and_leaves_the_one_picked_for_new_sessions(c
     assert_eq!(place(cx), StartIn::Chat);
     // Back to what's begun, it still starts there.
     cx.dispatch_action(kuvo::area::ShowMarketplace);
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert_eq!(place(cx), StartIn::Chat);
     cx.simulate_input("release notes");
@@ -117,7 +117,7 @@ fn a_new_skill_starts_in_no_project_and_leaves_the_one_picked_for_new_sessions(c
     skill(cx);
     workspace.update_in(cx, |workspace, _, cx| workspace.pick_place(other.clone(), cx));
     assert_eq!(place(cx), other);
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.dispatch_action(kuvo::NewSession);
     cx.run_until_parked();
     assert_eq!(place(cx), picked);
@@ -137,7 +137,7 @@ fn change_opens_a_chat_with_the_skill_on_its_card(cx: &mut TestAppContext) {
     assert_eq!(chat(&workspace, cx).1, "Change the skill release so that it asks first");
     assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/{session}/messages")).is_empty(), "nothing is sent");
     // Back goes to the skill it was asked from.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert!(shown(cx, "market-page-change"));
 }

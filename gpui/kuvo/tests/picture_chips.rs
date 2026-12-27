@@ -39,7 +39,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContext) {
 /// Files copied in the Finder, pasted.
 fn paste_files(paths: &[std::path::PathBuf], cx: &mut VisualTestContext) {
     cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths.iter().cloned().collect()))] });
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
 }
 
@@ -67,7 +67,7 @@ fn an_attachments_name_is_a_chip_one_backspace_takes_with_its_file(cx: &mut Test
     assert_eq!(chips, [(0..12, " fridge.png ".to_owned()), (23..34, " crash.log ".to_owned())]);
 
     // The caret steps over a chip whole, never into it.
-    cx.simulate_keystrokes("cmd-left right");
+    cx.simulate_keystrokes("home right");
     assert_eq!(written(&composer, cx).1, 12..12, "past the whole chip");
     cx.simulate_keystrokes("left");
     assert_eq!(written(&composer, cx).1, 0..0, "back before it");
@@ -77,11 +77,11 @@ fn an_attachments_name_is_a_chip_one_backspace_takes_with_its_file(cx: &mut Test
     assert_eq!(written(&composer, cx), (" what's in [crash.log] ".to_owned(), 0..0), "the chip gone whole, the caret where it was");
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [log.clone()], "its picture went with it");
     // (Not undone: the name would come back for a file that's gone.)
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(written(&composer, cx).0, " what's in [crash.log] ");
 
     // So does one at the end, by Backspace from after it.
-    cx.simulate_keystrokes("cmd-down backspace backspace");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-down backspace backspace" } else { "ctrl-end backspace backspace" });
     assert_eq!(written(&composer, cx).0, " what's in ");
     assert!(composer.read_with(cx, |composer, _| composer.attached().is_empty()));
 }

@@ -941,7 +941,7 @@ fn stage_viewer_opens_from_composer_attachments_and_side_panel_images(cx: &mut T
 
     // 2. Files side panel image opens Stage viewer via "View Image".
     stand_in.put_file(&format!("{WEBSITE}/public/favicon.png"), png);
-    cx.simulate_keystrokes("cmd-alt-f");
+    cx.simulate_keystrokes("secondary-alt-f");
     cx.run_until_parked();
     click(cx, &format!("tree-{WEBSITE}/public"));
     click(cx, &format!("tree-{WEBSITE}/public/favicon.png"));
@@ -957,7 +957,7 @@ fn stage_viewer_opens_from_composer_attachments_and_side_panel_images(cx: &mut T
         vec![json!({ "path": "public/favicon.png", "group": "unstaged", "status": "modified", "scope": "unstaged" })],
     );
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     let changes = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).changes().unwrap());
     changes.update(cx, |view, cx| view.take(client.git_files(WEBSITE), cx));

@@ -67,7 +67,7 @@ fn log(count: usize) -> String {
 /// Pastes `text` where you're writing, as ⌘V does.
 fn paste(cx: &mut VisualTestContext, text: &str) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
 }
 

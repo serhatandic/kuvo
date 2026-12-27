@@ -101,7 +101,7 @@ fn a_chief_still_being_made_is_awaited_without_an_empty_view_first(cx: &mut Test
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert!(!shown(cx, "awaiting-chief") && shown(cx, "chief-sign-in"));
     // It's where the window starts: there's nothing before it to go back to.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
 }
@@ -125,7 +125,7 @@ fn a_chief_that_does_not_come_leaves_a_new_session_to_start(cx: &mut TestAppCont
 #[gpui::test]
 fn going_elsewhere_while_chief_is_awaited_stays_there(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = awaiting_chief(cx);
-    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_keystrokes("secondary-n");
     cx.run_until_parked();
     assert!(!shown(cx, "awaiting-chief") && shown(cx, "composer-card"), "a new session was asked for");
     stand_in.with_chief(true);
@@ -295,13 +295,14 @@ fn control_1_and_the_shortcut_open_chief_unless_another_bot_was_last_open(cx: &m
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_mira"));
     // ⇧⌘C goes to Chief from anywhere.
     cx.dispatch_action(kuvo::area::ShowSessions);
-    cx.simulate_keystrokes("cmd-shift-c");
+    cx.simulate_keystrokes("secondary-shift-c");
     cx.run_until_parked();
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
     // Help › Keyboard Shortcuts lists it.
     let listed = cx.update(|_, cx| kuvo::settings::shortcuts::read(cx));
-    assert!(listed.iter().any(|shortcut| shortcut.title == "Show Chief" && shortcut.keys == "⇧⌘C"), "{listed:?}");
+    let keys = if cfg!(target_os = "macos") { "⇧⌘C" } else { "⌃⇧C" };
+    assert!(listed.iter().any(|shortcut| shortcut.title == "Show Chief" && shortcut.keys == keys), "{listed:?}");
 }
 
 #[gpui::test]

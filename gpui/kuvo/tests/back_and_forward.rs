@@ -112,9 +112,9 @@ fn back_from_an_item_opened_in_a_bots_conversation_is_that_conversation(cx: &mut
     assert_eq!(place(&workspace, cx), chat);
     click(cx, "item-chip-234");
     assert_eq!(place(&workspace, cx), item_234());
-    keys(cx, "cmd-[");
+    keys(cx, "secondary-[");
     assert_eq!(place(&workspace, cx), chat);
-    keys(cx, "cmd-]");
+    keys(cx, "secondary-]");
     assert_eq!(place(&workspace, cx), item_234());
 }
 
@@ -153,9 +153,9 @@ fn back_from_an_item_opened_in_a_session_is_that_session_and_forward_the_item(cx
     assert_eq!(place(&workspace, cx), session);
     click(cx, "item-chip-234");
     assert_eq!(place(&workspace, cx), item_234());
-    keys(cx, "cmd-[");
+    keys(cx, "secondary-[");
     assert_eq!(place(&workspace, cx), session);
-    keys(cx, "cmd-]");
+    keys(cx, "secondary-]");
     assert_eq!(place(&workspace, cx), item_234());
 }
 
@@ -178,7 +178,7 @@ fn back_to_a_conversation_is_back_where_it_was_read(cx: &mut TestAppContext) {
     assert_eq!(place(&workspace, cx).2.as_deref(), Some("ses_cms"));
     assert!(reading(&workspace, cx).1, "another conversation opens at its latest");
 
-    keys(cx, "cmd-[");
+    keys(cx, "secondary-[");
     // (Its rows, as the box hands them to the conversation opened again.)
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_lighthouse", window, cx));
     cx.run_until_parked();
@@ -187,7 +187,7 @@ fn back_to_a_conversation_is_back_where_it_was_read(cx: &mut TestAppContext) {
     assert_eq!(place(&workspace, cx).2.as_deref(), Some("ses_lighthouse"));
     assert_eq!(reading(&workspace, cx), read_up, "where it was read, not its end");
 
-    keys(cx, "cmd-]");
+    keys(cx, "secondary-]");
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_cms", window, cx));
     cx.run_until_parked();
     assert_eq!(place(&workspace, cx).2.as_deref(), Some("ses_cms"));

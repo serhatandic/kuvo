@@ -105,7 +105,7 @@ fn tab_the_arrow_and_its_key_write_it_and_send_nothing(cx: &mut TestAppContext) 
         // It's ordinary text: written on, and undone.
         cx.simulate_input(" Thanks");
         assert_eq!(written(&composer, cx).0, format!("{SHORT} Thanks"));
-        press(cx, "cmd-a backspace");
+        press(cx, "secondary-a backspace");
         assert_eq!(offered(&composer, cx).as_deref(), Some(SHORT), "{how}: the box empty again, it's back");
     }
     assert_eq!(sent(&stand_in), 0);
@@ -125,7 +125,7 @@ fn escape_puts_it_away_for_that_answer_only(cx: &mut TestAppContext) {
     // Nothing shows: → and Tab write nothing.
     press(cx, "right tab");
     assert_eq!(written(&composer, cx).0.trim(), "");
-    press(cx, "cmd-a backspace");
+    press(cx, "secondary-a backspace");
     suggest(&composer, cx, "msg_r9", LONG);
     assert_eq!(offered(&composer, cx).as_deref(), Some(LONG));
 }
@@ -140,7 +140,7 @@ fn what_you_write_attach_or_are_asked_comes_first(cx: &mut TestAppContext) {
     assert_eq!(offered(&composer, cx), None);
     press(cx, "left right tab");
     assert_eq!(written(&composer, cx).0.trim_end(), "Or soup");
-    press(cx, "cmd-a backspace");
+    press(cx, "secondary-a backspace");
     assert!(offered(&composer, cx).is_some());
     // It stays while the agent goes on with other work, and something waits its turn (#6791).
     composer.update(cx, |composer, cx| {
@@ -151,7 +151,7 @@ fn what_you_write_attach_or_are_asked_comes_first(cx: &mut TestAppContext) {
     assert!(offered(&composer, cx).is_some());
     press(cx, "tab");
     assert_eq!(written(&composer, cx).0, SHORT);
-    press(cx, "cmd-a backspace");
+    press(cx, "secondary-a backspace");
     composer.update(cx, |composer, cx| {
         composer.set_running(false, cx);
         composer.set_has_queue(false, cx);
@@ -208,7 +208,7 @@ fn a_long_one_wraps_and_taking_it_moves_nothing(cx: &mut TestAppContext) {
     press(cx, "tab");
     assert_eq!(written(&composer, cx).0, LONG);
     assert_eq!(places(cx), shown, "taken, nothing moved");
-    press(cx, "cmd-a backspace escape");
+    press(cx, "secondary-a backspace escape");
     assert_eq!(places(cx), before, "put away, the box is as it was");
 }
 
