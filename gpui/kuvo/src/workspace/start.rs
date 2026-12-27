@@ -794,16 +794,15 @@ impl Workspace {
 
     pub(super) fn composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ComposerEvent::Started { session, project, files, first, computer, .. } => {
+            ComposerEvent::Started(start) => {
+                let (session, project, computer) = (&start.session, &start.project, &start.computer);
                 self.started.insert(session.clone(), project.clone());
                 if let Some(computer) = computer {
                     self.started_on.insert(session.clone(), computer.clone());
                 }
                 let client = self.client_for(session).unwrap_or_else(|| self.client.clone());
                 let composer = self.composer_on(session, client, computer.clone(), window, cx);
-                composer.update(cx, |composer, cx| {
-                    composer.queue_first(session, first.clone(), files.clone(), cx);
-                });
+                composer.update(cx, |composer, cx| composer.queue_started(start, cx));
                 // Opened, unless you've gone to another conversation meanwhile, or started
                 // writing the next one.
                 let writing_next = !self.landing.read(cx).field().read(cx).text().trim().is_empty() || !self.landing.read(cx).attached().is_empty();

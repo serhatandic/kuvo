@@ -273,6 +273,7 @@ const PROVIDER_ALIASES: &[(&str, &str)] = &[
 const AGENT_MARKS: &[(&str, &str)] = &[
     ("claude-code", "claude"),
     ("codex-cli", "codex"),
+    ("opencode-agent", "opencode"),
     // (Retired: its old conversations and past usage still show whose they were.)
     ("grok-cli", "grok"),
     ("cursor", "cursor"),
@@ -284,7 +285,7 @@ const AGENT_MARKS: &[(&str, &str)] = &[
 /// one of the engine's providers.
 pub fn is_agent_provider(provider: &str) -> bool {
     let base = provider.split('@').next().unwrap_or(provider).trim().to_lowercase();
-    base == "opencode-agent" || AGENT_MARKS.iter().any(|(id, _)| *id == base)
+    AGENT_MARKS.iter().any(|(id, _)| *id == base)
 }
 
 /// The mark a model's provider is drawn with (an engine provider's, or a coding agent's), and the
@@ -625,6 +626,8 @@ mod tests {
             ("claude", "claude"),
             ("codex-cli", "codex"),
             ("codex-cli@personal", "codex"),
+            ("opencode-agent", "opencode"),
+            ("opencode-agent@work", "opencode"),
             ("codex", "codex"),
             ("antigravity", "antigravity"),
             ("antigravity@work", "antigravity"),

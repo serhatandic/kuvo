@@ -990,7 +990,7 @@ impl ConversationView {
         match &self.bot {
             Some(Whose { look: Some(look), .. }) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into() },
             Some(_) => Worker::Bot { shape: Shape::Round, color: "graphite".into() },
-            None => Worker::Agent(self.composer.read(cx).model().map(|model| model.provider_id).unwrap_or_default().into()),
+            None => Worker::Agent(self.composer.read(cx).working_provider().unwrap_or_default().into()),
         }
     }
 
