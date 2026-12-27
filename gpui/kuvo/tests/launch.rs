@@ -20,7 +20,7 @@ use kuvo::this_kuvo::{ASKS_EVERY, SILENT_AFTER, STOPPED_AFTER, Stands};
 use kuvo::workspace::BoxState;
 use kuvo::yours::{self, Change, FirstMinutes};
 use kuvo_box::install::stand_in::Bundle;
-use kuvo_box::install::{Installer, OnlyAttaches, Progress, Step, Verb};
+use kuvo_box::install::{Installer, OnlyAttaches, Progress, Step};
 use kuvo_ui::{Appearance, Theme};
 
 mod support;

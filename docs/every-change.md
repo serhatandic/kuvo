@@ -19,7 +19,6 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Chief’s list of first steps is gone.
 - A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
 
-- Watching a fast sequence of commands on another computer uses less data. Kuvo can show each command’s label without downloading the conversation again.
 - When a computer’s disk is full, Kuvo goes on answering there, says what it couldn’t save, and works again once there’s room, without a restart. Before, parts of it could stop until it was started again. A full disk no longer closes the app either, where what it says goes into a file.
 - The Files panel refreshes when a bot’s computer connects or restarts. Following a link back to a conversation brings back suggestions and checks the project’s current questions.
 - Watching commands on another computer uses less data. Kuvo gets each label without downloading the conversation again and skips extra updates that Activity already receives.
