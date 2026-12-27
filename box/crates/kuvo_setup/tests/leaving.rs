@@ -536,10 +536,40 @@ fn a_removal_whose_startup_entries_stay_leaves_kuvo_able_to_start() {
     });
 
     let error = refused.unwrap_err().to_string();
-    assert!(error.contains("the crontab can't be read"), "{error}");
+    assert_eq!(error, "Kuvo’s startup entries couldn’t be removed: the crontab can't be read. Nothing was deleted.");
     assert!(!home.join("run/off").exists(), "Kuvo can start again and say why");
     assert!(home.join("data/opencode/auth.json").is_file(), "nothing was removed");
     assert!(scratch.asked().is_empty(), "nothing was signed out");
+}
+
+/// The system names its errors by a code. That's never what a person is told.
+#[test]
+fn a_removal_the_system_stops_says_so_in_words() {
+    for choice in [Choice::Keep, Choice::All] {
+        let scratch = Scratch::new();
+        let refused = leaving::finish(&scratch.places(Platform::Linux), choice, None, &mut || Err(std::io::Error::from_raw_os_error(1)));
+        assert_eq!(refused.unwrap_err().to_string(), "Kuvo’s startup entries couldn’t be removed. Nothing was deleted.");
+    }
+    let scratch = Scratch::new();
+    let job = leaving::Job { choice: Choice::All, after: 1, backup: None, left_setup: true, format_version: 1 };
+    for code in [1, 13, 28, 5] {
+        let error = std::io::Error::from_raw_os_error(code);
+        for error in [std::io::Error::new(error.kind(), format!("run/off: {error}")), error] {
+            assert!(leaving::give_up(&scratch.home(), &job, &error));
+            let said = leaving::failed(&scratch.home()).unwrap();
+            assert!(!said.contains("os error") && !said.contains("run/off") && said.ends_with(". This computer has left your setup already."), "{said}");
+        }
+    }
+    // (What Kuvo says of one itself is what to do: that's told, whatever its kind and what's around it.)
+    let job = leaving::Job { left_setup: false, ..job };
+    for (kind, words) in [
+        (std::io::ErrorKind::PermissionDenied, "Another program has something in Kuvo’s folder open. Close the terminals, then try again."),
+        (std::io::ErrorKind::WouldBlock, "Kuvo is being installed or removed here already. Wait until that’s done, then try again."),
+    ] {
+        assert!(leaving::give_up(&scratch.home(), &job, &std::io::Error::other(std::io::Error::new(kind, words))));
+        assert_eq!(leaving::failed(&scratch.home()).unwrap(), words);
+    }
+    assert!(leaving::told(&std::io::Error::other(std::io::Error::from_raw_os_error(13))).contains("Check that you own"), "the kind within counts");
 }
 
 /// An old daily-backup configuration cannot block a new removal.
@@ -615,13 +645,13 @@ fn a_removal_given_up_on_says_why_and_is_over() {
     job.write(&home).unwrap();
     leaving::note_asked(&home, Some(Choice::All)).unwrap();
     write(&home.join("run/off"), "");
-    assert!(leaving::give_up(&home, &job, "the crontab can't be read"), "its folder is there to start");
-    assert_eq!(leaving::failed(&home).as_deref(), Some("the crontab can't be read"));
+    assert!(leaving::give_up(&home, &job, &std::io::Error::other("the crontab can't be read")), "its folder is there to start");
+    assert_eq!(leaving::failed(&home).as_deref(), Some("the crontab can't be read."));
     assert!(!leaving::asked(&home) && leaving::Job::read(&home).unwrap().is_none());
     assert!(!home.join("run/off").exists());
 
     fs::remove_dir_all(&home).unwrap();
-    assert!(!leaving::give_up(&home, &job, "erased"), "nothing to start, and nothing is written back");
+    assert!(!leaving::give_up(&home, &job, &std::io::Error::other("erased")), "nothing to start, and nothing is written back");
     assert!(!home.exists());
 }
 
@@ -817,7 +847,7 @@ fn what_cant_be_deleted_is_named_and_stops_nothing_else() {
     let aside = receipts(&scratch).join(format!("erase-removal-{}", std::process::id()));
     let kept = aside.join("data/opencode/worktree/a51f30/gentle-otter-2/dist");
     assert_eq!(report.problems.len(), 1, "{report:?}");
-    assert!(report.problems[0].starts_with(&format!("{}", kept.display())) && report.problems[0].contains(" stays: "), "{report:?}");
+    assert_eq!(report.problems[0], format!("{} stays. You can delete it yourself.", kept.display()));
     let note = receipts(&scratch).join("removal-going.json");
     let mut left = files_in(&receipts(&scratch));
     left.retain(|file| !file.starts_with(&kept));

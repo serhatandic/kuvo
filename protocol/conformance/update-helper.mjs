@@ -350,6 +350,14 @@ esac
   assert.equal(fs.existsSync(path.join(home, "run/off")), true, "one that was off already stays off");
   fs.rmSync(path.join(home, "run/off"));
   fs.rmSync(path.join(tools, "deny"));
+  // (One the system itself refuses: what it calls that is for the log.)
+  fs.chmodSync(path.join(tools, "crontab"), 0o600);
+  const refused = call();
+  assert.equal(refused.status, 1);
+  assert.equal(JSON.parse(refused.stdout).message, "Kuvo’s startup entries couldn’t be removed. Nothing was deleted. Run uninstall again to go on with it.");
+  assert.match(refused.stderr, /os error 13/);
+  assert.equal(fs.existsSync(path.join(home, "run/off")), false);
+  fs.chmodSync(path.join(tools, "crontab"), 0o700);
   const removed = call();
   assert.equal(removed.status, 0, removed.stderr);
   assert.equal(JSON.parse(removed.stdout).crontab, true);

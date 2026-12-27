@@ -642,37 +642,7 @@ fn wipe_member(home: &Home) -> Outcome {
 }
 
 fn uninstall(home: &Home, check: bool) -> Outcome {
-    let startup = |_check| {
-        let _fence = if _check {
-            None
-        } else {
-            Some(kuvo_keeper::rescue::fence_uninstall(home)?)
-        };
-        let rescue = kuvo_keeper::rescue::uninstall(home, _check)?;
-        #[cfg(target_os = "macos")]
-        let merge = |legacy: Option<bool>| match (legacy, rescue) {
-            (Some(a), Some(b)) => Some(a || b),
-            (value, None) | (None, value) => value,
-        };
-        #[cfg(target_os = "linux")]
-        let _ = rescue;
-        Ok(kuvo_setup::uninstall::StartupEntries {
-            #[cfg(unix)]
-            crontab: kuvo_keeper::crontab::uninstall(home, _check)?,
-            #[cfg(not(unix))]
-            crontab: None,
-            #[cfg(target_os = "macos")]
-            launch_agent: merge(kuvo_keeper::mac_helper::uninstall(home, _check)?),
-            #[cfg(not(target_os = "macos"))]
-            launch_agent: None,
-            #[cfg(target_os = "linux")]
-            windows_task: kuvo_keeper::wsl_task::uninstall(home, _check)?,
-            #[cfg(windows)]
-            windows_task: rescue,
-            #[cfg(target_os = "macos")]
-            windows_task: None,
-        })
-    };
+    let startup = |check| kuvo_setup::leaving::startup_entries(home, check);
     #[cfg(unix)]
     let outcome = if check {
         kuvo_setup::uninstall::run(home, true, startup)
