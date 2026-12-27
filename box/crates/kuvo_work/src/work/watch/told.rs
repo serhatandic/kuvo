@@ -1,5 +1,5 @@
 //! What the work watcher keeps in `run/work`: what waits to be told each conversation
-//! (`wakes.json`, gathered until it's sent, so none is lost to the box starting again), what each
+//! (batches beginning with asks in `TOLD.askBatches`, other news in `wakes.json`), what each
 //! followed session's starter was told and when the box last heard of any (`kuvo_store::work::TOLD`),
 //! and which sessions you stopped (`stopped.json`).
 
@@ -54,6 +54,25 @@ impl Waiting {
     }
 }
 
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnReceipt {
+    Ended,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AskLetter {
+    pub peer: String,
+    pub starter: String,
+    pub id: String,
+    pub reminder: bool,
+    pub before: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<TurnReceipt>,
+    pub legacy: bool,
+}
+
 /// A report of `session`, and what's noted as it's told.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -65,6 +84,8 @@ pub struct Report {
 pub struct AskLine {
     pub session: String,
     pub ask: String,
+    #[serde(default)]
+    pub reminder: bool,
 }
 
 /// A message of its sessions' news sent to a conversation, which may still wait there unread: its
@@ -123,6 +144,12 @@ pub struct SessionTold {
     /// News message IDs for the exact asks told to the starter.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askNews")]
     pub ask_news: BTreeMap<String, String>,
+    /// The second message, separate so the activity link still opens the first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askReminder")]
+    pub ask_reminder: BTreeMap<String, String>,
+    /// The latest letter to another computer for each ask.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askLetters")]
+    pub ask_letters: BTreeMap<String, AskLetter>,
     /// Asks queued for news by this watcher, but not yet assigned a message ID.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "askNewsPending")]
     pub ask_news_pending: Vec<String>,
@@ -405,7 +432,7 @@ impl Folded {
 pub struct Kept {
     folder: PathBuf,
     /// Kept open for as long as the watcher is there.
-    _database: Arc<work::Database>,
+    database: Arc<work::Database>,
     /// The watcher's own: none heard for another's.
     pub hearing: Arc<Mutex<Hearing>>,
 }
@@ -434,7 +461,7 @@ impl Kept {
     pub fn new(run: &std::path::Path) -> Self {
         Self {
             folder: run.join("work"),
-            _database: work::database(run),
+            database: work::database(run),
             hearing: Arc::default(),
         }
     }
@@ -466,10 +493,22 @@ impl Kept {
         self.io(|kept| kept.waiting_now()).await
     }
 
-    fn waiting_now(&self) -> Map<String, Value> {
+    fn other_news(&self) -> Map<String, Value> {
         read(&self.folder.join("wakes.json"))
             .and_then(|kept| kept.as_object().cloned())
             .unwrap_or_default()
+    }
+
+    fn ask_batches(&self) -> Map<String, Value> {
+        self.database.read(|tables| tables.ask_batches())
+            .inspect_err(|error| eprintln!("Kuvo could not read questions waiting to go: {error}"))
+            .unwrap_or_default()
+    }
+
+    fn waiting_now(&self) -> Map<String, Value> {
+        let mut all = self.other_news();
+        all.extend(self.ask_batches());
+        all
     }
 
     pub async fn waiting_for(&self, starter: &str) -> Option<Waiting> {
@@ -484,9 +523,34 @@ impl Kept {
         &self,
         change: impl FnOnce(&mut Map<String, Value>) -> T,
     ) -> T {
-        let mut waiting = self.waiting_now();
+        // Keep each new batch of asks in its own row, including through retries.
+        // Finish an existing batch wherever it started. On rollback an older
+        // version may have left more news for the same starter in wakes.json.
+        let other = self.other_news();
+        let asks = self.ask_batches();
+        let mut waiting = other.clone();
+        waiting.extend(asks.clone());
         let made = change(&mut waiting);
-        self.write("wakes.json", &waiting);
+        let mut batches = Map::new();
+        waiting.retain(|starter, batch| {
+            if asks.contains_key(starter) || (!other.contains_key(starter) && batch["asks"] == true) {
+                batches.insert(starter.clone(), batch.take());
+                false
+            } else {
+                true
+            }
+        });
+        for starter in asks.keys() {
+            if let Some(older) = other.get(starter) {
+                waiting.insert(starter.clone(), older.clone());
+            }
+        }
+        if asks != batches {
+            self.change_told_now(|told| told["askBatches"] = Value::Object(batches), None, now());
+        }
+        if other != waiting {
+            self.write("wakes.json", &waiting);
+        }
         made
     }
 
@@ -533,7 +597,7 @@ impl Kept {
                     now.lines.drain(..sent.lines.min(now.lines.len()));
                 }
                 keep(all, &starter, now)
-            })
+            }) || kept.other_news().contains_key(&starter)
         })
         .await
     }
@@ -717,7 +781,7 @@ impl Kept {
             let mut kept = Waiting::of(all.get(starter));
             for (ask, line) in &untold {
                 if let Some(ask) = ask {
-                    kept.ask_lines.insert(line.clone(), AskLine { session: session.to_owned(), ask: ask.clone() });
+                    kept.ask_lines.insert(line.clone(), AskLine { session: session.to_owned(), ask: ask.clone(), reminder: false });
                 }
             }
             kept.lines.extend(untold.iter().map(|(_, line)| line.clone()));
@@ -728,6 +792,31 @@ impl Kept {
             self.note_told_now(session, Note { ask, ..Note::default() }, from);
         }
         true
+    }
+
+    /// Put the reminder in the usual durable queue. Until it gets a message
+    /// ID, the queued line itself is the receipt, also after a restart.
+    pub async fn remind(&self, starter: &str, session: &str, ask: &str, line: String) -> bool {
+        let (starter, session, ask) = (starter.to_owned(), session.to_owned(), ask.to_owned());
+        self.save(move |kept| {
+            let its = kept.session_told_now(&session);
+            if !its.told_ask(Some(&ask)) || its.ask_handed_on.contains(&ask)
+                || its.ask_reminder.contains_key(&ask) || its.ask_letters.get(&ask).is_some_and(|letter| letter.reminder)
+            {
+                return false;
+            }
+            kept.change_waiting_now(|all| {
+                let mut waiting = Waiting::of(all.get(&starter));
+                if waiting.ask_lines.values().any(|item| item.session == session && item.ask == ask) {
+                    return false;
+                }
+                waiting.ask_lines.insert(line.clone(), AskLine { session, ask, reminder: true });
+                waiting.lines.push(line);
+                waiting.asks = true;
+                all.insert(starter, json!(waiting));
+                true
+            })
+        }).await
     }
 
     /// A settled ask is no longer news that has been told. If the same native
@@ -749,6 +838,8 @@ impl Kept {
                 };
                 its.asks.retain(|each| each != ask);
                 its.ask_news.remove(ask);
+                its.ask_reminder.remove(ask);
+                its.ask_letters.remove(ask);
                 its.ask_news_pending.retain(|each| each != ask);
                 its.ask_news_suppressed.retain(|each| each != ask);
                 its.ask_handed_on.retain(|each| each != ask);
@@ -803,7 +894,9 @@ impl Kept {
                 if let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) {
                     if its.told_ask(Some(&ask.ask)) {
                         its.ask_news_pending.retain(|pending| *pending != ask.ask);
-                        its.ask_news.insert(ask.ask, message.to_owned());
+                        let map = if ask.reminder { &mut its.ask_reminder } else { &mut its.ask_news };
+                        map.insert(ask.ask.clone(), message.to_owned());
+                        its.ask_letters.remove(&ask.ask);
                         *row = json!(its);
                     }
                 }
@@ -866,6 +959,13 @@ impl Kept {
             .filter_map(|row| serde_json::from_value::<Waiting>(row).ok())
             .flat_map(|waiting| waiting.ask_lines.into_values())
             .map(|ask| (ask.session, ask.ask)).collect();
+        // The previous resident could have stopped between saving a queued
+        // line and noting its native ID. Restore it before catch-up scans asks.
+        for (session, ask) in &waiting {
+            if !self.session_told_now(session).told_ask(Some(ask)) {
+                self.note_told_now(session, Note { ask: Some(ask.clone()), ..Note::default() }, None);
+            }
+        }
         self.change_told_now(|told| {
             let Some(sessions) = told["sessions"].as_object_mut() else { return; };
             for (session, row) in sessions {
@@ -919,17 +1019,25 @@ impl Kept {
     }
 
     fn change_told_now(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) {
-        let changed = work::TOLD.change(self.run(), |kept| {
+        if let Err(error) = self.try_change_now(change, from, until) {
+            eprintln!("Kuvo could not keep what it told: {error}");
+        }
+    }
+
+    /// A peer may only be told its letter arrived after this write succeeds.
+    pub async fn save_receipt(&self, change: impl FnOnce(&mut Value) + Send + 'static) -> std::io::Result<()> {
+        self.save(move |kept| kept.try_change_now(change, None, now())).await.map_err(std::io::Error::other)
+    }
+
+    fn try_change_now(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) -> Result<(), work::Error> {
+        work::TOLD.change(self.run(), |kept| {
             // (What happened before a box followed any session isn't news.)
             let told = kept.take().filter(|told| told["since"].is_number()).unwrap_or_else(|| {
                 json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
             });
             *kept = Some(self.changed_told(told, change, from, until));
             Ok::<_, work::Error>(())
-        });
-        if let Err(error) = changed {
-            eprintln!("Kuvo could not keep what it told: {error}");
-        }
+        })
     }
 
     fn changed_told(&self, mut told: Value, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) -> Value {
@@ -1025,6 +1133,8 @@ impl Kept {
                     let over = its.asks.len().saturating_sub(20);
                     its.asks.drain(..over);
                     its.ask_news.retain(|ask, _| its.asks.contains(ask));
+                    its.ask_reminder.retain(|ask, _| its.asks.contains(ask));
+                    its.ask_letters.retain(|ask, _| its.asks.contains(ask));
                     its.ask_news_pending.retain(|ask| its.asks.contains(ask));
                 }
                 let sessions = told["sessions"].as_object_mut().expect("sessions");
@@ -1250,6 +1360,8 @@ mod tests {
     async fn an_ask_found_twice_is_told_once() {
         let run = tempfile::tempdir().unwrap();
         let kept = Kept::new(run.path());
+        kept.add_line("ses_other", "another report".into(), None).await;
+        let other = kept.other_news();
         let ask = |id: &str| vec![(Some(id.to_owned()), format!("[Session asks] {id}"))];
         assert!(kept.tell_asks("ses_one", "ses_bot", ask("per_one"), None).await);
         assert!(!kept.tell_asks("ses_one", "ses_bot", ask("per_one"), None).await, "told twice");
@@ -1258,6 +1370,19 @@ mod tests {
         assert_eq!(waiting.lines, ["[Session asks] per_one", "[Session asks] per_two"]);
         assert!(waiting.asks);
         assert_eq!(kept.session_told("ses_one").await.asks, ["per_one", "per_two"]);
+        assert_eq!(kept.other_news(), other);
+        // Crash between storing the batch and noting what it contained.
+        kept.change_told(|told| told["sessions"] = json!({}), None, now()).await;
+        let reopened = Kept::new(run.path());
+        reopened.reconcile_ask_news().await;
+        assert!(!reopened.tell_asks("ses_one", "ses_bot", ask("per_two"), None).await);
+        assert_eq!(reopened.ask_batches().len(), 1);
+        assert!(reopened.database.read(|tables| tables.ask_pending()).unwrap());
+        assert_eq!(reopened.to_send("ses_bot").await.unwrap().lines, waiting.lines);
+        reopened.forget_wakes("ses_bot").await;
+        assert!(reopened.ask_batches().is_empty());
+        assert!(!reopened.database.read(|tables| tables.ask_pending()).unwrap());
+        assert_eq!(reopened.other_news(), other);
     }
 
     // What was told of a session is kept while the session is, however many others are told of
@@ -1454,8 +1579,8 @@ mod tests {
     // waits is taken back; the same words twice are two reports.
     #[test]
     fn unread_news_goes_before_the_new() {
-        let ask = AskLine { session: "ses_a".into(), ask: "frm_1".into() };
-        let open = AskLine { session: "ses_a".into(), ask: "frm_2".into() };
+        let ask = AskLine { session: "ses_a".into(), ask: "frm_1".into(), reminder: false };
+        let open = AskLine { session: "ses_a".into(), ask: "frm_2".into(), reminder: false };
         let sent = |id: &str, lines: &[&str], replaces: &[&str]| Unread {
             id: id.into(),
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),

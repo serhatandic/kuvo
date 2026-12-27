@@ -22,6 +22,7 @@ pub(super) fn has_queue_or_session_work(files: &Files, now: u64) -> Result<bool,
         || labels_kept(files)?
         || files.read::<Value>(&format!("{QUEUE}/categories.json"))?.is_some_and(|value| !value.is_null())
         || unanswered_asks(files)?
+        || files.ask_pending()?
         || waiting_forwards(files, now)?
         || files
             .read::<Value>("run/work/wakes.json")?

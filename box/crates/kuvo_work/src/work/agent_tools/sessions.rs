@@ -115,8 +115,9 @@ impl Work {
                     None => {
                         let asks = text("asks");
                         let asks = asks.strip_prefix("Wants to ").unwrap_or(asks);
-                        let asks = asks.strip_suffix('.').unwrap_or(asks);
-                        format!("asks to {asks}{id}")
+                        let (first, rest) = asks.split_at(asks.find("\n(ask ").unwrap_or(asks.len()));
+                        let first = first.strip_suffix('.').unwrap_or(first);
+                        format!("asks to {first}{id}{rest}")
                     }
                 }
             }

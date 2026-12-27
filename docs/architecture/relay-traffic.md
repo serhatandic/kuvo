@@ -255,6 +255,26 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
+## A question for the agent that started a session
+
+An ask here costs no relay mail when the starter is here. With a starter elsewhere,
+`kuvo_peers::outbox::tests::ask_turn_mail_cost` counts encoded mail envelopes for a
+two-choice question, 2,000 other sessions and 10,000 lines of history. The count
+precedes compression and link framing. It excludes retries, setup announcements,
+ordinary list changes and any tool call the agent makes.
+
+| One delivery | News | Receipt for the turn | Delivery acknowledgements | Total |
+|---|---:|---:|---:|---:|
+| Before, 170-character ask ID | 595 | 0 | 96 | 2 messages, 691 bytes |
+| Now, 8-character ask ID | 476 | 231 | 192 | 4 messages, 899 bytes |
+
+The starter's computer returns only the letter ID and the outcome. A blocked turn
+costs two more bytes. A turn that leaves the question open gets one more delivery,
+at most 8 messages and 1,798 bytes for two completed turns. With several questions
+in one letter the turn gets one receipt. An older starter gets ordinary news without
+the return address and sends no turn receipt. At rest both versions send 0 messages
+and 0 bytes for asks.
+
 ## Project questions
 
 An open conversation follows one folder on its computer. Permissions follows the saved choices on

@@ -9,6 +9,8 @@ import test from "node:test";
 import { boxBinary, keptRows, readJSON, relayAddress, staysAt, until, withoutPersonLine, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
+import { savedTold } from "./work-store.mjs";
 import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
 import { doneRows } from "./done-store.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
@@ -599,4 +601,93 @@ test("a letter from another computer honors now and explicitly queued delivery",
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   lab.agents.go("letter-done");
   await until(() => lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("After this turn.")), "The queued letter never reached Docs.");
+});
+
+// Pair before starting either resident so a released starter can run here too.
+async function askPair(t, binary, wake = ["asks"]) {
+  const { computer, relay } = await bench(t, { agents: true, presenceEvents: true });
+  const studio = await computer("Studio", boxBinary(binary)), lab = await computer("Lab");
+  const { main, member } = seedPeerSetup(studio.home, relay.url, 1);
+  seedPeerSetup(lab.home, relay.url, 2);
+  const directory = machine => {
+    const folder = path.join(machine.home, "..", "work");
+    fs.mkdirSync(folder, { recursive: true });
+    return folder;
+  };
+  studio.agents.seed("ses_lead", { title: "Lead", directory: directory(studio) });
+  lab.agents.seed("ses_pick", { title: "Pick", directory: directory(lab),
+    metadata: { kuvo: { startedBy: "ses_lead", line: ["ses_lead"], wake, depth: 1 } } });
+  write(path.join(lab.home, "run/work/homes.json"), JSON.stringify({ ses_lead: { key: main.key, at: Date.now() } }));
+  const studioBox = studio.start(), labBox = lab.start();
+  const call = studio.connect(await studioBox.ready()), labCall = lab.connect(await labBox.ready());
+  const tool = async (name, args) => (await call("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead" })).json;
+  await until(async () => (await tool("list_sessions", { all: true })).text.includes("ses_pick"), "Lab never listed Pick.", 30000);
+  return { studio, lab, labCall, call, tool, relay, main, member };
+}
+
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+for (const [version, binary] of [["current", leadFile], ["previous release", previous]]) {
+  test(`a starter on another computer (${version}) gets two turns before the user hears the question`, {
+    timeout: 90000, skip: !binary || skip,
+  }, async t => {
+    const { studio, lab, labCall, tool } = await askPair(t, binary);
+    studio.agents.script("[Session asks]", [{ until: "first" }]);
+    await begin(lab, labCall, "ses_pick", "Pick one", [asksWhich("pick", "Which size?", ["Small", "Large"])]);
+    const heard = () => studio.agents.inputs().filter(line => line.includes("[Session asks]"));
+    const notices = async () => (await labCall("GET", "kuvo/notices")).json.notices.filter(row => row.notice.category === "question" && row.notice.data?.session === "ses_pick");
+    const needs = async () => (await labCall("GET", "kuvo/sessions/list")).json.needsYou.map(row => row.session);
+    await until(() => heard().length === 1, () => "Missing first delivery. " + JSON.stringify(studio.agents.inputs()).slice(-800), 20000);
+    const short = /\(ask (\w{3,8})\)/.exec(heard()[0])?.[1];
+    assert.ok(short, heard()[0]);
+    const [letter] = Object.values(savedTold(lab.home).sessions.ses_pick.askLetters);
+    if (binary === process.env.KUVO_BOX_BIN) assert.equal(letter.legacy, false);
+    assert.deepEqual(await notices(), []);
+    assert.ok(!(await needs()).includes("ses_pick"));
+    const wrong = await tool("answer_ask", { session: "ses_pick", ask: short + "1", answer: "Large", reason: "Plan" });
+    assert.ok(wrong.isError && wrong.text.includes(short) && wrong.text.includes("Which size?"), wrong.text);
+    studio.agents.script("[Session asks]", [{ until: "second" }]);
+    studio.agents.go("first");
+    await until(() => heard().length === 2, () => "Missing reminder. " + JSON.stringify(heard()).slice(-800), 20000);
+    assert.ok(heard()[1].includes(short) && heard()[1].includes("Which size?"), heard()[1]);
+    assert.deepEqual(await notices(), []);
+    assert.ok(!(await needs()).includes("ses_pick"));
+    studio.agents.go("second");
+    await until(async () => (await needs()).includes("ses_pick") && (await notices()).length === 1, "Lab never passed it on.", 20000);
+    assert.equal(heard().length, 2);
+  });
+}
+
+test("a starter on another computer cannot leave an answer without an ID for a different ask", { timeout: 120000 }, async t => {
+  const { lab, labCall, call, tool, relay, member } = await askPair(t, process.env.KUVO_BOX_BIN, ["finished"]);
+  const reach = async () => (await call("GET", "kuvo/computers")).json.computers.find(row => row.key === member.key)?.reach;
+  const route = "kuvo/sessions/ses_pick/asks", app = { "x-kuvo-from": "app" };
+  const question = async () => (await labCall("GET", route, undefined, app)).json.asks[0];
+  const answer = { session: "ses_pick", answer: "Yes", reason: "Plan" };
+  await begin(lab, labCall, "ses_pick", "Choose", [asksWhich("first", "Write?", ["Yes", "No"]), asksWhich("second", "Publish?", ["Yes", "No"])]);
+  const first = await until(question, "Missing first ask.", 20000);
+  await until(async () => (await tool("list_sessions", { all: true })).text.includes("Write?"), "Lab never listed the first ask.", 30000);
+  const reconnect = relay.disconnect(Buffer.from(member.address, "base64url"));
+  t.after(reconnect);
+  await until(async () => await reach() === "away", "Lab did not go away.", 30000);
+  const refused = await tool("answer_ask", answer);
+  assert.ok(refused.isError, refused.text);
+  const { key, options } = first.questions[0];
+  assert.equal((await labCall("POST", route + "/" + encodeURIComponent(first.id), { answers: { [key]: options[0].value } }, app)).status, 200);
+  await until(async () => { const next = await question(); return next && next.id !== first.id; }, "Missing second ask.", 20000);
+  reconnect();
+  await until(async () => await reach() === "connected", "Lab never returned.", 30000);
+  await until(async () => (await tool("list_sessions", { all: true })).text.includes("Publish?"), "The answer was applied to the next question.", 20000);
+  const live = await tool("answer_ask", { ...answer, answer: "No" });
+  assert.equal(live.isError, false, live.text);
+});
+
+test("a starter on another computer already blocked on a question can pass on a child's ask without a turn receipt", {
+  timeout: 90000, skip: !previous,
+}, async t => {
+  const { studio, call, lab, labCall } = await askPair(t, previous);
+  await begin(studio, call, "ses_lead", "Blocked", [asksWhich("lead", "What next?", ["Start", "Stop"])]);
+  const needs = async request => (await request("GET", "kuvo/sessions/list")).json.needsYou.map(row => row.session);
+  await until(async () => (await needs(call)).includes("ses_lead"), "The lead never blocked.", 20000);
+  await begin(lab, labCall, "ses_pick", "Child", [asksWhich("child", "Which project?", ["App", "Library"])]);
+  await until(async () => (await needs(labCall)).includes("ses_pick"), "Both conversations stayed blocked.", 20000);
 });
