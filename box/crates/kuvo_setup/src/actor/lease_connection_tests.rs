@@ -17,6 +17,7 @@ struct Said {
     requests: Vec<Value>,
     renewals: Vec<([u8; 16], u64)>,
     connections: usize,
+    documents: Vec<usize>,
     /// None: an earlier relay, which gives no passes and closes on a renewal.
     pass: Option<[u8; 16]>,
     answers: Answers,
@@ -77,7 +78,10 @@ async fn connection(stream: TcpStream, said: Shared) {
             }
             next = socket.next() => match next { Some(Ok(Ws::Binary(bytes))) => bytes, Some(Ok(_)) => continue, _ => return },
         };
-        if bytes[0] != 8 { continue; }
+        if bytes[0] != 8 {
+            if bytes.len() > 400 { said.lock().unwrap().documents.push(bytes.len()); }
+            continue;
+        }
         let at = &bytes[17..];
         let answer = {
             let mut said = said.lock().unwrap();
@@ -140,7 +144,7 @@ impl Main {
     async fn start(pass: Option<[u8; 16]>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (mut main, _) = pair(root.path()).await;
-        let said = Arc::new(Mutex::new(Said { requests: vec![], renewals: vec![], connections: 0, pass, answers: Answers::Renews,
+        let said = Arc::new(Mutex::new(Said { requests: vec![], renewals: vec![], connections: 0, documents: vec![], pass, answers: Answers::Renews,
             expires: 1_000_000, clock: main.files.clone(), drop: Arc::default(), late: vec![], unreachable: false, deliver: Arc::default() }));
         let (url, task) = relay(said.clone()).await;
         main.link.relay = Some(url);
@@ -172,6 +176,30 @@ impl Main {
     fn answers(&self, answers: Answers) { self.said.lock().unwrap().answers = answers; }
     fn holds(&self) -> bool { self.owner.lease.holds(&self.owner.link) }
     fn next(&self) -> Duration { self.owner.next.unwrap().duration_since(Instant::now()) }
+}
+
+#[tokio::test]
+async fn the_first_lease_does_not_repeat_the_documents_just_sent_to_a_starting_member() {
+    let mut main = Main::start(Some([0; 16])).await;
+    assert_eq!(main.renew().await, (2, 0));
+    // A renewal on the same socket tells us that all previous writes arrived.
+    main.at(40_000);
+    assert_eq!(main.renew().await, (0, 1));
+    let first = main.said.lock().unwrap().documents.clone();
+    assert!(first.len() >= 2, "the initial documents: {first:?}");
+    main.at(80_000);
+    assert_eq!(main.renew().await, (0, 1));
+    assert_eq!(main.said.lock().unwrap().documents, first);
+
+    // A successful write isn't confirmation. A member reporting that it
+    // has only the leadership document must get its missing copies now.
+    let key = *main.owner.member_documents.keys().next().unwrap();
+    let mut have = crate::document::header(&main.owner.link, &main.owner.exports);
+    have.retain(|entry| entry.1 == kuvo_wire::documents::Kind::Leadership);
+    main.owner.receive_digest(&kuvo_wire::keys::encode(&key), &have, true).await.unwrap();
+    main.at(120_000);
+    assert_eq!(main.renew().await, (0, 1));
+    assert!(main.said.lock().unwrap().documents.len() > first.len());
 }
 
 #[tokio::test]

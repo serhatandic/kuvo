@@ -548,18 +548,26 @@ impl BoxClient {
 
     /// (`had`: its page as last read here, so its box sends only what changed since.)
     pub(crate) fn open_conversation_on(&self, session: &str, limit: usize, computer: Option<&str>, had: Option<&kuvo_wire::page::Page>) -> Result<messages::Opened> {
+        self.open_after_turn(session, limit, computer, had, &kuvo_wire::page::Words::default())
+    }
+
+    pub(crate) fn open_after_turn(&self, session: &str, limit: usize, computer: Option<&str>, had: Option<&kuvo_wire::page::Page>, words: &kuvo_wire::page::Words) -> Result<messages::Opened> {
         self.transport.open_intent();
         let mut route = messages::open_route(session, limit, had);
+        if let Some(names) = words.hint() {
+            route.push_str("&heard=");
+            route.push_str(&names);
+        }
         if let Some(key) = computer {
             route.push_str("&computer=");
             route.push_str(&crate::paths::query_value(key));
         }
         let request = Request::get(route);
         let mut answer: serde_json::Value = self.value(&request)?;
-        let read = match kuvo_wire::page::whole(&mut answer, had) {
+        let read = match kuvo_wire::page::whole_with(&mut answer, had, words) {
             Ok(read) => read,
             // It goes on from a page this app doesn't have: read whole.
-            Err(_) if had.is_some() => return self.open_conversation_on(session, limit, computer, None),
+            Err(_) if had.is_some() || !words.is_empty() => return self.open_conversation_on(session, limit, computer, None),
             Err(_) => return Err(Error::Unreadable),
         };
         let mut opened: messages::Opened = read_value(&request, &answer)?;
@@ -887,6 +895,55 @@ mod confirms_you_tests {
         assert_eq!(act.headers.iter().filter(|(name, _)| name == "x-kuvo-confirms-you").count(), 1);
         assert!(said(&Request::get("kuvo/vault/items/v_abcdefghij/values")).headers.is_empty());
         assert!(said(&Request::get("api/session")).headers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod conversation_page_tests {
+    use super::*;
+    use crate::transport::{Closer, Response, Stream, Transport};
+    use kuvo_wire::page::{Given, Turn};
+
+    struct Owner(Arc<Mutex<Vec<String>>>);
+
+    impl Transport for Owner {
+        fn send(&self, request: &Request) -> Result<Response> {
+            if request.route() == "kuvo/info" {
+                let info = json!({"kind":"machine","name":"Owner","features":crate::gate::REQUIRED});
+                return Ok(Response { status: 200, content_type: Some("application/json".into()), body: info.to_string().into_bytes() });
+            }
+            self.0.lock().unwrap().push(request.path.clone());
+            let mut page = json!({"workingTitle":"Working…", "running":false, "place":"agents", "data":[
+                {"type":"assistant", "id":"msg_1", "agent":"build", "model":{"providerID":"p","id":"m"},
+                 "time":{"created":1,"completed":2}, "finish":"stop", "content":[{"type":"text","text":"Correct final text."}]}
+            ]});
+            Given::default().answer(&mut page, "ses_1", "");
+            if request.path.contains("&heard=") {
+                // Claim the reader can fill this field, but name a page
+                // whose final text differs from the streamed text.
+                page["heard"] = true.into();
+                page["data"][0]["content"][0]["text"] = json!({"$heard":0});
+            }
+            Ok(Response { status: 200, content_type: Some("application/json".into()), body: page.to_string().into_bytes() })
+        }
+        fn open(&self, _: &Request, _: &dyn Fn(Closer) -> bool) -> Result<Stream> { unreachable!() }
+        fn streams(&self) -> bool { false }
+        fn describe(&self) -> String { "test computer".into() }
+    }
+
+    #[test]
+    fn a_wrong_turn_reference_reads_just_that_conversation_page_once_more() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let client = BoxClient::new(Owner(requests.clone()));
+        let mut turn = Turn::default();
+        turn.event(&json!({"type":"session.text.ended","data":{"text":"The text that arrived before the correction."}}));
+        let words = turn.event(&json!({"type":"session.execution.succeeded"})).unwrap();
+        let opened = client.open_after_turn("ses_1", 100, None, None, &words).unwrap();
+        assert!(opened.read.unwrap().rows.contains("Correct final text."));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("kuvo/sessions/ses_1/open?limit=100&since=&heard="));
+        assert_eq!(requests[1], "kuvo/sessions/ses_1/open?limit=100&since=");
     }
 }
 
