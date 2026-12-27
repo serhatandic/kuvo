@@ -483,13 +483,6 @@ number in each pair is from the build before turn-end reuse.
 | OpenCode | Via A | 9,706 → 4,117 | 124,315 → 4,464 | 598,464 → 7,696 |
 | OpenCode | Direct | 14,578 → 4,300 | 218,454 → 4,776 | 1,058,365 → 7,864 |
 
-The stream itself is counted separately. With 120 commands via A it took
-1,053,211 bytes for Claude Code, 1,049,463 for Codex and 1,047,923 for
-OpenCode. Under concurrent load a writer can run ahead of the last few
-steps available for tool labels. The ordinary event still carries the
-result, but the reader may request a page for the missing label while the
-turn is running. The Codex stream reached 2,284,227 bytes in one such run.
-
 The last page read can predate an entire turn. The app and the nearest box
 now each name the text and tool blocks they already received as events.
 The owner supplies the final IDs, times, outcome, summary and other marks.
@@ -503,6 +496,57 @@ The optional `heard` parameter takes at most 3,840 bytes in the request
 Anything outside those limits travels normally. Between boxes the existing
 stream compresses the remaining marks. A direct app read can take those
 marks compressed when that saves bytes.
+
+### While commands are running
+
+The 120 commands in each script introduce 284,901 bytes of reply text,
+730 of commands and 925,696 of output, or 1,211,327 bytes in all. The
+output arrives with the result in these scripts. The separate running
+command test above measures output arriving a word at a time.
+
+Before the fix, a quiet Codex run through A took 1,050,659 bytes up to
+the last result. We matched event types to sealed relay payloads by
+subscription and sequence. When the sender combined a text delta with
+another event, the text line below includes both.
+
+| What B sent | Bytes | Mean per command, rounded |
+| --- | ---: | ---: |
+| Step and text starts | 67,066 | 559 |
+| Text, including its final check | 223,009 | 1,858 |
+| Tool input start and call | 74,504 | 621 |
+| Progress before the result | 0 | 0 |
+| Result with output | 587,531 | 4,896 |
+| Step ends before the last result | 32,488 | 271 |
+| Separate background updates | 60,076 | 501 |
+| Initial location and message reads | 2,765 | 23 |
+| Delivery, activity and remaining traffic | 3,220 | 27 |
+
+Under load the same Codex stream reached 2,284,227 bytes. The sender
+looked for each tool in the latest three rows. When a fast writer had
+already moved on, the reader fetched a page to recover one label.
+The sender now reads the named row by ID. If it can't read the row in
+time, it uses the tool name and state from the events to label just that
+tool. A missing start or failed check still lets the reader repair its page.
+
+These counts use the same scripts after the fix. The quiet test runs one
+pair at a time. Under load, three independent pairs run concurrently. Each column
+counts B's relay payloads in bytes. The direct app connection carries JSON
+events without the compression used between the two residents.
+
+| 120 commands | Path | Quiet stream | Quiet end | Stream under load | End under load |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Code | Via A | 1,054,262 | 8,405 | 1,056,309 | 8,411 |
+| Claude Code | Direct | 1,744,699 | 9,640 | 1,742,419 | 9,006 |
+| Codex | Via A | 1,054,950 | 8,570 | 1,052,213 | 8,452 |
+| Codex | Direct | 1,703,482 | 9,707 | 1,635,720 | 12,657 |
+| OpenCode | Via A | 1,050,134 | 9,068 | 1,048,176 | 8,418 |
+| OpenCode | Direct | 1,693,039 | 7,933 | 1,694,415 | 9,094 |
+
+At 1, 20 and 120 commands, the tests require every call and result to
+carry its tool. They allow 12,000 bytes for the turn plus 9,800 per
+command via A or 15,500 direct, with the separate limit above for the
+end. The engine test asks for the second command after the source has
+118 newer commands and checks both the start and the result against that step.
 
 ### Starting a computer
 

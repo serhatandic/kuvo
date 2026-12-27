@@ -776,6 +776,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// The transcript row named by a live event, wherever the writer has reached.
+    fn message<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, Option<Value>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// The conversation's last `limit` transcript rows, newest first.
     fn recent<'a>(&'a self, _id: &'a str, _limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async { Ok(Vec::new()) })

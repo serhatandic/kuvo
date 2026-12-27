@@ -1214,6 +1214,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn message<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<Value>> {
+        Box::pin(async move { self.store.message(id, message).await })
+    }
+
     fn recent<'a>(&'a self, id: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move {
             self.taken(id).await?;

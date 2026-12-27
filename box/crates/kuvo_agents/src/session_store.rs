@@ -95,6 +95,11 @@ pub struct MessagePage {
     pub more: bool,
 }
 
+enum MessagesToRead {
+    One(String),
+    Page { after: Option<String>, limit: u32, order: MessageOrder },
+}
+
 #[derive(Clone)]
 pub struct SessionHeader {
     id: String,
@@ -752,6 +757,16 @@ impl SessionStore {
         limit: u32,
         order: MessageOrder,
     ) -> io::Result<Option<MessagePage>> {
+        self.read_messages(id, MessagesToRead::Page { after, limit, order }).await
+    }
+
+    /// One row by its own ID, with the same edit checks and projection as a page.
+    pub async fn message(&self, id: &str, message: &str) -> io::Result<Option<Value>> {
+        Ok(self.read_messages(id, MessagesToRead::One(message.to_owned())).await?
+            .and_then(|mut page| page.messages.pop()))
+    }
+
+    async fn read_messages(&self, id: &str, which: MessagesToRead) -> io::Result<Option<MessagePage>> {
         if self.edit_pending(id) {
             return Err(io::Error::new(
                 ErrorKind::WouldBlock,
@@ -784,10 +799,16 @@ impl SessionStore {
                     }
                 }
             }
-            let messages = if db.try_exists()? {
-                query_messages(&db, after.as_deref(), limit, order)?
-            } else {
-                legacy_page(&folder, after.as_deref(), limit, order)?
+            let (messages, limit) = match which {
+                MessagesToRead::One(row) => (read_row(&folder, &row)?.into_iter().collect(), 1),
+                MessagesToRead::Page { after, limit, order } => {
+                    let rows = if db.try_exists()? {
+                        query_messages(&db, after.as_deref(), limit, order)?
+                    } else {
+                        legacy_page(&folder, after.as_deref(), limit, order)?
+                    };
+                    (rows, limit)
+                }
             };
             let mut page = MessagePage {
                 messages,

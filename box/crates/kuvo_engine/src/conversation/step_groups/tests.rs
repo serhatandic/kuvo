@@ -55,8 +55,11 @@ impl AgentSessionSource for Rows {
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    fn recent<'a>(&'a self, id: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
-        Box::pin(async move { Ok(self.give(self.of(id).into_iter().rev().take(limit as usize).collect())) })
+    fn message<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<Value>> {
+        Box::pin(async move {
+            self.read.fetch_add(1, Ordering::SeqCst);
+            Ok(self.sessions.lock().unwrap()[id].iter().find(|row| row["id"] == message).cloned())
+        })
     }
     fn before<'a>(&'a self, id: &'a str, message: &'a str, limit: u32) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
@@ -142,6 +145,29 @@ async fn a_group_cut_by_pages_is_the_same_whole_group_on_each() {
     }
     let every: Vec<_> = (1..=12).rev().map(|n| (json!(format!("a{n:04}")), json!([0]))).collect();
     assert_eq!(steps, every);
+}
+
+// By the time the event is worded the agent has finished this tool and many more.
+// Call IDs repeat across rows. Neither the later commands nor the result belong in the start.
+#[tokio::test]
+async fn a_fast_writer_leaves_the_label_on_the_step_that_ran() {
+    let mut rows = run(120);
+    let tool = &mut rows[2]["content"][0];
+    tool["time"] = json!({"created":2, "completed":3});
+    tool["state"]["input"]["command"] = json!("make test");
+    tool["state"]["content"] = json!([{"type":"text", "text":"passed"}]);
+    let result = tool["state"].clone();
+    let running = json!({"status":"running", "input":result["input"]});
+    let (_home, engine, source) = conversation(rows);
+    let (groups, start) = engine.live_step(SESSION, "a0002", Some(("t", &running))).await;
+    let start = start.expect("the call on the second row");
+    assert_eq!(start["state"], running);
+    assert_eq!(start["time"], json!({"created":2}));
+    assert_eq!(groups.unwrap()[0]["line"], "Ran 2 commands");
+    let (_, done) = engine.live_step(SESSION, "a0002", Some(("t", &result))).await;
+    assert!(source.read() <= 8, "read through later commands for a label");
+    let shown = page(&engine, &source, SESSION, 2..3).await;
+    assert_eq!(done.unwrap(), shown[0]["content"][0]);
 }
 
 // A step heard before its page is read is in the group the page then says, and while the run goes
