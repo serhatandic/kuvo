@@ -290,6 +290,10 @@ impl Acts {
             ));
         }
         let away = || {
+            if view.wakes_by_itself(&peer) {
+                return failed(StatusCode::SERVICE_UNAVAILABLE,
+                    format!("Kuvo couldn't reach {display}, so nothing was changed there. Try again in a moment."));
+            }
             failed(
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!(
@@ -305,9 +309,19 @@ impl Acts {
         } else {
             view.standing(peer, kuvo_store::now_ms()).away()
         };
-        if known_away {
+        // A direct edit (including a session's queue or wake-ups) needs the owner
+        // even during the list's grace period. Background sync mustn't wake it.
+        let direct = !released && feature != super::copies::FEATURE && !matches!(method, Method::Get);
+        let host = if direct && view.relay_connected && self.owners.sleeping_rental(&peer) {
+            if !self.owners.wake_and_wait(peer, &[feature], ownership::WakeStatus::WORK_WAITS).await {
+                return Err(away());
+            }
+            self.destination(peer, released).ok()
+                .filter(|(_, current, _)| *current == setup)
+                .map(|(_, _, host)| host).ok_or_else(away)?
+        } else if known_away {
             return Err(away());
-        }
+        } else { host };
         let relay = self.relay.as_ref().ok_or_else(away)?;
         let mut events = relay.subscribe().ok_or_else(away)?;
         if !view.relay_connected {

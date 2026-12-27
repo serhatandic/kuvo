@@ -1449,3 +1449,78 @@ test('opening a file on a sleeping rental wakes it once without giving the broke
     assert.deepEqual(Object.keys(resumes[0].body).sort(), ['ttlSeconds','type']);
   } finally { await provider.stop(); await pair.cleanup(); }
 });
+
+async function standbyTools(check) {
+  const lead='ses_leadStandby';
+  const pair=await grantedPair('standby-reads',{KUVO_TEST_RENTAL_IDLE_MS:'10000'},main=>{
+    main.agents.seed(lead,{directory:main.home,title:'Lead'});
+  },guest=>{
+    const directory=path.join(guest.env.HOME,'notes');
+    fs.mkdirSync(directory,{recursive:true});
+    write(path.join(guest.home,'box','projects.json'),JSON.stringify({projects:[{directory,name:'notes'}]}));
+    guest.agents.seed('ses_notes',{directory,title:'Notes',messages:[
+      {id:'msg_1',type:'user',text:'Write the release notes.',time:{created:1}},
+      {type:'idle',outcome:'succeeded',time:{created:2}},
+    ]});
+  });
+  const provider=followProvider(pair);
+  const tool=async(name,args={})=>{
+    const answer=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name,arguments:args},150000);
+    assert.equal(answer.status,200,answer.text);
+    assert.equal(answer.json.isError,false,answer.json.text);
+    return answer.json.text;
+  };
+  const asleep=()=>until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.standby,'confirmed standby',90000,300);
+  const resumes=()=>boat().calls.filter(c=>c.path.endsWith('/resume')).length;
+  try {
+    await until(async()=>/ses_notes/.test(await tool('list_agents')),'the sandbox announced its session',30000,300);
+    await asleep();
+    await check({lead,pair,tool,asleep,resumes});
+  } finally { await provider.stop(); await pair.cleanup(); }
+}
+
+test('an agent letter to a session on standby wakes its computer and arrives once', {timeout:180000}, () => standbyTools(async ({pair,tool,resumes}) => {
+  await tool('send_message',{to:'ses_notes',text:'Add the new flag.'});
+  const messages=()=>pair.guest.agents.prompts().filter(text=>text.includes('Add the new flag.'));
+  await until(()=>messages().length,'the letter reached its session',60000,250);
+  assert.equal(resumes(),1);
+  assert.equal(messages().length,1);
+}));
+
+test('direct requests on standby wake just the computer asked, while browsing leaves it asleep', {timeout:360000}, () => standbyTools(async ({lead,pair,tool,asleep,resumes}) => {
+  await tool('list_sessions',{all:true});
+  assert.match(await tool('computers_read',{computer:'Sandbox'}),/on standby/);
+  assert.match(await tool('list_agents'),/ses_notes.*standby.*(ago|now)/);
+  assert.equal(resumes(),0);
+  assert.match(await tool('list_models',{computer:'Sandbox'}),/antigravity\/acp-test/);
+  assert.equal(resumes(),1);
+  await asleep();
+  assert.match(await tool('list_projects',{computer:'Sandbox'}),/notes: /);
+  assert.equal(resumes(),2);
+  await asleep();
+  assert.match(await tool('read_conversation',{of:'ses_notes'}),/Write the release notes/);
+  assert.equal(resumes(),3);
+
+  // The account can still list a sandbox after the plan ends. It must stay stopped.
+  assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
+  await until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.state==='ended','ended',60000,300);
+  assert.match(await tool('computers_read',{computer:'Sandbox'}),/Ended/);
+  const unavailable=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name:'list_models',arguments:{computer:'Sandbox'}});
+  assert.equal(unavailable.json.isError,true);
+  assert.doesNotMatch(unavailable.json.text,/Nothing can wake|on standby|off or offline/);
+  assert.equal(resumes(),3);
+}));
+
+test('changing a session queue on standby wakes its owner before forwarding the change', {timeout:300000}, () => standbyTools(async ({pair,resumes,asleep}) => {
+  const hold=await pair.main.ask('POST','kuvo/sessions/ses_notes/queue/hold',{},150000);
+  assert.equal(hold.status,200,hold.text);
+  assert.deepEqual(hold.json,{held:[],paused:false},'an empty queue has nothing to hold');
+  assert.equal(resumes(),1);
+  await asleep();
+  const wake={due:Math.floor(Date.now()/1000)+7200,note:'Finish the release notes.'};
+  const changed=await pair.main.ask('POST','kuvo/wakes/ses_notes',wake,150000);
+  assert.equal(changed.status,200,changed.text);
+  const saved=await pair.guest.ask('GET','kuvo/wakes/ses_notes');
+  assert.deepEqual(saved.json.wakes.map(row=>row.note),[wake.note]);
+  assert.equal(resumes(),2);
+}));

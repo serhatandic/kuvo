@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Caller, Said,
-    calls::{AWAY_WORDS, Keep, Went, asleep, name_of, older_words},
+    calls::{AWAY_WORDS, Keep, Unanswered, Went, name_of, older_words},
     limits::Counted,
     receipts::Operation,
     refused, session_id,
@@ -616,12 +616,12 @@ impl Work {
             Went::Offline { .. } => failed(self.offline_words(&name)),
             Went::Away {
                 why, sent: false, ..
-            } if why == AWAY_WORDS => failed(asleep(&name, "nothing was started")),
+            } if why != Unanswered::TimedOut => failed(why.advice(&name, "nothing was started")),
             Went::Away { why, .. } => {
                 // It went, and no answer came: it may have started. Not tried again, so it's never
                 // started twice.
                 counted.unknown();
-                let (why, back) = if why == AWAY_WORDS {
+                let (why, back) = if why == Unanswered::Away {
                     (
                         format!("it stopped answering ({AWAY_WORDS}) after the start went"),
                         format!(" once {name} is back"),

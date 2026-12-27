@@ -444,7 +444,7 @@ test("a lead on another computer hears its session's report here once, as the bu
 });
 
 test("a stop given while the computer its session is on is away is kept, done once it's back, and its lead hears how it went", { timeout: 300000, skip }, async t => {
-  const { studio, lab, labCall, tool, relay } = await joined(t, ({ lab, studioKey }) => {
+  const { studio, lab, labCall, tool, relay, main } = await joined(t, ({ lab, studioKey }) => {
     const work = { startedBy: "ses_lead", line: ["ses_lead"], depth: 1 };
     lab.agents.seed("ses_build", { title: "Build", directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
     write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
@@ -464,6 +464,12 @@ test("a stop given while the computer its session is on is away is kept, done on
     return /kept/.test(last.text) && last;
   }, () => `The stop was never kept: ${JSON.stringify(last)}`, 60000, 1000);
   assert.deepEqual(kept, { text: "Lab isn't answering (it may be asleep, off or offline). Your stop is kept and done when it's back: you'll hear how it went as a message.", isError: false });
+  // Let the resident's own 20-second call deadline decide if the relay hasn't reported Lab away yet.
+  const { json: asleep } = await main("POST", "kuvo/agent-tools", {
+    session: "ses_lead", name: "list_models", arguments: { computer: "Lab" },
+  }, undefined, 45000);
+  assert.equal(asleep.isError, true);
+  assert.match(asleep.text, /Lab isn't answering: it may be asleep, off or offline, so its models can't be read now\. Nothing can wake it from here/);
   reconnect();
   // A kept call goes again once its computer is heard from. The agent is still working there.
   await until(() => lab.agents.sent("session/cancel").length === 1, "The kept stop never reached Lab.", 120000, 250);

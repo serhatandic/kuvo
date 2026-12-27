@@ -215,6 +215,18 @@ pub struct Request {
 }
 
 impl Request {
+    /// A direct request needs the computer awake on both sides of the call.
+    /// Browsing saved lists, stopping all work and polling a move do not.
+    pub(crate) fn needs_computer(&self) -> bool {
+        match self.tool {
+            Tool::ListSessions | Tool::StopWork => false,
+            Tool::Computers => matches!(self.args.get("do").and_then(Value::as_str), Some("place" | "move")),
+            Tool::ListModels | Tool::ListProjects | Tool::StartSession | Tool::Bots | Tool::Settings
+            | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession
+            | Tool::AnswerAsk => true,
+        }
+    }
+
     fn allows(&self) -> bool {
         self.tool == Tool::AnswerAsk
             && self.args.get("decision").and_then(Value::as_str) == Some("allow")
@@ -1158,8 +1170,8 @@ impl Taken {
     }
 
     pub async fn run(&self, work: &dyn RemoteWork) -> Came {
-        // A new session must cross the same standby fence as one started over HTTP.
-        let _permit = if matches!(self.call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) {
+        // The guest can start draining just as the caller sends its request.
+        let _permit = if self.call.request.needs_computer() {
             match kuvo_os::rental::try_start() {
                 Ok(permit) => permit,
                 Err(_) => {
