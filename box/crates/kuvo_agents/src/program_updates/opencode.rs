@@ -46,6 +46,15 @@ pub(super) async fn compatibility(
     version: Option<&str>,
     folder: &Path,
 ) -> (Option<String>, bool) {
+    check_commands(executable, version, folder, None).await
+}
+
+pub(super) async fn check_commands(
+    executable: &Path,
+    version: Option<&str>,
+    folder: &Path,
+    starting: Option<&CancellationToken>,
+) -> (Option<String>, bool) {
     let Some(version) = version else {
         return (
             Some("OpenCode didn’t report a version. Check for updates in Settings › Updates.".into()),
@@ -96,12 +105,18 @@ pub(super) async fn compatibility(
     }
     env.insert("OPENCODE_DB".into(), ":memory:".into());
     for command in ["serve", "api"] {
-        let result = run_in(
+        let limit = if starting.is_some() {
+            Limit::Starting(if command == "serve" { "serve --help" } else { "api --help" })
+        } else {
+            Limit::Within(Duration::from_secs(5))
+        };
+        let result = run_until(
             executable,
             &[command.into(), "--help".into()],
             env.clone(),
             Some(scratch.path()),
-            Duration::from_secs(5),
+            limit,
+            starting.cloned().unwrap_or_default(),
         )
         .await;
         if result.as_ref().is_none_or(|ran| ran.timed_out) {
@@ -130,10 +145,21 @@ pub(super) async fn compatibility(
     (None, false)
 }
 
+#[derive(Debug)]
+pub(super) struct IncompatibleApi;
+
+impl std::fmt::Display for IncompatibleApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OpenCode didn’t answer the compatibility check. Check for updates in Settings › Updates.")
+    }
+}
+
+impl std::error::Error for IncompatibleApi {}
+
 /// Check the v2 HTTP surface on an isolated disposable account before the
 /// selected executable gets access to a native database. No credentials or
 /// project settings are inherited, and no mutation routes are called.
-pub(super) async fn probe_api(executable: &Path, version: &str, home: &Path) -> io::Result<()> {
+pub(super) async fn probe_api(executable: &Path, version: &str, home: &Path, cancel: &tokio_util::sync::CancellationToken) -> io::Result<()> {
     use crate::opencode::server::{Record, loopback_serve_args, retire_auxiliary_record};
     use std::net::{TcpListener, Ipv4Addr};
     let folder = home.join("run/agents/opencode-probe");
@@ -169,42 +195,69 @@ pub(super) async fn probe_api(executable: &Path, version: &str, home: &Path) -> 
     spawn.args = loopback_serve_args(port);
     spawn.cwd = Some(scratch.path().to_owned());
     spawn.priority = kuvo_os::process::Priority::Background;
+    if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
     let mut child = spawn.spawn_recoverable(&format!("kuvo-opencode-{password}"))?;
     let record = Record::probe(child.identity(), port, password.clone(), version.to_owned(), executable.to_owned());
     files::write_atomic(&record_file, &serde_json::to_vec(&record)?)?;
-    let result = async {
+    let stalled = crate::moving::startup_stalled(Some(child.identity().clone()));
+    let probe = async {
+        // The process watchdog covers the whole exchange, including a slow body
+        // after the listener has opened. Only an incompatible API is remembered.
         let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10)).build().map_err(io::Error::other)?;
-        let request = |path: &str| client.get(format!("http://127.0.0.1:{port}/{path}"))
-            .basic_auth("opencode", Some(&password));
-        let incompatible = || io::Error::other("OpenCode didn’t answer the compatibility check. Check for updates in Settings › Updates.");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            if request("api/session?limit=1").timeout(Duration::from_secs(1)).send().await
-                .is_ok_and(|response| response.status().is_success()) { break; }
-            if child.has_exited()? || tokio::time::Instant::now() >= deadline { return Err(incompatible()); }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        for path in ["api/session?limit=1", "api/credential", "api/integration", "api/provider", "api/model"] {
-            let answer = request(path).send().await.map_err(|_| incompatible())?
-                .error_for_status().map_err(|_| incompatible())?.json::<serde_json::Value>().await.map_err(|_| incompatible())?;
+            .build().map_err(io::Error::other)?;
+        let incompatible = || io::Error::new(io::ErrorKind::InvalidData, IncompatibleApi);
+        let transport = |error: reqwest::Error| match error.status().map(|s| s.as_u16()) {
+            Some(404 | 405) => incompatible(),
+            _ if error.is_timeout() => io::Error::new(io::ErrorKind::TimedOut, error),
+            _ => io::Error::new(io::ErrorKind::ConnectionReset, error),
+        };
+        let request = |path: &'static str| {
+            let get = client.get(format!("http://127.0.0.1:{port}/{path}"))
+                .basic_auth("opencode", Some(&password));
+            async move { get.send().await.and_then(reqwest::Response::error_for_status) }
+        };
+        let read = |reply: reqwest::Response| async move {
+            let bytes = reply.bytes().await.map_err(transport)?;
+            serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| incompatible())
+        };
+        let first = loop {
+            match request("api/session?limit=1").await {
+                Ok(response) => break response,
+                // OpenCode binds the port before the API is ready. It can
+                // already answer 503 while loading the first session store.
+                Err(error) if error.is_connect() || error.status() == Some(reqwest::StatusCode::SERVICE_UNAVAILABLE) => {
+                    if child.has_exited()? {
+                        return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(transport(error)),
+            }
+        };
+        if !read(first).await?["data"].is_array() { return Err(incompatible()); }
+        for path in ["api/credential", "api/integration", "api/provider", "api/model"] {
+            let answer = read(request(path).await.map_err(transport)?).await?;
             if !answer["data"].is_array() { return Err(incompatible()); }
         }
-        let schema = request("openapi.json").send().await.map_err(|_| incompatible())?
-            .error_for_status().map_err(|_| incompatible())?.json::<serde_json::Value>().await.map_err(|_| incompatible())?;
+        let schema = read(request("openapi.json").await.map_err(transport)?).await?;
         for (path, method) in [
             ("/api/experimental/session/import", "post"),
             ("/api/experimental/session/{sessionID}/export", "get")
         ] {
             if !schema["paths"][path][method].is_object() { return Err(incompatible()); }
         }
-        let events = request("api/event").send().await.map_err(|_| incompatible())?;
+        let events = request("api/event").await.map_err(transport)?;
         if !events.status().is_success() || !events.headers().get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok()).is_some_and(|value| value.starts_with("text/event-stream")) {
             return Err(incompatible());
         }
         Ok(())
-    }.await;
+    };
+    let result = tokio::select! {
+        answer = probe => answer,
+        () = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+        () = stalled => Err(io::Error::new(io::ErrorKind::TimedOut, "OpenCode timed out during its compatibility check")),
+    };
     tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await??;
     files::remove_file_synced(&record_file)?;
     result

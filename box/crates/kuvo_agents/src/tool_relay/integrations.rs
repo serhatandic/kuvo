@@ -5,12 +5,13 @@ use super::{ComputerServer, ENGINE_SESSION, ServerKind, ToolRelay, integration_r
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 const PREFIX: &str = "integration_";
 const LIST: &str = "integration_list";
@@ -18,19 +19,44 @@ const CALL: &str = "integration_call";
 const VERSION: &str = "2025-06-18";
 const MAX_REPLY: usize = 32 << 20;
 const MAX_CATALOG: usize = 8 << 20;
-type Connection = Arc<Mutex<Option<IntegrationClient>>>;
+// The agent waits for this one list, including time in line behind other listings
+// and calls. A late service finishes on its own conversation's connection.
+const DISCOVERY: Duration = Duration::from_millis(750);
+const RELIST: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Slot {
+    client: Option<IntegrationClient>,
+    // Only late replies. Keep one through the burst of list_changed notifications
+    // as other services arrive. A changed server gets an entirely new slot.
+    late: Option<(Instant, Vec<Value>)>,
+}
+type Connection = Arc<Mutex<Slot>>;
+
+struct Connected {
+    server: ComputerServer,
+    slot: Connection,
+    used: Instant,
+    removed: CancellationToken,
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.removed.cancel();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct IntegrationSessions {
-    connections: HashMap<(String, String), (ComputerServer, Connection, Instant)>,
+    connections: HashMap<(String, String), Connected>,
     pub(super) recoveries: Recoveries,
 }
 impl IntegrationSessions {
-    fn connection(&mut self, session: &str, server: &ComputerServer) -> Connection {
+    fn connection(&mut self, session: &str, server: &ComputerServer) -> (Connection, CancellationToken) {
         let now = Instant::now();
-        self.connections.retain(|_, (_, connection, used)| {
-            Arc::strong_count(connection) > 1
-                || now.duration_since(*used) < Duration::from_secs(3600)
+        self.connections.retain(|_, connection| {
+            Arc::strong_count(&connection.slot) > 1
+                || now.duration_since(connection.used) < Duration::from_secs(3600)
         });
         let key = (session.to_owned(), server.name.clone());
         if !self.connections.contains_key(&key)
@@ -38,21 +64,24 @@ impl IntegrationSessions {
             && let Some(old) = self
                 .connections
                 .iter()
-                .filter(|(_, (_, c, _))| Arc::strong_count(c) == 1)
-                .min_by_key(|(_, (_, _, used))| *used)
+                .filter(|(_, c)| Arc::strong_count(&c.slot) == 1)
+                .min_by_key(|(_, c)| c.used)
                 .map(|(k, _)| k.clone())
         {
             self.connections.remove(&old);
         }
-        let entry = self
-            .connections
-            .entry(key)
-            .or_insert_with(|| (server.clone(), Arc::default(), now));
-        if entry.0 != *server {
-            *entry = (server.clone(), Arc::default(), now);
+        let fresh = || Connected {
+            server: server.clone(),
+            slot: Arc::default(),
+            used: now,
+            removed: CancellationToken::new(),
+        };
+        let entry = self.connections.entry(key).or_insert_with(fresh);
+        if entry.server != *server {
+            *entry = fresh();
         }
-        entry.2 = now;
-        entry.1.clone()
+        entry.used = now;
+        (entry.slot.clone(), entry.removed.clone())
     }
     pub(super) fn forget(&mut self, session: &str) {
         self.connections.retain(|(owner, _), _| owner != session);
@@ -63,7 +92,7 @@ impl IntegrationSessions {
         self.recoveries.clear();
     }
     pub(super) fn retain_current(&mut self, current: &Value) {
-        self.connections.retain(|_, (server, _, _)| is_current(server, current));
+        self.connections.retain(|_, entry| is_current(&entry.server, current));
         self.recoveries.retain_current(current);
     }
 }
@@ -163,37 +192,8 @@ impl ToolRelay {
                             .is_none_or(|wanted| wanted == id(s))
                 })
                 .collect::<Vec<_>>();
-            let mut incoming = stream::iter(selected)
-                .map(|server| async move {
-                    let tools = self.list_integration(owner, &server).await;
-                    (server, tools)
-                })
-                .buffered(8);
-            let mut listed = Vec::new();
-            let mut missed = Vec::new();
-            let mut bytes = 0;
-            while let Some((server, tools)) = incoming.next().await {
-                if method == "tools/list" {
-                    match tools {
-                        Some(_) => self.state().integrations.recoveries.settled(session, &server),
-                        None => missed.push(server.clone()),
-                    }
-                }
-                let tools = tools.unwrap_or_default();
-                let size = serde_json::to_vec(&tools).map_or(MAX_CATALOG, |v| v.len());
-                bytes += size;
-                if bytes > MAX_CATALOG {
-                    // All names are still discoverable with the generic
-                    // tool, including a catalog too large to enumerate here.
-                    listed.push((server, Vec::new()));
-                } else {
-                    listed.push((server, tools));
-                }
-            }
-            // (Once the list is whole, so the agent isn't told it changed before it has it.)
-            for server in &missed {
-                self.list_again(session, directory.clone(), server);
-            }
+            let discovering = method == "tools/list";
+            let listed = self.integration_lists(session, owner, &directory, selected, discovering).await;
             if method == "tools/list" {
                 let mut tools = vec![
                     definition(
@@ -289,10 +289,105 @@ impl ToolRelay {
         Some(result)
     }
 
-    async fn list_integration(&self, owner: &str, server: &ComputerServer) -> Option<Vec<Value>> {
-        let connection = self.state().integrations.connection(owner, server);
-        let mut slot = connection.lock().await;
-        self.list_tools(&mut slot, server).await
+    /// Native tools must not wait for optional services. Keep the same requests
+    /// running after the first list has gone, at most eight at once. An explicit
+    /// integration_list still asks for fresh tools and waits for its answers.
+    async fn integration_lists(
+        &self, session: &str, owner: &str, directory: &std::path::Path,
+        servers: Vec<ComputerServer>, discovering: bool,
+    ) -> Vec<(ComputerServer, Vec<Value>)> {
+        // Bound the catalog as results arrive, even when they finish out of order.
+        // A catalog too large to enumerate is still available via integration_list.
+        fn within(remaining: &mut usize, tools: Vec<Value>) -> Vec<Value> {
+            let size = serde_json::to_vec(&tools).map_or(usize::MAX, |bytes| bytes.len());
+            if size > *remaining { return Vec::new(); }
+            *remaining -= size;
+            tools
+        }
+        let mut remaining = MAX_CATALOG;
+        let deadline = tokio::time::Instant::now() + DISCOVERY;
+        let mut listed = BTreeMap::new();
+        let mut pending = Vec::new();
+        for (index, server) in servers.into_iter().enumerate() {
+            let (connection, removed) = self.state().integrations.connection(owner, &server);
+            if discovering && let Ok(slot) = connection.try_lock()
+                && let Some((at, tools)) = &slot.late && at.elapsed() < RELIST
+            {
+                listed.insert(index, (server, within(&mut remaining, tools.clone())));
+                continue;
+            }
+            pending.push((index, server, connection, removed));
+        }
+        let relay = self.clone();
+        let scope = Arc::new(directory.to_owned());
+        let mut incoming = stream::iter(pending).map(move |(index, server, connection, removed)| {
+            let relay = relay.clone();
+            let scope = scope.clone();
+            async move {
+                // Eviction cancels both queued and in-flight discovery. A late
+                // request also checks the conversation's current permissions.
+                removed.run_until_cancelled(async {
+                    let mut slot = connection.lock_owned().await;
+                    if tokio::time::Instant::now() >= deadline
+                        && !relay.0.host.integrations(&scope).await.servers.contains(&server)
+                    {
+                        return None;
+                    }
+                    let tools = if discovering && let Some((at, tools)) = &slot.late && at.elapsed() < RELIST {
+                        Some(tools.clone())
+                    } else {
+                        slot.late = None;
+                        relay.list_tools(&mut slot.client, &server).await
+                    };
+                    Some((index, server, slot, tools))
+                }).await.flatten()
+            }
+        }).buffer_unordered(8).filter_map(std::future::ready);
+        loop {
+            let next = if discovering {
+                match tokio::time::timeout_at(deadline, incoming.next()).await {
+                    Ok(next) => next,
+                    Err(_) => break,
+                }
+            } else {
+                incoming.next().await
+            };
+            let Some((index, server, _, tools)) = next else { return listed.into_values().collect() };
+            if discovering {
+                if tools.is_some() {
+                    self.state().integrations.recoveries.settled(session, &server);
+                } else {
+                    self.list_again(session, directory.to_owned(), &server);
+                }
+            }
+            listed.insert(index, (server, within(&mut remaining, tools.unwrap_or_default())));
+        }
+
+        let (relay, session, directory) = (self.clone(), session.to_owned(), directory.to_owned());
+        tokio::spawn(async move {
+            loop {
+                let next = tokio::select! {
+                    () = relay.0.stop.cancelled() => return,
+                    next = incoming.next() => next,
+                };
+                let Some((_, server, mut slot, tools)) = next else { return };
+                let Some(tools) = tools else {
+                    relay.list_again(&session, directory.clone(), &server);
+                    continue;
+                };
+                if slot.late.is_some() { continue; }
+                slot.late = Some((Instant::now(), within(&mut remaining, tools)));
+                drop(slot);
+                if relay.0.host.integrations(&directory).await.servers.contains(&server) {
+                    let mut state = relay.state();
+                    if !state.keys.contains_key(&session) { return; }
+                    state.integrations.recoveries.settled(&session, &server);
+                    drop(state);
+                    relay.0.tools_changed.send_modify(|changes| changes.tell(std::iter::once(session.clone())));
+                }
+            }
+        });
+        listed.into_values().collect()
     }
 
     /// `server`'s tools, over the connection in `slot` (made where there's none).
@@ -338,8 +433,10 @@ impl ToolRelay {
         name: &str,
         arguments: Value,
     ) -> Option<Value> {
-        let connection = self.state().integrations.connection(owner, server);
-        let mut slot = connection.lock().await;
+        let (connection, removed) = self.state().integrations.connection(owner, server);
+        let mut locked = removed.run_until_cancelled(connection.lock()).await?;
+        if removed.is_cancelled() { return None; }
+        let slot = &mut locked.client;
         let result = tokio::time::timeout(server.timeout, async {
             if slot.is_none() {
                 *slot = IntegrationClient::new(&self.0.client, server).await;

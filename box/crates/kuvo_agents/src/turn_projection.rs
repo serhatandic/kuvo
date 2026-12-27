@@ -1281,32 +1281,11 @@ pub(crate) async fn record_turned_away(
 }
 
 /// A turn's end as failed with `error`, as one whose agent broke.
-pub(crate) fn failed_result(error: &io::Error) -> TurnResult {
-    let message = error.to_string();
+pub(crate) fn failed_for(provider: &str, error: &io::Error) -> TurnResult {
     TurnResult {
-        outcome: Outcome::Failed(TurnError {
-            kind: if error.kind() == io::ErrorKind::ConnectionAborted {
-                "agent-connection-lost"
-            } else {
-                "agent"
-            }.into(),
-            message: if message.is_empty() {
-                "The agent stopped with an error.".into()
-            } else {
-                message
-            },
-            status: None,
-            limit: None,
-        }),
+        outcome: Outcome::Failed(TurnError::starting(provider, error)),
         took_prompt: false,
         missed: vec![],
-    }
-}
-fn failed(error: &io::Error) -> EventEnvelope {
-    EventEnvelope {
-        position: None,
-        delivery: crate::session::Delivery::Live,
-        event: TurnEvent::Finished(failed_result(error)),
     }
 }
 
@@ -1551,7 +1530,11 @@ impl TurnWriter for Projection {
     fn abandon<'a>(&'a mut self, error: &'a io::Error) -> AdapterCall<'a, ()> {
         Box::pin(async move {
             self.ended_by_agent = false;
-            self.apply(&failed(error)).await
+            self.apply(&EventEnvelope {
+                position: None,
+                delivery: crate::session::Delivery::Live,
+                event: TurnEvent::Finished(failed_for(&self.model.provider, error)),
+            }).await
         })
     }
 

@@ -1,3 +1,4 @@
+import { coldStart, slowStart } from "./stand-ins/slow-start.mjs";
 // A scripted stand-in for `@cursor/sdk` that the box runs: accounts, browser sign-in, API key
 // sign-in, model catalog, streaming turns, tools, Stop, model switch, steering and asks.
 import assert from "node:assert/strict";
@@ -73,6 +74,7 @@ import { spawn } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 
 const root = ${rootLit};
+if (process.env.OPENCODE_SESSION_ID) (${coldStart})(join(root, "cold-start"), { existsSync, readFileSync, writeFileSync });
 const heardFile = join(root, "cursor-heard.jsonl");
 const scriptFile = join(root, "cursor-script.json");
 const log = (entry) => {
@@ -135,6 +137,7 @@ export const Cursor = {
   models: {
     async list({ apiKey }) {
       log({ op: "models", apiKey });
+      if (process.env.OPENCODE_SESSION_ID && existsSync(join(root, "slow-start"))) await (${slowStart})(join(root, "slow-start"), { readFileSync, writeFileSync });
       if (apiKey === "bad-key") throw new AuthenticationError("Unauthorized");
       if (existsSync(join(root, "models-slow"))) await new Promise((resolve) => setTimeout(resolve, 8500));
       if (existsSync(join(root, "models-unavailable"))) throw new Error("Cursor catalog temporarily unavailable");

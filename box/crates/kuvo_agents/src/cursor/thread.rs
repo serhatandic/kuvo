@@ -617,21 +617,29 @@ impl Actor {
             }
         }
         drop(resolved_bun);
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-
-        let (selection, withdrawn) = {
-            let _guard = tokio::select! {
-                guard = self.shared.catalog_refresh.lock() => guard,
-                _ = cancel.cancelled() => return Err(stopped()),
-            };
+        let inspect = async {
+            let _guard = self.shared.catalog_refresh.lock().await;
             let rpc = &self.worker.as_ref().expect("worker").rpc;
-            let raw = tokio::select! {
-                res = rpc.request("inspect", Some(self.shared.catalog_params(&api_key, &credential)), Some(super::SIDECAR_TIMEOUT)) => res.map_err(io::Error::from),
-                _ = cancel.cancelled() => return Err(stopped()),
-            };
-            let cat = self.shared.catalog_result(&credential, raw)?;
+            let raw = rpc.starting("inspect", self.shared.catalog_params(&api_key, &credential))
+                .await.map_err(io::Error::from)?;
+            self.shared.catalog_result(&credential, Ok(raw))
+        };
+        // Cancelling a launch says nothing about the account's saved models.
+        let inspected = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(stopped()),
+            result = inspect => result,
+        };
+        let cat = match inspected {
+            Ok(cat) => cat,
+            Err(error) => {
+                if let Some(worker) = self.worker.take() {
+                    worker.rpc.abort_start().await;
+                }
+                return Err(error);
+            }
+        };
+        let (selection, withdrawn) = {
             // A subagent with a Cursor model of its own runs under the same rules.
             for (name, agent) in &mut agents {
                 let Some(id) = agent["model"]["id"].as_str().map(str::to_owned) else { continue };

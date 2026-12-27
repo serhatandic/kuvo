@@ -1,3 +1,4 @@
+import { coldStart, slowStart } from "./stand-ins/slow-start.mjs";
 // The OpenCode v2.2.6 HTTP boundary, just for native rewind scenarios, the
 // turns OpenCode begins by itself, and a turn under way through a box update. It keeps
 // native history separately from Kuvo, including data never sent as chat rows.
@@ -5,6 +6,11 @@ import fs from "node:fs";
 import http from "node:http";
 
 const args = process.argv.slice(2);
+coldStart(args[0] + ".cold-start", fs);
+if (args.includes("--help") || args.includes("--version")) {
+  const gate = args[0] + (args.includes("--help") ? ".slow-help" : ".slow-version");
+  if (fs.existsSync(gate)) await slowStart(gate, fs);
+}
 if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
 if (args.includes("--help")) {
   console.log(args.includes("serve") ? "serve --hostname --port" : "api GET");
@@ -57,6 +63,7 @@ function finish(id, data, words) {
   publish("session.step.started", next);
   finish(id, next, "Answered.");
 }
+let warming = true;
 const server = http.createServer(async (req, res) => {
   let bytes = "";
   for await (const chunk of req) bytes += chunk;
@@ -70,6 +77,13 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, {"content-type": "text/event-stream"});
     res.write('data: {"type":"server.connected","data":{}}\n\n');
     streams.add(res); streamReady(); res.on("close", () => streams.delete(res)); return;
+  }
+  if (warming && at === "/api/session" && process.env.OPENCODE_DB === ":memory:" && fs.existsSync(file + ".slow-provider")) {
+    warming = false;
+    return reply(503, {});
+  }
+  if (at === "/api/provider" && process.env.OPENCODE_DB === ":memory:" && fs.existsSync(file + ".slow-provider")) {
+    await slowStart(file + ".slow-provider", fs);
   }
   if (at === "/api/credential") return reply(200, {data: []});
   if (["/api/integration", "/api/model", "/api/provider"].includes(at)) {
@@ -435,4 +449,5 @@ const server = http.createServer(async (req, res) => {
   if (op === "model") { info.model = body.model; return reply(200, {data: info}); }
   return reply(404, {message: "Unknown fixture route"});
 });
+if (fs.existsSync(file + ".slow-start")) await slowStart(file + ".slow-start", fs);
 server.listen(port, "127.0.0.1");

@@ -122,10 +122,14 @@ fn answered(command: Command<'_>, wakes_home: Option<PathBuf>) -> Outcome {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
-                .block_on(kuvo_agents::tool_forwarder::forward(
+                .block_on(kuvo_agents::tool_forwarder::forward_with(
                     relay,
                     tokio::io::BufReader::new(tokio::io::stdin()),
                     tokio::io::stdout(),
+                    Some(kuvo_agents::tool_forwarder::LocalTools {
+                        initialize: kuvo_services::browser::tools::connecting,
+                        list: kuvo_services::browser::tools::connecting_tools,
+                    }),
                 ))?;
             Ok(ExitCode::SUCCESS)
         }

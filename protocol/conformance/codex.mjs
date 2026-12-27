@@ -1,3 +1,4 @@
+import { coldStart, slowStart } from "./stand-ins/slow-start.mjs";
 // A scripted `codex app-server` (JSON-RPC on its pipes, as Codex 0.17x speaks it) that the
 // resident runs, and the harness its cases share.
 import assert from "node:assert/strict";
@@ -289,6 +290,7 @@ async function play(threadId, turnId, steps) {
   running.delete(threadId);
   send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: end.status, ...(end.error ? { error: end.error } : {}) } } });
 }
+(${coldStart})(own("cold-start"), fs);
 let buffer = "";
 process.stdin.on("end", () => process.exit(0));
 process.stdin.on("data", (chunk) => {
@@ -311,6 +313,7 @@ process.stdin.on("data", (chunk) => {
     if (method === "initialize") {
       // (An older or newer Codex turns it down; one stuck never answers.)
       if (fs.existsSync(path.join(root, "codex-refuses-initialize"))) refuse(-32601, "Unknown method");
+      else if (fs.existsSync(own("slow-start"))) (${slowStart})(own("slow-start"), fs).then(() => answer({ userAgent: "codex-stand-in/1" }));
       else if (!fs.existsSync(path.join(root, "codex-never-initializes"))) answer({ userAgent: "codex-stand-in/1" });
     }
     else if (method === "initialized") {}

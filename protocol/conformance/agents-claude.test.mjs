@@ -20,6 +20,12 @@ async function warmCatalog(listener) {
   const sent = await request(listener,"POST",route+"/prompt",{id:"msg_catalog",text:"Hello."},headers,45000);
   assert.equal(sent.status,200,sent.text);
   await until(async () => (await transcript(listener, route)).some(row=>row.type==="idle"), "The catalog turn never ended.");
+  // Discovery starts after delivery. Wait for its result through a passive read,
+  // without starting a new probe by opening the picker.
+  await until(async () => {
+    const answer = await request(listener, "GET", "kuvo/models/offered", undefined, headers);
+    return answer.json?.models?.some(model => model.providerID === provider && !model.provisional);
+  }, "The first turn never warmed the Claude catalog.");
 }
 const seedWarm = home => seedSession(home,warmSession);
 
@@ -96,8 +102,9 @@ for (const restart of [false, true]) test(
 );
 
 test("Claude's definitive model and window catalog is kept through a restart", {timeout:60000}, async t => {
-  await withClaude(t, {turns:true}, async (listener,_home,env,restart) => {
+  await withClaude(t, {turns:true}, async (listener,home,env,restart) => {
     await warmCatalog(listener);
+    await until(() => fs.existsSync(path.join(home, "run/agents/claude/catalogs/default.json")), "The model and window catalog was never saved.");
     // A completed turn also asks Claude for its plan usage. Count that process
     // before the restart, not as a new catalog probe after it.
     const heard=path.join(env.HOME,"claude-heard.jsonl");
@@ -126,6 +133,7 @@ test("opening the picker refreshes an old Claude list for the same sign-in", { t
     await until(() => fs.readFileSync(heard, "utf8").split("\n").slice(0, -1).map(JSON.parse)
       .some(row => row.request?.subtype === "get_usage"), "The completed turn did not request its plan usage.");
     const saved = path.join(home, "run/agents/claude/catalogs/default.json");
+    await until(() => fs.existsSync(saved), "The model and window catalog was never saved.");
     const yesterday = new Date(Date.now() - 86_400_000);
     fs.utimesSync(saved, yesterday, yesterday);
     const models = [opus, { value: "fable", displayName: "Fable 5.2" }];

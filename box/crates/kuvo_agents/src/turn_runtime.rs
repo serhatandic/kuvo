@@ -7,7 +7,7 @@ use crate::{
         ActiveTurn, Again, Delivery, EventEnvelope, Leave, ModelRef, Outcome, Prompt, Steer, SteerReceipt,
         Thread, ToolState, TurnEvent, TurnInput, TurnKind, TurnResult,
     },
-    turn_projection::{Projection, Waits, failed_result},
+    turn_projection::{Projection, Waits, failed_for},
     turn_sink::{EventWrite, ResidentSink},
 };
 use std::{
@@ -132,7 +132,7 @@ const PROCESS_RESTARTS: u32 = 3;
 
 /// Bound a durable handoff for which no start has been reported. A real
 /// execution, step or response disables this timer; it is not a turn limit.
-const TURN_START: Duration = Duration::from_secs(180);
+pub(crate) const TURN_START: Duration = Duration::from_secs(180);
 /// The OpenCode adapter can need two bounded native HTTP calls to take it back.
 const START_ABORT_GRACE: Duration = Duration::from_secs(70);
 
@@ -389,7 +389,7 @@ impl RunningTurn {
             .await;
         match latest.as_deref() {
             Ok(State::Active(control, turn)) if control.replay_from == number => Ok(turn.clone()),
-            Ok(State::Done(_, Err(error))) => Err(io::Error::new(error.kind(), error.to_string())),
+            Ok(State::Done(_, Err(error))) => Err(copy_error(error)),
             _ => Err(io::Error::new(ErrorKind::NotFound, "That turn has ended.")),
         }
     }
@@ -401,7 +401,7 @@ impl RunningTurn {
             .await;
         match latest.as_deref() {
             Ok(State::Active(..) | State::Between(_) | State::Finishing(_) | State::Done(_, Ok(_))) => Ok(()),
-            Ok(State::Done(_, Err(error))) => Err(io::Error::new(error.kind(), error.to_string())),
+            Ok(State::Done(_, Err(error))) => Err(copy_error(error)),
             _ => Err(io::Error::new(
                 ErrorKind::BrokenPipe,
                 "The agent stopped while starting.",
@@ -490,7 +490,7 @@ impl RunningTurn {
             .await;
         match latest.as_deref() {
             Ok(State::Done(_, Ok(outcome))) => Ok(outcome.clone()),
-            Ok(State::Done(_, Err(error))) => Err(io::Error::new(error.kind(), error.to_string())),
+            Ok(State::Done(_, Err(error))) => Err(copy_error(error)),
             _ => Err(io::Error::new(
                 ErrorKind::BrokenPipe,
                 "The turn stopped without a result.",
@@ -506,10 +506,10 @@ enum End {
     Unwritable(Arc<io::Error>),
 }
 impl End {
-    fn result(&self) -> Option<TurnResult> {
+    fn result(&self, provider: &str) -> Option<TurnResult> {
         match self {
             Self::Reported(_, result) => Some(result.clone()),
-            Self::Unreported(error) => Some(failed_result(error)),
+            Self::Unreported(error) => Some(failed_for(provider, error)),
             Self::Lost(result) => Some(result.clone()),
             Self::Unwritable(_) => None,
         }
@@ -560,8 +560,22 @@ impl End {
         saved
     }
 }
+fn copy_error(error: &io::Error) -> io::Error {
+    if let Some(code) = error.raw_os_error() {
+        io::Error::from_raw_os_error(code)
+    } else if error.get_ref().is_none() {
+        error.kind().into()
+    } else if let Some(reason) = error.get_ref().and_then(|source| source.downcast_ref::<crate::session::TurnError>()) {
+        io::Error::new(error.kind(), reason.clone())
+    } else if let Some(inner) = error.get_ref().and_then(|source| source.downcast_ref::<io::Error>()) {
+        io::Error::new(error.kind(), copy_error(inner))
+    } else {
+        io::Error::new(error.kind(), error.to_string())
+    }
+}
+
 fn shared_error(error: &io::Error) -> Arc<io::Error> {
-    Arc::new(io::Error::new(error.kind(), error.to_string()))
+    Arc::new(copy_error(error))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -612,7 +626,7 @@ async fn run<F, Fut>(
         // A native background terminal may already be listed. Remove the
         // temporary foreground entry before the portable idle row can be read.
         foreground.end_all();
-        let result = end.result();
+        let result = end.result(&controls.model.provider);
         writer.ended_by_agent = matches!(&end, End::Reported(_, result) if !matches!(result.outcome, Outcome::AgentExited(_)));
         // A confirmed process exit allows a negative history answer
         // to settle the write. Give a busy adapter a bounded chance.
@@ -652,7 +666,7 @@ async fn run<F, Fut>(
                 publish.send_replace(State::Between(controls.clone()));
                 // Keep the partial steps, snapshot and logical turn alive. A new
                 // sink gets its own ask port only after the previous one retires.
-                let result = end.result().expect("process exit result");
+                let result = end.result(&controls.model.provider).expect("process exit result");
                 let saved = end.partial_write(&mut writer, &result, why).await;
                 let _ = retirement.end().await;
                 if let Err(error) = saved {
@@ -744,9 +758,9 @@ async fn run<F, Fut>(
 /// A confirmed process loss during native startup needn't produce a terminal
 /// event; ambiguous transport failures are ordinary failures, not permission
 /// to start a competing process.
-fn unreported(error: io::Error) -> End {
+fn unreported(provider: &str, error: io::Error) -> End {
     if crate::session::is_process_lost(&error) {
-        let mut result = failed_result(&error);
+        let mut result = failed_for(provider, &error);
         let Outcome::Failed(problem) = result.outcome else { unreachable!() };
         result.outcome = Outcome::AgentExited(Some(problem));
         End::Lost(result)
@@ -848,7 +862,7 @@ where
                     // Retire the sink even if the adapter never acknowledges
                     // the cancellation. The input remains unconfirmed, not
                     // automatically resent to a potentially live native turn.
-                    return End::Lost(failed_result(&start_timeout()));
+                    return End::Lost(failed_for(&controls.model.provider, &start_timeout()));
                 }
                 // What it waits behind waits for the person: that's no start that got lost. Once
                 // they answered, it has its whole time again.
@@ -861,6 +875,7 @@ where
                     deadline = Some(tokio::time::Instant::now() + start_wait());
                     continue;
                 }
+                eprintln!("Kuvo timed out waiting for {} to start the message in {}", controls.model.provider, moments.session);
                 expired = true;
                 deadline = Some(tokio::time::Instant::now() + START_ABORT_GRACE);
                 startup.cancel();
@@ -899,7 +914,7 @@ where
                 match reply {
                     Ok(turn) => {
                         if writes_closed && !expired {
-                            return unreported(io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn."));
+                            return unreported(&controls.model.provider, io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn."));
                         }
                         started = true;
                         if let Some(facts) = &mut moments.facts {
@@ -913,8 +928,8 @@ where
                         }
                         if !expired && native_steer && controls.replay_from > 0 { boundary().await; }
                     }
-                    Err(_) if expired => return End::Lost(failed_result(&start_timeout())),
-                    Err(error) => return unreported(error),
+                    Err(_) if expired => return End::Lost(failed_for(&controls.model.provider, &start_timeout())),
+                    Err(error) => return unreported(&controls.model.provider, error),
                 }
             }
             update = writes.recv(), if !writes_closed => {
@@ -922,8 +937,8 @@ where
                     // Don't wait on an unresolved start outside the select:
                     // it too must be subject to the handoff's deadline.
                     if started {
-                        return if expired { End::Lost(failed_result(&start_timeout())) }
-                            else { unreported(io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn.")) };
+                        return if expired { End::Lost(failed_for(&controls.model.provider, &start_timeout())) }
+                            else { unreported(&controls.model.provider, io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn.")) };
                     }
                     writes_closed = true;
                     continue;
@@ -932,7 +947,7 @@ where
                     let result = result.clone();
                     let end = End::Reported(update, result);
                     return if expired {
-                        end.with_outcome(failed_result(&start_timeout()).outcome)
+                        end.with_outcome(failed_for(&controls.model.provider, &start_timeout()).outcome)
                     } else { end };
                 }
                 let settled = settles(&mut tools, &update.event.event) && update.event.delivery == Delivery::Live;

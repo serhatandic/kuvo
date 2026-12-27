@@ -455,7 +455,7 @@ pub(super) fn read_start(pid: u32) -> io::Result<Option<String>> {
 
 /// What each live member of `group` has done, its leader among them.
 #[cfg(target_os = "linux")]
-fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
+pub(super) fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
     // SAFETY: sysconf is a pure query; a non-positive answer means an unknown tick rate.
     let ticks = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|ticks| *ticks > 0).unwrap_or(100);
     let Ok(processes) = std::fs::read_dir("/proc") else { return Vec::new() };
@@ -482,7 +482,7 @@ fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
 /// (macOS doesn't add what an ended process wrote to its parent's, as Linux does: one that comes and
 /// goes between two looks isn't counted.)
 #[cfg(target_os = "macos")]
-fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
+pub(super) fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
     let (numer, denom) = mach_timebase();
     let mut members = vec![0_i32; 32];
     let count = loop {

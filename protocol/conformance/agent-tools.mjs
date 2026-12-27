@@ -26,6 +26,7 @@ export class Tools {
         out = out.slice(at + 1);
         if (!line) continue;
         const message = JSON.parse(line);
+        if (message.method === "notifications/tools/list_changed") this.changed = true;
         if (message.id === undefined) continue;
         const done = this.waiting.get(message.id);
         this.waiting.delete(message.id);

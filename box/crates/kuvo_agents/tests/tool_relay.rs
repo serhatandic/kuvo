@@ -1605,3 +1605,51 @@ async fn long_integration_results_share_one_budget_and_keep_their_structure() {
     assert_eq!(std::fs::read_dir(root.path().join("run/agents/tool-results/ses_one")).unwrap().count(), 2);
     relay.shutdown().await;
 }
+
+// A slow, healthy integration can still be answering when the agent needs Kuvo's own tools.
+// Even if every list takes that long, this conversation gets the late answer on its open stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_integration_does_not_hold_up_kuvos_tools() {
+    let (release, held) = std::sync::mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    let (notes, asked) = integration(move |_| {
+        tokio::task::block_in_place(|| held.lock().unwrap().recv_timeout(SOON).is_ok())
+    }).await;
+    let host = Arc::new(Connected::default());
+    let relay = integrations_relay(&host, Duration::from_millis(100));
+    host.connect("ses_one", &notes);
+    let mut one = Agent::start(&relay, "ses_one").await;
+    let first = tokio::time::timeout(Duration::from_secs(3), one.lists_look()).await;
+    release.send(()).unwrap();
+    assert!(!first.expect("the local list waited for the integration"));
+    assert!(one.told(SOON).await);
+    assert!(tokio::time::timeout(Duration::from_secs(3), one.lists_look()).await.unwrap());
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the agent gets the answer already in hand");
+    relay.shutdown().await;
+}
+
+// A second list waits behind the first on the same connection. Removing the
+// service while both are pending must retire the queued read too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_an_integration_cancels_its_late_lists() {
+    let (release, held) = std::sync::mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    let (notes, asked) = integration(move |n| {
+        n > 1 || tokio::task::block_in_place(|| held.lock().unwrap().recv_timeout(SOON).is_ok())
+    }).await;
+    let host = Arc::new(Connected::default());
+    let relay = integrations_relay(&host, Duration::from_millis(100));
+    host.connect("ses_one", &notes);
+    let mut one = Agent::start(&relay, "ses_one").await;
+    assert!(!one.lists_look().await);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!one.lists_look().await);
+    host.disconnect("ses_one");
+    relay.tools_changed();
+    release.send(()).unwrap();
+    assert!(one.told(SOON).await);
+    assert!(!one.lists_look().await);
+    assert!(!one.told(Duration::from_millis(500)).await);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    relay.shutdown().await;
+}
