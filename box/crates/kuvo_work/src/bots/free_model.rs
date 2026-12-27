@@ -226,9 +226,9 @@ impl Bots {
         };
         let at = |stage| { if self.inner.free_model.at(wanted, stage) { self.changed(); } };
         let on = json!({ "providerID": PROVIDER, "id": model["id"] });
-        let before = chief.described.get("model");
-        if let Err(error) = self.put_primary_on(chief, &on, Some(model), |now| super::edit::same_model(now, before)).await {
-            return at(Some(Stage::Failed(format!("Chief couldn’t be put on it: {error}. Try again."))));
+        let before = chief.described.get("model").unwrap_or(&Value::Null);
+        if !self.choose_model(&chief.session, before, &on, None, Some(model)).await {
+            return at(Some(Stage::Failed("Chief couldn’t switch models. Try again.".into())));
         }
         at(None);
     }

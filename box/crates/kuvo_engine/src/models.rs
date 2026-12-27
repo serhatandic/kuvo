@@ -1520,7 +1520,7 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
         let Ok(catalog) = source.catalog(false).await else {
             return Some(None);
         };
-        if matches!(source.sign_in(&model.provider).await, Ok(Some(signed::Reading::Checking(_)))) {
+        if matches!(source.sign_in(&model.provider, false).await, Ok(Some(signed::Reading::Checking(_)))) {
             return Some(None);
         }
         let known = |names: &Names| catalog.readiness(&model, names.get(&model));

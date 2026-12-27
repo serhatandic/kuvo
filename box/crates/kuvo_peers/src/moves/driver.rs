@@ -428,6 +428,11 @@ impl Driver {
         if !self.is_relay_connected(&view) {
             return Err(unavailable());
         }
+        if let (Some(port), Some(peer)) = (self.agents.get(), destination) {
+            let sessions: Vec<_> = family().map(str::to_owned).collect();
+            port.sessions.check_waits(&sessions, view.advertises(&peer.key, "sign-in.waits"))
+                .await.map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+        }
         let scope = self.ownership.scope(&root, None).map_err(|error| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
         })?;
@@ -1282,6 +1287,9 @@ impl Driver {
             .settle(&row.sessions)
             .await
             .map_err(io::Error::other)?;
+        // Include side chats and messages added since the initial check.
+        let accepts = decode_exact(&row.peer).is_some_and(|key| view.advertises(&key, "sign-in.waits"));
+        session.check_waits(&row.sessions, accepts).await.map_err(io::Error::other)?;
         // What Claude Code saved here for a bot goes with it: before its folder and conversations
         // are packed, and while nothing of it runs.
         if row.kind == Some(Kind::Bot) {

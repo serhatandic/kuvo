@@ -703,7 +703,10 @@ reply in `only_the_newest_names_are_sent_once_for_a_full_catalog`. The containin
 bytes. A caller with the list returns the opaque `signInsRevision` in the query. A match sends
 `signInsUnchanged` and the revision while omitting the array. The complete generated JSON
 fixture measures 238,572 bytes on the first read and 390 on the matching read, before transport
-encoding. This uses the existing account and model lists. No new subscription or background traffic.
+encoding. This uses the existing account and model lists. A saved catalog from beta 105 lacks
+a local receipt time. Its first fingerprint requests one confirmation through the existing
+copies request. The receiver saves the time even for identical names. Later matching
+fingerprints need no request, including after restart.
 
 ### Moving to a computer without a sign-in
 
@@ -712,7 +715,10 @@ check. Its reply adds one `needs` when applicable, 174 bytes for the Codex examp
 Neither addition includes history. The test
 `sign_in_costs_one_flag_and_one_answer_even_with_many_side_chats` measures JSON
 before compression with 0 and 2,000 side chats. Earlier computers get neither
-addition. There is no extra round trip or traffic while a conversation waits.
+addition. A waiting batch carries `afterSignIn` once in the queue header, 19 JSON bytes with
+either 0 or 2,000 ordered IDs (`carrying_batch_order_costs_one_flag_regardless_of_history`).
+A source refuses a move to an incompatible computer locally. There is no extra round trip
+or traffic while a conversation waits.
 
 ## Insights with the screen closed
 

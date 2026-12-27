@@ -383,6 +383,8 @@ pub enum MoveEngineError {
     MissingOwnership,
     Busy,
     WaitingQueue,
+    SigningIn,
+    NeedsWaits,
     UnreadableQueue(io::Error),
     Storage(io::Error),
     Upstream(Box<dyn std::error::Error + Send + Sync>),
@@ -524,6 +526,8 @@ impl fmt::Display for MoveEngineError {
                 out.write_str("The conversation copy has no import ownership receipt")
             }
             Self::Busy => out.write_str("Its conversation is still running."),
+            Self::SigningIn => out.write_str("Finish or cancel the sign-in before moving this conversation."),
+            Self::NeedsWaits => out.write_str("Update Kuvo on the other computer before moving these waiting messages."),
             Self::WaitingQueue => {
                 out.write_str("The conversation still has messages on their way.")
             }
@@ -943,6 +947,15 @@ impl AgentMove {
         .map_err(|_| MoveEngineError::Unavailable)?;
         Ok(())
     }
+    /// Checked before proposing a move and again with the family fenced.
+    pub async fn check_waits(&self, sessions: &[String], accepts_waits: bool) -> Result<(), MoveEngineError> {
+        for session in sessions {
+            self.engine.queues.get(session).await.map_err(MoveEngineError::UnreadableQueue)?
+                .check_move(accepts_waits, self.engine.queues.opened)?;
+        }
+        Ok(())
+    }
+
     pub async fn queue_snapshot(
         &self,
         sessions: &[String],

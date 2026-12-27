@@ -547,7 +547,7 @@ mod tests {
     }
 
     impl kuvo_engine::AgentModelSource for Agent {
-        fn sign_in<'a>(&'a self, id: &'a str) -> kuvo_engine::CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
+        fn sign_in<'a>(&'a self, id: &'a str, _refresh: bool) -> kuvo_engine::CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
             use kuvo_engine::signed::{Account, First, Need, Reading, Side, Why};
             Box::pin(async move {
                 Ok(self.signed_out.load(std::sync::atomic::Ordering::Relaxed).then(|| Reading::Missing(Need {

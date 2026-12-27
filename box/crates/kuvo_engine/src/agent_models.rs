@@ -11,7 +11,7 @@ pub type CatalogRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send 
 
 pub trait AgentModelSource: Send + Sync {
     /// The account behind one model. Does not enumerate or start other agents.
-    fn sign_in<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<crate::signed::Reading>> {
+    fn sign_in<'a>(&'a self, _provider: &'a str, _refresh: bool) -> CatalogRead<'a, Option<crate::signed::Reading>> {
         Box::pin(async { Ok(None) })
     }
     /// Identify a refused sign-in even after the agent has marked it expired.

@@ -1053,7 +1053,10 @@ every client, and with no client connected.
   its existing check. The destination checks its own account and may then accept with `needs`.
   The root and side chats keep their respective account slots. The receiving computer creates
   an empty slot if needed. An earlier version cannot opt in. A missing sign-in or a proposed
-  account substitution from an earlier destination stops the move.
+  account substitution from an earlier destination stops the move. A source checks the whole
+  family before placing a hold and again before copying. A pending sign-in page must finish
+  or be canceled here. A queue waiting for a model or sign-in requires this feature at the
+  destination. Stop and Resume affect the manual pause, leaving that choice intact.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

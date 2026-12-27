@@ -613,7 +613,7 @@ async fn a_limit_that_resets_in_a_while_counts_from_its_turns_end() {
     *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": heard - 4 * MINUTE }, "error": error })];
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents);
     react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, heard)), heard).await.unwrap();
-    let stop = engine.queues.get(SESSION).await.unwrap().limit_stop.unwrap();
+    let stop = engine.queues.get(SESSION).await.unwrap().hold.limit().cloned().unwrap();
     assert_eq!(stop.resets_at, Some(heard + 6 * MINUTE));
 }
 
@@ -644,7 +644,7 @@ async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
             let sent = agents.sent.lock().unwrap().clone();
             let resume = super::limit::automatic_resume(&engine, SESSION, &error).await;
             if stays {
-                assert_eq!(queue.limit_stop.as_ref().and_then(|stop| stop.model.as_deref()), Some("one"), "{case}");
+                assert_eq!(queue.hold.limit().and_then(|stop| stop.model.as_deref()), Some("one"), "{case}");
                 assert!(sent.is_empty() && matches!(resume, Some(crate::LimitResume::Reset(_))), "{case}");
             } else {
                 assert!(!queue.has_limit_stop() && !queue.is_paused(), "held at a limit it had left ({case})");
@@ -676,7 +676,7 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         }
         match by {
             "failure" => react(&engine, SESSION, QueueEvent::Failed(None), crate::disk::now()).await.unwrap(),
-            "older version" => drop(engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap()),
+            "older version" => drop(engine.queues.put(SESSION, |queue| queue.hold.pause = Some(super::HeldBy::Unknown)).await.unwrap()),
             "hold" => {}
             by => {
                 let by = match by { "stop" => StoppedBy::User, "stop at rest" => StoppedBy::UserAtRest, _ => StoppedBy::Lead };
@@ -816,13 +816,13 @@ async fn only_what_waited_at_a_limit_says_the_limit_reset_once_it_is_over_a_week
         let agents = Arc::new(Ran::default());
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let now = crate::disk::now();
-        engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap();
+        engine.queues.put(SESSION, |queue| queue.hold.pause = Some(super::HeldBy::Unknown)).await.unwrap();
         for id in ["msg_oldFirst", "msg_oldSecond"] {
             let prompt = super::Prompt { id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
             assert!(engine.queues.keep(SESSION, &prompt, None, None, None, false).await.unwrap());
         }
         engine.queues.put(SESSION, move |queue| {
-            queue.held_by = None;
+            queue.hold.pause = None;
             queue.waiting.iter_mut().for_each(|row| row.at = now - 18 * DAY);
             queue.resumed_limit_at = at_limit.then_some(now - 5 * DAY);
         }).await.unwrap();
@@ -1203,7 +1203,7 @@ async fn a_held_queue_lists_the_wake_up_that_waits_in_it() {
     let agents = Arc::new(Accepts::default());
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
         .with_agent_sessions(agents.clone());
-    engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap();
+    engine.queues.put(SESSION, |queue| queue.hold.pause = Some(super::HeldBy::Unknown)).await.unwrap();
     engine.agents_wake_engine().unwrap().deliver_routine(SESSION, "background-command:done", "The build ended", None).await.unwrap();
     let letter = super::Prompt { id: "msg_letter".into(), text: "Go on".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
     assert!(engine.queues.keep(SESSION, &letter, None, Some("Foreman".into()), None, true).await.unwrap());
@@ -1244,7 +1244,7 @@ async fn what_others_tell_a_bot_waits_unseen() {
     for (session, wanted) in [("ses_bot", ["msg_mine", "msg_lost", "msg_answer", "msg_yes"].as_slice()), ("ses_other", &["msg_news", "msg_step", "msg_mine", "msg_lost", "msg_answer", "msg_yes", "msg_ended"])] {
         for held_by in [None, Some(super::HeldBy::Unknown)] {
             let held = held_by.is_some();
-            let shown = super::with_items(&engine, session, super::Queue { held_by, ..Default::default() }, &inbox).await.ok().unwrap();
+            let shown = super::with_items(&engine, session, super::Queue { hold: super::QueueHold { pause: held_by, ..Default::default() }, ..Default::default() }, &inbox).await.ok().unwrap();
             assert_eq!(list(&shown).iter().collect::<std::collections::HashSet<_>>(), wanted.iter().map(|id| id.to_string()).collect::<Vec<_>>().iter().collect(), "{session}: {shown}");
             assert_eq!((shown["bar"]["idle"]["line"] == "Queue paused", shown["bar"]["idle"]["go"]["id"] == "resume"), (held, held), "{shown}");
         }
@@ -1252,7 +1252,7 @@ async fn what_others_tell_a_bot_waits_unseen() {
     // Held with nothing of the person's in it, after Stop and where it waits for them after a limit.
     let waits = super::WaitsForYou { reason: super::WaitReason::Folder, since: 1, account: None };
     for (waits, action) in [(None, "Resume"), (Some(waits), "Send All Now")] {
-        let held = super::Queue { held_by: Some(super::HeldBy::Unknown), waits_for_you: waits, ..Default::default() };
+        let held = super::Queue { hold: super::QueueHold { pause: Some(super::HeldBy::Unknown), ..Default::default() }, waits_for_you: waits, ..Default::default() };
         let shown = super::with_items(&engine, "ses_bot", held, &inbox[..2]).await.ok().unwrap();
         assert_eq!((list(&shown).len(), &shown["bar"]["idle"]["go"]["title"]), (0, &json!(action)), "{shown}");
         assert!(super::holds_unseen(&shown), "{shown}");
@@ -1484,8 +1484,7 @@ async fn automatic_resume_waits_for_a_limit_stop_queued_after_five_seconds() {
         tokio::time::sleep(Duration::from_secs(6)).await;
         queues
             .put(SESSION, move |state| {
-                state.held_by = Some(super::HeldBy::Limit);
-                state.limit_stop = Some(super::LimitStop {
+                state.hold.wait = super::Wait::Limit(super::LimitStop {
                     message: "Usage limit reached.".into(),
                     cap: None,
                     resets_at: Some(reset),
@@ -1935,7 +1934,7 @@ async fn what_is_attached_to_a_waiting_message_is_never_cleaned_up() {
 async fn checking_a_sign_in_never_offers_a_resume_that_cannot_work() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
-    engine.queues.put(SESSION, |q| q.held_by = Some(super::HeldBy::SignIn)).await.unwrap();
+    engine.queues.put(SESSION, |q| q.hold.wait = super::Wait::Checking).await.unwrap();
     let (status, shown) = call(&routes(&engine), Method::GET, &format!("kuvo/sessions/{SESSION}/queue?items=1"), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert!(shown["needs"].is_null());
@@ -1947,14 +1946,29 @@ async fn a_move_carries_one_continuation_for_an_interrupted_sign_in() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
     engine.queues.put(SESSION, |q| {
-        q.held_by = Some(super::HeldBy::SignIn);
-        q.sign_in_stop = Some(serde_json::from_value(json!({
+        q.hold.wait = super::Wait::SignIn(serde_json::from_value(json!({
             "account":{"id":"codex-cli","name":"Codex","shortName":"Codex"},
             "side":"agents","first":"signIn","why":"ended","since":crate::disk::now(),"interrupted":true
         })).unwrap());
     }).await.unwrap();
     let source = Accepts::default();
+    let state = engine.queues.get(SESSION).await.unwrap();
+    assert!(state.check_move(false, engine.queues.opened).is_err());
     let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()]).await.unwrap();
     assert_eq!(moved[SESSION]["waiting"].as_array().unwrap().len(), 1);
     assert_eq!(moved[SESSION]["paused"], false);
+}
+
+#[test]
+fn carrying_batch_order_costs_one_flag_regardless_of_history() {
+    let mut queue = super::CarriedQueue {
+        hold: Default::default(), held: vec![], waiting: vec![], ordered: false, order: vec![],
+    };
+    for n in [0, 2_000] {
+        queue.order = (0..n).map(|i| format!("msg_{i}")).collect();
+        queue.ordered = false;
+        let ordinary = serde_json::to_vec(&queue).unwrap().len();
+        queue.ordered = true;
+        assert_eq!(serde_json::to_vec(&queue).unwrap().len() - ordinary, 19);
+    }
 }

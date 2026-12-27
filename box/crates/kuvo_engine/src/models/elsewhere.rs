@@ -145,7 +145,7 @@ mod tests {
         fn catalog(&self, _: bool) -> CatalogRead<'_, AgentCatalog> {
             Box::pin(async { unreachable!("The picker already has its catalog") })
         }
-        fn sign_in<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<Reading>> {
+        fn sign_in<'a>(&'a self, id: &'a str, _refresh: bool) -> CatalogRead<'a, Option<Reading>> {
             Box::pin(async move {
                 let account = Account {
                     id: id.into(),

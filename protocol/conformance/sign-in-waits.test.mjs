@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
 import { provider, scriptedCodex, seedCodexAuth } from "./codex.mjs";
 import { savedQueue, saveQueue } from "./line.mjs";
+import { feedOf } from "./agent-feed.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const read = async (box, route, body, status = 200) => {
@@ -602,3 +603,225 @@ test("a plan chosen before model discovery survives restart", {timeout:60000}, a
   assert.equal((await state(box,id)).model.providerID,provider);
   assert.equal(box.sent("turn/start").length,1);
 });
+
+test("an open second edit holds the third message across an automatic reset", { timeout:60000 }, async t => {
+  const box = await scriptedCodex({signedIn:null});
+  t.after(() => box.close());
+  const id = "ses_resetOrder";
+  box.seed(id);
+  const error = {message:"You've hit your usage limit. Try again in 6 seconds.", codexErrorInfo:"usageLimitExceeded"};
+  box.script("First", [["error", {error,willRetry:false}], {end:{status:"failed",error}}]);
+  await box.start();
+  for (const words of ["First", "Second", "Third"]) await send(box, id, words);
+  signIn(box);
+  await until(async () => (await queue(box,id)).limit?.resetsAt, () => box.log(), 20000);
+  const edit = "sessions/" + id + "/queue/msg_Second/edit";
+  const opened = await read(box,edit);
+  await until(async () => !(await queue(box,id)).paused, "The limit did not reset", 20000);
+  await read(box, edit, {revision:opened.revision,words:"Edited"});
+  const rows = await box.idles(id,3);
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["First","Edited","Third"]);
+});
+
+test("a confirmed terminal sign-out and return renews the same refused account", {timeout:60000}, async t => {
+  const box = await scriptedClaude();
+  t.after(() => box.close());
+  const id = "ses_signedBackIn";
+  box.seed(id);
+  box.script("Start",refusal);
+  await box.start();
+  await send(box,id,"Start");
+  await box.idles(id);
+  await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(), 20000);
+  const feed = await feedOf(box.listener, undefined);
+  try {
+    fs.unlinkSync(path.join(box.env.HOME,".claude",".credentials.json"));
+    await feed.next(event => event.type === "kuvo.agent.account.changed"
+      && event.data.integrationID === "claude-code", "the confirmed logout");
+  } finally {
+    feed.close();
+  }
+  await until(async () => {
+    const list = await read(box, "accounts/catalog?layout=rows");
+    return list.agents.some(row => row.id === "claude-code" && row.state === "signedOut");
+  }, "The terminal logout wasn't observed", 15000);
+  seedClaudeAuth(box.env.HOME);
+  await box.idles(id,2);
+  assert.equal(box.heard().filter(row => row.type === "user").length, 2);
+});
+
+for (const chief of [false, true]) test(chief
+  ? "Chief keeps a reserved plan when another account signs in first"
+  : "Stop and Resume keep the chosen plan while discovery is late", {timeout:90000}, async t => {
+  const {computer} = await bench(t,{agents:true});
+  const box = await computer("Plan");
+  box.agents.signOut();
+  const root = box.agents.root;
+  standInCodex(root, {signedIn:null});
+  Object.assign(box.env, {CODEX_HOME:path.join(root, ".codex"), KUVO_CODEX_ROOT:root});
+  let id = "ses_lateChoice";
+  if (chief) {
+    write(path.join(box.home,"bin/bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
+    fs.unlinkSync(path.join(box.home,"run/link.json"));
+  } else {
+    box.agents.seed(id);
+    box.agents.go("codex-refuses-models");
+  }
+  const running = box.start();
+  box.listener = await running.ready();
+  if (chief) id = await until(async () => {
+    const list = await read(box,"bots");
+    return list.bots.find(row => row.id === list.primaryBot)?.session;
+  }, () => running.log(),30000);
+  await send(box,id,"Reserved");
+  const query = "?integration=codex-cli&agents=1";
+  if (chief) {
+    await read(box, "sign-in/start"+query, {methodID:"chatgpt",for:id});
+  } else {
+    await read(box,"sign-in/action"+query,{action:"addKey",for:id,key:"sk-fixture"});
+    await read(box,"sessions/"+id+"/stop",{});
+  }
+  box.agents.signIn();
+  await read(box,"agents/api/integration?fresh=1");
+  await until(async () => (await read(box,"models/offered")).models.some(m => m.providerID === "antigravity"), () => running.log(),20000);
+  if (chief) {
+    box.agents.go("codex-login-complete");
+  } else {
+    const resumed = await read(box,"sessions/"+id+"/queue/resume",{});
+    assert.equal(resumed.paused,true,JSON.stringify(resumed));
+    await running.stop();
+    fs.unlinkSync(path.join(root,"codex-refuses-models"));
+    box.listener = await box.start().ready();
+  }
+  await until(async () => (await box.agents.rows(box.listener,id)).some(r => r.type === "idle"), () => running.log(), 30000);
+  assert.deepEqual(box.agents.inputs(), []);
+  assert.equal((await state(box,id)).model.providerID,provider);
+});
+
+for (const mode of ["old", "new", "choosing", "first"]) test({
+  old: "a transfer of waiting work cannot reach 105 even with both accounts ready",
+  new: "a login changed during transfer never redirects waiting work",
+  choosing: "a conversation stays here while the other plan's sign-in page is open",
+  first: "a transfer of first-model work cannot reach 105",
+}[mode], {timeout:100000, skip:["first","old"].includes(mode) && !process.env.KUVO_LEAD_BIN}, async t => {
+  const {computer, relay} = await bench(t,{agents:true});
+  const source = await computer("Studio");
+  const old = mode === "old" || mode === "first";
+  const dest = await computer("Lab", old ? boxBinary(process.env.KUVO_LEAD_BIN) : undefined);
+  const {main,member} = seedPeerSetup(source.home,relay.url);
+  seedPeerSetup(dest.home,relay.url,2);
+  const work = box => path.join(box.home,"agents/codex/accounts/account2");
+  const id = "ses_transferWait";
+  const directory = path.join(source.home,"chats");
+  fs.mkdirSync(directory,{recursive:true});
+  for (const box of [source,dest]) {
+    box.agents.signOut();
+    const root = box.agents.root;
+    standInCodex(root, {signedIn:box === dest ? "chatgpt" : null});
+    Object.assign(box.env,{CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root});
+    write(path.join(box.home,"agents/accounts.json"),JSON.stringify([{formatVersion:1},{kind:"codex",id:"account2",label:"Work"}]));
+    write(path.join(work(box),"fixture"),"empty");
+  }
+  seedCodexAuth(work(dest),{type:"chatgpt",email:"work@example.test",planType:"pro"});
+  seedCodexSession(source.home,id,{directory,metadata:{kuvo:{chat:directory}}});
+  const header = path.join(source.home,"agents/sessions",id,"session.json");
+  const entry = readJSON(header);
+  if (mode === "first") {
+    delete entry.model;
+    entry.metadata.kuvo.waitsForModel = true;
+  } else {
+    entry.model.providerID = provider+"@account2";
+  }
+  write(header,JSON.stringify(entry));
+  const a = source.start(), b = dest.start();
+  [source.listener,dest.listener] = await Promise.all([a.ready(),b.ready()]);
+  const logs = () => a.log()+"\n"+b.log();
+  await until(async () => (await read(source,"moves/places?kind=chat&id="+id)).places.some(p => p.key === member.key && p.ok),logs,30000);
+  assert.equal((await send(source,id,"Before")).waits,true);
+  await listing(source,id,1);
+  if (mode === "choosing") await read(source,"sign-in/start?integration=codex-cli&agents=1",{methodID:"chatgpt",for:id});
+  let copied = false;
+  t.after(relay.intercept(Buffer.from(main.address,"base64url"),Buffer.from(member.address,"base64url"),() => {
+    if (copied) return false;
+    const folder = path.join(source.home,"run/moves");
+    if (!fs.existsSync(folder)) return false;
+    for (const file of fs.readdirSync(folder).filter(name => /^mov_[\w-]+\.json$/.test(name))) {
+      const journal = path.join(folder,file);
+      if (fs.existsSync(journal) && readJSON(journal).stage === "copying") {
+        copied = true;
+        for (const name of ["auth.json","fixture-auth.json"]) fs.unlinkSync(path.join(work(dest),name));
+      }
+    }
+    return false;
+  }));
+  const reply = await request(source.listener,"POST","kuvo/moves",{kind:"chat",id,to:member.key,receipt:true},headers);
+  assert.ok([202,409].includes(reply.status),reply.text);
+  const outcome = reply.status === 409 ? {state:"failed",message:reply.json.message} : await until(async () => {
+    const result = await read(source,"moves/receipt?id="+reply.json.move.id);
+    return ["done","failed"].includes(result.state) && result;
+  }, logs,60000);
+  const heard = path.join(dest.agents.root,"codex-heard.jsonl");
+  const calls = () => fs.existsSync(heard) ? fs.readFileSync(heard,"utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+  const turns = () => calls().filter(row => row.message?.method === "turn/start");
+  if (mode === "new") {
+    assert.equal(outcome.state,"done",JSON.stringify(outcome));
+    assert.equal(copied,true);
+    await until(async () => turns().length || (await queue(dest,id)).needs?.account.id === provider+"@account2",logs,20000);
+    assert.equal(turns().length,0);
+    assert.equal((await state(dest,id)).model.providerID,provider+"@account2");
+    assert.equal((await listing(dest,id,1)).items[0].words,"Before");
+    await read(dest,"sign-in/action?integration=codex-cli%40account2&agents=1",{action:"addKey",key:"sk-fixture"});
+    await until(async () => (await dest.agents.rows(dest.listener,id)).some(row => row.type === "idle"), logs, 30000);
+    assert.equal(turns().length, 1);
+    assert.equal(calls().find(row => row.pid === turns()[0].pid && row.env)?.env.CODEX_HOME, work(dest));
+    return;
+  }
+  assert.equal(outcome.state,"failed",JSON.stringify({outcome,copied,started:turns().length}));
+  assert.match(outcome.message, old ? /update|newer version/i : /finish or cancel/i);
+  assert.equal(copied,false);
+  assert.equal(turns().length,0);
+  assert.equal((await listing(source,id,1)).items[0].words,"Before");
+});
+
+for (const legacy of ["source", "destination", null]) {
+  test(legacy ? "an idle bot still moves with beta 105 as the " + legacy
+    : "an idle bot can move to a computer that needs a sign-in", {
+    timeout: 90000, skip: !!legacy && !process.env.KUVO_LEAD_BIN,
+  }, async t => {
+    const {computer, relay} = await bench(t, {agents:true});
+    const old = legacy && boxBinary(process.env.KUVO_LEAD_BIN);
+    const source = await computer("From", legacy === "source" ? old : undefined);
+    const dest = await computer("To", legacy === "destination" ? old : undefined);
+    const {member} = seedPeerSetup(source.home, relay.url);
+    seedPeerSetup(dest.home, relay.url, 2);
+    for (const box of [source, dest]) {
+      const root = box.agents.root;
+      standInCodex(root, {signedIn: box === dest && !legacy ? null : "chatgpt"});
+      Object.assign(box.env, {CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root});
+    }
+    const id = "ses_emptyMove", bot = "bot_idleMove";
+    const folder = path.join(source.home, "bots", bot);
+    const directory = path.join(folder, "workspace");
+    const model = {providerID:provider, id:"gpt-test"};
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Mira",job:"",model,
+      look:{color:"sky",shape:"gem",face:"wink"},created:"2026-10-01T09:00:00Z",updated:"2026-10-01T09:00:00Z"}));
+    write(path.join(folder,"session"), id);
+    write(path.join(folder,"directory"), directory);
+    write(path.join(folder,"via"), "bridge");
+    write(path.join(directory,"note.txt"), "Still here.");
+    seedCodexSession(source.home, id, {directory,metadata:{kuvo:{bot}}});
+    const a = source.start(), b = dest.start();
+    [source.listener,dest.listener] = await Promise.all([a.ready(),b.ready()]);
+    const logs = () => a.log() + "\n" + b.log();
+    await until(async () => (await read(source,"moves/places?kind=bot&id="+bot)).places
+      .some(p => p.key === member.key && p.ok), logs, 30000);
+    const started = await read(source,"moves",{kind:"bot",id:bot,to:member.key,receipt:true},202);
+    const outcome = await until(async () => {
+      const r = await read(source,"moves/receipt?id="+started.move.id);
+      return ["done","failed"].includes(r.state) && r;
+    }, logs, 50000);
+    assert.equal(outcome.state, "done", JSON.stringify(outcome));
+    assert.equal((await state(dest,id)).model.providerID,provider);
+    assert.equal((await queue(dest,id)).needs, undefined);
+  });
+}

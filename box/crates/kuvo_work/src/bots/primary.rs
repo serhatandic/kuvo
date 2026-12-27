@@ -420,16 +420,17 @@ impl Bots {
                 && let Some(model) = self.inner.engine.work_engine().welcome_model(&bot.session, stand_in.as_ref()).await
                     .as_ref().and_then(super::make::bot_model)
             {
-                self.inner.free_model.end();
-                // (One picked meanwhile is kept.)
-                let over = |now: Option<&Value>| now.is_none_or(|now| stand_in.as_ref().is_some_and(|free| now["id"] == free["id"] && now["providerID"] == free["providerID"]));
-                match self.put_primary_on(&bot, &model, None, over).await {
-                    Ok(()) => has = true,
-                    Err(error) => eprintln!("Kuvo could not give Chief its model: {error}"),
+                let before = model_of(&bot).unwrap_or(Value::Null);
+                if self.choose_for_wait(&bot.session, &before, &model).await {
+                    self.inner.free_model.end();
+                    has = true;
                 }
             }
             if has {
-                if self.inner.engine.waits_for_model(&bot.session) && !self.go_on(&bot).await {
+                if self.inner.engine.waits_for_model(&bot.session)
+                    && let Ok(Some(header)) = engine.session_here(&bot.session).await
+                    && let Some(_choice) = self.inner.engine.choosing_model(&bot.session, &header["model"], None).await
+                    && !self.go_on(&bot).await {
                     lapses = Some(kuvo_store::now_ms_u64() + 1000);
                 }
             } else if chief.as_ref() != Some(&bot.id) {
@@ -462,7 +463,7 @@ impl Bots {
             let Some(chosen) = offered.clone().find(|row| row["id"] == plan.before["id"])
                 .or_else(|| offered.next()) else { retry = true; continue };
             let model = json!({ "providerID":plan.provider, "id":chosen["id"] });
-            if !self.choose_model(&session, &plan.before, &model, Some(plan.began)).await { retry = true; }
+            if !self.choose_model(&session, &plan.before, &model, Some(plan.began), None).await { retry = true; }
         }
         retry
     }
@@ -470,10 +471,10 @@ impl Bots {
     /// A choice made for this conversation survives the app closing. A
     /// later choice, a deletion or a move wins over a late sign-in.
     pub(crate) async fn choose_for_wait(&self, session: &str, before: &Value, model: &Value) -> bool {
-        self.choose_model(session, before, model, None).await
+        self.choose_model(session, before, model, None, None).await
     }
 
-    async fn choose_model(&self, session: &str, before: &Value, model: &Value, plan: Option<u64>) -> bool {
+    pub(super) async fn choose_model(&self, session: &str, before: &Value, model: &Value, plan: Option<u64>, free: Option<Value>) -> bool {
         let Some(_choice) = self.inner.engine.choosing_model(session, before, plan).await else { return false };
         let engine = self.inner.engine.work_engine();
         let Ok(header) = engine.session_data(session).await else { return false };
@@ -481,7 +482,7 @@ impl Bots {
         if let Some(id) = header["metadata"]["kuvo"]["bot"].as_str() {
             let Some(bot) = BotHere::read(&self.inner.bots, id) else { return false };
             if bot.session != session || bot.moving() { return false; }
-            return self.put_primary_on(&bot, model, None, |now| super::edit::same_model(now, Some(before).filter(|v| !v.is_null()))).await.is_ok();
+            return self.put_primary_on(&bot, model, free, |now| super::edit::same_model(now, Some(before).filter(|v| !v.is_null()))).await.is_ok();
         }
         if !engine.select_model(session, model).await { return false; }
         self.let_go(session);
@@ -491,7 +492,7 @@ impl Bots {
     /// `bot` put on `model`, in its settings and in its conversation, if it may take the place
     /// (`over`) of the one its settings have as it's written. `free`: what's kept of one that's
     /// given away.
-    pub(super) async fn put_primary_on(&self, bot: &BotHere, model: &Value, free: Option<Value>, over: impl FnOnce(Option<&Value>) -> bool) -> io::Result<()> {
+    async fn put_primary_on(&self, bot: &BotHere, model: &Value, free: Option<Value>, over: impl FnOnce(Option<&Value>) -> bool) -> io::Result<()> {
         here::change_description(&bot.folder, |record| {
             Ok(record.map(|mut fields| {
                 if over(fields.get("model").filter(|model| super::make::bot_model(model).is_some())) {

@@ -24,7 +24,7 @@ pub(crate) struct ActiveLimit {
 #[derive(Clone)]
 pub(crate) struct QueueStore {
     messages: Arc<Messages>,
-    pub(super) opened: u64,
+    pub(crate) opened: u64,
     pub(crate) awaits_model: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     /// Each change goes through it, any number at once; alone in it is what no queue may change
     /// under (`archive_guard`, `leave`).
@@ -142,14 +142,14 @@ impl QueueStore {
     }
 
     pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
-        self.put(session, Queue::release).await.map(drop)
+        self.put(session, Queue::resume).await.map(drop)
     }
 
     pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, ActiveLimit>> {
         let now = disk::now();
         Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
             let paused = queue.is_paused();
-            queue.limit_stop.filter(|stop| paused && !stop.due(now)).map(|stop| {
+            queue.hold.limit().filter(|stop| paused && !stop.due(now)).map(|stop| {
                 let resets_at = if stop.cap.is_some() { None } else { stop.resets_at };
                 (id, ActiveLimit { resets_at, stopped_at: stop.stopped_at })
             })
@@ -239,8 +239,7 @@ impl QueueStore {
                     locked(&store.checked).remove(&id);
                 }
                 store.notify();
-                if before.model_wait != queue.model_wait || before.sign_in_stop != queue.sign_in_stop || queue.held_for_sign_in() && before.waiting != queue.waiting
-                    || before.limit_stop != queue.limit_stop || before.limit_stop.is_some() && before.is_paused() != queue.is_paused() {
+                if before.hold != queue.hold || (queue.ordered || queue.held_for_sign_in()) && before.waiting != queue.waiting {
                     store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
                 }
             }
@@ -297,7 +296,7 @@ impl QueueStore {
             // At a limit, what's sent waits behind the rest, the person's too, unless sent now: a
             // try would only end at the limit again.
             let limited = queue.holds_sends(disk::now()) && !prompt.send_now;
-            let releasing = queue.limit_stop.as_ref().is_some_and(|stop| stop.releasing);
+            let releasing = queue.hold.limit().is_some_and(|stop| stop.releasing);
             // One switch answers every waiting conversation, including paused bots.
             // Check the hold in this transaction so an answer cannot steer past it.
             if queue.stopped_by_you() && prompt.metadata.as_ref()
@@ -305,7 +304,7 @@ impl QueueStore {
             {
                 prompt.delivery = Delivery::Queue;
             }
-            let force = force || queue.after_sign_in;
+            let force = force || queue.ordered;
             let steers = prompt.delivery == Delivery::Steer && !arriving && !limited;
             // (Behind those still waiting here, though nothing holds them any more: each turn's end
             // lets one go.)
@@ -317,7 +316,7 @@ impl QueueStore {
             if message_origin::persons_mark(prompt.metadata.as_ref()).is_none() {
                 prompt.mark_person(false);
             }
-            if arriving || queue.held_for_sign_in() {
+            if arriving || queue.hold.account() || queue.ordered {
                 prompt.send_now = false;
             }
             // (Held for the limit, it waits its turn over the composer, not for a step under way.)
@@ -350,8 +349,9 @@ impl QueueStore {
             queue.order.retain(|ordered| *ordered != id);
             queue.came_held.retain(|held| *held != id);
             if !sent && queue.waiting.is_empty() && queue.held.is_empty() && queue.order.is_empty()
-                && queue.held_for_sign_in() && queue.plan().is_none() && queue.sign_in().is_none_or(|stop| !stop.interrupted) {
-                queue.release();
+                && queue.hold.account() && queue.plan().is_none()
+                && !matches!(&queue.hold.wait, super::Wait::SignIn(stop) if stop.interrupted) {
+                queue.hold.wait = super::Wait::None;
             }
         }).await
     }

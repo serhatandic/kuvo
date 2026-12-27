@@ -366,7 +366,7 @@ impl AgentModelSource for Models {
         })
     }
 
-    fn sign_in<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
+    fn sign_in<'a>(&'a self, id: &'a str, refresh: bool) -> CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
         use kuvo_engine::signed::{Account, First, Need, Reading, Side, Why};
         Box::pin(async move {
             let Some(provider) = Provider::parse(id) else { return Ok(None) };
@@ -383,7 +383,7 @@ impl AgentModelSource for Models {
                 return Ok(Some(Reading::Missing(Need { account, side:Side::Agents, why:Why::Never,
                     first:if status.installed { First::SignIn } else { First::Install } })));
             };
-            let status = entry.status(false).await.ok().filter(|status| !status.unchecked);
+            let status = entry.status(refresh).await.ok().filter(|status| !status.unchecked);
             let name = entry.account.display_name(status.as_ref());
             let account = Account {
                 id: id.into(), short_name: kuvo_agents::accounts::short_account_name(&name).into(),

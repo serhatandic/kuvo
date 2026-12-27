@@ -45,6 +45,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - A busy main computer remembers which Work Queue edits it refused until the requests expire or Kuvo restarts. A late copy of a request gets the same answer.
 
+- Stop and Resume keep your model or plan choice. Messages stay in order when you edit one while a usage limit resets. Kuvo tells you if you need to finish a sign-in or update the other computer before moving a conversation.
 - A conversation and its side chats keep their own accounts when they move. A sign-in or plan change keeps waiting messages in order through restarts and edits.
 - You can move a conversation to a computer that needs a sign-in. A bot tells you once when a wake-up or another bot’s message has to wait. Repeated wake-ups keep just the latest one.
 - A new computer shows the accounts you use elsewhere. Its page can tell you when an agent needs a sign-in even while OpenCode is idle.

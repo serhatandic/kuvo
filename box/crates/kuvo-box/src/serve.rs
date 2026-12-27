@@ -2235,6 +2235,9 @@ async fn follow_agent_sign_ins(
         if let Some(accounts) = &accounts {
             let mut changed = accounts.feed().account_changes();
             while changed.changed().await.is_ok() {
+                for (provider, since) in accounts.feed().take_returns() {
+                    engine.signed_in_again(&provider, since).await;
+                }
                 engine.sign_ins_read();
             }
         }

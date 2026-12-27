@@ -50,6 +50,7 @@ mod target;
 mod views;
 
 pub(crate) use owner::HeldBy;
+use owner::{Hold as QueueHold, Wait};
 pub(crate) use store::QueueStore;
 
 pub(crate) use target::{Place, Target};
@@ -59,7 +60,7 @@ pub(crate) use target::{Place, Target};
 pub(crate) struct Queue {
     /// Who or what holds it; none where it isn't paused.
     #[serde(flatten, with = "owner")]
-    held_by: Option<HeldBy>,
+    hold: QueueHold,
     held: Vec<String>,
     /// What it keeps, each a row of its own.
     #[serde(skip)]
@@ -77,16 +78,9 @@ pub(crate) struct Queue {
     resumed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resumed_limit_at: Option<u64>,
-    /// The limit it waits at (`HeldBy::Limit`), or was just let go from (`releasing`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    limit_stop: Option<LimitStop>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sign_in_stop: Option<sign_in::Stop>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model_wait: Option<sign_in::ModelWait>,
-    /// New steers stay behind the messages already released, even after a restart.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    after_sign_in: bool,
+    /// This batch keeps its order through subsequent pauses until the last handoff.
+    #[serde(rename = "afterSignIn", default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ordered: bool,
     /// A saved pause is proof that a message waits, not that the account is still missing.
     #[serde(skip)]
     unread_sign_in: bool,
@@ -388,11 +382,15 @@ impl Inbox {
 impl Queue {
     /// What only counted for a while no longer does.
     fn expire(&mut self, now: u64) {
-        if self.is_paused() || self.waiting.is_empty() {
-            self.after_sign_in = false;
-        }
+        self.ordered = !self.waiting.is_empty() && (self.ordered || self.hold.account());
         self.arriving.retain(|_, expires| *expires > now);
-        self.resumed.take_if(|at| !self.after_sign_in && now.saturating_sub(*at) >= 60_000);
+        self.resumed.take_if(|at| !self.ordered && now.saturating_sub(*at) >= 60_000);
+    }
+
+    /// The reason to wait has precedence. Once it clears, this same batch
+    /// still drains in order, even if the head is open for editing.
+    fn draining_ordered(&self) -> bool {
+        self.ordered && !self.is_paused() && self.hold.limit().is_none()
     }
 
     /// All of it, with each message it keeps.
@@ -413,25 +411,25 @@ impl Queue {
     }
 
     /// Whether it goes on by itself after the limit or cap it's held at, and when where that's known.
-    pub(crate) fn limit_until(&self) -> Option<Option<u64>> { self.limit_stop.as_ref()?.goes_on() }
+    pub(crate) fn limit_until(&self) -> Option<Option<u64>> { self.hold.limit()?.goes_on() }
 
     /// Stopped at a usage limit, whether or not it has reset since.
-    pub(crate) fn waits_at_limit(&self) -> bool { self.limit_stop.is_some() }
+    pub(crate) fn waits_at_limit(&self) -> bool { self.hold.limit().is_some() }
 
     /// Whether it still waits at a limit, or for the person after one (not one just let go of).
     pub(crate) fn waits_on(&self) -> bool {
-        self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some()
+        self.hold.limit().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some()
     }
 
     /// Held at a limit, or after one for the person: nothing that waits goes by itself.
-    pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() || self.waits_for_you.is_some() }
+    pub(crate) fn has_limit_stop(&self) -> bool { self.hold.limit().is_some() || self.waits_for_you.is_some() }
 
     /// Held at a usage limit that hasn't reset: what's sent waits with the rest, in order.
     fn holds_sends(&self, now: u64) -> bool {
-        if self.held_for_sign_in() { return true; }
-        self.held_by.is_some_and(|by| by != HeldBy::Person)
+        if self.hold.account() { return true; }
+        self.hold.owner().is_some_and(|by| by != HeldBy::Person)
             && (self.waits_for_you.is_some()
-                || self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && !stop.due(now)))
+                || self.hold.limit().is_some_and(|stop| !stop.releasing && !stop.due(now)))
     }
 
     /// Whether something that waits here has waited since before its limit was resumed from.
@@ -446,25 +444,25 @@ impl Queue {
 
     /// The account a usage limit held it at, as Usage named it.
     pub(crate) fn limit_account(&self) -> Option<&str> {
-        self.limit_stop.as_ref().and_then(|stop| stop.account.as_deref())
+        self.hold.limit().and_then(|stop| stop.account.as_deref())
             .or_else(|| self.waits_for_you.as_ref().and_then(|wait| wait.account.as_deref()))
     }
 
     /// Paused by the person, not by a limit.
     pub(crate) fn stopped_by_you(&self) -> bool {
-        self.held_by == Some(HeldBy::Person)
+        self.hold.owner() == Some(HeldBy::Person)
     }
 
     /// Whether only the person may let it go: they hold it, or nothing says who does. What a hold
     /// named and hasn't arrived yet is held too.
     fn held_for_person(&self) -> bool {
         let now = disk::now();
-        matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age | HeldBy::Unknown))
+        matches!(self.hold.owner(), Some(HeldBy::Person | HeldBy::Age | HeldBy::Unknown))
             || self.arriving.values().any(|until| *until > now)
     }
 
     pub(crate) fn is_paused(&self) -> bool {
-        self.held_by.is_some()
+        self.hold.owner().is_some()
     }
 
     /// When it was last stopped, and whose stop it was (`Unknown`: that isn't recorded).
@@ -495,7 +493,7 @@ impl Queue {
         if let Some(wait) = &self.waits_for_you {
             return format!("That conversation stopped. {} Your message waits there. {returns}", limit::waits_line(wait.reason));
         }
-        if let Some(limit) = &self.limit_stop {
+        if let Some(limit) = self.hold.limit() {
             let until = if limit.due(disk::now()) {
                 "for the queue to resume"
             } else if limit.resets_at.is_some() {
@@ -547,11 +545,10 @@ impl Queue {
 
     fn has_state(&self) -> bool {
         self.shown_in_overview()
-            || self.model_wait.is_some()
+            || self.hold.wait != Wait::None
             || !self.order.is_empty()
             || self.resumed.is_some()
             || self.resumed_limit_at.is_some()
-            || self.limit_stop.is_some()
             || self.stopped.is_some()
             || self.waits_for_you.is_some()
             || self.probes > 0
@@ -590,19 +587,21 @@ impl Queue {
         moved.append(&mut self.held);
         self.held = moved;
         if inbox.iter().any(Inbox::is_message) || !self.waiting.is_empty() {
-            self.held_by.get_or_insert(by);
+            if !self.is_paused() || matches!(by, HeldBy::Person | HeldBy::Lead) {
+                self.hold.pause.get_or_insert(by);
+            }
         }
     }
 
     /// Why it's held at a usage limit, in words; none where it isn't.
     pub(crate) fn limit_line(&self, home: &Path) -> Option<String> {
-        let stop = self.limit_stop.as_ref().filter(|stop| self.is_paused() && !stop.due(disk::now()))?;
+        let stop = self.hold.limit().filter(|stop| self.is_paused() && !stop.due(disk::now()))?;
         Some(limit::line(home, stop))
     }
 
     fn display_deadline(&self, home: &Path) -> Option<u64> {
         if !self.is_paused() { return None; }
-        limit::next_display_change(home, self.limit_stop.as_ref()?)
+        limit::next_display_change(home, self.hold.limit()?)
     }
 
     fn bar(&self, shown: &mut Value, unseen: bool, steers: bool) {
@@ -632,7 +631,7 @@ impl Queue {
             if let Some(line) = self.limit_line(home) {
                 value["line"] = json!(line);
             }
-            if let Some(stop) = self.limit_stop.as_ref().filter(|stop| !stop.releasing && !stop.due(disk::now())) {
+            if let Some(stop) = self.hold.limit().filter(|stop| !stop.releasing && !stop.due(disk::now())) {
                 value["limit"] = limit::shown(home, stop);
             }
             if let Some(wait) = &self.waits_for_you {
@@ -654,7 +653,7 @@ impl Queue {
         };
         let given = |id: &str| inbox.iter().any(|row| row.id == id && row.is_given());
         let order = self.order(inbox);
-        if self.after_sign_in {
+        if self.ordered {
             // An edit can delay its turn, never move it behind later messages.
             return order.into_iter().find(|id| !given(id)).filter(|id| !open_edit(id));
         }
@@ -803,9 +802,7 @@ impl Queue {
     /// limit's reset either. What the person held before its lead stopped it stays theirs.
     fn stop(&mut self, how: Hold, turns: &[String]) {
         if how == Hold::LeadStop && !self.held_for_person() {
-            self.sign_in_stop = None;
-            self.held_by = Some(HeldBy::Lead);
-            self.limit_stop = None;
+            self.hold.pause = Some(HeldBy::Lead);
         } else {
             self.hold_for_person();
         }
@@ -822,9 +819,16 @@ impl Queue {
     /// The person's to let go from here, whatever held it before: a limit's reset or another model
     /// doesn't.
     fn hold_for_person(&mut self) {
-        self.sign_in_stop = None;
-        self.held_by = Some(HeldBy::Person);
-        self.limit_stop = None;
+        self.hold.pause = Some(HeldBy::Person);
+    }
+
+    fn resume(&mut self) {
+        if self.hold.pause.take().is_some() && self.hold.wait != Wait::None {
+            if let Some(stop) = &mut self.stopped_by { stop.over = true; }
+            self.arriving.clear();
+            return;
+        }
+        self.release();
     }
 
     fn release(&mut self) {
@@ -833,17 +837,15 @@ impl Queue {
 
     /// Released as of `now`: a send that ends at once (at a limit) is after it, and holds it again.
     fn release_from(&mut self, now: u64) {
-        self.sign_in_stop = None;
-        self.model_wait = None;
-        self.held_by = None;
+        self.hold.pause = None;
         self.resumed = Some(now);
         if let Some(stop) = &mut self.stopped_by {
             stop.over = true;
         }
-        if self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some() {
+        if self.hold.limit().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some() {
             self.resumed_limit_at = Some(now);
         }
-        self.limit_stop = None;
+        self.hold.wait = Wait::None;
         self.arriving.clear();
         // (The person asked: what waited for them goes, and a later stop starts its tries over.)
         self.waits_for_you = None;
@@ -927,7 +929,7 @@ async fn with_items(
     let mut unseen = false;
     // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
     // until someone lets it go. At a usage limit it still goes by itself.)
-    let stays = queue.is_paused() && queue.limit_stop.is_none();
+    let stays = queue.is_paused() && queue.hold.limit().is_none();
     let model = if queue.plan().is_some() {
         Some(Some("Waiting for the selected account’s models.".into()))
     } else if let Some(line) = engine.model_awaited(session) {
@@ -1393,11 +1395,15 @@ async fn hold_admitted(
         .queues
         .put(session, move |queue| {
             // (With nothing waiting, the next message starts it again.)
-            let by = queue.held_by.unwrap_or(HeldBy::Person);
+            let by = queue.hold.owner().unwrap_or(HeldBy::Person);
             if matches!(how, Hold::UserStopAtRest | Hold::LeadStop) && !theirs && queue.waits_for_you.is_none() {
-                queue.held_by = None;
+                queue.hold.pause = None;
             }
             queue.keep_held(held, &remaining, by);
+            // Stopping an empty conversation cancels an automatic continuation.
+            if how != Hold::Queue && queue.order(&remaining).is_empty() && queue.plan().is_none() {
+                queue.hold.wait = Wait::None;
+            }
             if how == Hold::Queue && queue.is_paused() {
                 queue.hold_for_person();
             }
@@ -1469,7 +1475,7 @@ async fn advance_batch(
     }
     if how == Advance::AfterTurn {
         let saved = engine.queues.get(session).await.map_err(save_failed)?;
-        if saved.after_sign_in {
+        if saved.ordered {
             // The agent commits the end before becoming idle. Its notification
             // may still be pending, or lost across restart. Settle the same
             // end under this turn before admitting any later user row.
@@ -1494,7 +1500,7 @@ async fn advance_batch(
         return Ok(true);
     }
     // (Waiting for its project to be here, or for a model: nothing goes, sent now or not.)
-    if engine.holds(session) || engine.queues.get(session).await.map_err(save_failed)?.held_for_sign_in() {
+    if engine.holds(session) || engine.queues.get(session).await.map_err(save_failed)?.hold.account() {
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
@@ -1686,7 +1692,7 @@ pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> R
     if let Some(wait) = &queue.waits_for_you {
         return Ok(LedQueue::ForUser(limit::waits_line(wait.reason).into()));
     }
-    if let Some(stop) = queue.limit_stop.as_ref().filter(|stop| !stop.releasing) {
+    if let Some(stop) = queue.hold.limit().filter(|stop| !stop.releasing) {
         return Ok(LedQueue::Limit(limit::line(&engine.home, stop)));
     }
     if !queue.is_paused() {
@@ -1724,13 +1730,13 @@ async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result
     if prior.held_for_sign_in() { return Ok(prior.shown(&engine.home)); }
     let saved = engine
         .queues
-        .put(session, Queue::release)
+        .put(session, Queue::resume)
         .await
         .map_err(save_failed)?;
-    if !is_running(engine, target, session)
-        .await
-        .map_err(queue_failed)?
-    {
+    if saved.hold.limit().is_some() {
+        // The reset may already have passed while the person held the queue.
+        limit::release_ready(engine, target, session, &saved).await.map_err(save_failed)?;
+    } else if !saved.is_paused() && !is_running(engine, target, session).await.map_err(queue_failed)? {
         let inbox = inbox(engine, target, session).await.map_err(queue_failed)?;
         advance_next(engine, target, session, &saved, &inbox).await?;
     }
@@ -1746,15 +1752,13 @@ async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result
 #[serde(rename_all = "camelCase")]
 struct CarriedQueue {
     #[serde(flatten, with = "owner")]
-    held_by: Option<HeldBy>,
+    hold: QueueHold,
     held: Vec<String>,
     waiting: Vec<CarriedWaiting>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model_wait: Option<sign_in::ModelWait>,
+    #[serde(default, rename = "afterSignIn", skip_serializing_if = "std::ops::Not::not")]
+    ordered: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    limit_stop: Option<LimitStop>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1857,7 +1861,8 @@ pub(crate) async fn pack_move(
         // Only the local sign-in stop stays behind. The regular move format
         // carries an interrupted turn as one queued continuation, or the
         // messages that will continue it. Old work still needs a human.
-        let held_by = if let Some(stop) = state.sign_in() {
+        let mut hold = state.hold.clone();
+        if let Wait::SignIn(stop) = &state.hold.wait {
             if stop.interrupted && waiting.is_empty() {
                 let message = limit::continuation(engine, "Go on with what you were doing before the move.")
                     .map_err(MoveEngineError::UnreadableQueue)?;
@@ -1874,14 +1879,20 @@ pub(crate) async fn pack_move(
             }
             let now = disk::now();
             let old = now.saturating_sub(stop.since) > limit::OLD || limit::waited_too_long(&state, now);
-            old.then_some(HeldBy::Age)
-        } else if state.held_for_sign_in() {
-            limit::waited_too_long(&state, disk::now()).then_some(HeldBy::Age)
-        } else {
-            state.held_by
-        };
+            // Retain no login information. The receiver checks its own slot.
+            hold.wait = Wait::None;
+            if old && hold.pause.is_none() { hold.pause = Some(HeldBy::Age); }
+        } else if state.held_for_sign_in() && limit::waited_too_long(&state, disk::now()) {
+            hold.pause = Some(HeldBy::Age);
+        }
+        if let Wait::Plan(plan) = &mut hold.wait {
+            plan.previous = None;
+            // The source has ruled out a live login before packing.
+            plan.confirmed = true;
+        }
         let carried = CarriedQueue {
-            held_by: if state.model_wait.is_some() && held_by.is_none() { Some(HeldBy::SignIn) } else { held_by },
+            hold,
+            ordered: state.ordered,
             held: state
                 .held
                 .iter()
@@ -1893,8 +1904,6 @@ pub(crate) async fn pack_move(
                 waiting.iter().map(|entry| entry.shown.id.clone()).collect()
             },
             waiting,
-            model_wait: state.model_wait,
-            limit_stop: state.limit_stop,
         };
         packed.insert(
             session.clone(),
@@ -1952,17 +1961,17 @@ pub(crate) async fn place_move(
         }
         let _turn = engine.turn(&id).await;
         forget_moved(engine, &id).await?;
-        let was_held = row.held_by.is_some();
+        let was_held = row.hold.owner().is_some();
         engine
             .queues
             .put(&id, move |state| {
                 // (One that wasn't paused is let go once the move is done.)
-                state.held_by = Some(row.held_by.unwrap_or(HeldBy::Unknown));
+                state.hold = row.hold;
+                if !was_held { state.hold.pause = Some(HeldBy::Unknown); }
                 state.waiting = row.waiting.into_iter().map(|item| Waiting { prompt: Arc::new(item.message), ..item.shown }).collect();
-                state.model_wait = row.model_wait;
+                state.ordered = row.ordered;
                 state.held = row.held;
                 state.order = row.order;
-                state.limit_stop = row.limit_stop.filter(|_| row.held_by.is_some());
             })
             .await?;
         if !was_held {
@@ -2324,6 +2333,7 @@ where
             // it never gives permission to interrupt a newer turn.
             let sending = disk::now();
             if !engine.holds(&session)
+                && !engine.queues.get(&session).await.map_err(save_failed)?.hold.account()
                 && !saved_removal(&engine, &session, &id).await.map_err(save_failed)?.is_some_and(|r| !r.complete)
                 && lease.target().0.stop_and_send(&session, &id, offer).await.map_err(save_failed)?
             {
@@ -2883,7 +2893,7 @@ impl Engine {
                     if !queue.is_paused() && !queue.has_limit_stop() && queue.order.is_empty()
                         && queue.held.is_empty() && queue.waiting.is_empty()
                     {
-                        queue.held_by = Some(HeldBy::Age);
+                        queue.hold.pause = Some(HeldBy::Age);
                         queue.held = steers;
                     }
                 }).await.map(drop)
@@ -2898,7 +2908,7 @@ impl Engine {
             return Ok(());
         }
         let put = self.queues.put(session, move |queue| {
-            if !if_limited || queue.limit_stop.is_some() {
+            if !if_limited || queue.hold.limit().is_some() {
                 queue.stop(Hold::UserStop, &[]);
             }
         });
@@ -3174,7 +3184,7 @@ async fn scan_agents(engine: &Engine) {
         // A resume committed just before the earlier resident stopped has its inbox messages
         // still waiting in the conversation's line, possibly with nothing in the box's own list.
         if state.is_paused()
-            || state.limit_stop.is_some()
+            || state.hold.limit().is_some()
             || (!state.in_turn() && state.resumed.is_none())
             || !matches!(engine.agent_session(&session).await, Ok(Some(_)))
         {
@@ -3240,17 +3250,17 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
         engine
             .queues
             .put(session, move |state| {
-                if state.held_for_sign_in() || state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
+                if state.hold.account() || matches!(&state.hold.wait, Wait::Limit(stop) if state.hold.pause.is_some() || stop.cap.is_some()) {
                     return;
                 }
                 // (What stopped it after the message, the end of the very turn it started perhaps,
                 // can be kept first, and holds.)
-                let limited = state.limit_stop.as_ref().and_then(|stop| stop.stopped_at);
+                let limited = state.hold.limit().and_then(|stop| stop.stopped_at);
                 if state.stopped.max(limited).is_some_and(|stopped| stopped > at) {
                     return;
                 }
                 // (As Resume leaves it, whoever held it: nothing of that hold counts any more.)
-                if state.is_paused() || state.limit_stop.is_some() {
+                if state.is_paused() || state.hold.limit().is_some() {
                     state.release_from(at);
                 }
             })
@@ -3293,7 +3303,7 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
     }
     if matches!(operation, QueueEvent::Drain)
         && (saved.is_paused()
-            || saved.limit_stop.is_some())
+            || saved.hold.limit().is_some())
     {
         return Ok(());
     }
@@ -3324,7 +3334,7 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
             sign_in::check(engine, lease, session, &saved, Some((at, &end["error"]["model"]))).await?;
         }
         if let Some(limit) = limit
-            && (!saved.is_paused() || saved.limit_stop.is_some())
+            && (!saved.is_paused() || saved.hold.limit().is_some())
             && saved.stopped.is_none_or(|stopped| stopped < at)
         {
             // A failed inbox read must still leave the reason and reset time saved.
@@ -3339,10 +3349,10 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
                 engine
                     .queues
                     .put(session, move |state| {
-                        state.held_by = Some(HeldBy::Limit);
+                        state.hold.pause = None;
                         state.probes = 0;
                         state.waits_for_you = None;
-                        state.limit_stop = Some(limit);
+                        state.hold.wait = Wait::Limit(limit);
                     })
                     .await?;
                 *kept = true;
@@ -3435,12 +3445,12 @@ fn failed_end(page: &[Value]) -> Option<&Value> {
 /// one you paused it at. What waited goes on as the turn's end drains it.
 pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io::Result<()> {
     let kept = engine.queues.get(session).await?;
-    if kept.probes == 0 && kept.limit_stop.is_none() {
+    if kept.probes == 0 && kept.hold.limit().is_none() {
         return Ok(());
     }
     let _turn = engine.turn(session).await;
     let saved = engine.queues.get(session).await?;
-    let over = saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at));
+    let over = saved.hold.limit().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at));
     if saved.probes == 0 && !over {
         return Ok(());
     }
@@ -3448,12 +3458,9 @@ pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io:
         .queues
         .put(session, move |state| {
             state.probes = 0;
-            if state.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
-                state.limit_stop = None;
+            if state.hold.limit().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
+                state.hold.wait = Wait::None;
                 state.resumed_limit_at = Some(at);
-                if state.held_by == Some(HeldBy::Limit) {
-                    state.held_by = None;
-                }
             }
         })
         .await?;
@@ -3491,9 +3498,9 @@ pub(crate) async fn drain(
             .queues
             .put(session, move |state| {
                 if !state.is_paused() && limit::waited_too_long(state, now) {
-                    state.held_by = Some(HeldBy::Age);
+                    state.hold.pause = Some(HeldBy::Age);
                     if state.waited_at_limit() {
-                        state.held_by = Some(HeldBy::Limit);
+                        state.hold.pause = Some(HeldBy::Limit);
                         state.waits_for_you = Some(WaitsForYou { reason: WaitReason::Old, since: now, account: None });
                     }
                 }

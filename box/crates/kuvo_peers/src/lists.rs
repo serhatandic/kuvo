@@ -847,7 +847,7 @@ impl View {
             let Some(copy) = self.lists.get(&member.key) else { nobody = false; continue };
             nobody &= copy.value.agent_signed_in == Some(false);
             if copy.value.agent_signed_in == Some(false) { continue; }
-            let Some(told) = self.models.get(&member.key) else { continue };
+            let Some(told) = self.models.get(&member.key).filter(|told| told.received.is_some()) else { continue };
             let names = told.catalog.offered.models.iter().filter(|model| {
                 copy.value.accounts.as_ref().is_some_and(|accounts| accounts.rows.iter().any(|row| {
                     row["id"] == model.provider_id && row["state"] == "signedIn"

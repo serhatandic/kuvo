@@ -1319,6 +1319,10 @@ test("beta 105 cannot spend a first-model wait on its own runnable free default"
   const chat = "kuvo/sessions/" + made.json.session;
   const sent = await request(current, "POST", chat + "/send", { id:"msg_keep", words:"Wait for me", delivery:"steer" }, headers);
   assert.equal(sent.json.waits, true, sent.text);
+  for (const action of ["/stop","/queue/resume"]) {
+    const result = await request(current, "POST", chat + action, {}, headers);
+    assert.equal(result.status, 200, result.text);
+  }
   await running.stop();
 
   const previous = here.start(boxBinary(process.env.KUVO_LEAD_BIN));

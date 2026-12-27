@@ -56,6 +56,7 @@ either! {
     fn lookup(session:&str) -> Option<Value>;
     fn recent_messages(session:&str, limit:u8) -> Option<Vec<Value>>;
     fn settle(sessions:&[String]) -> ();
+    fn check_waits(sessions:&[String], accepts:bool) -> ();
     fn queue_snapshot(sessions:&[String]) -> BTreeMap<String,Value>;
     fn place_queues(sessions:&[String], queues:BTreeMap<String,Value>) -> Vec<String>;
     fn forget_queues(session:&str) -> ();

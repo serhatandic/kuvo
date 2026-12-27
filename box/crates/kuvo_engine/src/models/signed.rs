@@ -86,10 +86,11 @@ impl Engine {
         &self,
         model: &ModelRef,
         session: Option<&str>,
+        refresh: bool,
     ) -> Option<Reading> {
         let id = &model.provider;
         if agent_provider(id) {
-            return self.agent_models.as_ref()?.sign_in(id).await.ok()?;
+            return self.agent_models.as_ref()?.sign_in(id, refresh).await.ok()?;
         }
         let lease = self.opencode(Demand::Passive).await;
         let directory = if let Some(session) = session
@@ -103,7 +104,7 @@ impl Engine {
         } else {
             String::new()
         };
-        let catalog = catalog_for(self, lease.as_ref(), &directory, false).await;
+        let catalog = catalog_for(self, lease.as_ref(), &directory, refresh).await;
         let listed = catalog.as_ref().and_then(|list| list.account(id));
         let name = listed.map_or(id.as_str(), |row| row.name());
         let account = Account {
@@ -207,7 +208,7 @@ impl Engine {
 
     pub async fn needs_here(&self, model: &Value, session: Option<&str>) -> Option<Value> {
         let model = serde_json::from_value(model.clone()).ok()?;
-        let Reading::Missing(need) = self.sign_in_reading(&model, session).await? else {
+        let Reading::Missing(need) = self.sign_in_reading(&model, session, false).await? else {
             return None;
         };
         Some(need.shown(false, None, None))
