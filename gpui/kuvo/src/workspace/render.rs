@@ -87,6 +87,7 @@ impl Render for Workspace {
         self.last_wide = viewport;
         // The Activity column beside the conversation in view, settled before the window's layout.
         self.show_activity(cx);
+        self.update_content_visibility(cx);
         // A narrow window folds its sidebar away until it is brought out again.
         let narrow = self.narrow_at(viewport);
         if self.narrow != narrow {

@@ -374,3 +374,35 @@ had last (`setup-shared`, up to a few hundred KB; without passwords or the list'
 five changes to take back, that and the start of the main came to 62 messages and 110 KB, and to nothing
 after it. It's told again only as long as it says older things: after 30 seconds, 1, 2 minutes and so on
 up to 2 hours. "A main put back from a backup" in the same file holds that.
+
+## An open conversation on another computer
+
+The ordinary setup sweep doesn't include the app's own paired connection. WorkBars followed
+the whole Activity page there, even behind another page. Each row's next minute could send
+all 60 rows. With their end times staggered about a second apart, 61 clock changes sent
+1,578,512 bytes in 60.06 seconds under `session`. Two readers cost 51,500 bytes per tick.
+These are reproductions on the conformance relay. A production `session` total alone doesn't
+identify which route was open.
+
+The Rust client shares each section on the line to that computer. It draws ages locally from
+the box's times. A field change applies to the raw page independently of the ages drawn.
+After three seconds out of view the conversation releases its subscriptions, retaining its
+place and the pages it can resume. A visible window keeps following even without focus.
+Setup lists, notifications and waiting counts have their own subscriptions.
+
+| Change | Before, bytes | Now, bytes |
+| --- | ---: | ---: |
+| One title among 6 finished sessions | 2,816 | 250 |
+| One title among 60 | 25,709 | 251 |
+| A clock tick among 6 | 2,857 | 0 |
+| A clock tick among 60 | 25,750 | 0 |
+
+The two-computer scenarios in `gpui/kuvo_box/tests/two_computers/traffic.rs` count the
+paired connection in both directions. The 60-row minute keeps four agents at work on B,
+A's setup lists and usage open, and adds a second reader. The line test in
+`gpui/kuvo_box/tests/line.rs` also removes, moves, renames and adds rows among 2,000
+subagents in one 223-byte JSON update, then skips a revision and repairs only that section.
+
+In 60.60 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
+connection carried 8,760 bytes total, including probes and heartbeats. Reopening after
+a title changed cost 1,324 bytes including subscription changes.

@@ -482,6 +482,9 @@ pub struct Workspace {
     chief_when_listed: bool,
     /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
     /// followed and marked read only while it is).
+    front: bool,
+    window_visible: bool,
+    content_visible: bool,
     groups_on_screen: bool,
     import_on_screen: bool,
     /// The bot whose conversation shows, as Bots was last told.
@@ -723,6 +726,14 @@ impl Workspace {
                 settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));
             }
         }));
+        // Occlusion is independent of focus. Another display can still show this window.
+        area_subscriptions.push(cx.observe_window_visibility(window, |this: &mut Workspace, visibility, _, cx| {
+            this.window_visible = visibility.is_visible();
+            this.update_content_visibility(cx);
+        }));
+        area_subscriptions.push(cx.observe_global::<crate::at_computer::Screen>(|this: &mut Workspace, cx| {
+            this.update_content_visibility(cx);
+        }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
             if let Some(bots) = this.area_view(Area::Bots).cloned() {
@@ -860,6 +871,9 @@ impl Workspace {
             chief_waits: None,
             first_run_left: None,
             chief_when_listed: false,
+            front: true,
+            window_visible: window.is_visible(),
+            content_visible: true,
             groups_on_screen: false,
             import_on_screen: false,
             chat_open: None,

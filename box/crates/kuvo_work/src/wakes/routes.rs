@@ -330,39 +330,7 @@ fn current(caller: &kuvo_server::Caller) -> Result<(), Not> {
     }
 }
 
-fn word_schedule(value: &mut Value, now: f64) -> Option<i64> {
-    use kuvo_protocol::display_words::{Direction, TimestampUnit, time_fields};
-    let mut next = time_fields(value, "next", TimestampUnit::Seconds, now, Direction::Future);
-    for (key, raw) in [("wakes", "due"), ("watches", "next")] {
-        for row in value.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
-            next = next.into_iter().chain(time_fields(row, raw, TimestampUnit::Seconds, now, Direction::Future)).min();
-        }
-    }
-    if value.get("wakes").is_some() {
-        let (line, changes_at) = line(value, now);
-        value["line"] = json!(line);
-        next = next.into_iter().chain(changes_at).min();
-    }
-    next
-}
-
-/// Its Wake-ups on one line, what comes next first.
-fn line(listing: &Value, now: f64) -> kuvo_protocol::section_lines::Said {
-    let rows = |key: &str| listing[key].as_array().into_iter().flatten();
-    let summary = |row: &'_ Value| row["summary"].as_str().unwrap_or("Wake-up").to_owned();
-    let wakes: Vec<(f64, String)> = rows("wakes")
-        .filter_map(|wake| Some((wake["due"].as_f64()? * 1000., summary(wake))))
-        .collect();
-    let watches: Vec<String> = rows("watches").map(summary).collect();
-    let waiting = rows("watches").filter(|watch| watch["waits"]["allow"].is_object()).count();
-    kuvo_protocol::section_lines::wakes(
-        &wakes.iter().map(|(due, summary)| (*due, summary.as_str())).collect::<Vec<_>>(),
-        &watches.iter().map(String::as_str).collect::<Vec<_>>(),
-        waiting,
-        listing["paused"] == json!(true),
-        now,
-    )
-}
+use kuvo_protocol::activity::word_schedule;
 
 fn worded(value: impl Serialize) -> (Value, Option<i64>) {
     let mut value = json!(value);
@@ -536,6 +504,7 @@ where
     <R as kuvo_protocol::JsonStatus<200>>::Body: DeserializeOwned + Send,
     T: Send + 'static,
 {
+    let raw = kuvo_protocol::activity::asked(&call.request.path);
     let said = std::sync::Arc::new(said);
     async_stream::try_stream! {
         let mut changes = wakes.changes();
@@ -548,7 +517,7 @@ where
         loop {
             changes.borrow_and_update();
             let (looked, said) = (wakes.clone(), said.clone());
-            let value = tokio::task::spawn_blocking(move || said(&looked).ok().map(worded)).await.map_err(std::io::Error::other)?;
+            let value = tokio::task::spawn_blocking(move || said(&looked).ok().map(|value| if raw { (value, None) } else { worded(value) })).await.map_err(std::io::Error::other)?;
             let deadline = match value {
                 Some((value, deadline)) => {
                     if previous.as_ref() != Some(&value) {

@@ -146,6 +146,7 @@ impl SideChatView {
             cx.emit(SideChatEvent::Integration { id: open.id.clone(), computer: open.computer.clone() });
         }).detach();
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        view.update(cx, |view, cx| view.set_visible(self.on_screen, cx));
         self.shown = Shown::Session(view);
         #[cfg(feature = "stand-in")]
         if !self.live {
@@ -197,12 +198,17 @@ impl SideChatView {
     /// Whether it's the tab on screen: its composer is the one shown, and (tests and shots, where
     /// nothing follows) it's read as it shows.
     pub fn set_shown(&mut self, on_screen: bool, cx: &mut Context<Self>) {
+        if let Some(view) = self.conversation() {
+            view.update(cx, |view, cx| view.set_visible(on_screen, cx));
+        }
         if self.on_screen == on_screen {
             return;
         }
         self.on_screen = on_screen;
         let composer = self.composer(cx);
-        composer.update(cx, |composer, cx| composer.set_shown(on_screen, cx));
+        if on_screen || self.conversation().is_none() || !self.live {
+            composer.update(cx, |composer, cx| composer.set_shown(on_screen, cx));
+        }
         #[cfg(feature = "stand-in")]
         if on_screen && !self.live {
             self.read_at_once(cx);

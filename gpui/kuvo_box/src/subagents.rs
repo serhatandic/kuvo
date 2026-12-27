@@ -159,7 +159,7 @@ impl BoxClient {
     /// `session`'s subagents, now and as they change.
     pub fn follow_subagents(&self, session: &str) -> Follow<Followed<Subagents>> {
         let once = route(session);
-        follow_lines(self, format!("{once}/events"))
+        follow_lines(self, format!("{once}/events?changes=fields"))
     }
 }
 

@@ -227,6 +227,39 @@ fn it_comes_from_the_box_while_the_conversation_is_open(cx: &mut TestAppContext)
     until(cx, |_| stand_in.follows_suggestions("ses_recipes") == 0);
 }
 
+/// Leaving Sessions keeps the view, but the other computer needn't keep sending its contents.
+#[gpui::test]
+fn a_conversation_behind_another_page_stops_its_feeds_and_catches_up_on_return(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_releases";
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let there = here.peer_box("key_devbox").unwrap();
+    let (workspace, _, cx) = open(cx, here, SESSION, true);
+    let feeds = || there.conversation_feeds(SESSION);
+    until(cx, |_| feeds().0 == 1 && there.follows_suggestions(SESSION) == 1);
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Library, window, cx));
+    settle(cx);
+    assert_eq!(feeds().0, 1, "a quick switch retains the subscription");
+    assert_eq!(there.follows_suggestions(SESSION), 1);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| feeds() == (0, 0, 0) && there.follows_suggestions(SESSION) == 0);
+    there.add_message(SESSION, serde_json::json!({
+        "type": "user", "id": "msg_during", "time": {"created": NOW}, "text": "Please run the checks."
+    }));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
+    until(cx, |cx| feeds().0 == 1 && view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_during")));
+    cx.deactivate_window();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    assert_eq!(feeds().0, 1, "visible on a second display");
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    until(cx, |_| feeds() == (0, 0, 0) && there.follows_suggestions(SESSION) == 0);
+    assert!(view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_during")));
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    until(cx, |_| feeds().0 == 1);
+}
+
 /// A computer from before there were suggestions: none, and not a word about it.
 #[gpui::test]
 fn an_older_computer_suggests_nothing_and_says_nothing(cx: &mut TestAppContext) {
@@ -240,6 +273,7 @@ fn an_older_computer_suggests_nothing_and_says_nothing(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("conversation-notices").is_none());
 }
 
+#[track_caller]
 fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {

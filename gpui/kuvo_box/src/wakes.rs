@@ -110,7 +110,7 @@ impl BoxClient {
     ) -> Follow<Followed<Schedule>> {
         let path = route(session);
         // (Also where its box can't read them yet: they aren't none.)
-        follow_lines_saying_unready(self, format!("{path}/events"))
+        follow_lines_saying_unready(self, format!("{path}/events?changes=fields"))
     }
 
     /// Lets the watch `letters` run `check`, as the person was shown it.

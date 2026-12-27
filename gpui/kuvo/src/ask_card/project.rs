@@ -35,6 +35,14 @@ impl AskCard {
         self.watch_project(cx);
     }
 
+    pub(crate) fn set_project_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible {
+            self.project.watch = None;
+        } else if self.project.watch.is_none() {
+            self.watch_project(cx);
+        }
+    }
+
     fn watch_project(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self.project_folder() else { return };
         let stream = self.client.follow_project_starts(folder, &self.session);
