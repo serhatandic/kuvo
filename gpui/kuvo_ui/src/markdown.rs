@@ -412,6 +412,7 @@ pub struct Markdown {
     inline_items: Option<InlineItems>,
     /// Where its web links are opened from (a conversation's, unless said).
     links_from: crate::links::Place,
+    quiet: bool,
 }
 
 /// What draws an item named in the text (its label, see [`ITEM_LEAD`]) as a chip where it's written, by its
@@ -656,12 +657,18 @@ impl Markdown {
 
     /// Draw already parsed blocks (a file preview or a literal table).
     pub fn from_blocks(id: impl Into<ElementId>, blocks: impl Into<Arc<[Block]>>) -> Self {
-        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
+        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation, quiet: false }
     }
 
     /// Wrap long code lines in narrow document previews; chat keeps its scrolling code cards.
     pub fn wrap_code(mut self) -> Self {
         self.wrap_code = true;
+        self
+    }
+
+    /// In the secondary colour: what something else takes the place of.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -712,9 +719,10 @@ impl RenderOnce for Markdown {
         let colors = cx.theme().colors.clone();
         let mut path = Vec::new();
         let draw = Draw { id: &self.id, wrap_code: self.wrap_code, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
-        blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
+        let (level, color) = if self.quiet { (TextLevel::Quoted, colors.text_muted) } else { (TextLevel::Normal, colors.text) };
+        blocks(&draw, &mut path, &self.blocks, level)
             .text_role(TextRole::Reading)
-            .text_color(colors.text)
+            .text_color(color)
     }
 }
 
