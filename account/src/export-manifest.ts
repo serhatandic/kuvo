@@ -2,8 +2,9 @@
 // each one its chunks in order, every chunk with its size, SHA-256 and a time-limited link. The
 // owner's box downloads and checks it; the service never sees the bytes, and names no provider in it.
 
-/** The one format there is. */
-export const EXPORT_FORMAT = "chunks-v1";
+/** Older buyers only understand directly concatenable files. */
+export const LEGACY_EXPORT_FORMAT = "chunks-v1";
+export const EXPORT_FORMAT = "chunks-v2";
 
 export interface ExportChunk {
   size: number;
@@ -19,10 +20,13 @@ export interface ExportEntry {
   name: string;
   size: number;
   chunks: ExportChunk[];
+  /** In-memory only, returned to the purchasing setup on the export route alone. */
+  seal?: { snapshotId: string; key: string };
 }
 
 export interface ExportManifest {
-  format: typeof EXPORT_FORMAT;
+  format: typeof EXPORT_FORMAT | typeof LEGACY_EXPORT_FORMAT;
+  layout?: "tar-zstd";
   entries: ExportEntry[];
 }
 
@@ -55,11 +59,13 @@ function link(given: unknown): string {
  */
 export function checkExportManifest(given: unknown): ExportManifest {
   const manifest = given as Partial<ExportManifest> | null;
-  if (!manifest || manifest.format !== EXPORT_FORMAT || !Array.isArray(manifest.entries)) throw new InvalidExport("format");
+  if (!manifest || (manifest.format !== EXPORT_FORMAT && manifest.format !== LEGACY_EXPORT_FORMAT) || !Array.isArray(manifest.entries)) throw new InvalidExport("format");
   if (!manifest.entries.length || manifest.entries.length > EXPORT_LIMITS.entries) throw new InvalidExport("entries");
+  if (manifest.layout !== undefined && (manifest.format !== EXPORT_FORMAT || manifest.layout !== "tar-zstd")) throw new InvalidExport("layout");
+  const snapshots = new Set<string>();
   const names = new Set<string>(["readme.txt"]);
   let total = 0, chunks = 0;
-  const entries = manifest.entries.map((entry: Partial<ExportEntry>) => {
+  const entries = manifest.entries.map((entry: Partial<ExportEntry>, index) => {
     if (typeof entry?.name !== "string" || !NAME.test(entry.name) || DEVICE.test(entry.name) || names.has(entry.name.toLowerCase())) throw new InvalidExport("name");
     names.add(entry.name.toLowerCase());
     if (!Array.isArray(entry.chunks) || !entry.chunks.length) throw new InvalidExport("chunks");
@@ -74,7 +80,18 @@ export function checkExportManifest(given: unknown): ExportManifest {
     if (entry.size !== size) throw new InvalidExport("size");
     total += size;
     if (total > EXPORT_LIMITS.bytes) throw new InvalidExport("size");
-    return { name: entry.name, size, chunks: checked };
+    const file: ExportEntry = { name: entry.name, size, chunks: checked };
+    if (manifest.layout && entry.name !== `generation-${String(index).padStart(6, "0")}.tar.zst`) throw new InvalidExport("generation");
+    if (entry.seal !== undefined) {
+      const { snapshotId, key } = entry.seal ?? {};
+      if (!manifest.layout || typeof snapshotId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(snapshotId) || snapshots.has(snapshotId) ||
+          typeof key !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, "base64").toString("base64") !== key ||
+          checked.some(chunk => chunk.size <= 39)) throw new InvalidExport("seal");
+      snapshots.add(snapshotId);
+      file.seal = { snapshotId, key };
+    }
+    return file;
   });
-  return { format: EXPORT_FORMAT, entries };
+  if (snapshots.size && snapshots.size !== entries.length) throw new InvalidExport("incomplete seals");
+  return { format: manifest.format, ...(manifest.layout ? { layout: manifest.layout } : {}), entries };
 }

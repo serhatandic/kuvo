@@ -1,3 +1,6 @@
 { "ok": true, "type": "snapshot.download", "snapshotId": "5b0c8a52-0000-4000-8000-000000000000", "sandboxId": "bx_23456789",
-  "kind": "base", "generation": 0, "expiresInSeconds": 3600, "reconstruct": "cat each generation's chunks in chunkIndex order | zstd -d | tar -x",
-  "inventory": null, "chunks": [] }
+  "kind": "base", "generation": 0, "expiresInSeconds": 3600,
+  "reconstruct": "Download every chunk via its signedUrl. Apply snapshots in ascending generation; for each snapshot concatenate its chunks in chunkIndex order and pipe through zstd -d | tar -x (paths are rooted at /home/user, with docker volumes under __dockervol__/). Later generations overwrite or delete earlier paths per their manifest. When snapshotDeks is present the chunks are ASCENC1-sealed: open each envelope (AES-256-GCM, key = base64-decoded snapshotDeks[snapshotId], AAD = snapshot-frame:<snapshotId>, layout ASCENC1 || u32le(ct+16) || nonce(12) || ct || tag(16)) first.",
+  "inventory": null,
+  "chunks": [{ "chunkIndex": 0, "generation": 0, "r2Key": "chunks/0", "sha256": "<digest of sealed chunk>", "signedUrl": "https://storage.example.invalid/chunk", "sizeBytes": 1024, "snapshotId": "5b0c8a52-0000-4000-8000-000000000000" }],
+  "snapshotDeks": { "5b0c8a52-0000-4000-8000-000000000000": "<generated in memory by fake-boat>" } }

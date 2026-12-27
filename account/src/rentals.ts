@@ -9,7 +9,7 @@ import { checkFailureRun, pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
 import { post } from "./outbox.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
-import { EXPORT_FORMAT, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
+import { EXPORT_FORMAT, LEGACY_EXPORT_FORMAT, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
 import type { Signedin } from "./sessions.ts";
 
@@ -338,19 +338,27 @@ export class Rentals {
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
       demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
-  /** The ended rental's export, checked whole, in the one format there is (export-manifest.ts). */
+  /** The ended rental's export, checked whole, in the format the buyer understands. */
   async exportManifest(who: Signedin, id: string, format: string | null): Promise<ExportManifest> {
     const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
       this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
     const row = this.own(who, id);
-    if (format !== EXPORT_FORMAT) throw new ApiError("invalid_request");
+    if (format !== EXPORT_FORMAT && format !== LEGACY_EXPORT_FORMAT) throw new ApiError("invalid_request");
     if (!eligible(row) || row.machine_id === null) throw new ApiError("subscription_ended");
     const provider = this.provider(row);
     if (!provider.capabilities.export || !provider.exportManifest) throw new ApiError("subscription_ended");
     if ((await provider.inspect(row.machine_id)).state !== "stopped") throw new ApiError("rental_not_stopped");
     const manifest = checkExportManifest(await provider.exportManifest(row.machine_id));
-    if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
-    return manifest;
+    const current = this.own(who, id);
+    if (!eligible(current) || current.machine_id !== row.machine_id) throw new ApiError("subscription_ended");
+    if (manifest.entries.some(entry => entry.seal)) {
+      if (format === LEGACY_EXPORT_FORMAT) throw new ApiError("export_update_required");
+      // Only the buying setup's current account holder can receive opening keys.
+      // Check after the provider calls, in case the holder changed or signed out.
+      if (!this.deps.db.get(`SELECT 1 FROM sessions WHERE id=? AND account_id=? AND setup_id=?
+          AND holder IS NOT NULL AND revoked_at IS NULL`, who.sessionId, who.accountId, current.setup_id)) throw new ApiError("export_not_holder");
+    }
+    return format === LEGACY_EXPORT_FORMAT ? { format, entries: manifest.entries } : { ...manifest, format };
   }
   /**
    * `handover`: asked by one of the owner's computers that can't take main back from this rental,

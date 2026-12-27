@@ -912,14 +912,18 @@ ended one says `resumable`: whether Resubscribe brings it back now (its machine 
 over for good, and its grant still standing or its plan on sale), apart from whether a new one is on
 sale.
 
-`GET /v1/rentals/:id/export?format=chunks-v1` (an ended plan's stopped machine, inside its export
+`GET /v1/rentals/:id/export?format=chunks-v2` (an ended plan's stopped machine, inside its export
 window) gives the files the owner's box downloads, whatever provider holds the disk, naming none:
-`{format: "chunks-v1", entries: [{name, size, chunks: [{size, sha256, url}]}]}`, each file its chunks'
+`{format: "chunks-v2", entries: [{name, size, chunks: [{size, sha256, url}]}]}`, each file its chunks'
 bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a signed, time-limited
 https link. The service checks every provider's manifest whole before passing it on
 (`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
-files, 8192 chunks and 1 TiB) and never fetches the bytes. The format is always named: without it, or with
-another, the answer is 400 `invalid_request`.
+files, 8192 chunks and 1 TiB) and never fetches the bytes. The format must be named.
+For `layout: "tar-zstd"`, entries are consecutive snapshot layers. Sizes and digests cover the
+downloaded bytes. When sealed, each entry carries `seal: {snapshotId, key}` for that layer only.
+Only the owning setup's signed-in computer session receives this response. Never log, store or
+forward it. Missing or inconsistent seals fail the whole export. Legacy `chunks-v1` still works
+for plain exports and receives HTTP 426 `export_update_required` for sealed snapshots.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is

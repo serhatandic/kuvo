@@ -177,7 +177,7 @@ it("another provider's export reaches the box in the same shape, checked, with n
 
   // Anything a box would refuse, or that could reach outside the export's folder, isn't passed on.
   const broken: [string, (entries: any[]) => unknown][] = [
-    ["another format", (entries) => ({ format: "chunks-v2", entries })],
+    ["another format", (entries) => ({ format: "chunks-v3", entries })],
     ["no files", () => ({ format: "chunks-v1", entries: [] })],
     ["a folder in a name", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "../home.tar" }] })],
     ["a Windows device's name", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "nul.tar" }] })],

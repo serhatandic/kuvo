@@ -270,14 +270,19 @@ export class BoatClient {
     }
     // The newest generation is the snapshot asked for: a chain ending anywhere else isn't this disk.
     if (generations[manifest.generation]?.snapshotId !== snapshot.id) throw new Error("Boat snapshot mismatch");
+    const keys = manifest.snapshotDeks;
+    if (keys !== undefined && (!keys || typeof keys !== "object" || Array.isArray(keys))) throw new Error("Invalid snapshot seals");
     const entries = Array.from({ length: manifest.generation + 1 }, (_, number) => {
       // Every generation from the base, each with its chunks 0, 1, 2… once: a gap is a broken chain.
       const chunks = generations[number]?.chunks.sort((a, b) => a.index - b.index);
       if (!chunks || chunks.some(({ index }, at) => index !== at)) throw new Error("Invalid snapshot chain");
       const size = chunks.reduce((sum, { chunk }) => sum + chunk.size, 0);
-      return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk) };
+      const snapshotId = generations[number]!.snapshotId;
+      if (keys && !Object.hasOwn(keys, snapshotId)) throw new Error("Missing snapshot seal");
+      return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk),
+        ...(keys ? { seal: { snapshotId, key: keys[snapshotId] } } : {}) };
     });
-    return checkExportManifest({ format: EXPORT_FORMAT, entries });
+    return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", entries });
   }
   /** An account read, with the account key only. */
   private account(path: string): Promise<any> { return this.request("GET", path, undefined, {}, "account"); }

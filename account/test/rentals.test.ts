@@ -186,7 +186,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal(chunk.status, 200);
   assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,half));
   // The format is always asked for by name: without it, or with another, nothing is answered.
-  for (const query of ["", "?format=chunks-v2"]) assert.equal((await call("GET", `${path}/export${query}`, { token })).status, 400);
+  for (const query of ["", "?format=chunks-v3"]) assert.equal((await call("GET", `${path}/export${query}`, { token })).status, 400);
   // A chain that isn't whole, or a chunk without its digest, exports nothing.
   boat().exportMissingBase = true;
   assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200);
