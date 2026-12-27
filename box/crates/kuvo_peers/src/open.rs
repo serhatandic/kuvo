@@ -171,6 +171,9 @@ pub(crate) async fn open(
     }
     // (Of the messages it gives whole: whoever has the others was told theirs with them.)
     answer["parts"] = parts(&dispatcher, &answer["data"]).await;
+    if let Some(heard) = query_value(query, "heard") {
+        kuvo_wire::page::reuse_for_app(&mut answer, &heard);
+    }
     Reply::json(StatusCode::OK, answer)
 }
 

@@ -342,11 +342,22 @@ agents' versions, and tries a failed update again.
   answer named (`since=` the first time). An answer with `since` leaves out what that page had: in
   `data`, `[from, to]` stands for those rows of it, the last included, and `{of: n, row}` for its
   row `n` changed, whose `content` may hold `[from, to]` for that row's blocks; `parts` are only
-  those of the messages it gives whole. One without `since` is whole, and one without `page` is
+  those of the messages it gives whole. One without `since` or `heard` is whole, and one without `page` is
   from an earlier release. `page` is a digest of the rows: a reader checks what it put together
   against it, and asks once more with `since=` where they differ. Boxes ask each other the same
   way (`sessionFollow`'s `open.since`), and `open.flowing` asks for events on one zlib stream, each
   part `flowing`. (`kuvo_wire::page` does both ends.)
+- **At the end of a turn** the reader may add `heard` to that request (`open.heard` between
+  boxes). It names up to 360 strings and complete tool blocks the reader has from the events.
+  Use unpadded base64url of their concatenated eight-byte names in slot order. Each name is
+  the first eight bytes of SHA-256 of the UTF-8 string, or of byte `ff` and the tool's compact
+  JSON in page field order. A writer can leave any value whole. A reply with `heard: true`
+  may have `{"$heard": n}` in assistant content for slot `n` (zero based). On the app route
+  a string in `data` then carries the rows as raw DEFLATE in unpadded base64url. Unpack at most
+  64 MiB. Restore each reference once, apply the ordinary `since` changes and check the complete
+  page against `page`. On failure, request just that page again with `since=` and no `heard`.
+  The nearest box does this independently on each connection and keeps only verified rows.
+  Older readers omit the parameter. Older owners ignore it.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and

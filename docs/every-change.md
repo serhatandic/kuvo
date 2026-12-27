@@ -19,6 +19,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Chief’s list of first steps is gone.
 - A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
 
+- Finishing a long reply on another computer uses less data. Starting a computer also avoids sending the same setup details twice.
 - Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
 - Side chat tabs come back even if you hide the panel before their list arrives.
 - When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
