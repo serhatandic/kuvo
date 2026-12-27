@@ -714,7 +714,10 @@ export class Rentals {
         this.update(id, "stopped_at=?, refreshed=0", now);
         row = this.row(id);
       }
-      if (row.demand || deadlineDue) {
+      // The installer collects its invitation by heartbeat. The first lease can
+      // have run out while the owner's main computer was away.
+      const joining = row.joined_at === null && row.invitation !== null && (row.invitation_until ?? 0) > now;
+      if (row.demand || deadlineDue || joining) {
         this.update(id, "phase='resuming', ready_to_stop=0, heart_at=NULL, refreshed=0");
         await provider.wake!(row.machine_id!, row.plan, this.ttl(row));
         this.update(id, "stopped_at=NULL,retry_at=0");

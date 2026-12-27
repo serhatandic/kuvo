@@ -107,3 +107,34 @@ it("a pending provider deletion stays tracked through a restart until the disk i
   await minuteJob();
   assert.equal(calls().length, done, "no further leases, refreshes or delete calls");
 });
+
+it("a claimed computer stopped while its owner was away wakes for the invitation after restart", async () => {
+  await setCapacity(1);
+  const token = await signIn("waiting@example.com");
+  const { sandboxId } = await buy(token, "starter");
+  const path = `/v1/rentals/${sandboxId}`;
+  const setupId = "setup-away";
+  const bind = (body: object) => call("POST", `${path}/bind`, { token, body: { setupId, ...body } });
+  assert.equal((await bind({})).status, 200);
+  await restart();
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const [machine] = boat().machines.values();
+  const { computerKey } = (await call("GET", path, { token })).json;
+  await restart();
+  clock.advance(2 * HOUR);
+  machine.state = "archived"; // Its initial lease ran out before the main computer returned.
+  await minuteJob();
+  assert.equal(machine.state, "archived");
+  assert.equal((await bind({ computerKey, invitation: "opaque" })).status, 200);
+  await restart();
+  await minuteJob();
+  assert.equal(machine.state, "ready", "the guest must be running to receive the invitation");
+  assert.equal((await call("POST", `${path}/joined`, { token, body: { setupId, computerKey } })).status, 200);
+  await restart();
+  await minuteJob();
+  const view = (await call("GET", path, { token })).json;
+  assert.deepEqual([view.phase, view.joined, view.computerKey], ["ready", true, computerKey]);
+  assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 1);
+  assert.deepEqual([...boat().machines.keys()], [machine.id]);
+});
