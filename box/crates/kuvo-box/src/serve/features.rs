@@ -268,6 +268,7 @@ pub(super) fn advertised(
         "work.background.output",
         "work.subagents",
         "work.elsewhere",
+        kuvo_peers::calls::ASK_TURN,
         "work.elsewhere.start",
         "work.elsewhere.switch",
         "work.finished.pages",

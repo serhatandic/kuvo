@@ -760,25 +760,19 @@ impl Work {
         args: &Map<String, Value>,
     ) -> Said {
         use kuvo_peers::calls::Admission;
-        let allows = args.get("decision").and_then(Value::as_str) == Some("allow");
-        match self.admit_answer(engine, &caller.session, args).await {
+        let mut resolved = args.clone();
+        match self.admit_answer(engine, &caller.session, args, &caller.lead(self)).await {
             Admission::Refused(answer) => return refused(answer.text),
-            Admission::Permission(check) if allows => {
-                let now = kuvo_store::now_ms();
-                if let Some(answer) = check.refusal(&caller.lead(self), now, now) {
-                    if let Ok((data, super::watch::tools::Ask::Permission(asked))) = self.ask_to_answer(engine, &caller.session, args).await {
-                        self.hand_on_asked(engine, &data, &asked).await;
-                    }
-                    return refused(answer.text);
-                }
+            Admission::Ask { id, .. } => {
+                resolved.insert("ask".into(), Value::String(id));
             }
-            _ => {}
+            _ => return refused("Couldn't check the ask."),
         }
         let by = match caller.works_for() {
             Some(bot) => json!(bot),
             None => json!({ "name": caller.name }),
         };
-        self.answer_ask_tool(engine, &caller.session, by, args)
+        self.answer_ask_tool(engine, &caller.session, by, &resolved)
             .await
     }
 

@@ -9,7 +9,8 @@ use kuvo_engine::{BotEngine, NoteEdits};
 use serde_json::{Map, Value, json};
 
 use super::{
-    catchup::{asks_in, work_sessions},
+    catchup::work_sessions,
+    open_asks,
     lines::{ProjectNames, describe_permission, folder_of},
     question::Question,
     started_by,
@@ -123,15 +124,14 @@ pub(crate) async fn working_now(engine: &BotEngine) -> HashSet<String> {
 
 /// What a session (or one of its subagents) asks now, in words, with the ask's id.
 async fn asking_now(engine: &BotEngine, session: &str) -> Option<(String, String)> {
-    let (permissions, questions, _) = asks_in(engine, session).await;
-    if let Some(permission) = permissions.first() {
-        let id = permission["id"].as_str().unwrap_or_default().to_owned();
-        return Some((id, describe_permission(permission)));
+    let open = open_asks::current(engine, session).await?;
+    let (first, rest) = open.split_first()?;
+    let mut words = first.words();
+    for item in rest {
+        words.push_str("\n");
+        words.push_str(&item.named());
     }
-    let question = questions.first()?;
-    let id = question["id"].as_str().unwrap_or_default().to_owned();
-    let question = Question::of(question);
-    Some((id, format!("Asks: {}\n{}", question.whole(), question.how_to_answer())))
+    Some((first.short.clone(), words))
 }
 
 async fn last_messages(engine: &BotEngine, session: &str, limit: u32) -> Vec<Value> {
@@ -605,29 +605,40 @@ impl Work {
                 .map(str::trim)
                 .unwrap_or_default()
         };
-        let ask = text("ask");
-        if ask.is_empty() {
-            return Err(refused(
-                "Say which ask (ask), by its id from the [Session asks] message or list_sessions.",
-            ));
-        }
+        let id = data["id"].as_str().unwrap_or_default();
+        let Some(mut open) = open_asks::current(engine, id).await else {
+            return Err(refused(format!("Couldn't check what \"{title}\" asks now. Try list_sessions again.")));
+        };
+        let wanted = text("ask");
+        let matches = |item: &open_asks::OpenAsk| match args.get("ask") {
+            None => open.len() == 1,
+            Some(_) => !wanted.is_empty() && (item.ask.id() == wanted || item.short == wanted),
+        };
+        let mut found = open.iter().enumerate().filter(|(_, item)| matches(item));
+        let index = found.next().map(|(index, _)| index);
+        let Some(index) = index.filter(|_| found.next().is_none()) else {
+            if wanted.is_empty() && open.is_empty() {
+                return Err(refused(format!("\"{title}\" isn't asking anything now.")));
+            }
+            let why = if wanted.is_empty() {
+                "Say which ask to answer.".to_owned()
+            } else {
+                format!("\"{title}\" doesn't ask {wanted} now.")
+            };
+            let now = if open.is_empty() {
+                "Nothing is waiting.".to_owned()
+            } else {
+                open.iter().map(|item| item.named()).collect::<Vec<_>>().join("\n")
+            };
+            return Err(refused(format!("{why}\n{now}")));
+        };
         // (Given to the user, it's answered by them.)
         if text("reason").is_empty() && text("decision") != "user" {
             return Err(refused(
                 "Say why, in a line (reason): the user sees it with your answer.",
             ));
         }
-        let id = data["id"].as_str().unwrap_or_default();
-        let (permissions, questions, _) = asks_in(engine, id).await;
-        if let Some(permission) = permissions.into_iter().find(|each| each["id"] == ask) {
-            return Ok((data, Ask::Permission(permission)));
-        }
-        if let Some(question) = questions.into_iter().find(|each| each["id"] == ask) {
-            return Ok((data, Ask::Question(question)));
-        }
-        Err(refused(format!(
-            "\"{title}\" doesn't ask {ask} now: it was answered, or it moved on."
-        )))
+        Ok((data, open.swap_remove(index).ask))
     }
 
     /// Why nothing it asks may be allowed for the user: it's in Ask First (for now, or as it's set)

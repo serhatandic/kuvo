@@ -352,14 +352,11 @@ impl Watcher {
         if !wakes_of(data).contains(&"asks") {
             return true;
         }
-        let (permissions, questions, whole) = asks_in(engine, id).await;
+        let Some(open) = super::open_asks::current(engine, id).await else { return false };
         let was: super::told::SessionTold =
             serde_json::from_value(told["sessions"][id].clone()).unwrap_or_default();
-        let asks: Vec<(Option<String>, String)> = permissions
-            .iter()
-            .map(|each| (each, self.work().permission_line(data, each)))
-            .chain(questions.iter().map(|each| (each, self.work().form_line(data, each))))
-            .map(|(each, line)| (each["id"].as_str().map(str::to_owned), line))
+        let asks: Vec<_> = open.iter()
+            .map(|item| (Some(item.ask.id().to_owned()), item.line(self.work(), data)))
             .filter(|(ask, _)| !was.told_ask(ask.as_deref()))
             .collect();
         // (One stopped tells only what didn't go with its stop, as while the box runs.)
@@ -370,7 +367,7 @@ impl Watcher {
                 self.kept().suppress_ask_news(id, asks.into_iter().filter_map(|(ask, _)| ask)).await;
             }
         }
-        whole
+        true
     }
 
     async fn tell_if_finished(

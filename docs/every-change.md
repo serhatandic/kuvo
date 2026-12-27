@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A session asks the agent that started it again before it asks you. Agents can answer a single question without copying an ID and use short IDs when there are several.
+
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.

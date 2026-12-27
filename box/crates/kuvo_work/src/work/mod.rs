@@ -105,6 +105,9 @@ pub struct Work {
     sessions: LocalSessions,
     peers: Reader,
     setup: std::sync::Arc<dyn crate::bots::setup::Setup>,
+    /// A remote starter's turn to answer a question began or ended.
+    ask_turns: std::sync::Arc<tokio::sync::Notify>,
+    returning: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Starters with lines added from outside the watcher, for it to send.
     wakes: tokio::sync::mpsc::UnboundedSender<String>,
     added: std::sync::Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>>,
@@ -152,6 +155,8 @@ impl Work {
         let stalls = stalls::Stalls::new(home, notices.clone(), bots.engine().clone());
         Self {
             wakes,
+            ask_turns: Default::default(),
+            returning: Default::default(),
             added: std::sync::Arc::new(std::sync::Mutex::new(Some(added))),
             calls: std::sync::Arc::default(),
             group_chats: Default::default(),
