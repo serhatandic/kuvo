@@ -158,6 +158,7 @@ impl FileView {
     /// wait between reads in the active loop, and leave the last drawing alone if unchanged.
     /// Changing tabs or preview mode drops the old task (a request already sent may finish).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if !self.on_screen { return; }
         self.refresh = None;
         let (client, path, kind) = (self.client.clone(), self.path.clone(), self.kind.clone());
         let source = self.source(cx);
@@ -194,15 +195,16 @@ impl FileView {
     pub fn set_source(&mut self, source: bool, cx: &mut Context<Self>) {
         if let Some(key) = self.kind.switch_kind() {
             crate::yours::change(crate::yours::Change::FileSource(key, source), cx);
-            if self.on_screen {
-                self.reload(cx);
-            }
+            self.reload(cx);
             cx.notify();
         }
     }
 
     pub fn toggle_tree(&mut self, cx: &mut Context<Self>) {
         self.tree_shown = !self.tree_shown;
+        if self.on_screen {
+            self.tree.update(cx, |tree, cx| tree.set_place(self.place.clone(), self.tree_shown, cx));
+        }
         cx.notify();
     }
 

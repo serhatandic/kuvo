@@ -1117,11 +1117,15 @@ impl SidePanel {
             let here = shown && *at == key;
             if !here { conversation.sides_follow = None; }
             let active = conversation.strip.active();
+            let mut tree = here && matches!(active.kind, Kind::Files);
             for (id, view) in &conversation.views {
                 let on = here && *id == active.id;
                 match view {
                     View::Job(_) => {}
-                    View::File(view) => view.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx)),
+                    View::File(view) => view.update(cx, |view, cx| {
+                        view.set_place(conversation.place.clone(), on, cx);
+                        if on { tree = view.tree_shown(); }
+                    }),
                     View::Process(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
                     View::Subagents(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
                     View::SideChat(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
@@ -1132,8 +1136,7 @@ impl SidePanel {
                 }
             }
             if let Some(files) = &conversation.files {
-                let on = here && matches!(active.kind, Kind::Files | Kind::File(_));
-                files.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx));
+                files.update(cx, |view, cx| view.set_place(conversation.place.clone(), tree, cx));
             }
         }
     }

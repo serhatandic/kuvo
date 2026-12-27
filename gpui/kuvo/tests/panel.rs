@@ -426,10 +426,19 @@ fn files_open_a_folder_at_a_time_and_one_that_cant_be_read_says_why(cx: &mut Tes
     assert_eq!(showing(&workspace, cx), Some(Kind::File(format!("{root}/README.md"))));
     let tabs = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().len());
     assert_eq!(tabs, 2);
-    // The tree hides by its button, and comes back.
+    // The file can come back without its tree. Only showing the tree reads the folders again.
     click(cx, "file-tree-toggle");
     assert!(bounds(cx, "file-tree").is_none() && bounds(cx, "file-viewer").is_some());
+    let reads = || stand_in.seen_at("GET", "kuvo/folders").len();
+    let before = reads();
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-tree").is_none() && bounds(cx, "file-viewer").is_some());
+    assert_eq!(reads(), before);
     click(cx, "file-tree-toggle");
+    assert!(reads() > before);
+    assert!(bounds(cx, &format!("tree-{root}/src/main.tsx")).is_some());
 
     // A picture is read from the owning computer and drawn in the file tab.
     stand_in.put_file(&format!("{root}/public/favicon.png"), preview_png());
