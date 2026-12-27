@@ -365,3 +365,31 @@ fn with_one_computer_adding_an_account_opens_the_plans(cx: &mut TestAppContext) 
     let opening = workspace.read_with(cx, |workspace, _| workspace.opening().cloned()).expect("there's nothing to choose first");
     assert_eq!(opening.read_with(cx, |opening, _| opening.title().to_string()), "Add an account on This Mac.");
 }
+
+/// What was refused of an account is said of it only while it's the one it was refused of.
+#[gpui::test]
+fn a_refusal_goes_once_its_account_changed(cx: &mut TestAppContext) {
+    let (mac, devbox) = two();
+    let (workspace, cx) = open(cx, mac.clone());
+    click(cx, "setting-accounts");
+    let view = settings(&workspace, cx);
+    let refuse = |cx: &mut VisualTestContext| view.update(cx, |view, cx| view.draw_refused("account-claude-sam@example.com-plan", "It couldn’t be signed out.", cx));
+    let read = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.shown(cx));
+        cx.run_until_parked();
+    };
+    let said = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.problem().map(str::to_owned));
+    refuse(cx);
+    read(cx);
+    assert!(said(cx).is_some(), "nothing changed");
+    // Signed in to again on devbox meanwhile: it isn't the row that was refused any more.
+    devbox.settings(|settings| settings.accounts_are(&[SAM, CODEX], &[]));
+    read(cx);
+    assert_eq!(said(cx), None);
+    // Gone from every computer: nothing over the page either.
+    refuse(cx);
+    mac.settings(|settings| settings.accounts_are(&[WORK, CODEX], &[]));
+    devbox.settings(|settings| settings.accounts_are(&[CODEX], &[]));
+    read(cx);
+    assert_eq!(said(cx), None);
+}

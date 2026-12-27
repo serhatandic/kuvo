@@ -2904,6 +2904,9 @@ impl SettingsView {
             self.form = None;
             self.form_events = None;
         }
+        if section == layout::EVERY_ACCOUNT && let Reading::Ready(page) = &page {
+            self.let_go_of_refusal(page);
+        }
         if section == layout::EVERY_ACCOUNT && self.computer.is_none() {
             self.accounts = page.clone();
         }
@@ -2923,6 +2926,22 @@ impl SettingsView {
         }
         if accounts {
             self.do_asked_of_accounts(cx);
+        }
+    }
+
+    /// What was refused of an account isn't said of it once `page` has it changed, or no longer has
+    /// it. (One of a computer still being asked may only not be there yet.)
+    fn let_go_of_refusal(&mut self, page: &Page) {
+        let Some(refused) = self.problem.as_ref().and_then(|problem| problem.row.as_deref()) else { return };
+        let Some(Reading::Ready(before)) = self.pages.get(layout::EVERY_ACCOUNT) else { return };
+        let is_it = |row: &&kuvo_box::settings_pages::Row| described::key(&row.id) == refused;
+        let Some(was) = before.rows().find(is_it) else { return };
+        let holds = match page.rows().find(is_it) {
+            Some(now) => now.revision == was.revision,
+            None => page.row("checking").is_some(),
+        };
+        if !holds {
+            self.problem = None;
         }
     }
 
@@ -2950,8 +2969,9 @@ impl SettingsView {
 
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
         self.heard(&read, cx);
-        let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
-        self.put_page(section.to_owned(), reading(read, &before), cx);
+        // (As it was stays there meanwhile: what was refused of an account is held against it.)
+        let page = reading(read, self.pages.get(section).unwrap_or(&Reading::NotYet));
+        self.put_page(section.to_owned(), page, cx);
     }
 
     // MARK: Changes

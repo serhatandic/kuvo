@@ -57,6 +57,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When an agent isn’t signed in, a bar at the message box says so and signs it in right there. **Another Plan** shows every plan for that computer, in new bots, new sessions and conversations alike.
 - **Add Account…** in Accounts, a new computer’s page and the empty usage ring open the same list of plans as the first minutes. **Sign In** on a signed-out plan in the usage card goes to that account.
 - A group chat’s line about a missing sign-in opens the bot that needs it.
+- A “Not done” line in Accounts goes away once that account has changed.
 - Messages wait in the conversation when its agent needs a sign-in. Signing in once sends them in order, even after a restart. Stop keeps them paused.
 
 - Sessions and side chats you start show your first words or the file name, then get a short title after the first answer. A name you set stays.
