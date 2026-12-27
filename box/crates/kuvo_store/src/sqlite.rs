@@ -1,6 +1,6 @@
 //! Shared SQLite connection policy. The owner of each database supplies its schema.
 
-use crate::format;
+use crate::{format, locks};
 use kuvo_os::files as platform;
 use rusqlite::{Connection, OpenFlags, ffi};
 use serde_json::Value;
@@ -443,15 +443,42 @@ fn open_for_schema(
 /// can read it, and one that's damaged or another version's is begun anew. What's deleted in it is
 /// overwritten. It reaches the disk as its log is folded into it: after a power cut the last
 /// changes may be missing, and are read again.
+///
+/// Several may open the same one at once, in this process or another: they share its lock file, and
+/// one that finds it missing, damaged or another version's makes it with that lock to itself. (To
+/// remove or replace the file under someone who's opening it can end this process: SQLite then cuts
+/// short the memory the other has mapped. And a new file's switch to WAL waits for no one.)
 pub fn open_derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Connection, Error> {
-    match derived(path, busy, version, schema) {
-        Ok(Some(db)) => return Ok(db),
-        Ok(None) => {}
-        Err(Error::Sql(error) | Error::Open { source: error, .. }) if is_damaged(&error) => {}
-        Err(error) => return Err(error),
+    if !path.try_exists()? { crate::files::private_folder(crate::files::parent(path)?)?; }
+    let open = |make| match derived(path, busy, version, make) {
+        Err(Error::Sql(error) | Error::Open { source: error, .. }) if is_damaged(&error) => Ok(None),
+        opened => opened,
+    };
+    {
+        let _opening = locks::shared_file_lock_within(&beside(path, ".lock"), TURN)?;
+        if let Some(db) = open(None)? { return Ok(db); }
     }
+    let _alone = locks::file_lock_within(&beside(path, ".lock"), TURN)?;
+    // (Another may have made it since.)
+    if let Some(db) = open(Some(schema))? { return Ok(db); }
     remove_derived(path)?;
-    derived(path, busy, version, schema)?.ok_or_else(|| io::Error::other("A new database has another version.").into())
+    derived(path, busy, version, Some(schema))?.ok_or_else(|| io::Error::other("A new database has another version.").into())
+}
+
+/// How long one waits for others to have opened a derived database, or begun it anew.
+const TURN: Duration = Duration::from_secs(10);
+
+/// Removes the derived database that `db` has open, found damaged as it was read, so the next to open
+/// it begins it anew. One that another has begun anew since stays.
+pub fn remove_damaged(path: &Path, db: Connection) -> io::Result<()> {
+    let _alone = locks::file_lock_within(&beside(path, ".lock"), TURN)?;
+    let mut moved: std::ffi::c_int = 0;
+    // SAFETY: the connection is open, and this only sets that one C int. (Windows doesn't know it,
+    // and there a file that's open can't be removed.)
+    unsafe { ffi::sqlite3_file_control(db.handle(), c"main".as_ptr(), ffi::SQLITE_FCNTL_HAS_MOVED, (&raw mut moved).cast()) };
+    drop(db);
+    if moved == 0 { remove_derived(path)?; }
+    Ok(())
 }
 
 /// Whether the file itself is what's wrong, not what was asked of it.
@@ -473,17 +500,17 @@ pub fn remove_derived(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// None: another version's.
-fn derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Option<Connection>, Error> {
+/// None: another version's, or not made yet. With `make`, its tables, a new one is made.
+fn derived(path: &Path, busy: Duration, version: u32, make: Option<&str>) -> Result<Option<Connection>, Error> {
     if !path.try_exists()? {
-        crate::files::private_folder(crate::files::parent(path)?)?;
+        if make.is_none() { return Ok(None); }
         // (An empty file is a new database. SQLite gives the files beside it the same access.)
         crate::files::write_secret(path, b"")?;
     }
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
-    let kept: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let empty: bool = db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)", [], |row| row.get(0))?;
-    if kept != version && !(kept == 0 && empty) {
+    let made = |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0));
+    let kept = made(&db)?;
+    if kept != version && (kept != 0 || make.is_none()) {
         return Ok(None);
     }
     db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
@@ -492,11 +519,17 @@ fn derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Op
         db.pragma_update(None, "checkpoint_fullfsync", true)?;
     }
     db.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
-    if empty {
-        let made = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        made.execute_batch(schema)?;
-        made.pragma_update(None, "user_version", version)?;
-        made.commit()?;
+    if let Some(schema) = make && kept != version {
+        // Whether it's still to be made is known only with the write lock: a Kuvo from before the lock file may just have.
+        let making = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if made(&making)? != version {
+            if !making.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)", [], |row| row.get(0))? {
+                return Ok(None);
+            }
+            making.execute_batch(schema)?;
+            making.pragma_update(None, "user_version", version)?;
+        }
+        making.commit()?;
     }
     empty_log(&db)?;
     crate::declarations::kept::opened(path, &db)?;
@@ -679,6 +712,23 @@ pub(crate) fn stop_for_test(file: &str, point: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two that both read a damaged one: the second must not remove what the first began anew.
+    #[cfg(unix)]
+    #[test]
+    fn a_derived_database_begun_anew_stays_when_another_finds_the_old_one_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("derived.db");
+        let open = || open_derived(&path, Duration::from_secs(3), 1, "CREATE TABLE kept (id INTEGER)").unwrap();
+        let (first, second) = (open(), open());
+        remove_damaged(&path, first).unwrap();
+        let anew = open();
+        anew.execute("INSERT INTO kept VALUES (7)", []).unwrap();
+        remove_damaged(&path, second).unwrap();
+        anew.execute("INSERT INTO kept VALUES (8)", []).unwrap();
+        drop(anew);
+        assert_eq!(open().query_row("SELECT sum(id) FROM kept", [], |row| row.get::<_, i64>(0)).unwrap(), 15);
+    }
 
     #[test]
     fn what_another_wrote_since_keeps_its_own_time() {

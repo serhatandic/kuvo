@@ -556,6 +556,7 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ("skill_add", "Looked at skills to add", "Looking at skills to add"),
     ("skill_change", "Changed a skill", "Changing a skill"),
     ("service_read", "Read the services", "Reading the services"),
+    ("mac_ask", "Checked a macOS permission", "Checking a macOS permission"),
     ("service_add", "Looked at a service to add", "Looking at a service to add"),
     ("service_change", "Changed a service", "Changing a service"),
     ("bot_read", "Read the bots", "Reading the bots"),

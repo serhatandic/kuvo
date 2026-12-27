@@ -969,6 +969,8 @@ impl AgentMove {
             .retire_moved(session)
             .await
             .map_err(MoveEngineError::Storage)?;
+        // A move deliberately sends no session.deleted. The Mac's switch stays here.
+        self.engine.withdraw_mac_request(session).await;
         self.engine.forget_words(session);
         self.forget_queues(session).await
     }

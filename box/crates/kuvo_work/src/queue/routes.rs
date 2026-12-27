@@ -174,7 +174,7 @@ fn register_routes(
     );
     restore_labels.register(registry);
     let bringing = super::bringing::Bringing::new(store.clone(), setup.clone(), peers.clone(), memory.clone());
-    setup.attach_files_of_items(Arc::new(bringing.clone()));
+    setup.attach_files_of_items(bringing.for_setup());
     let reads = Reads {
         bringing,
         restore_labels,

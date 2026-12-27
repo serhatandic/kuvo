@@ -379,6 +379,19 @@ includes conversation history. Nothing is sent to a closed view. The tests in
 | Conversation, 200 entries | 50,469 | 484 | 0 |
 | Permissions, 2,000 saved choices | 350,023 | 198 | 0 |
 
+## A Mac permission in a conversation
+
+The Helper is checked on the Mac that runs the conversation. No permission message or byte
+travels at rest, before or after this change. An open card uses the existing asks stream
+and notice. An unchanged check sends nothing. Other agents waiting on that switch share the card.
+
+`protocol/conformance/mac-asks.test.mjs` counts the encrypted desktop requests and replies,
+including relay envelopes, on a paired link with 3,000 earlier messages. Reading an empty
+list before or after costs 448 B. Reading the card, opening Settings, reading the waiting
+card, choosing Not Now and reading the empty list cost 1,229, 494, 1,321, 496 and 448 B
+respectively. That is 20 frames and 3,988 B in five ordinary ask exchanges. The test caps
+them at 4,150 B. No new route, subscription or exchange is needed.
+
 ## The Vault's list
 
 Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,

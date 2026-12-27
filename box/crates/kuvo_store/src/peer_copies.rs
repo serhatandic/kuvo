@@ -188,6 +188,47 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn simultaneous_copies(prepare: impl Fn(&Path)) {
+        const WRITERS: usize = 8;
+        for _ in 0..12 {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path();
+            prepare(&path.join(FILE));
+            let start = std::sync::Barrier::new(WRITERS);
+            std::thread::scope(|scope| {
+                let start = &start;
+                for n in 0..WRITERS {
+                    scope.spawn(move || {
+                        start.wait();
+                        let mut copies = PeerCopies::open(path).unwrap();
+                        copies.keep(&format!("conversation/{n}"), &json!({"at": n}), None).unwrap();
+                    });
+                }
+            });
+            let copies = PeerCopies::kept(path).unwrap();
+            for n in 0..WRITERS {
+                assert_eq!(copies.read(&format!("conversation/{n}")).unwrap(), Some(json!({"at": n})));
+            }
+        }
+    }
+
+    #[test]
+    fn simultaneous_first_copies_all_stay() {
+        simultaneous_copies(|_| {});
+    }
+
+    #[test]
+    fn simultaneous_first_copies_replace_an_old_database_once() {
+        simultaneous_copies(|path| {
+            Connection::open(path).unwrap().execute_batch("CREATE TABLE copy (old TEXT); PRAGMA user_version=0;").unwrap();
+        });
+    }
+
+    #[test]
+    fn simultaneous_first_copies_replace_a_damaged_database_once() {
+        simultaneous_copies(|path| std::fs::write(path, "damaged").unwrap());
+    }
+
     #[test]
     fn a_copy_that_comes_again_saves_what_changed_and_only_the_latest_stay() {
         let folder = tempfile::tempdir().unwrap();

@@ -1991,7 +1991,7 @@ function frames(runs) {
 /** An open item with a small file and a Done one with a large one, both attached on the main. */
 async function withFiles({ studio, main }, session) {
   const app = { "x-kuvo-from": "app" }, items = "kuvo/work-queue/items";
-  const small = randomBytes(100_000), large = randomBytes(5_000_000), source = path.join(studio.home, "..", `film-${path.basename(studio.home)}.bin`);
+  const small = randomBytes(100_000), large = randomBytes(5_000_000), source = path.join(studio.home, "..", "tmp", `film-${path.basename(studio.home)}.bin`);
   const open = await main("POST", items, { operation: "open", title: "Open",
     files: [{ name: "photo.bin", uri: "data:application/octet-stream;base64," + small.toString("base64") }] }, app);
   assert.equal(open.status, 200, open.text);

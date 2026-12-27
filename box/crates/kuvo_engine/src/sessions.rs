@@ -663,10 +663,13 @@ async fn change_info(
         }
         if matches!(change, Change::Archive) {
             let archived = value == true;
+            if archived {
+                engine.withdraw_mac_request(&id).await;
+            }
             if let Err(error) = change_wakes(engine, &id, move |home, id| wakes::hold_archived(home, id, archived)).await {
                 eprintln!("Holding the archived conversation's wake-ups: {error}");
             }
-            if value == true && automatic.is_none() {
+            if archived && automatic.is_none() {
                 let _ = source.stop_if_waiting(&id).await;
             }
             if let (Some(bot), Some(work)) = (&bot, engine.work_stops.get()) {

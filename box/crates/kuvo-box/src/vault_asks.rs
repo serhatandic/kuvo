@@ -9,25 +9,29 @@ use kuvo_engine::{
 };
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_services::browser::manager::BrowserAsks;
+use kuvo_services::mac_permissions::MacAsks;
 use kuvo_services::proposals::Proposals;
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
 use kuvo_work::{group_chats::{GroupChatRef, OpenAsk, OpenAsks}, work::session_asks::WorkAsks};
 use tokio::{sync::watch, task::JoinHandle};
+use tokio_util::task::AbortOnDropHandle;
 
 pub(crate) struct VaultAsks {
     vault: Arc<Resident>,
     work: WorkAsks,
     browser: BrowserAsks,
     proposals: Proposals,
+    mac: MacAsks,
     waiting: watch::Receiver<Arc<Vec<ExternalWaiting>>>,
     updates: JoinHandle<()>,
 }
 
 impl VaultAsks {
-    pub fn new(vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks, proposals: Proposals) -> Self {
+    pub fn new(vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks, proposals: Proposals, mac: MacAsks) -> Self {
         let mut source = vault.session_waiting();
         let mut work_source = work.waiting();
         let mut proposed = proposals.waiting();
+        let mut permissions = mac.waiting();
         let mut browser_changes = browser.changes();
         let requests = browser.clone();
         let (publish, waiting) = watch::channel(joined(
@@ -35,6 +39,7 @@ impl VaultAsks {
             &source.borrow_and_update(),
             &work_source.borrow_and_update(),
             &proposed.borrow_and_update(),
+            &permissions.borrow_and_update(),
         ));
         let updates = tokio::spawn(async move {
             loop {
@@ -42,6 +47,7 @@ impl VaultAsks {
                     changed = source.changed() => if changed.is_err() { break; },
                     changed = browser_changes.changed() => if changed.is_err() { break; },
                     changed = work_source.changed() => if changed.is_err() { break; },
+                    changed = permissions.changed() => if changed.is_err() { break; },
                     changed = proposed.changed() => if changed.is_err() { break; },
                 }
                 publish.send_replace(joined(
@@ -49,6 +55,7 @@ impl VaultAsks {
                     &source.borrow_and_update(),
                     &work_source.borrow_and_update(),
                     &proposed.borrow_and_update(),
+                    &permissions.borrow_and_update(),
                 ));
             }
         });
@@ -57,6 +64,7 @@ impl VaultAsks {
             work,
             browser,
             proposals,
+            mac,
             waiting,
             updates,
         }
@@ -77,6 +85,7 @@ impl ExternalAsks for VaultAsks {
     ) -> AskResult<'a, Vec<ExternalAsk>> {
         Box::pin(async move {
             let proposed = self.proposals.cards(sessions).await;
+            let mac = self.mac.cards(sessions, viewer).await?;
             self.vault.session_asks(sessions, viewer).await.map(|asks| {
                 asks.into_iter()
                     .map(|ask| ExternalAsk {
@@ -85,6 +94,7 @@ impl ExternalAsks for VaultAsks {
                     })
                     .chain(self.work.cards(sessions))
                     .chain(self.browser.session_cards(sessions))
+                    .chain(mac)
                     .chain(proposed)
                     .collect()
             })
@@ -93,6 +103,7 @@ impl ExternalAsks for VaultAsks {
 
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()> {
         Box::pin(async move {
+            if answer.kind == ExternalAskKind::Mac { return self.mac.reply(answer).await; }
             if answer.kind == ExternalAskKind::Proposal {
                 return self
                     .proposals
@@ -145,6 +156,10 @@ impl ExternalAsks for VaultAsks {
         self.waiting.clone()
     }
 
+    fn withdraw_mac_request<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.mac.forget_session(session))
+    }
+
     fn reopen(&self, session: &str, id: &str) -> Result<(), Refusal> {
         self.proposals.reopen(session, id)
     }
@@ -175,15 +190,28 @@ impl ExternalAsks for VaultAsks {
 /// What outlives the call that asked (the Vault's, projects and resets, proposals) ends with its
 /// conversation: a deleted one's cards leave every list, and nothing is told to it later. (An
 /// agent's questions are kept in the conversation's own folder, and go with that.)
-pub(crate) fn end_with_conversations(engine: kuvo_engine::Engine, vault: Arc<Resident>, work: WorkAsks, proposals: Proposals) -> JoinHandle<()> {
-    tokio::spawn(async move {
+pub(crate) fn end_with_conversations(
+    engine: kuvo_engine::Engine,
+    vault: Arc<Resident>,
+    work: WorkAsks,
+    proposals: Proposals,
+    mac: MacAsks,
+) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(tokio::spawn(async move {
         let Some(mut events) = engine.agent_events() else { return };
+        // The observer can be ahead of forget_session in the book's lock queue.
+        // It must keep running while this task waits for the same lock.
+        let _observer = AbortOnDropHandle::new(tokio::spawn(mac.clone().follow(engine)));
         loop {
             match events.recv().await {
+                Ok(event) if event.kind == "session.execution.interrupted" && event.data["reason"] == "stopped" => {
+                    mac.forget_session(&event.session).await;
+                }
                 Ok(event) if event.kind == "session.deleted" => {
                     if let Err(error) = vault.withdraw_session(&event.session) {
                         eprintln!("Kuvo could not take back a deleted conversation's Vault requests: {error}");
                     }
+                    mac.forget_session(&event.session).await;
                     work.forget_session(&event.session);
                     proposals.forget_session(&event.session);
                 }
@@ -191,30 +219,31 @@ pub(crate) fn end_with_conversations(engine: kuvo_engine::Engine, vault: Arc<Res
                 Err(kuvo_engine::NotHeard::Closed) => return,
             }
         }
-    })
+    }))
 }
 
 /// The Vault's asks, the bots' work asks and the group chats' own asks waiting now, by conversation and request id: what the
 /// bell keeps their notices by, so one answered anywhere, taken back or ended leaves every
 /// computer's bell.
-pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks, proposals: &Proposals, group_chats: &OpenAsks) -> watch::Receiver<Arc<Vec<(String, String)>>> {
+pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks, proposals: &Proposals, group_chats: &OpenAsks, mut mac: watch::Receiver<Arc<Vec<ExternalWaiting>>>) -> watch::Receiver<Arc<Vec<(String, String)>>> {
     let (mut source, mut work_source, mut offers, mut chats) = (vault.session_waiting(), work.waiting(), proposals.waiting(), group_chats.waiting());
-    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting], offered: &[ExternalWaiting], chats: &BTreeMap<GroupChatRef, Vec<OpenAsk>>| {
+    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting], offered: &[ExternalWaiting], permissions: &[ExternalWaiting], chats: &BTreeMap<GroupChatRef, Vec<OpenAsk>>| {
         let rows = rows.iter().map(|row| (row.session.clone(), row.id.clone()));
-        let asked = asked.iter().chain(offered).map(|row| (row.session.clone(), row.id.clone()));
+        let asked = asked.iter().chain(offered).chain(permissions).map(|row| (row.session.clone(), row.id.clone()));
         let chats = chats.values().flatten().map(|ask| (ask.group_chat.id.to_string(), ask.id.clone()));
         Arc::new(rows.chain(asked).chain(chats).collect::<Vec<_>>())
     };
-    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update(), &chats.borrow_and_update()));
+    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update(), &mac.borrow_and_update(), &chats.borrow_and_update()));
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 changed = source.changed() => if changed.is_err() { return; },
                 changed = work_source.changed() => if changed.is_err() { return; },
+                changed = mac.changed() => if changed.is_err() { return; },
                 changed = offers.changed() => if changed.is_err() { return; },
                 changed = chats.changed() => if changed.is_err() { return; },
             }
-            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update(), &chats.borrow_and_update())).is_err() {
+            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update(), &mac.borrow_and_update(), &chats.borrow_and_update())).is_err() {
                 return;
             }
         }
@@ -227,6 +256,7 @@ fn joined(
     rows: &[VaultWaiting],
     work: &[ExternalWaiting],
     proposed: &[ExternalWaiting],
+    mac: &[ExternalWaiting],
 ) -> Arc<Vec<ExternalWaiting>> {
     Arc::new(
         rows.iter()
@@ -239,6 +269,7 @@ fn joined(
             })
             .chain(work.iter().cloned())
             .chain(proposed.iter().cloned())
+            .chain(mac.iter().cloned())
             .chain(browser.card_waiting())
             .collect(),
     )
@@ -249,6 +280,108 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(feature = "agent-runtime-fixture")]
+    #[tokio::test]
+    async fn retiring_a_moved_conversation_hands_its_mac_card_to_the_next_waiter() {
+        use kuvo_engine::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+        use kuvo_server::Registry;
+
+        struct Sessions;
+        impl AgentSessionSource for Sessions {
+            fn inventory(&self) -> AgentSessionRead<'_> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+                Box::pin(async move {
+                    assert_eq!(id, "ses_moved");
+                    Ok(true)
+                })
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::write(path.join("test-mac.json"), r#"{"at":"you","screenRecording":false}"#).unwrap();
+        let mac = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
+        let vault = Resident::new_fixture(path, path.to_owned(), path, None);
+        let work = WorkAsks::new(path, kuvo_work::work::WorkSettings::new(path, path, false));
+        let asks = VaultAsks::new(vault, work, BrowserAsks::for_home(path), Proposals::new(path), mac.clone());
+        let engine = Engine::new(path.to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(Arc::new(Sessions)).with_external_asks(Arc::new(asks));
+        let args = json!({"permission":"screen","why":"Check the layout."});
+        for session in ["ses_moved", "ses_here"] {
+            mac.request(session, args.as_object().unwrap()).await.unwrap();
+        }
+        assert_eq!(mac.waiting().borrow()[0].session, "ses_moved");
+        engine.agent_move().unwrap().remove_retired("ses_moved").await.unwrap();
+        assert_eq!(mac.waiting().borrow()[0].session, "ses_here");
+        let restarted = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
+        assert_eq!(restarted.waiting().borrow()[0].session, "ses_here");
+    }
+
+    #[cfg(feature = "agent-runtime-fixture")]
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_behind_the_permission_follower_leaves_cards_readable() {
+        use kuvo_engine::{AgentEvent, AgentEventHub, AgentEvents, AgentSessionRead, AgentSessionSource, Engine};
+        use kuvo_server::{Caller, LocalOrigin, Registry, Transport};
+        use tokio::time::{Duration, sleep, timeout};
+
+        struct Sessions(AgentEventHub);
+        impl AgentSessionSource for Sessions {
+            fn inventory(&self) -> AgentSessionRead<'_> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn events(&self) -> Option<AgentEvents> {
+                Some(self.0.subscribe())
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::write(path.join("test-mac.json"), r#"{"at":"you","screenRecording":false}"#).unwrap();
+        let mac = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
+        let session = "ses_one";
+        let args = json!({"permission":"screen","why":"Check the layout."});
+        mac.request(session, args.as_object().unwrap()).await.unwrap();
+        let mut waiting = mac.waiting();
+        assert_eq!(waiting.borrow_and_update().len(), 1);
+        let events = AgentEventHub::new();
+        let engine = Engine::new(path.to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(Arc::new(Sessions(events.clone())));
+        let vault = Resident::new_fixture(path, path.to_owned(), path, None);
+        let work = WorkAsks::new(path, kuvo_work::work::WorkSettings::new(path, path, false));
+        let viewer = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/sessions/{session}/asks"),
+            body: Default::default(),
+            headers: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+
+        let held = mac.hold_book_for_test().await;
+        let task = end_with_conversations(engine, vault, work, Proposals::new(path), mac.clone());
+        // Paused time advances only when every task has parked. First the follower
+        // queues for the book, then the Stop handler queues for it behind the follower.
+        sleep(Duration::from_millis(1)).await;
+        events.send(AgentEvent {
+            session: session.into(), kind: "session.execution.interrupted",
+            data: json!({"reason":"stopped"}), sequence: None,
+        });
+        sleep(Duration::from_millis(1)).await;
+        drop(held);
+        timeout(Duration::from_secs(1), async {
+            waiting.changed().await.unwrap();
+            assert!(waiting.borrow().is_empty());
+            let cards = mac.cards(&[session.into()], &viewer).await.ok().unwrap();
+            assert!(cards.is_empty());
+        }).await.expect("Stop and reading cards must both finish after the book is released");
+        // Dropping the resident's handle must also retire the observer.
+        drop(task);
+        drop(mac);
+        timeout(Duration::from_secs(1), waiting.changed()).await
+            .expect("The observer outlived the event listener").expect_err("the channel closes");
+    }
+
     /// The bell keeps an ask's notice only while this says it's open.
     #[tokio::test]
     async fn a_group_chats_ask_is_open_until_its_answered() {
@@ -256,7 +389,8 @@ mod tests {
         let vault = Resident::new_fixture(home.path(), home.path().to_owned(), home.path(), None);
         let work = WorkAsks::new(home.path(), kuvo_work::work::WorkSettings::new(home.path(), home.path(), false));
         let (chats, proposals) = (OpenAsks::default(), Proposals::new(home.path()));
-        let mut live = live_requests(&vault, &work, &proposals, &chats);
+        let (_mac, permissions) = watch::channel(Arc::new(vec![]));
+        let mut live = live_requests(&vault, &work, &proposals, &chats, permissions);
         let mut chat = json!({
             "kuvo":2,"groupChat":{"host":"key","id":"group_chat_one"},"creator":"user","leader":"bot_ivy","name":"Launch","createdAt":1,"updatedAt":1,"revision":1,
             "state":"resting","members":[],"agenda":[],"messages":[],"viewedThrough":0,"asked":[],"scopes":[],"reserved":[],"leaderDue":false,"requests":[],"checks":[],

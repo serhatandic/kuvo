@@ -17,7 +17,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - You can go on while an agent is still being installed or waits for your sign-in: a quiet line over Work Queue says so, and a click on it brings the plans back.
 - Chief starts with three things from your own projects on this computer: changes you haven’t committed, a branch that may be ready to merge, or where you left off. Click one and it goes to Chief, who has your agent look without changing anything. To find them Kuvo only reads, and sends nothing. Where it finds fewer, you can choose or drop a folder, clone a repository or start something new.
 - No plan yet? Use a Free Model lets Chief start with one that doesn’t learn from what you send. If every free model may learn from it right now, Chief says so and asks first.
-- Setting up no longer asks for macOS permissions: macOS asks when an agent needs one. After joining your other computers you can allow them at once, or later.
+- Setting up no longer asks for macOS permissions. After joining your other computers you can allow them at once, or later.
+- When an agent needs Screen Recording, Accessibility or Full Disk Access, it can ask in the conversation. Turn it on for Kuvo Helper and all the agents waiting for it on that Mac carry on. Paused agents get the answer when you resume them. Choose Not Now to have them work without it.
 - Coming from Kuvo Code 0.7.2, the first screen says which step the move is at, and then what came along. If it stops, you can try again, start fresh or download what it needs there.
 - The first minutes work with the keyboard and VoiceOver, with larger text, in a small window and without motion if you’ve turned that off. In the rest of Kuvo, VoiceOver now reads out buttons, text fields and choices by name.
 - Chief’s list of first steps is gone.

@@ -15,7 +15,7 @@ import {
 import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex } from "./codex.mjs";
 import { setWakes } from "./wakes.mjs";
 import { savedLine } from "./line.mjs";
-import { choose } from "./settings-store.mjs";
+import { choose, save } from "./settings-store.mjs";
 import { undoNoted } from "./undo-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -1472,7 +1472,7 @@ test("a new session starts on this computer's agent for new sessions, at its thi
   }, (codex) => {
     write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-test", display_name: "GPT Test", visibility: "list", priority: 0,
       supported_reasoning_levels: ["low", "medium", "high", "xhigh"].map(effort => ({ effort })) }] }));
-    write(path.join(codex.home, "box", "new-sessions.json"), JSON.stringify({ agent: provider, thinking: "highest" }));
+    save(codex.home, "new-sessions", { agent: provider, thinking: "highest" });
   });
 });
 

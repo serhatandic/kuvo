@@ -47,6 +47,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/{limits,limits-peers,limits-resets}.json` | whole | 512 KB | Its account or computer is removed |
 | `agents/update-notices.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `agents/attachment-uses.sqlite` | by rows | — | Kuvo's folder: there's one |
+| `agents/attachment-uses.sqlite.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `agents/claude/` | by others | — | The account is removed |
 | `agents/codex/` | by others | — | The account is removed |
 | `agents/cursor/` | by others | — | The account is removed, or its conversation deleted |
@@ -169,6 +170,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `data/opencode-migration/kept*.db` | by rows | — | Kuvo's folder: there's one |
 | `data/` | by others | — | OpenCode's own |
 | `search-index/conversations.sqlite` | by rows | — | Kuvo's folder: there's one |
+| `search-index/conversations.sqlite.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `desktop/` | by others | — | Kuvo's folder: there's one |
 | `updates/` | by others | — | The next version |
 | `updates/start-fresh` | whole | 4 KB | The fresh home is whole |
@@ -280,9 +282,11 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/peers/*/archives-changes-v1.jsonl` | by lines | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/conversations/*.json` | one each | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/copies.db` | by rows | — | The computer is removed |
+| `run/peers/*/copies.db.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/library/peers/*.json` | one each | 4 MB | The computer is removed |
 | `run/peers/*/reads/*.json` | one each | 4 MB | 100 newer ones are kept, or the computer is removed |
 | `run/primary-bots/*.json` | one each | 4 KB | Never: it says which bots were a setup's first |
+| `run/mac-asks/*.json` | one each | 4 KB | One per waiting conversation and permission until answered or stopped, and one decision per permission |
 | `run/proposals/*.json` | one each | 1 MB | 3 days after it's answered |
 | `run/undone/*.json` | one each | 1 MB | Its conversation is deleted |
 | `run/waiting/*.json` | one each | 32 MB | An earlier version's: it's taken in, or removed once an update from it is over |

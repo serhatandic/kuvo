@@ -42,7 +42,13 @@ On the welcome screen, choose **Sign In** next to the account you use. Kuvo inst
 
 Once you’re signed in, choose **Continue**. You can choose **Skip for now** at any time and sign in later. Free models need no account.
 
-If macOS needs to allow something first, Kuvo shows it next, with a button that opens System Settings.
+On a Mac, you can start without giving Kuvo access to your screen or files. When an agent needs a macOS permission, it can ask in the conversation and say why.
+
+Choose **Open System Settings** on the card. On the Mac named there, switch on **Kuvo Helper** for that permission. If macOS offers **Quit & Reopen**, choose it. Kuvo checks again and the agents waiting for that permission carry on automatically.
+
+**Screen Recording** lets agents see your screen. **Accessibility** lets them click and type in other apps. **Full Disk Access** lets them read and change protected files across the Mac.
+
+Choose **Not Now** to have the agents go on without that permission. You can change it later in **Settings**: pick the Mac, then **Overview**.
 
 To change sign-ins later, open **Settings › Accounts**. See [Agents](/docs/agents/).
 

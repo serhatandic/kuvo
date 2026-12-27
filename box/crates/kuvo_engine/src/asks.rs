@@ -764,7 +764,7 @@ async fn started(engine: &Engine, agents: &dyn crate::AgentSessionSource, sessio
     let mut kuvos = std::collections::BTreeSet::new();
     if let Some(asks) = engine.external_asks.as_ref().map(|source| source.waiting()) {
         let asks = asks.borrow();
-        let waited = asks.iter().filter(|ask| ask.session != session && (!ask.posted || ask.kind == ExternalAskKind::Vault));
+        let waited = asks.iter().filter(|ask| ask.session != session && (!ask.posted || matches!(ask.kind, ExternalAskKind::Vault | ExternalAskKind::Mac)));
         for ask in waited {
             kuvos.insert(ask.session.clone());
             asking.entry(ask.session.clone()).or_default();
@@ -842,6 +842,7 @@ async fn found_on(
                 ExternalCard::Vault(_) => ExternalAskKind::Vault,
                 ExternalCard::Reset(_) => ExternalAskKind::Reset,
                 ExternalCard::Project(_) => ExternalAskKind::Project,
+                ExternalCard::Mac(_) => ExternalAskKind::Mac,
                 ExternalCard::Browser(_) | ExternalCard::SignIn(_) => ExternalAskKind::Browser,
                 ExternalCard::Proposal(_) => ExternalAskKind::Proposal,
             };
@@ -859,7 +860,7 @@ async fn found_on(
     // (What nobody waits for stays with the session it's about. Work does depend on a question and
     // on the Vault, though their agent goes on meanwhile.)
     found.retain(|ask| ask.session == session || !started.iter().any(|each| each.session == ask.session)
-        || ask.card["posted"] != true || matches!(ask.answer, Answer::Questions(..) | Answer::External(ExternalAskKind::Vault)));
+        || ask.card["posted"] != true || matches!(ask.answer, Answer::Questions(..) | Answer::External(ExternalAskKind::Vault | ExternalAskKind::Mac)));
     for ask in &mut found {
         let who = started.iter().find(|each| each.session == ask.session).map_or(&who, |each| &each.who);
         // (An agent that went on has other work until its turn ends: then what's left waits.)
@@ -1043,6 +1044,11 @@ fn marked(asks: &mut [Value]) {
             .collect();
         let escape = ["instead", "reject"].into_iter().find(|answer| choices.contains(answer));
         let keys = match card["kind"].as_str() {
+            // A missing screen or restarting Helper can leave only Not Now. Return
+            // must never silently decline for everyone when Open disappears.
+            Some("permission") if card["shown"]["about"] == "macPermission" => {
+                Some(json!({ "return": choices.first().filter(|c| **c == "once") }))
+            }
             Some("permission") => Some(json!({ "return": choices.first(), "escape": escape })),
             Some("vault") => Some(json!({ "escape": escape })),
             _ => None,
@@ -1071,7 +1077,7 @@ async fn running_step(engine: &Engine, kind: ExternalAskKind, session: &str) -> 
         ExternalAskKind::Browser => &["browser_ask_code", "browser_ask_user", "browser_sign_in"],
         ExternalAskKind::Vault => &["vault_run", "browser_sign_in"],
         // (These don't hold their step: what came of them is a line of its own.)
-        ExternalAskKind::Reset | ExternalAskKind::Project | ExternalAskKind::Proposal => &[],
+        ExternalAskKind::Reset | ExternalAskKind::Project | ExternalAskKind::Mac | ExternalAskKind::Proposal => &[],
     };
     for &tool in tools {
         if let Some((row, call)) = engine.active_tool_named(session, tool).await.and_then(|tool| tool.call) {
@@ -1382,6 +1388,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
         let (kind, summary) = match ask.kind {
             ExternalAskKind::Vault => ("vault", "asks for something from the vault"),
             ExternalAskKind::Reset => ("permission", "asks to use a plan reset"),
+            ExternalAskKind::Mac => ("permission", "asks for a macOS permission"),
             ExternalAskKind::Project => ("permission", "asks to make a project"),
             ExternalAskKind::Browser => ("permission", "asks for help signing in"),
             ExternalAskKind::Proposal => ("permission", "has a change for you to approve"),

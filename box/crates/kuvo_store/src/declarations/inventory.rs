@@ -1366,6 +1366,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "macPermissionAsks",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Excluded("Who waits for this Mac's own permissions, over within a day."),
+        restore: Restore::MachineLocal,
+        families: &["macOS permission requests"],
+        shared: None,
+        external: None,
+    },
+    DataDeclaration {
         kind: "localSettingsAndPermissions",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,

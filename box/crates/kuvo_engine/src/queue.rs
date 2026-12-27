@@ -1356,6 +1356,13 @@ async fn hold_admitted(
         .await
         .map_err(save_failed)?;
     if how != Hold::Queue {
+        // Stop at rest still withdraws a posted question. A Stop for an earlier
+        // turn holds the queue but leaves the current turn and its question alone.
+        if turn.is_none() || target.0.current_turn(session).await
+            .is_ok_and(|current| current.is_none_or(|id| turns.contains(&id)))
+        {
+            engine.withdraw_mac_request(session).await;
+        }
         match turn {
             Some(_) => target.interrupt_turns(session, turns.clone()).await,
             None => {
