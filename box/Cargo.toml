@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/kuvo_log",
     "crates/kuvo_protocol",
     "crates/kuvo_wire",
     "crates/kuvo_words",

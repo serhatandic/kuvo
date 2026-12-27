@@ -11,6 +11,7 @@ workspace = true
 
 # Small on purpose: the setup program and the launcher are built from it, beside the box and the app.
 [dependencies]
+kuvo_log = { path = "../kuvo_log" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

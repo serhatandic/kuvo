@@ -1,5 +1,8 @@
 //! Setup authority, signed checkpoints and the shared values accepted by the main computer.
 
+#[macro_use]
+extern crate kuvo_log;
+
 mod custody;
 pub mod activity_card;
 pub mod pause_caps;

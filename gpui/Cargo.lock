@@ -3184,6 +3184,7 @@ dependencies = [
  "kuvo",
  "kuvo_box",
  "kuvo_installed_app",
+ "kuvo_log",
  "kuvo_protocol",
  "kuvo_ui",
  "kuvo_words",
@@ -3251,9 +3252,14 @@ dependencies = [
 name = "kuvo_installed_app"
 version = "0.1.0"
 dependencies = [
+ "kuvo_log",
  "libc",
  "windows 0.62.2",
 ]
+
+[[package]]
+name = "kuvo_log"
+version = "0.1.0"
 
 [[package]]
 name = "kuvo_os"
@@ -3263,6 +3269,7 @@ dependencies = [
  "hmac",
  "hostname",
  "jiff",
+ "kuvo_log",
  "libc",
  "notify",
  "percent-encoding",
@@ -3280,6 +3287,7 @@ name = "kuvo_protocol"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "kuvo_log",
  "serde",
  "serde_json",
  "url",

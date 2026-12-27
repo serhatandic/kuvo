@@ -1,5 +1,8 @@
 //! Kuvo's analytics: the published list of events, and what sends them.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod catalog;
 pub mod classify;
 pub mod limits;

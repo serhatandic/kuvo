@@ -1,5 +1,8 @@
 //! A computer's relay connection, paired sessions, peer mail and durable delivery.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod activity;
 pub mod at_computer;
 mod attention;

@@ -1,5 +1,8 @@
 //! One-time imports before the resident opens an older home.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod install;
 mod machine;
 mod status;
