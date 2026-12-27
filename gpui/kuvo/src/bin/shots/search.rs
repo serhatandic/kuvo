@@ -88,7 +88,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
             with(cx, &mut |workspace, window, cx| {
                 workspace.set_now(super::NOW, cx);
                 if *state == "loading" {
-                    workspace.skip_first_run(cx);
+                    workspace.drop_opening(cx);
                     return;
                 }
                 workspace.read_at_once(cx);

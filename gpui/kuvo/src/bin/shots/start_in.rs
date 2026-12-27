@@ -112,7 +112,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                 workspace.set_now(super::NOW, cx);
                 workspace.read_at_once(cx);
                 workspace.read_bots_at_once(cx);
-                workspace.skip_first_run(cx);
+                workspace.drop_opening(cx);
                 workspace.new_session(None, window, cx);
             })?;
             with(cx, &mut |workspace, _, cx| match *state {
