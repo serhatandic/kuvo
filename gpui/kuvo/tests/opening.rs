@@ -316,7 +316,7 @@ fn it_goes_on_where_it_was_after_a_pause(cx: &mut TestAppContext) {
 
 // MARK: The plans
 
-/// Serhat, 12-26: Grok Build and Antigravity were offered as Kuvo's own agents and again under
+/// 12-26: Grok Build and Antigravity were offered as Kuvo's own agents and again under
 /// OpenCode's name.
 #[gpui::test]
 fn each_plan_is_there_once_with_what_runs_it(cx: &mut TestAppContext) {
@@ -1558,6 +1558,18 @@ fn a_computer_that_cant_join_others_isnt_asked_to(cx: &mut TestAppContext) {
     stand_in.desktop_join_state("blocked");
     let (_, cx) = plans(cx, &stand_in);
     assert!(shown(cx, "opening-go") && !shown(cx, "opening-join"));
+}
+
+/// While its box can't say yet, it's asked again.
+#[gpui::test]
+fn joining_others_is_offered_once_the_box_can_say(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Mixed);
+    stand_in.desktop_join_state("not said");
+    let (opening, cx) = plans(cx, &stand_in);
+    assert!(!shown(cx, "opening-join"));
+    stand_in.desktop_join_state("ready");
+    reads_again(&opening, cx);
+    assert!(shown(cx, "opening-join"));
 }
 
 /// A free model and a plan OpenCode runs wait for the same install: given up for the plan, it goes on.

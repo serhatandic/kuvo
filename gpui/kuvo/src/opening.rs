@@ -209,8 +209,9 @@ pub struct Opening {
     asked: HashSet<String>,
     /// How it stands with a model that needs no account, as the box says it.
     free: Option<FreeModel>,
-    /// Whether this computer can join others, once its box said.
+    /// Whether this computer can join others, once its box said; and whether that's being asked.
     can_join: Option<bool>,
+    asks_to_join: bool,
     scroll: ScrollHandle,
     /// How tall the plans that come with a key are, as last drawn.
     keys_h: Rc<Cell<f32>>,
@@ -287,6 +288,7 @@ impl Opening {
             asked: HashSet::new(),
             free: None,
             can_join: None,
+            asks_to_join: false,
             scroll: ScrollHandle::new(),
             keys_h: Rc::default(),
             bar: false,
@@ -664,6 +666,7 @@ impl Opening {
         }
         self.ready = ready.or(self.ready);
         self.look_for_jobs(cx);
+        self.see_whether_it_joins(cx);
         // (What one asks for is drawn beside the plans alone.)
         if self.step == Step::Plans && self.gone.is_none() {
             self.follow_cards(cx);

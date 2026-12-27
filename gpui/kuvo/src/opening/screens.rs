@@ -376,13 +376,11 @@ impl Opening {
     /// Whether this computer can join others is asked until it's known: one that's together with some
     /// already can't, and isn't offered it.
     pub(super) fn see_whether_it_joins(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone().filter(|_| self.can_join.is_none() && !self.over_app) else { return };
+        let Some(client) = self.client.clone().filter(|_| self.can_join.is_none() && !self.over_app && !self.asks_to_join) else { return };
+        self.asks_to_join = true;
         crate::live::run(self, self.live, cx, move || client.desktop_join("status", None), |this, stands, cx| {
-            this.can_join = match stands {
-                Ok(DesktopJoin::Blocked { .. }) => Some(false),
-                Ok(DesktopJoin::Offline) | Err(_) => None,
-                Ok(_) => Some(true),
-            };
+            this.asks_to_join = false;
+            this.can_join = stands.ok().map(|stands| !matches!(stands, DesktopJoin::Blocked { .. }));
             cx.notify();
         });
     }
