@@ -16,6 +16,12 @@ one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
 Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
 computer (one more, only while it asks that computer something).
 
+On a repeated conversation move offer for the same generation, `ready` adds
+`received` only when the destination has a contiguous prefix. At the 1 GB
+limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
+1 GB again. Nothing changes on the first offer or at rest. The transfer test
+`a_restart_receipt_is_constant_size_even_after_a_gigabyte` holds the limit.
+
 ### Measuring idle traffic
 
 The December 24, 2026 measurements point to processor time as the limit, since

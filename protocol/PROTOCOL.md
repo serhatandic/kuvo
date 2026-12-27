@@ -984,6 +984,9 @@ After the request the client can go away. The boxes finish one move at a time by
 3. `offer` and `ready` agree the bundle's `generation` and SHA-256 `hash`, which every later step
    names, so a stale offer never replaces the current bundle. `part`s of 30,000 bytes follow, 16 in
    flight, each acknowledged, until the destination answers `arrived` or `failed`.
+   After a source restart, an identical offer gets `ready.received`, the contiguous count
+   of parts from zero (absent means zero). Verification still covers the whole bundle.
+   Damaged staging is packed again under a new generation.
 4. The source checks again, and starts over if anything new arrived (three tries, then `409`).
 5. `switch`: the destination records the ownership durably, starts the item up and answers
    `switched`, keeping one receipt per move id for good. The source retires its original.

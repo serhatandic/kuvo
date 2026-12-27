@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
+
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
 
 - A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
