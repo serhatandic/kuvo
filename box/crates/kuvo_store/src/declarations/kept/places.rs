@@ -85,6 +85,7 @@ pub const KEPT: &[Kept] = &[
     whole("agents/{limits,limits-peers,limits-resets}.json", 512, "Its account or computer is removed"),
     whole("agents/update-notices.json", 64, ONE),
     rows("agents/attachment-uses.sqlite", &[table("*", CONVERSATION)], ONE),
+    each("agents/attachment-uses.sqlite.lock", 4, LOCK),
     theirs("agents/claude/", "The account is removed"),
     theirs("agents/codex/", "The account is removed"),
     theirs("agents/cursor/", "The account is removed, or its conversation deleted"),
@@ -231,6 +232,7 @@ pub const KEPT: &[Kept] = &[
     rows("data/opencode-migration/kept*.db", &[table("*", "Never: it's what today's database lacks")], ONE),
     theirs("data/", "OpenCode's own"),
     rows("search-index/conversations.sqlite", &[table("*", CONVERSATION)], ONE),
+    each("search-index/conversations.sqlite.lock", 4, LOCK),
 
     // The app.
     theirs("desktop/", ONE),
@@ -350,6 +352,7 @@ pub const KEPT: &[Kept] = &[
     lines("run/peers/*/archives-changes-v1.jsonl", MB, OLD),
     each("run/peers/*/conversations/*.json", 4 * MB, OLD),
     rows("run/peers/*/copies.db", &[table("copy", "64 newer conversations are kept, or the computer is removed"), table("line", "Its copy goes")], COMPUTER),
+    each("run/peers/*/copies.db.lock", 4, LOCK),
     each("run/library/peers/*.json", 4 * MB, COMPUTER),
     each("run/peers/*/reads/*.json", 4 * MB, "100 newer ones are kept, or the computer is removed"),
     each("run/primary-bots/*.json", 4, "Never: it says which bots were a setup's first"),

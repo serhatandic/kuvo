@@ -32,8 +32,7 @@ impl Uses {
         };
         let (mut uses, mut kept) = open()?;
         if kept.as_ref().is_err_and(sqlite::is_damaged) {
-            drop(uses);
-            sqlite::remove_derived(&file)?;
+            sqlite::remove_damaged(&file, uses.0)?;
             (uses, kept) = open()?;
         }
         Ok((uses, kept.map_err(io::Error::other)?))

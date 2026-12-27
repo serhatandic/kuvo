@@ -234,7 +234,16 @@ pub const HELD_EDITS: &str = ".bots-held-edit.lock";
 /// never a hung save. One a killed process held is free at once. It sleeps as it waits: off the
 /// async threads only.
 pub fn file_lock_within(path: &Path, wait: Duration) -> io::Result<FileLock> {
-    with_deadline(wait, Duration::from_millis(10), || match try_file_lock(path) {
+    lock_within(path, wait, try_file_lock)
+}
+
+/// `file_lock_within`, beside others who share it.
+pub fn shared_file_lock_within(path: &Path, wait: Duration) -> io::Result<FileLock> {
+    lock_within(path, wait, try_shared_file_lock)
+}
+
+fn lock_within(path: &Path, wait: Duration, attempt: fn(&Path) -> io::Result<FileLock>) -> io::Result<FileLock> {
+    with_deadline(wait, Duration::from_millis(10), || match attempt(path) {
         Ok(lock) => Ok(Some(lock)),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
         Err(error) => Err(error),
