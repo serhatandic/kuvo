@@ -299,8 +299,10 @@ pub(crate) async fn call_oneshot(
     params: Value,
     timeout: Duration,
 ) -> io::Result<Result<Value, SidecarError>> {
-    let never = tokio_util::sync::CancellationToken::new();
-    call_stoppable(bun, runtime_dir, env, method, params, timeout, never).await
+    // (Nobody waits for it any more: its program ends too.)
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _stop = stop.clone().drop_guard();
+    call_stoppable(bun, runtime_dir, env, method, params, timeout, stop).await
 }
 
 /// The same, its program ended early once `stop` says so.

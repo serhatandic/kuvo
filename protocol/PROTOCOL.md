@@ -2264,6 +2264,8 @@ What a client must know that the routes don't say.
   then its `url` is empty and the status (with `wait=<seconds>`, answered as soon as there's news)
   names the page once it's there, with `message` saying how it's going until then. A failed one may have a `reason` (`noConnection`, `stalled`, `noRoom`,
   `damaged`, `installer`, `noPage`). Starting one again ends the one before it.
+  A key can take as long: `addKey` with an `attempt` of the client's own (`key_` and random characters)
+  is given up by `cancel` with the same `attempt`, until it's saved. An older box saves it all the same.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure

@@ -125,6 +125,10 @@ export class JsonlLocalAgentStore {
 export const Cursor = {
   async me({ apiKey }) {
     log({ op: "me", apiKey });
+    // "hold-me" ({key, after}): that key's asks wait while it's there, but for the first few.
+    const asks = () => readFileSync(heardFile, "utf8").split("\\n").filter((line) => line.includes('"op":"me"') && line.includes(JSON.stringify(apiKey))).length;
+    const asked = asks(), held = () => readJson(join(root, "hold-me"), {});
+    while (held().key === apiKey && asked > held().after) await new Promise((done) => setTimeout(done, 20));
     if (apiKey === "bad-key") throw new AuthenticationError("Cursor rejected that API key.");
     return { userEmail: apiKey === "key-browser-1" ? "browser@cursor.test" : "fixture@cursor.test" };
   },

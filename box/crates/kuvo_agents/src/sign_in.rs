@@ -1,6 +1,7 @@
 //! Sign-in attempts are scoped to the initiating provider and live in the resident.
 
 pub mod command;
+pub mod keys;
 pub(crate) mod outside;
 pub(crate) mod starting;
 

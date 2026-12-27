@@ -133,6 +133,8 @@ pub struct SignIn {
     search: Entity<TextField>,
     /// The account it was opened for, while signing in to one chosen from its: Back returns to it.
     chosen_from: Option<Origin>,
+    /// The key being added, by the name its box knows it by.
+    adding: Option<String>,
     /// Closed: a sign-in still starting is given up on as soon as it has started.
     closed: Arc<AtomicBool>,
     focus: FocusHandle,
@@ -209,6 +211,7 @@ impl SignIn {
             mark: None,
             search,
             chosen_from: None,
+            adding: None,
             closed: Arc::new(AtomicBool::new(false)),
             focus: cx.focus_handle(),
             poll: None,
@@ -652,9 +655,12 @@ impl SignIn {
             field.set_error(None, cx);
             field.set_disabled(true, cx);
         });
+        let attempt = kuvo_box::ids::added_key();
+        self.adding = Some(attempt.clone());
         self.run(
-            move |client| client.add_key(side, &account, &key, Some(&answer)),
+            move |client| client.add_key(side, &account, &key, Some(&answer), &attempt),
             |this, done, cx| {
+                this.adding = None;
                 this.key.update(cx, |field, cx| field.set_disabled(false, cx));
                 match done {
                     Ok(()) => this.step = Step::Done,
@@ -712,7 +718,7 @@ impl SignIn {
     /// Back to the ways in; from an account's only way, or its ways, to the accounts it was chosen
     /// from.
     fn back(&mut self, cx: &mut Context<Self>) {
-        self.cancel_attempt();
+        self.cancel_attempt(cx);
         let at_ways = self.step == Step::Choose || self.ways.methods.len() < 2;
         if let Some(origin) = self.chosen_from.take_if(|_| at_ways) {
             let Origin { side, account, name, sheet_title, mark, ways } = origin;
@@ -729,12 +735,21 @@ impl SignIn {
         self.ways.methods.len() > 1 || self.chosen_from.is_some()
     }
 
-    /// Gives a sign-in under way up, on the engine too.
-    fn cancel_attempt(&mut self) {
+    /// Gives a sign-in under way up, or a key being added, on the engine too.
+    fn cancel_attempt(&mut self, cx: &mut Context<Self>) {
         self.poll = None;
         self.code_confirmation = None;
-        if let Step::Waiting { attempt, .. } = &self.step {
-            let (client, side, account, id) = (self.client.clone(), self.side, self.account.clone(), attempt.id.clone());
+        let adding = self.adding.take();
+        if adding.is_some() {
+            self.work = None;
+            self.key.update(cx, |field, cx| field.set_disabled(false, cx));
+        }
+        let under_way = match &self.step {
+            Step::Waiting { attempt, .. } => Some(attempt.id.clone()),
+            _ => adding,
+        };
+        if let Some(id) = under_way {
+            let (client, side, account) = (self.client.clone(), self.side, self.account.clone());
             // Nothing waits on its answer: given up either way.
             if self.live {
                 std::thread::spawn(move || client.cancel_sign_in(side, &account, &id).ok());
@@ -746,7 +761,7 @@ impl SignIn {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.closed.store(true, Ordering::SeqCst);
-        self.cancel_attempt();
+        self.cancel_attempt(cx);
         let signed_in = self.step == Step::Done;
         cx.emit(Closed { signed_in });
     }

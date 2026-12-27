@@ -128,10 +128,7 @@ impl AccountRows {
                 });
             } else {
                 let rows = self.clone();
-                tokio::spawn(async move {
-                    let _written = written;
-                    rows.begin_install(kind, Some(marker)).await
-                });
+                tokio::spawn(async move { rows.begin_install(kind, Some((marker, written))).await });
             }
         }
     }
@@ -145,8 +142,8 @@ impl AccountRows {
         }
     }
 
-    /// `left`: what the box before this one was in the middle of.
-    async fn begin_install(&self, kind: AgentKind, left: Option<Marker>) -> Result<InstallResult, Refused> {
+    /// `left`: what the box before this one was in the middle of, its program not known to be whole.
+    async fn begin_install(&self, kind: AgentKind, left: Option<(Marker, whole::Written)>) -> Result<InstallResult, Refused> {
         let going = {
             let mut installs = lock(&self.0.installs.0);
             match installs.get(&kind) {
@@ -159,10 +156,11 @@ impl AccountRows {
                         let running = rows.clone();
                         let marker = rows.marker(kind);
                         let resumed = left.is_some();
-                        let left = left.and_then(|left| left.installer);
+                        let (left, written) = left.map(|(left, written)| (left.installer, written)).unzip();
+                        let left = left.flatten();
                         Marker { v: 1, installer: left.clone(), resumed }.keep(&marker);
                         stop_left(left).await;
-                        let result = tokio::spawn(kuvo_os::process::while_someone_waits(async move { running.run_install(kind, resumed, stop, tried).await })).await.unwrap_or_else(|_| {
+                        let result = tokio::spawn(kuvo_os::process::while_someone_waits(async move { running.run_install(kind, written, stop, tried).await })).await.unwrap_or_else(|_| {
                             Err(Refused { status: 503, message: format!("Couldn’t install {}. Try again.", kind.display_name()) })
                         });
                         let _ = std::fs::remove_file(marker);
@@ -226,7 +224,7 @@ impl AccountRows {
         tell(self.feed(), &self.0.agents, kind.name());
     }
 
-    async fn run_install(&self, kind: AgentKind, resumed: bool, cancel: CancellationToken, again: Arc<AtomicBool>) -> Result<InstallResult, Refused> {
+    async fn run_install(&self, kind: AgentKind, left: Option<whole::Written>, cancel: CancellationToken, again: Arc<AtomicBool>) -> Result<InstallResult, Refused> {
         // Added back where it was removed ("Add a Coding Agent"): installed again where it isn't.
         let removed = self.0.agents.removed().has(kind);
         let add_back = || {
@@ -246,7 +244,7 @@ impl AccountRows {
             });
         };
         let agent = self.0.agents.roster().all().iter().find(|each| each.account.kind == kind).map(|each| each.agent.clone());
-        let marker = self.marker(kind);
+        let (marker, resumed) = (self.marker(kind), left.is_some());
         let told = Told {
             again: &|| {
                 again.store(true, Ordering::Relaxed);
@@ -269,6 +267,8 @@ impl AccountRows {
             result = installing => result,
             () = async { cancel.cancelled().await; tokio::time::sleep(STOPS_WITHIN).await } => InstallResult::default(),
         };
+        // What's there is settled: whoever looks from here on finds it.
+        drop(left);
         if !result.installed && cancel.is_cancelled() {
             return Ok(InstallResult { cancelled: true, ..InstallResult::default() });
         }

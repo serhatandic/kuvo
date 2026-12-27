@@ -1022,7 +1022,7 @@
     },
     "POST kuvo/sign-in/action": {
       "area": "misc",
-      "description": "Complete or cancel a sign-in, add a key, or connect credentials the computer already has."
+      "description": "Complete or cancel a sign-in, add a key, or connect credentials the computer already has. A key added with an `attempt` (`key_…`, the client's own) is cancelled by that name until it's saved."
     },
     "GET kuvo/sign-in/status": {
       "area": "misc",
@@ -1046,7 +1046,8 @@
       "area": "misc"
     },
     "POST kuvo/agents/api/integration/:provider/connect/key": {
-      "area": "misc"
+      "area": "misc",
+      "description": "A key added to a coding-agent account. `attempt` (`key_…`, the client's own): cancelled by that name, as a sign-in is, until it's saved."
     },
     "POST kuvo/agents/api/integration/:provider/disconnect": {
       "area": "misc"
