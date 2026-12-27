@@ -5271,9 +5271,7 @@ async fn a_work_queue_turned_off_stops_encouraging_agents_to_use_it() {
     assert_eq!(status, 200);
     assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":"false"})), true).await.0, 400);
-    // An older app also says whether it shows the Work Queue: heard, and nothing changes.
     let on = json!({"useWorkQueue":true});
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await, (200, on.clone()));
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown.clone()));
     let off = json!({"useWorkQueue":false});
     assert_eq!(request(&record, "PATCH", preference, Some(off.clone()), true).await, (200, off.clone()));

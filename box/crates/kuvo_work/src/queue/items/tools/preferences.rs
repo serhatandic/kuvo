@@ -28,9 +28,7 @@ pub(super) fn register(registry: &mut Registry, home: &Path, setup: SetupHandle)
         let home = here.clone();
         let setup = setup.clone();
         async move {
-            if let Some(enabled) = call.body.use_work_queue {
-                setup.change_queue_use(enabled).await?;
-            }
+            setup.change_queue_use(call.body.use_work_queue).await?;
             typed(saved(home).await?)
         }
     });
