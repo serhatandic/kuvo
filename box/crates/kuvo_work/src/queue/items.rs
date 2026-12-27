@@ -26,7 +26,7 @@ use super::{
     copies::{Copies, Role},
     assignees::Assignees,
     attachments::staging::{ClientFiles, Staged},
-    acts::{Acts, records::Act},
+    acts::{Acts, records::{Act, MainActs}},
     labels,
     mentions::Index,
     numbers::{Grant, Held, Numbers},
@@ -121,8 +121,8 @@ struct Writer {
     waiting_changed: Arc<tokio::sync::Notify>,
     /// Last write timestamp, held through the first send or durable staging.
     main_write_order: Arc<tokio::sync::Mutex<i64>>,
-    /// Writes from other computers being made here now, by sender and act: a resend waits.
-    main_acts: Arc<std::sync::Mutex<HashSet<String>>>,
+    /// Writes from other computers being made here and recent busy answers.
+    main_acts: Arc<std::sync::Mutex<MainActs>>,
     /// The computer each conversation that wrote from another computer is on.
     session_computers: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     sending_waiting: Arc<std::sync::atomic::AtomicBool>,
@@ -680,22 +680,26 @@ impl Writer {
             if act.area.as_deref() == Some(MAIN_AREA) {
                 // (Made off the exchange, which goes on meanwhile. A resend while it's being made is left
                 // unanswered: the sender waits for the first's answer.)
-                let running = format!("{by} {}", act.id);
-                if !self.main_acts.lock().unwrap_or_else(|error| error.into_inner()).insert(running.clone()) {
+                let Some((call, refused)) = self.main_acts.lock().unwrap_or_else(|error| error.into_inner()).begin(&by, &act, now) else {
                     return Ok(());
-                }
+                };
                 let (writer, peer, by) = (self.clone(), peer.clone(), by.clone());
                 let answering = self.copies.answering(*key);
                 tokio::spawn(async move {
                     let id = act.id.clone();
-                    let answer = writer.respond_to_act(&by, act, now, None).await.unwrap_or_else(|error| {
-                        eprintln!("Work Queue write from another computer: {error}");
-                        super::acts::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
-                    });
+                    let answer = match refused {
+                        Some(answer) => answer,
+                        None => writer.respond_to_act(&by, act, now, None).await.unwrap_or_else(|error| {
+                            eprintln!("Work Queue write from another computer: {error}");
+                            super::acts::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
+                        }),
+                    };
+                    let refusal = (answer.status == 503).then(|| answer.clone());
                     let view = writer.peers.view();
                     let answered = kuvo_peers::Answered { status: answer.status, value: answer.value, changes, here: &view.roster.name };
                     writer.copies.reply(answering, peer, &id, answered).await;
-                    writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
+                    let mut acts = writer.main_acts.lock().unwrap_or_else(|error| error.into_inner());
+                    acts.finish(call, refusal);
                 });
                 return Ok(());
             }

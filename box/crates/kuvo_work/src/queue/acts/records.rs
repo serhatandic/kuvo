@@ -20,6 +20,37 @@ const CLOCK_AHEAD: i64 = 60_000;
 
 pub(in crate::queue) use kuvo_peers::forward_ledger::Answer as Reply;
 
+/// A running write answers all its resends. A busy queue can't save a receipt, but
+/// a resend already in flight must still get the same refusal. A new call for a
+/// waiting write keeps its operation id and gets a fresh mail time (Acts::request_answer).
+#[derive(Default)]
+pub(in crate::queue) struct MainActs {
+    running: std::collections::HashSet<String>,
+    refused: std::collections::BTreeMap<(i64, String), Reply>,
+}
+
+impl MainActs {
+    pub fn begin(&mut self, sender: &str, act: &Act, now: i64) -> Option<((i64, String), Option<Reply>)> {
+        let id = format!("{sender} {}", act.id);
+        if !self.running.insert(id.clone()) {
+            return None;
+        }
+        while self.refused.first_key_value().is_some_and(|((at, _), _)| now.saturating_sub(*at) > MEMORY) {
+            self.refused.pop_first();
+        }
+        let key = (act.at, id);
+        let refused = self.refused.get(&key).cloned();
+        Some((key, refused))
+    }
+
+    pub fn finish(&mut self, key: (i64, String), refused: Option<Reply>) {
+        self.running.remove(&key.1);
+        if let Some(answer) = refused {
+            self.refused.insert(key, answer);
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub(in crate::queue) struct Act {
     pub id: String,
