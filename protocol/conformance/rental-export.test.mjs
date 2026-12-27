@@ -85,6 +85,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
       "__system__/home/kuvo/new": { ...item(6, undefined), kind: "directory" },
     };
     if (large) files["__system__/home/kuvo/large.bin"] = item(2, large.length);
+    if (damage === "wrong-link") files["__system__/home/kuvo/current"] = { ...item(6, 3), kind: "hardlink", target: "__system__/home/kuvo/b" };
     if (damage === "orphan") files["__system__/home/kuvo/current"] = item(6, 7);
     if (damage === "missing") files["__system__/home/kuvo/missing"] = item(1, 4);
     if (damage === "odd") {
@@ -119,7 +120,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         // Set the file mode, symlink and newly created empty directory.
         const file = archive.subarray(0, 512), link = archive.subarray(-2048, -1536), dir = archive.subarray(-1536, -1024);
         file.write("0000600\0", 100);
-        link.write(damage === "orphan" ? "1__system__/home/kuvo/gone.txt" : "2src/file.txt", 156);
+        link.write(damage === "wrong-link" ? "1__system__/home/kuvo/c" : damage === "orphan" ? "1__system__/home/kuvo/gone.txt" : "2src/file.txt", 156);
         dir.write("5", 156);
         for (const header of [file, link, dir]) {
           header.fill(32, 148, 156);
@@ -135,6 +136,10 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         }
         archive = Buffer.concat([archive.subarray(0,-1024),more]);
       };
+      if (damage === "wrong-link" && i === 6) {
+        add("b", "one");
+        add("c", "two");
+      }
       if (damage === "duplicate" && i === 6) add("src/file.txt","revision X");
       if (damage === "odd" && i === 3) {
         add("kept","","1__system__/home/kuvo/gone.txt");
@@ -223,7 +228,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     const reply = await ask("GET", route + "/file", undefined, app);
     assert.equal(reply.status,503);
   });
-  for (const damage of ["odd","kind","orphan"]) await t.test(damage, async () => {
+  for (const damage of ["odd","kind","orphan","wrong-link"]) await t.test(damage, async () => {
     seed(damage);
     const reply = await ask("GET", route + "/file", undefined, app);
     assert.equal(reply.status,200);
@@ -238,7 +243,10 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         assert.ok(!files.has(name));
         assert.ok(report?.includes(name));
       }
-    } else assert.ok(report?.includes("current"));
+    } else {
+      assert.ok(!files.has("current"));
+      assert.ok(report?.includes("current"));
+    }
     const saved = await ask("POST", route + "/saved", {bytes:reply.bytes.length},app);
     assert.match(saved.json.words,damage === "odd" ? /3 files skipped/ : /1 file skipped/);
     assert.doesNotMatch(saved.json.words,/verified/);

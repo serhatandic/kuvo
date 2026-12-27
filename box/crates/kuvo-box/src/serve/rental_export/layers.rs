@@ -436,9 +436,12 @@ impl Index {
             if kind.is_hard_link()
                 && size == 0
                 && matches!(item.kind, Kind::Hardlink | Kind::File)
-                && let Some(link) = entry
-                    .link_name()?
-                    .and_then(|name| relative(&name).ok().flatten())
+                && let Some(name) = entry.link_name()?
+                && item
+                    .target
+                    .as_deref()
+                    .is_none_or(|t| Path::new(t) == name.as_ref())
+                && let Some(link) = relative(&name).ok().flatten()
             {
                 links.entry(link).or_default().push(path);
             } else if kind.is_symlink()

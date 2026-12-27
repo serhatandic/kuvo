@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Export Data lists a hard link as skipped if its target disagrees with the final file list.
+
 - A late renewal can keep the same sandbox even if its confirmation arrives after the deadline. Kuvo checks payment again before deleting the disk and gives you three full export days once the plan has ended and the sandbox has stopped.
 - A failed renewal can’t extend paid time. Once paid time runs out, the sandbox shows Paused until payment is confirmed.
 
