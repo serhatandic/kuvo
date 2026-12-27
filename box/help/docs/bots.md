@@ -32,6 +32,8 @@ For Grok Bot, follow the instructions to make an export, then drop the ZIP on th
 
 Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can change or delete a bot yourself on its page too. To pause one, ask an agent.
 
+A bot with its own folder can [move to another computer](/docs/sessions/#move-a-chat-or-bot-to-another-computer) with its memory, files, conversation and wake-ups. Its other sessions stay behind. A bot working in a project stays with the project.
+
 ## Pin a bot or a group chat
 
 Pinned bots and group chats stay on top of the sidebar as big faces, on all your computers. To pin one, right-click it and choose **Pin**, or drag it onto the faces. You can pin nine. To take a pin away, right-click the face and choose **Unpin**, or drag it down into the list.

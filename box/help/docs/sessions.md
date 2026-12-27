@@ -68,9 +68,21 @@ Pick **Worktree** before the first message, and the session works in its own cop
 
 Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or sooner when the disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and all of it comes back when the session goes on. Only installed packages and build output don't. One that's in use is never touched. To see what your worktrees take, put one away yourself or choose where new ones go, open **Settings**, pick the computer, then **Storage**.
 
+## Move a chat or bot to another computer
+
+You can move a chat you started with **No project**, or a bot with a folder of its own. A session or bot working in a project stays there. To work on the project elsewhere, open or add the project on the other computer and [start a new session](/docs/sessions/#start-a-session) there.
+
+1. Have both computers on and connected. Wait for background commands and subagents to finish or stop them, including any in side chats.
+2. Right-click the chat or bot in the sidebar, choose **Move to…** and pick the computer.
+3. Check what will move and click **Move**.
+
+The conversation, its side chats and wake-ups go together. A bot takes its files and memory too. New messages and wake-ups wait during the move.
+
+Vault items, integrations, browser sign-ins, unanswered questions and any sessions the chat or bot started stay on the original computer. The agent can still reach those sessions.
+
 ## Manage sessions
 
-Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list. The search (⌘K) still finds them, marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
+Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫) or delete it (⇧⌘⌫). Archived sessions leave the list. The search (⌘K) still finds them, marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
 
 In **Settings › Sessions**, **Archive sessions nobody used** sets how long Kuvo waits, or choose **Never**. With a time set, a session can be archived sooner when its pull request is merged.
 

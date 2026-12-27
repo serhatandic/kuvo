@@ -22,6 +22,10 @@ If Kuvo is already set up on the computer you want to add, open **Settings** the
 
 Once a computer has joined, it appears in **Settings**, and its sessions and bots show in the app too.
 
+## Move work between computers
+
+You can [move a chat or bot](/docs/sessions/#move-a-chat-or-bot-to-another-computer) while both computers are connected and its background work has stopped. Chats without a project and bots with their own folders can move. For project work, start a new session in the project on the other computer.
+
 ## Sandbox
 
 A sandbox is a computer like any other. Rent one from any sandbox company, or use one of your own, and add it with **Add a Computer…**. Your agents can then work there instead of on this computer.
