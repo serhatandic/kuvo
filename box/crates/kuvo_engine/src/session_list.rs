@@ -2593,7 +2593,7 @@ fn news_at(session: &Session, kind: Kind) -> Option<u64> {
 
 /// How its last turn stopped, where it failed. (None where an earlier Kuvo ended it without saying.)
 fn stopped(session: &Session) -> Option<Stopped> {
-    let said = |key: &str| session.extra.get(key).and_then(Value::as_str);
+    let said = |key: &str| session.header.get(key).and_then(Value::as_str);
     let on = match said("stoppedOn").filter(|_| said("outcome") == Some("failed"))? {
         "limit" => Blocked::Limit,
         _ => Blocked::Error,
@@ -2638,14 +2638,14 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     };
 
     let work = work::listed_work(session);
-    let provider = if session.extra.get("model").is_some_and(|model| model["providerID"] == "auto") {
-        session.extra.get("activityProvider").and_then(Value::as_str).map(str::to_owned)
+    let provider = if session.header.get("model").is_some_and(|model| model["providerID"] == "auto") {
+        session.header.get("activityProvider").and_then(Value::as_str).map(str::to_owned)
             .or_else(|| work.as_ref().and_then(crate::session_provider::work_provider))
-            .or_else(|| session.extra.get("model").and_then(provider_of))
+            .or_else(|| session.header.get("model").and_then(provider_of))
     } else {
         work.as_ref().and_then(crate::session_provider::work_provider)
-            .or_else(|| session.extra.get("model").and_then(provider_of))
-            .or_else(|| session.extra.get("activityProvider").and_then(Value::as_str).map(str::to_owned))
+            .or_else(|| session.header.get("model").and_then(provider_of))
+            .or_else(|| session.header.get("activityProvider").and_then(Value::as_str).map(str::to_owned))
     };
     let mut facts = Facts {
         kind,
@@ -2663,8 +2663,8 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         turn,
         stopped: stopped(session),
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
-        work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
-        model: session.extra.get("model").filter(|_| kind == Kind::Bot).cloned(),
+        work_provider: session.header.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
+        model: session.header.get("model").filter(|_| kind == Kind::Bot).cloned(),
         ask_for_bot: false,
         asking_message: None,
         waiting_for_ask_news: false,

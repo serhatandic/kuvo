@@ -59,7 +59,7 @@ fn a_number_notice_preserves_the_mention_index() {
     put_own(&store, vec![b]);
     merge_own(&store, vec![base()]).unwrap();
     let items = store.view().unwrap().items(&Place::Own);
-    assert_eq!(items[1].notes.len(), 1);
+    assert_eq!(items[1].notes().len(), 1);
     assert!(crate::queue::mentions::Index::read(&items[1]).is_some());
 }
 

@@ -1397,7 +1397,7 @@ pub(crate) async fn starting_here_with(
 pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &Session) -> Option<Value> {
     let catalog = catalog_for(engine, lease, session.directory(), false).await?;
     let selected = session
-        .extra
+        .header
         .get("model")
         .and_then(|model| serde_json::from_value::<ModelRef>(model.clone()).ok());
     // OpenCode's own default (also used by migrated model-list conversations) is

@@ -203,7 +203,7 @@ impl Book {
         let mut changes = replace::Changes::default();
         for &index in &self.dirty {
             let item = &self.items[index];
-            changes.put(&item.owner, Value::Object((*item.saved).clone()));
+            changes.put(&item.owner, item.row());
         }
         if let Some(made) = made {
             changes.made(once, &self.items[made].id, Some(answer));
@@ -242,10 +242,7 @@ pub(super) fn flag(item: &Item, key: &str) -> bool {
 }
 
 fn note(item: &mut Item, text: String, now: i64) {
-    let mut row = Value::Object(Arc::unwrap_or_clone(std::mem::take(&mut item.saved)));
-    number_note(&mut row, text, now);
-    item.notes = Arc::new(store::array(row.get("notes")).to_vec());
-    item.saved = Arc::new(row.as_object_mut().map(std::mem::take).expect("item"));
+    item.number_note(text, now);
 }
 
 fn stays(item: &mut Item, message: String, now: i64) {

@@ -75,7 +75,7 @@ fn said(item: &Item) -> String {
     if let Some(source) = item.source() {
         parts.extend(["ref", "name"].iter().filter_map(|key| source[*key].as_str()));
     }
-    parts.extend(item.notes.iter().filter_map(|note| note["text"].as_str()));
+    parts.extend(item.notes().iter().filter_map(|note| note["text"].as_str()));
     parts.join("\n\n")
 }
 

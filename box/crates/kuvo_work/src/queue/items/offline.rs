@@ -206,10 +206,10 @@ impl Writer {
                 });
             }
             let value = if let Some(item) = item {
-                let mut row = Value::Object((*item.saved).clone());
+                let mut row = item.row();
                 let history = writer.revisions.observe_item(&mut row, &item.id, None);
                 row["offlineEdits"] = json!(history);
-                if row.as_object() != Some(&item.saved) {
+                if row != item.row() {
                     writer.save_row(&item.owner, row)?;
                 }
                 history.view()

@@ -210,15 +210,22 @@ pub(in crate::queue) struct Links {
     numbers: HashMap<String, u64>,
 }
 
+pub(in crate::queue) fn relation(event: &Value) -> Option<&str> {
+    match event["kind"].as_str()? {
+        "related" | "unrelated" => event["item"].as_str(),
+        _ => None,
+    }
+}
+
 impl Links {
-    pub fn of<'a>(items: impl IntoIterator<Item = (&'a str, Option<&'a Value>, Option<&'a Value>)>) -> Self {
+    pub fn of<'a>(items: impl IntoIterator<Item = (&'a str, Option<&'a Value>, &'a [Value])>) -> Self {
         let mut links = Self::default();
         for (id, number, events) in items {
             if let Some(number) = number.and_then(Value::as_u64) {
                 links.numbers.insert(id.to_owned(), number);
             }
-            for event in store::array(events) {
-                if matches!(event["kind"].as_str(), Some("related" | "unrelated")) && let Some(other) = event["item"].as_str() {
+            for event in events {
+                if let Some(other) = relation(event) {
                     links.events.entry(id.min(other).to_owned()).or_default().push(event.clone());
                 }
             }
@@ -227,7 +234,7 @@ impl Links {
     }
 
     pub fn of_rows(rows: &[Row]) -> Self {
-        Self::of(rows.iter().filter_map(|row| Some((row.id()?, row.item.get("number"), row.item.get("events")))))
+        Self::of(rows.iter().filter_map(|row| Some((row.id()?, row.item.get("number"), store::array(row.item.get("events"))))))
     }
 }
 

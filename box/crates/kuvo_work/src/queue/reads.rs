@@ -146,7 +146,7 @@ impl Reads {
             for name in names {
                 let Some(reference) = here.refs.parse(&name) else { return Ok(None) };
                 if let Some(item) = here.refs.find(&all, &reference) {
-                    let mut row = Value::Object((*item.saved).clone());
+                    let mut row = item.row();
                     if item.source().is_some() {
                         Seen::read(&here.store)?.apply(&here.refs, &mut row);
                     }
