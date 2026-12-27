@@ -995,11 +995,12 @@ fn the_app_closes_around_chief_with_three_first_jobs(cx: &mut TestAppContext) {
     assert!(shown(cx, "opening") && !shown(cx, "column-settings"));
     cx.simulate_keystrokes("cmd-n");
     cx.run_until_parked();
-    assert!(shown(cx, "opening") && !stand_in.welcomed());
+    let greeted = || stand_in.seen_at("POST", "kuvo/bots/bot_chief/seen").len();
+    assert!(shown(cx, "opening") && !stand_in.welcomed() && greeted() == 0);
     starts(&workspace, cx);
     assert!(over(&workspace, cx).is_none() && shown(cx, "column-settings"));
     assert!(chief_chat(&workspace, cx) && shown(cx, "first-jobs") && shown(cx, "composer-card"));
-    assert!(stand_in.welcomed());
+    assert!(stand_in.welcomed() && greeted() == 1, "his greeting is seen, and its box told once");
     let jobs = workspace.read_with(cx, |workspace, cx| workspace.first_jobs().unwrap().read(cx).jobs().to_vec());
     assert_eq!(jobs.len(), 3);
     assert!(jobs.iter().all(|job| job.agent.is_some()), "each goes to an agent that's signed in");

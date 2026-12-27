@@ -212,6 +212,8 @@ impl Workspace {
             }
             self.chief_first = false;
             self.focus_landing = !opened;
+            // (Before it's drawn, so that he has nothing new to tell once the sidebar shows him.)
+            self.tell_chat_open(cx);
         }
         let chat = self.bot_chat().map(|(bot, chat)| (bot.to_owned(), chat.clone()));
         if let Some((_, chat)) = &chat

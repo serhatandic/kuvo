@@ -14,6 +14,17 @@ impl Workspace {
         self.bot_chat.as_ref().filter(|_| self.in_bot_chat && self.area == Area::Bots).map(|chat| (chat.bot.as_str(), &chat.view))
     }
 
+    /// Whose conversation shows: what that bot finished or stopped on is seen, which its box is told.
+    pub(super) fn tell_chat_open(&mut self, cx: &mut Context<Self>) {
+        let open = self.bot_chat().map(|(bot, _)| bot.to_owned());
+        if self.chat_open != open {
+            self.chat_open = open.clone();
+            if let Some(view) = self.area_view(Area::Bots).cloned() {
+                view.update(cx, |view, cx| view.set_chat_open(open, cx));
+            }
+        }
+    }
+
     /// Opens a bot's own conversation in Bots, in its page's place, its row still picked; `draft`
     /// goes in its composer where nothing's written there (a new bot's job, to edit and send).
     pub fn open_bot_chat(&mut self, bot: &str, session: &str, draft: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {

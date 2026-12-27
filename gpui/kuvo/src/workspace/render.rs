@@ -145,14 +145,7 @@ impl Render for Workspace {
                 view.update(cx, |view, cx| view.set_on_screen(groups_on_screen, cx));
             }
         }
-        // The bot whose conversation shows: what it finished or stopped on is seen (the box's).
-        let chat_open = self.bot_chat().map(|(bot, _)| bot.to_owned());
-        if self.chat_open != chat_open {
-            self.chat_open = chat_open.clone();
-            if let Some(view) = self.area_view(Area::Bots).cloned() {
-                view.update(cx, |view, cx| view.set_chat_open(chat_open, cx));
-            }
-        }
+        self.tell_chat_open(cx);
         // The side panel shows the tabs of the conversation beside it: a bot's in Bots, the open
         // one in Sessions (nothing changes where it's that one's already).
         if self.panel_here() && (self.panel_open || self.panel_key.as_deref() != self.panel_session()) {
