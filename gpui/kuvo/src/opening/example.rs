@@ -12,7 +12,7 @@ use kuvo_ui::{
     work_card::{self, CodeLine, Try, WORDS},
 };
 
-use super::lay::Lay;
+use super::lay::{ASK, Lay};
 use crate::bot_face::Sight;
 
 /// He wakes, says hello, and moves back; then the example.
@@ -21,6 +21,8 @@ pub const HI: f32 = 0.95;
 pub const BACK: f32 = 2.7;
 pub const BACK_IN: f32 = 1.05;
 const TELL: f32 = 3.7;
+/// What was said makes room for who's put on it.
+const LIFTS: f32 = HANDS - 0.45;
 pub const HANDS: f32 = 5.2;
 const CHECK: f32 = 8.;
 const AGAIN: f32 = 8.9;
@@ -66,7 +68,7 @@ const CODE: [(CodeLine, &str, f32); 7] = [
     (CodeLine::Same, "async function submit(form) {", 0.),
     (CodeLine::Goes, "  form.reset()", 1.),
     (CodeLine::Same, "  const saved = await save(form)", 0.1),
-    (CodeLine::Same, "  if (!saved.ok) return tell(saved)", 0.2),
+    (CodeLine::Same, "  if (!saved.ok) return saved", 0.2),
     (CodeLine::Comes, "  form.reset()", 1.75),
     (CodeLine::Same, "  open(\"/welcome\")", 0.3),
     (CodeLine::Same, "}", 0.4),
@@ -122,6 +124,7 @@ pub fn sight(lay: &Lay, t: f32, from: [f32; 2], still: bool) -> Sight {
     let card = |ix: usize| lay.work(ix, 0.).middle();
     let at = match t {
         t if t < TELL => return Sight::Free,
+        t if t < LIFTS => [lay.mid() + 10., lay.alone_y + 20.],
         t if t < HANDS - 0.05 => [lay.mid() + 10., lay.said_y + 20.],
         t if t < HANDS + 0.3 => card(0),
         t if t < HANDS + 0.55 => card(1),
@@ -137,7 +140,7 @@ pub fn sight(lay: &Lay, t: f32, from: [f32; 2], still: bool) -> Sight {
 
 /// Every moment at which he looks elsewhere or is in another state (noted, so it's drawn then).
 pub fn turns(time: &Time) {
-    for at in [WAKES, 1.75, 2.2, BACK + 0.5, TELL, HANDS - 0.05, HANDS + 0.3, HANDS + 0.55, HANDS + 1.1, 6.9, 7.7, DECIDE - 0.1, DECIDE + 0.5, DECIDE + 0.7] {
+    for at in [WAKES, 1.75, 2.2, BACK + 0.5, TELL, LIFTS, HANDS - 0.05, HANDS + 0.3, HANDS + 0.55, HANDS + 1.1, 6.9, 7.7, DECIDE - 0.1, DECIDE + 0.5, DECIDE + 0.7] {
         time.past(at);
     }
 }
@@ -258,10 +261,12 @@ fn captions(told: &Telling, cx: &App) -> Vec<AnyElement> {
         .collect()
 }
 
+/// What's said: large while it's all there is, then over the work it became.
 fn sentence(told: &Telling, cx: &App) -> Option<AnyElement> {
-    let (lay, k, c) = (told.lay, told.lay.k, &cx.theme().colors);
+    let (lay, c) = (told.lay, &cx.theme().colors);
+    let (y, k) = lay.said(if told.still { 1. } else { ease_in_out(told.time.ramp(LIFTS, 0.5)) });
     let bubble = div().max_w(px(lay.w - 32.)).px(px(15. * k)).py(px(8. * k)).rounded(px(17. * k)).bg(c.bubble).text_size(px(14. * k)).line_height(px(21. * k)).text_color(c.text).child(SAID);
-    comes(0., lay.said_y, lay.w, ease_out(told.time.ramp(TELL, 0.3)) * told.stay, div().w_full().flex().justify_center().child(bubble))
+    comes(0., y, lay.w, ease_out(told.time.ramp(TELL, 0.3)) * told.stay, div().w_full().flex().justify_center().child(bubble))
 }
 
 /// The question, in the room the finished work left.
@@ -280,7 +285,7 @@ fn question(told: &Telling, asking: &Asking, cx: &App) -> Vec<AnyElement> {
     let note = div().w_full().text_center().text_ui(TypeSize::Small).text_size(px(12.5 * k)).text_color(cx.theme().colors.text_muted).child("This one is an example. Pick either to go on.");
     comes(lay.mid() - w / 2., lay.ask_y, w, shows, card)
         .into_iter()
-        .chain(comes(0., lay.ask_y + 172. * k, lay.w, ease_out(time.ramp(DECIDE + 0.95, 0.3)) * told.stay, note))
+        .chain(comes(0., lay.ask_y + ASK * k, lay.w, ease_out(time.ramp(DECIDE + 0.95, 0.3)) * told.stay, note))
         .collect()
 }
 
@@ -289,5 +294,10 @@ pub fn hello(lay: &Lay, words: &'static str, time: &Time, stay: f32, cx: &App) -
     let shows = ease_out(time.ramp(HI, 0.4)) * (1. - time.ramp(BACK, 0.22)) * stay;
     let size = (lay.w / 1240. * 68.).clamp(44., 84.);
     let words = div().w_full().text_center().text_ui(TypeSize::Title).semibold().text_size(px(size)).line_height(px(size * 1.18)).text_color(cx.theme().colors.art.bot.eye).child(words);
-    comes(0., lay.h * 0.66, lay.w, shows, words)
+    let y = lay.h * 0.66;
+    if time.t < HI {
+        // (There unseen until then: making letters this large takes longer than a frame of his waking has.)
+        return Some(div().absolute().left_0().top(px(y)).w(px(lay.w)).opacity(0.).child(words).into_any_element());
+    }
+    comes(0., y, lay.w, shows, words)
 }

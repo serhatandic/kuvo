@@ -253,11 +253,19 @@ impl Bots {
             "folder": format!("{HOME}/.kuvo-code/bots/chief"), "created": made_at(now - 60_000.0),
             "now": { "working": 0, "asking": 0, "finished": now - 60_000.0, "state": "done", "since": now - 60_000.0 },
         }));
-        // (Made before any sign-in, it has no model yet: the box gives it one once there is one.)
-        if signed_in {
-            self.bots[0]["model"] = json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" });
-        }
         self.primary = Some(Primary { bot: "bot_chief".into(), signed_in, ..Primary::default() });
+    }
+
+    /// What Chief runs on here. (Made before any sign-in, it has no model yet: the box gives it one
+    /// once there is one.)
+    pub(super) fn chief_runs(&mut self) -> Option<Value> {
+        let chief = self.primary.as_ref().filter(|chief| chief.signed_in && chief.computer.is_none())?;
+        let bot = self.bots.iter_mut().find(|bot| bot["id"] == json!(chief.bot))?;
+        if bot["model"].is_null() {
+            let (model, _) = chiefs_model();
+            bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"], "variant": "high" });
+        }
+        Some(bot["model"].clone())
     }
 
     /// One more bot, idle (the cost's measure fills a sidebar with them).
@@ -858,6 +866,11 @@ fn deletes(computer: &str, mac: bool, watching: Option<u64>) -> Value {
     lines.push(json!({ "what": "groups", "words": format!("It leaves the group chats on {computer}.") }));
     lines.push(json!({ "what": "sessions", "words": "The sessions it started stay.", "kept": true }));
     Value::Array(lines)
+}
+
+/// What Chief runs on once someone is signed in: offered only where he is.
+pub(super) fn chiefs_model() -> (Value, Vec<&'static str>) {
+    (json!({ "providerID": "anthropic", "id": "claude-opus-5-6", "name": "Claude Opus 5.6" }), vec!["low", "medium", "high", "max"])
 }
 
 fn starting() -> Value {

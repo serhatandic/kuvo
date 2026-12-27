@@ -2,13 +2,26 @@
 //! of his, and under them the example or the plans; and where the first jobs stand in his chat, once
 //! the app has closed around him.
 
-use kuvo_ui::{plan_tile::TILE, stage::Place};
+use kuvo_ui::{
+    plan_tile::TILE,
+    stage::{Place, lerp},
+};
 
 pub const GAP: f32 = 14.;
 /// Between two rows of plans.
 const ROWS: f32 = 10.;
 /// The widest the plans get.
 const WALL: f32 = 940.;
+/// How wide the example is at the app's own size: its three stand in the plans' columns.
+const OWN: f32 = 866.;
+/// How tall what's said in it is, and how much larger while it's by itself.
+const SAID: f32 = 37.;
+const ALONE: f32 = 1.5;
+const ALONE_SMALL: f32 = 1.3;
+/// Between two of the three in a small window.
+const LIST: f32 = 6.;
+/// How tall its question is.
+pub const ASK: f32 = 172.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lay {
@@ -25,10 +38,13 @@ pub struct Lay {
     pub near: f32,
     pub title_y: f32,
     pub line_y: f32,
-    /// The example, `k` times the app's own size: what's said, the three pieces of work (and how
-    /// tall they are once they're done and folded), the question.
+    /// The example, `k` times the app's own size and `wide`: what's said (and where it stands by
+    /// itself before anyone is at work), the three pieces of work (and how tall they are once they're
+    /// done and folded), the question.
     pub k: f32,
+    pub wide: f32,
     pub said_y: f32,
+    pub alone_y: f32,
     pub cards_y: f32,
     pub card_h: f32,
     pub folded: f32,
@@ -45,36 +61,53 @@ impl Lay {
             let line_y = title_y + 34. * text;
             let (said_y, card_h) = (title_y + 38. * text, 52. * text);
             let cards_y = said_y + 56. * text;
-            return Lay { w, h, text, small: true, head: 56., head_y: 74. + low, near, title_y, line_y, k: text, said_y, cards_y, card_h, folded: card_h, ask_y: cards_y, wall_y: line_y + 48. * text };
+            // (The question takes their place, a little higher where it wouldn't have the room.)
+            let ask_y = cards_y.min(h - 67. - ASK * text);
+            let alone_y = cards_y + (card_h * 3. + LIST * 2.) * 0.34 - SAID * text * ALONE_SMALL / 2.;
+            return Lay { w, h, text, small: true, head: 56., head_y: 74. + low, near, title_y, line_y, k: text, wide: (w - 48.).min(620.), said_y, alone_y, cards_y, card_h, folded: card_h, ask_y, wall_y: line_y + 48. * text };
         }
-        // (In a large window all of it stands a little lower, together, and the example fills it.)
+        // (In a large window all of it stands a little lower, together, and the example is larger, as
+        // it is with larger text: as far as all of it is in the window.)
         let low = ((h - 820.) * 0.2).max(0.);
-        let k = ((w - 72.) / 1168.).min((h - low - 320.) / 500.).clamp(0.78, 1.5) * 1.22;
+        let most = ((h - low - 240.) / 401.).min(1.83);
+        let wide = (w * 0.758).max(OWN * text).min(OWN * most).max(WALL).min(w - 80.);
+        let k = (wide / OWN).min(most);
         let title_y = 200. + low;
         let line_y = title_y + 46. * text;
         let said_y = title_y - 6. + 49.2 * k;
         let cards_y = said_y + 59.5 * k;
-        let folded = 62. * k;
-        Lay { w, h, text, small: false, head: 120., head_y: 122. + low, near, title_y, line_y, k, said_y, cards_y, card_h: 292. * k, folded, ask_y: cards_y + folded + 22. * k, wall_y: line_y + 58. * text }
+        let (card_h, folded) = (292. * k, 62. * k);
+        let alone_y = cards_y + card_h * 0.34 - SAID * k * ALONE / 2.;
+        Lay { w, h, text, small: false, head: 120., head_y: 122. + low, near, title_y, line_y, k, wide, said_y, alone_y, cards_y, card_h, folded, ask_y: cards_y + folded + 22. * k, wall_y: line_y + 58. * text }
     }
 
     pub fn mid(&self) -> f32 {
         self.w / 2.
     }
 
+    /// Where what's said in the example is, `up` of the way from by itself to over the work, and how
+    /// many times the app's own size.
+    pub fn said(&self, up: f32) -> (f32, f32) {
+        let alone = if self.small { ALONE_SMALL } else { ALONE };
+        (lerp(self.alone_y, self.said_y, up), self.k * lerp(alone, 1., up))
+    }
+
     /// How wide one of the example's three is.
     pub fn work_w(&self) -> f32 {
-        if self.small { (self.w - 48.).min(620.) } else { 310. * self.k }
+        if self.small { self.wide } else { (self.wide - self.gap() * 2.) / 3. }
+    }
+
+    fn gap(&self) -> f32 {
+        GAP * (self.wide / WALL).max(1.)
     }
 
     /// The example's three pieces of work, `folds` of the way folded.
     pub fn work(&self, ix: usize, folds: f32) -> Place {
         let (w, ix) = (self.work_w(), ix as f32);
         if self.small {
-            return Place::new(self.mid() - w / 2., self.cards_y + (self.card_h + 6.) * ix, w, self.card_h);
+            return Place::new(self.mid() - w / 2., self.cards_y + (self.card_h + LIST) * ix, w, self.card_h);
         }
-        let gap = 15. * self.k;
-        Place::new(self.mid() - (w * 3. + gap * 2.) / 2. + (w + gap) * ix, self.cards_y, w, kuvo_ui::stage::lerp(self.card_h, self.folded, folds))
+        Place::new(self.mid() - self.wide / 2. + (w + self.gap()) * ix, self.cards_y, w, lerp(self.card_h, self.folded, folds))
     }
 
     pub fn wall_w(&self) -> f32 {
@@ -188,8 +221,11 @@ mod tests {
             assert!(first.x >= 20. && last.x + last.w <= lay.w - 20., "{lay:?}");
             assert!(last.y + last.h <= lay.h - 40., "{lay:?}");
             // The question, and the line under it.
-            assert!(lay.ask_y + 172. * lay.k + 20. <= lay.h - 46., "{lay:?}");
-            assert!(lay.said_y + 38. * lay.k <= lay.cards_y, "{lay:?}");
+            assert!(lay.ask_y + ASK * lay.k + 20. <= lay.h - 46., "{lay:?}");
+            assert!(lay.said_y + SAID * lay.k < lay.cards_y.min(lay.ask_y), "{lay:?}");
+            // What's said, while it's by itself.
+            let (alone_y, k) = lay.said(0.);
+            assert!(alone_y > lay.said_y && alone_y + SAID * k < lay.h - 60., "{lay:?}");
             assert!(lay.head_y + lay.head / 2. <= lay.title_y, "{lay:?}");
         }
     }
@@ -201,6 +237,21 @@ mod tests {
             let corner = (lay.w / 2.).hypot(lay.h * 0.53);
             assert!(kuvo_ui::bot::paint::radius(lay.near) > corner * 1.08, "{lay:?}: {corner}");
         }
+    }
+
+    /// The example's three stand in the plans' columns, and there's room beside them; in a large window,
+    /// or with larger text, they're larger.
+    #[test]
+    fn the_example_is_as_wide_as_the_plans() {
+        for lay in [Lay::of(1240., 820., 1.), Lay::of(960., 640., 1.)] {
+            for ix in 0..3 {
+                let (work, tile) = (lay.work(ix, 0.), lay.tile(ix));
+                assert!((work.x - tile.x).abs() < 0.01 && (work.w - tile.w).abs() < 0.01, "{lay:?}");
+            }
+        }
+        let wide = |w: f32, h: f32, text: f32| Lay::of(w, h, text).wide / w;
+        assert!(wide(1728., 1080., 1.) > 0.7 && wide(1728., 1080., 1.) < 0.8);
+        assert!(Lay::of(1240., 820., 1.2).k >= 1.2 && wide(1240., 820., 1.2) < 0.9);
     }
 
     #[test]

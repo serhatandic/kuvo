@@ -1944,6 +1944,7 @@ impl StandIn {
         let mut state = self.state();
         let now = state.made.unwrap_or_else(now_ms);
         state.bots.add_chief(now, signed_in);
+        state.chief_runs();
         state.sync_bots();
     }
 
@@ -1959,6 +1960,7 @@ impl StandIn {
         if let Some(primary) = state.bots.primary.as_mut() {
             change(primary);
         }
+        state.chief_runs();
         if state.chief_waits(bots::CHIEF).is_none() {
             let now = now_ms();
             for item in state.queues.remove(bots::CHIEF).unwrap_or_default() {
@@ -4320,14 +4322,21 @@ impl State {
         }
     }
 
-    /// `session`'s queue, as a box says it: what waits (the draft Edit puts back is the stand-in's
-    /// own), why, and what it says of those that haven't left.
+    /// What Chief runs on is what his conversation runs on.
+    fn chief_runs(&mut self) {
+        if let Some(model) = self.bots.chief_runs() {
+            self.models.insert(bots::CHIEF.into(), model);
+        }
+    }
+
     /// What's said under what's sent to Chief while nothing answers him; none for any other
     /// conversation, and once something does.
     fn chief_waits(&self, session: &str) -> Option<Option<String>> {
         self.bots.primary.as_ref().filter(|_| session == bots::CHIEF)?.waits()
     }
 
+    /// `session`'s queue, as a box says it: what waits (the draft Edit puts back is the stand-in's
+    /// own), why, and what it says of those that haven't left.
     fn queue_said(&self, session: &str) -> Value {
         let steers = !self.reads_at_the_end.contains(session);
         let waits = self.chief_waits(session);
@@ -4913,7 +4922,7 @@ fn agents_models() -> Vec<(Value, Vec<&'static str>)> {
 }
 
 fn model_name(model: &Value) -> Option<String> {
-    models().into_iter().chain(agents_models()).chain(first_run::free_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]).and_then(|(each, _)| each["name"].as_str().map(str::to_owned))
+    models().into_iter().chain([bots::chiefs_model()]).chain(agents_models()).chain(first_run::free_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]).and_then(|(each, _)| each["name"].as_str().map(str::to_owned))
 }
 
 impl StandIn {
@@ -5957,7 +5966,8 @@ impl StandIn {
                     let listed: Vec<Value> = first_run::free_models().into_iter().map(|model| with("engine", model)).collect();
                     return answer(200, json!({ "models": listed, "known": { "engine": true, "agents": true }, "starting": first_run::free_start(), "scoped": defaults }));
                 }
-                let mut listed: Vec<Value> = models().into_iter().map(|model| with("engine", model)).collect();
+                let chiefs = state.bots.primary.as_ref().filter(|chief| chief.signed_in).map(|_| bots::chiefs_model());
+                let mut listed: Vec<Value> = chiefs.into_iter().chain(models()).map(|model| with("engine", model)).collect();
                 if state.first_run.free {
                     listed.extend(first_run::free_models().into_iter().map(|model| with("engine", model)));
                 }

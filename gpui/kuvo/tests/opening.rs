@@ -13,7 +13,7 @@ use gpui::{
 };
 use kuvo::area::Area;
 use kuvo::opening::accounts::{Now, Row};
-use kuvo::opening::{Here, Opening, Step};
+use kuvo::opening::{Here, Opening, Screen, Step};
 use kuvo::settings::sign_in::POLL;
 use kuvo::stand_in::bots::Free;
 use kuvo::stand_in::first_run::Scenario;
@@ -1161,9 +1161,9 @@ fn what_is_on_its_way_goes_on_in_the_app(cx: &mut TestAppContext) {
     assert_eq!(installs(&stand_in, "DELETE", "codex-cli"), 1);
 }
 
-/// The plans over the app cover it: what the page under them follows stops while they're there.
+/// What's said over the app covers it: the page under it follows nothing until its way on is pressed.
 #[gpui::test]
-fn the_page_under_the_plans_follows_nothing(cx: &mut TestAppContext) {
+fn the_page_under_what_is_said_follows_nothing_until_its_left(cx: &mut TestAppContext) {
     begin(cx);
     cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1174,14 +1174,15 @@ fn the_page_under_the_plans_follows_nothing(cx: &mut TestAppContext) {
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1240.), px(820.)));
     workspace.update_in(cx, |workspace, window, cx| {
+        yours::change(Change::Welcomed, cx);
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
         workspace.show_area(Area::Library, window, cx);
     });
-    // (Its follow is on a thread of its own.)
+    // (It's followed on a thread of its own.)
     let follows = |wanted: bool, cx: &mut VisualTestContext| {
         for _ in 0..2_000 {
-            cx.run_until_parked();
+            run_for(cx, 0.02);
             if stand_in.follows_library() == wanted {
                 return;
             }
@@ -1190,9 +1191,13 @@ fn the_page_under_the_plans_follows_nothing(cx: &mut TestAppContext) {
         panic!("the library is followed: {}", !wanted);
     };
     follows(true, cx);
-    workspace.update(cx, |workspace, cx| workspace.open_plans(cx));
+    workspace.update(cx, |workspace, cx| {
+        let opening = cx.new(|cx| Opening::new(Step::Hello, false, cx));
+        opening.update(cx, |opening, cx| opening.follow(Here::Says(Screen::Left("This Mac has two setups of Kuvo.".into())), cx));
+        workspace.take_opening(opening, cx);
+    });
     follows(false, cx);
-    click(cx, "opening-go");
+    click(cx, "opening-go-on");
     run_for(cx, 0.6);
     assert!(over(&workspace, cx).is_none());
     follows(true, cx);

@@ -46,7 +46,8 @@ impl Workspace {
     }
 
     /// Whether nothing under the opening is followed yet. Once its way on was pressed, all of it is,
-    /// as if it were on screen: the app closes around what's read by then.
+    /// as if it were on screen: the app closes around what's read by then. (The plans over the app
+    /// leave it going: it's drawn behind them, and there again as it was.)
     pub(super) fn holds_app_back(&self, cx: &App) -> bool {
         self.is_covered(cx) && self.opening.as_ref().is_some_and(|over| over.leaves.is_none())
     }
