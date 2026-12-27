@@ -3,7 +3,7 @@
 //! goes on in the browser alone never opens one.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_ui::{
@@ -21,6 +21,8 @@ use super::Opening;
 use super::accounts::{Keyed, Maker, Now, Row, mark};
 use super::plans::tile_name;
 
+/// What's called every provider that has no place of its own.
+pub(super) const OTHERS: &str = "Another provider";
 const WIDTH: f32 = 372.;
 /// How many of the other providers are listed before some are typed for.
 const LISTED: usize = 6;
@@ -255,9 +257,13 @@ impl Opening {
     /// The card, where `name` is what it opens from: `trigger`, whose presses are its own.
     pub(super) fn card_beside(&mut self, name: &SharedString, trigger: &OwnTrigger, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.card.as_ref().filter(|card| card.beside == *name)?;
-        let inside = match &card.of {
+        let named = |row: &Row| SharedString::from(format!("{}, {}", row.name, row.under()));
+        let (named, inside) = match &card.of {
             // (Whose it is stands on its tile, right beside it.)
-            Of::Account(key) => vec![self.body(self.sign_ins.read(cx).row_of(key, cx)?, cx)],
+            Of::Account(key) => {
+                let row = self.sign_ins.read(cx).row_of(key, cx)?;
+                (named(&row), vec![self.body(row, cx)])
+            }
             Of::Maker { id, way } => {
                 let keyed = self.sign_ins.read(cx).keyed();
                 let maker = keyed.makers.iter().find(|maker| maker.id == *id)?;
@@ -265,8 +271,9 @@ impl Opening {
                 let row = Row { name: maker.name.clone(), ..row };
                 let mut inside = vec![self.whose(&row, self.regions(maker, way, cx), None, cx)];
                 inside.extend(self.kinds(maker, way, cx));
+                let named = named(&row);
                 inside.push(self.body(row, cx));
-                inside
+                (named, inside)
             }
             Of::Others { picked: Some(key), .. } => {
                 let row = self.sign_ins.read(cx).row_of(key, cx)?;
@@ -274,11 +281,11 @@ impl Opening {
                     Button::icon_only("opening-card-back", IconName::ChevronLeft, "Back").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.pick_other(None, cx)))
                 });
                 let whose = back.map(|back| self.whose(&row, None, Some(back), cx));
-                whose.into_iter().chain([self.body(row, cx)]).collect()
+                (named(&row), whose.into_iter().chain([self.body(row, cx)]).collect())
             }
             Of::Others { search, picked: None, .. } => {
                 let search = search.clone();
-                vec![self.list(&search, cx)]
+                (OTHERS.into(), vec![self.list(&search, cx)])
             }
         };
         let list = matches!(card.of, Of::Others { picked: None, .. });
@@ -286,6 +293,8 @@ impl Opening {
         let shell = div()
             .id("opening-card")
             .debug_selector(|| "opening-card".into())
+            .role(gpui::Role::Group)
+            .aria_label(named)
             .occlude()
             .w(px(WIDTH))
             .max_w(window.viewport_size().width - px(16.))
@@ -405,7 +414,7 @@ impl Opening {
         let muted = cx.theme().colors.text_muted;
         PickerList::new("opening-other-list")
             .inline()
-            .spoken("Another provider")
+            .spoken(OTHERS)
             .highlighted(self.other_at())
             .max_height(kuvo_ui::theme::scaled(px(LISTED as f32 * 30. + 12.)))
             .search(SearchField::new("opening-other-search", search))

@@ -104,7 +104,9 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, s
         column_buttons.truncate(1);
     }
     let panel_button = workspace.panel_here().then(|| {
-        Button::icon_only("toggle-panel", IconName::PanelRight, if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" })
+        let named = if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" };
+        Button::icon_only("toggle-panel", IconName::PanelRight, named)
+            .accessible_name(named)
             .ghost()
             .size(ButtonSize::Medium)
             .icon_size(IconSize::Large)

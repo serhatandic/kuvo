@@ -1772,6 +1772,23 @@ impl EntityInputHandler for TextField {
     }
 }
 
+impl TextField {
+    /// `field` as a screen reader is told of it: what it's for, and what's in it unless that's secret.
+    fn spoken(&self, field: gpui::Div, window: &Window, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        use gpui::StatefulInteractiveElement as _;
+        let role = match self.lines {
+            _ if self.secret => gpui::Role::PasswordInput,
+            Some(_) => gpui::Role::MultilineTextInput,
+            None => gpui::Role::TextInput,
+        };
+        field
+            .id(("text-field", cx.entity_id()))
+            .role(role)
+            .aria_label(self.placeholder.clone())
+            .when(window.is_a11y_active() && !self.secret, |field| field.aria_value(self.content.clone()))
+    }
+}
+
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.blink_subscriptions.is_empty() {
@@ -1858,7 +1875,7 @@ impl Render for TextField {
                 .rounded(crate::theme::radius::SMALL)
                 .px(space::S1)
                 .when(changes && !focused, |d| d.hover(move |s| s.bg(hover)));
-            field = div().w_full().child(field.w_auto().mx(-space::S1));
+            field = div().w_full().child(self.spoken(field.w_auto().mx(-space::S1), window, cx));
         }
         if !self.bare {
             let state = crate::input::FrameState { focused, error: self.error.is_some(), disabled: self.disabled, read_only: self.read_only };
@@ -1867,8 +1884,9 @@ impl Render for TextField {
         if self.disabled {
             field = field.cursor_default();
         }
+        let field = if self.inline { field.into_any_element() } else { self.spoken(field, window, cx).into_any_element() };
         match self.error.clone().filter(|_| !self.in_frame) {
-            None => field.into_any_element(),
+            None => field,
             Some(error) => div()
                 .flex()
                 .flex_col()

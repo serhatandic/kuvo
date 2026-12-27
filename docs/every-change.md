@@ -15,7 +15,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - No plan yet? Use a Free Model lets Chief start with one that doesn’t learn from what you send. If every free model may learn from it right now, Chief says so and asks first.
 - Setting up no longer asks for macOS permissions: macOS asks when an agent needs one. After joining your other computers you can allow them at once, or later.
 - Coming from Kuvo Code 0.7.2, the first screen says which step the move is at, and then what came along. If it stops, you can try again, start fresh or download what it needs there.
-- The first minutes work with the keyboard and VoiceOver, with larger text, in a small window and without motion if you’ve turned that off.
+- The first minutes work with the keyboard and VoiceOver, with larger text, in a small window and without motion if you’ve turned that off. In the rest of Kuvo, VoiceOver now reads out buttons, text fields and choices by name.
 - Chief’s list of first steps is gone.
 - A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
 

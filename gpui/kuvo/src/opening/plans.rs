@@ -21,7 +21,7 @@ use kuvo_ui::{
 
 use super::accounts::{Now, Row};
 use super::example::{self, HANDS, Telling};
-use super::key::{Card, maker_name};
+use super::key::{Card, OTHERS, maker_name};
 use super::{Opening, Step, WAITS_FROM, puts, title, under_title};
 
 pub(super) const TITLE: &str = "Now with your own agents.";
@@ -345,7 +345,7 @@ impl Opening {
         }
         if !keyed.others.is_empty() {
             let name: SharedString = "opening-others".into();
-            chips.push(self.chip(name.clone(), PlanChip::new(name, "Another provider"), cx.listener(|this, _, window, cx| this.open_other(None, window.last_input_was_keyboard(), cx)), window, cx));
+            chips.push(self.chip(name.clone(), PlanChip::new(name, OTHERS), cx.listener(|this, _, window, cx| this.open_other(None, window.last_input_was_keyboard(), cx)), window, cx));
         }
         let c = &cx.theme().colors;
         Some(
@@ -374,7 +374,7 @@ impl Opening {
         };
         let mut ways = div().flex_1().min_w_0().flex().items_center().gap(px(22.));
         if self.client.is_some() {
-            ways = ways.child(aside("Kuvo on another computer?", Button::new("opening-join", "Join It").on_click(cx.listener(|this, _, _, cx| this.join(cx)))));
+            ways = ways.child(aside("Kuvo on another computer?", Button::new("opening-join", "Join It").accessible_name("Kuvo on another computer? Join It").on_click(cx.listener(|this, _, _, cx| this.join(cx)))));
         }
         let free = self.free.clone().filter(|_| self.sign_ins.read(cx).known());
         match free {
@@ -387,7 +387,7 @@ impl Opening {
                 );
             }
             Some(free) if !matches!(free.state, FreeState::None | FreeState::Given) && !self.says_free(cx) => {
-                ways = ways.child(aside("No plan?", Button::new("opening-free", "Use a Free Model").on_click(cx.listener(|this, _, _, cx| this.want_free_model(false, cx)))));
+                ways = ways.child(aside("No plan?", Button::new("opening-free", "Use a Free Model").accessible_name("No plan? Use a Free Model").on_click(cx.listener(|this, _, _, cx| this.want_free_model(false, cx)))));
             }
             _ => {}
         }
