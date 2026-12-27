@@ -4236,25 +4236,93 @@ async fn first_message_title_yields_to_the_agent_and_a_rename_wins_over_both() {
 }
 
 #[tokio::test]
-async fn first_message_title_skips_opencode_and_messages_without_words() {
+async fn first_message_title_skips_opencode() {
     let mut case = Case::new_on(AgentKind::OpenCode).await;
     let id = case.create_on("ses_native", "opencode-go");
     case.send(&id, "Review the checkout", Delivery::Steer).await;
     case.settled(&id, 1).await;
     assert!(header(&case, &id).await["title"].is_null());
 
-    let mut case = Case::new().await;
-    for (id, text) in [("ses_empty", ""), ("ses_picture", "[My screenshot.png]")] {
-        let id = case.create(id);
-        let file = json!({"name":"My screenshot.png","mime":"image/png","uri":"data:image/png;base64,AQIDBA=="});
-        let input = Input::new("msg_picture".into(), text.into(), vec![file], Delivery::Steer);
+}
+
+async fn title_opening(kind: AgentKind, words: &str, files: Vec<Value>, paths: Value, title: &str) {
+    let mut case = Case::new_on(kind).await;
+    let id = case.create_on("ses_files", kind.provider());
+    let text = format!("{words}\n\n<attached-files>\nOpen these attached files with your tools if you need them:\n/tmp/plan.pdf\n</attached-files>");
+    let mut input = Input::new("msg_files".into(), text, files.clone(), Delivery::Steer);
+    input.metadata = json!({"kuvo":{"person":true,"parts":{"words":words,"paths":paths}}}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    case.settled(&id, 1).await;
+    let row = &case.rows(&id).await[0];
+    assert_eq!(row["metadata"]["kuvo"]["parts"]["words"], words);
+    assert_eq!(row["files"].as_array().map_or(0, Vec::len), files.len());
+    assert!(row.get("attachments").is_none());
+    assert_eq!(header(&case, &id).await["title"], title);
+    case.send(&id, "Another request", Delivery::Steer).await;
+    case.settled(&id, 2).await;
+    assert_eq!(header(&case, &id).await["title"], title);
+}
+
+#[tokio::test]
+async fn first_message_title_after_a_pdf_and_a_blank_line() {
+    let pdf = json!({"name":"plan.pdf","mime":"application/pdf","uri":"file:///tmp/plan.pdf"});
+    title_opening(AgentKind::Claude, "[plan.pdf]\n\nCheck totals?", vec![pdf], json!([]), "Check totals").await;
+}
+
+#[tokio::test]
+async fn first_message_title_after_a_path_and_more_labels_among_the_words() {
+    let shot = json!({"name":"shot.png","mime":"image/png","uri":"file:///tmp/shot.png"});
+    title_opening(AgentKind::Antigravity, "[plan.pdf]\nÖzetle [shot.png] ve [plan (2).pdf] karşılaştır",
+        vec![shot], json!(["/tmp/plan.pdf","/tmp/other/plan.pdf"]), "Özetle ve karşılaştır").await;
+}
+
+#[tokio::test]
+async fn first_message_title_after_a_pasted_picture() {
+    let paste = json!({"name":"Pasted Image 2026-12-12 at 10.25.30.png","mime":"image/png","uri":"data:image/png;base64,AQID"});
+    title_opening(AgentKind::Cursor, "[Pasted Image 2026-12-12 at 10.25.30.png]\nWhy red?",
+        vec![paste], json!([]), "Why red").await;
+}
+
+#[tokio::test]
+async fn first_message_title_skips_the_quote_mention_and_fenced_code() {
+    title_opening(AgentKind::Codex, "> an old question\n@Mira [Image 1]\n```rs\nfn demo() {}\n```\nFix the build",
+        vec![], json!([]), "Fix the build").await;
+}
+
+#[tokio::test]
+async fn first_message_title_only_files_yields_once_to_words_even_after_restart() {
+    for (name, expected) in [("My screenshot.png", "My screenshot.png"), ("Pasted Image 2026-12-12 at 10.25.30.png", "Picture")] {
+        let mut case = Case::new().await;
+        let id = case.create("ses_picture");
+        let file = json!({"name":name,"mime":"image/png","uri":"data:image/png;base64,AQIDBA=="});
+        let mut input = Input::new("msg_picture".into(), format!("[{name}]"), vec![file], Delivery::Steer);
+        kuvo_store::message_origin::mark_person(&mut input.metadata, true);
         case.runs.prompt(id.clone(), input, None).await.unwrap();
         case.settled(&id, 1).await;
-        assert!(header(&case, &id).await["title"].is_null());
-        case.send(&id, "A later message", Delivery::Steer).await;
+        assert_eq!(header(&case, &id).await["title"], expected);
+        case.restart().await;
+        case.hears(&id, "Agent report", Delivery::Steer).await;
         case.settled(&id, 2).await;
-        assert!(header(&case, &id).await["title"].is_null());
+        assert_eq!(header(&case, &id).await["title"], expected);
+        case.send(&id, "A later message", Delivery::Steer).await;
+        case.settled(&id, 3).await;
+        assert_eq!(header(&case, &id).await["title"], "A later message");
     }
+}
+
+#[tokio::test]
+async fn first_message_title_waits_for_the_person_on_an_untitled_chat() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_empty");
+    case.hears(&id, "Another agent", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    assert!(header(&case, &id).await["title"].is_null());
+    case.send(&id, "@Mira\n<attached-files>\n/tmp/notes.md\n</attached-files>", Delivery::Steer).await;
+    case.settled(&id, 2).await;
+    assert!(header(&case, &id).await["title"].is_null());
+    case.send(&id, "Check for errors", Delivery::Steer).await;
+    case.settled(&id, 3).await;
+    assert_eq!(header(&case, &id).await["title"], "Check for errors");
 }
 
 #[tokio::test]
@@ -4263,7 +4331,7 @@ async fn first_message_title_uses_displayed_words_and_leaves_existing_titles_alo
         let mut case = Case::new_on(kind).await;
         let id = case.create_on("ses_words", kind.provider());
         let mut input = Input::new("msg_words".into(), "Expanded prompt".into(), vec![], Delivery::Steer);
-        input.metadata = json!({"kuvo":{"parts":{
+        input.metadata = json!({"kuvo":{"person":true,"parts":{
             "words":"@Test helper **İstanbul**   çalışıyor mu?\nNext line",
             "agents":[{"name":"Test helper","session":"ses_helper"}]
         }}}).as_object().cloned();

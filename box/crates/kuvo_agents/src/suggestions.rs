@@ -11,7 +11,7 @@ use crate::{
     resident::ResidentAgents,
     session::{ModelRef, Usage},
     session_runs::{SessionRuns, small_model},
-    session_store::{MessageOrder, SessionHeader, SessionStore},
+    session_store::{MessageOrder, SessionHeader, SessionStore, titles::typed},
 };
 use kuvo_protocol::settings_pages;
 use kuvo_store::{bot_turns, message_origin::goes_on, settings_store};
@@ -708,19 +708,6 @@ fn tidy(conversations: &mut HashMap<String, Conversation>) {
     }
 }
 
-/// Whether a row is the person's own words: not another agent's message, a wake-up, a group
-/// chat's work or one of Kuvo's notes.
-fn typed(row: &Value) -> bool {
-    let marks = &row["metadata"]["kuvo"];
-    kuvo_store::message_origin::persons_word(row)
-        && ["news", "groupChatGrant", "groupCard", "note", "wake", "nativeCompletion"]
-            .iter()
-            .all(|mark| marks[*mark].is_null())
-        && marks["parts"]["mail"].is_null()
-        && row["text"].as_str().is_some_and(|text| {
-            !text.starts_with("[Group chat \"") && !kuvo_store::message_origin::has_automated_opening(text)
-        })
-}
 
 /// What the person typed, if `row` is that. (Only files: there are no words of theirs to go by.)
 fn typed_words(row: &Value) -> Option<&str> {

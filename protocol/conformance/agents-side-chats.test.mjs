@@ -143,3 +143,35 @@ for (const agent of agents) {
     }
   });
 }
+
+test("a file label leaves the side chat's name to the first words, on another line or another turn", async () => {
+  const box = await scriptedClaude();
+  const main = "ses_fileMain";
+  box.seed(main);
+  const ask = (method, route, body) => request(box.listener, method, route, body, headers, 45000);
+  let n = 0;
+  async function send(side, words, name, turn) {
+    const files = name ? [{ name, uri: picture }] : [];
+    const sent = await ask("POST", `kuvo/sessions/${side}/send`, { id: `msg_file${++n}`, words, files, delivery: "steer" });
+    assert.equal(sent.status, 200, sent.text);
+    await box.idles(side, turn);
+  }
+  try {
+    for (const line of ["[diagram.png]", "[map.png]", "Explain the key"]) {
+      agents[0].answer(box, line, "The blue line is a river.");
+    }
+    await box.start();
+    const start = async () => (await ask("POST", "kuvo/sessions", { side: main })).json.session;
+    const diagram = await start(), map = await start();
+    await send(diagram, "[diagram.png]\n\nExplain the colours", "diagram.png", 1);
+    assert.equal(box.saved(diagram).title, "Explain the colours");
+    await send(map, "[map.png]", "map.png", 1);
+    assert.equal(box.saved(map).title, "map.png");
+    await send(map, "Explain the key", null, 2);
+    assert.equal(box.saved(map).title, "Explain the key");
+    await until(async () => (await ask("GET", `kuvo/sessions/${main}/sides`)).json.sides
+      .some(row => row.session === map && row.title === "Explain the key"), "The side tab didn't get its new title.");
+  } finally {
+    await box.close();
+  }
+});
