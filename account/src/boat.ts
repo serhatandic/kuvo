@@ -171,28 +171,40 @@ export class BoatClient {
     });
   }
 
-  /** The one machine labelled with this rental, if boat has it (a lost create's reply included). */
-  async find(rental: string): Promise<Machine | undefined> {
+  /** Absence is meaningful only after a complete, consistent list. */
+  private async *machines(rental?: string): AsyncGenerator<Machine> {
     let cursor: string | null = null;
-    const matches: Machine[] = [];
     for (let pages = 0; ; pages++) {
       if (pages >= 50) throw new Error("Boat pagination did not end");
-      const query = new URLSearchParams({ label: `kuvo-rental=${rental}`, limit: "200" });
+      const query = new URLSearchParams();
+      if (rental !== undefined) query.set("label", `kuvo-rental=${rental}`);
+      query.set("limit", "200");
       if (cursor) query.set("cursor", cursor);
       const answer = await this.request("GET", `/sandboxes?${query}`);
-      if (!Array.isArray(answer.sandboxes)) throw new Error("Boat list without sandboxes");
-      // A cancelled machine is deleted for good: it is no rental's machine any more.
+      if (answer.type !== "sandbox.list" || !Array.isArray(answer.sandboxes)) throw new Error("Boat list without sandboxes");
       for (const item of answer.sandboxes) {
         const machine = machineIn(item);
-        if (machine.labels?.["kuvo-rental"] !== rental) throw new Error("Inconsistent Boat label lookup");
-        if (machine.state !== "cancelled") matches.push(machine);
+        if (rental !== undefined && machine.labels?.["kuvo-rental"] !== rental) throw new Error("Inconsistent Boat label lookup");
+        if (machine.state !== "cancelled") yield machine;
       }
+      if (answer.pageInfo?.hasMore === false) return;
       const next = answer.pageInfo?.hasMore === true ? answer.pageInfo.nextCursor : null;
-      if (answer.pageInfo?.hasMore === false) break;
       if (typeof next !== "string" || !next) throw new Error("Incomplete Boat page");
       if (next === cursor) throw new Error("Boat pagination did not advance");
       cursor = next;
     }
+  }
+
+  /** A one-off not_found can be a routing error. Confirm by ID independently of labels. */
+  async absent(id: string): Promise<boolean> {
+    for await (const machine of this.machines()) if (machine.id === id) return false;
+    return true;
+  }
+
+  /** The one machine labelled with this rental, if boat has it (a lost create's reply included). */
+  async find(rental: string): Promise<Machine | undefined> {
+    const matches: Machine[] = [];
+    for await (const machine of this.machines(rental)) matches.push(machine);
     if (matches.length > 1) throw new Error("Multiple machines for one rental; manual reconciliation needed");
     return matches[0];
   }
@@ -482,7 +494,7 @@ export class BoatProvider implements SandboxProvider {
       return { id: machineId, state: machineState(machine.state) };
     }
     catch (error) {
-      if (machineMissing(error)) return { id: machineId, state: "gone" };
+      if (machineMissing(error) && await mapped("confirm a missing machine", this.client.absent(machineId))) return { id: machineId, state: "gone" };
       throw providerError(error, "read a machine's state");
     }
   }

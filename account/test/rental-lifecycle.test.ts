@@ -360,3 +360,14 @@ it("a failed machine marked for release cannot join even across a restart", asyn
   assert.equal((await call("GET",path,{token})).json.joined,false);
   assert.equal(boat().machines.size,1);
 });
+
+it("a passing not_found for a still listed disk cannot end export", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId,"canceled"));
+  await minuteJob();
+  boat().failNext = {prefix: "/sandboxes/" + r.machine.id, status:404,code:"not_found"};
+  await minuteJob();
+  assert.equal((await r.read()).revoke,false);
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await call("GET", r.path+"/export?format=chunks-v1",{token:r.token})).status,200);
+});

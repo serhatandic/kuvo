@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A temporary “not found” answer no longer makes a sandbox disappear during export.
+
 - A sandbox that failed to start can no longer join your setup while it’s being removed.
 
 - If the first payment list is empty after a sandbox fails to start, Kuvo keeps checking for a charge to refund.
