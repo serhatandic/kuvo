@@ -2,6 +2,7 @@
 //! restart can leave half of one, which looks like the program and never runs. Whatever looks for an
 //! agent's program passes over such a file (`find`), so the agent is offered to be installed again.
 //! A file is known by its stamp: once anything changes it, it counts until it's found wanting anew.
+//! The same file is asked again as the box starts and when someone needs the agent (`look_again`).
 
 use std::{cell::Cell, collections::HashMap, io, path::{Path, PathBuf}, sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 
@@ -13,6 +14,8 @@ use crate::accounts::AgentKind;
 
 /// How long a program just installed may take to say its version: the system may scan it first.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
+/// The same for one looked at again, which someone waits for.
+const AGAIN_WITHIN: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Known {
@@ -56,24 +59,29 @@ fn is_half(path: &Path) -> bool {
     stamp.is_some_and(|stamp| file_stamp(path) == Some(stamp))
 }
 
-/// `path` is whole, or it isn't, from now on.
-pub(crate) fn settle(home: &Path, path: &Path, whole: bool) {
-    let stamp = file_stamp(path).filter(|_| !whole);
+/// `path` isn't known to be whole, as it is now.
+pub(crate) fn unsettle(home: &Path, path: &Path) {
+    keep(home, path, file_stamp(path));
+}
+
+/// `path` is half a program where it's still the file of `half`; none, it's whole.
+fn keep(home: &Path, path: &Path, half: Option<FileStamp>) {
     let mut known = lock(known());
-    let before = known.halves.get(path).cloned();
-    if before == stamp {
+    if known.halves.get(path) == half.as_ref() {
         return;
     }
-    match &stamp {
-        Some(stamp) => known.halves.insert(path.to_owned(), stamp.clone()),
-        None => known.halves.remove(path),
-    };
     let mut halves = read(home);
+    match half {
+        Some(stamp) => {
+            known.halves.insert(path.to_owned(), stamp.clone());
+            halves.insert(path.to_owned(), stamp);
+        }
+        None => {
+            known.halves.remove(path);
+            halves.remove(path);
+        }
+    }
     halves.retain(|path, stamp| file_stamp(path).as_ref() == Some(stamp));
-    match stamp {
-        Some(stamp) => halves.insert(path.to_owned(), stamp),
-        None => halves.remove(path),
-    };
     let file = file(home);
     if halves.is_empty() {
         let _ = std::fs::remove_file(file);
@@ -117,7 +125,7 @@ impl<'a, F: Fn() -> Option<PathBuf>> Unsettled<'a, F> {
 
     pub(super) fn settle(&self) {
         if !self.settled.swap(true, Ordering::Relaxed) && let Some(there) = (self.found)() {
-            settle(self.home, &there, false);
+            unsettle(self.home, &there);
         }
     }
 }
@@ -175,16 +183,18 @@ pub(crate) fn find(name: &str, env: &Environment, folders: &[PathBuf]) -> Option
 }
 
 /// The version `path` answers with, read once for each file as it is: none, and it isn't whole. That
-/// stands from here on.
+/// stands until it's looked at again (`look_again`).
 pub(crate) async fn version(home: &Path, path: &Path, within: Option<Duration>) -> Option<String> {
     let known = kept_installed_version(path, &home.join("run/agents/program-cache")).filter(|_| !is_half(path));
     if known.is_some() {
         return known;
     }
+    // (As it was before it ran: one put there meanwhile isn't what was found wanting.)
+    let stamp = file_stamp(path)?;
     let limit = Limit::Within(within.unwrap_or(ANSWERS_WITHIN));
     let ran = super::run_until(path, &["--version".into()], with(&[]), None, limit, Default::default()).await;
     let version = ran.filter(|ran| ran.success).and_then(|ran| version_in(&format!("{} {}", ran.stdout, ran.stderr)));
-    settle(home, path, version.is_some());
+    keep(home, path, Some(stamp).filter(|_| version.is_none()));
     version
 }
 
@@ -203,8 +213,42 @@ pub(crate) async fn look(home: &Path, path: &Path) -> bool {
             return true;
         }
     }
-    settle(home, path, false);
+    keep(home, path, Some(stamp));
     false
+}
+
+/// Whether anything is found wanting now.
+pub(crate) fn any() -> bool {
+    !lock(known()).halves.is_empty()
+}
+
+/// Asks what was found wanting for its version once more (`kind`'s, or every agent's), at a moment that
+/// needs it: the system also kills a whole program when memory runs out. The agents whose program is
+/// there again.
+pub(crate) async fn look_again(home: &Path, kind: Option<AgentKind>) -> Vec<AgentKind> {
+    let mut back = Vec::new();
+    for of in AgentKind::ALL.into_iter().filter(|of| kind.is_none_or(|kind| kind == *of)) {
+        let name = command(of);
+        // (One an installer writes now is its install's to settle.)
+        let halves = || {
+            let known = lock(known());
+            let of_it = known.halves.keys().filter(|path| path.file_stem().is_some_and(|stem| stem == name)).cloned();
+            if known.written.contains_key(name) { Vec::new() } else { of_it.collect::<Vec<_>>() }
+        };
+        if halves().is_empty() {
+            continue;
+        }
+        let one = super::one_at_a_time(&format!("half:{name}"));
+        let _one = one.lock().await;
+        for path in halves() {
+            if is_half(&path) && version(home, &path, Some(AGAIN_WITHIN)).await.is_some() {
+                // (Its last check found no version.)
+                let _ = std::fs::remove_file(super::check_file(&home.join("run/agents/program-cache"), &path));
+                back.push(of);
+            }
+        }
+    }
+    back
 }
 
 /// Whether the system starts `path`: not a file cut short, which it refuses or kills on the spot.

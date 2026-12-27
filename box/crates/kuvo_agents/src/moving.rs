@@ -22,7 +22,7 @@ const BUSY: Duration = Duration::from_millis(200);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// (Tests can't wait that long.)
-fn or_for_tests(name: &str, limit: Duration) -> Duration {
+pub(crate) fn or_for_tests(name: &str, limit: Duration) -> Duration {
     if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(OsStr::new("1"))
         && let Some(ms) = std::env::var(name).ok().and_then(|ms| ms.parse().ok())
     {

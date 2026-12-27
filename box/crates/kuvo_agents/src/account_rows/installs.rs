@@ -140,7 +140,7 @@ impl AccountRows {
     async fn look_at_left(&self, kind: AgentKind) {
         let agent = self.0.agents.roster().all().iter().find(|each| each.account.kind == kind).map(|each| each.agent.clone());
         if let Some(there) = whole::halves_too(|| Some(agent?.program()?.executable)) {
-            whole::settle(&self.0.home, &there, false);
+            whole::unsettle(&self.0.home, &there);
             whole::version(&self.0.home, &there, None).await;
         }
     }

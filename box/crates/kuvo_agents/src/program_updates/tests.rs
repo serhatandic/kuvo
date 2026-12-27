@@ -1022,3 +1022,50 @@ fn a_release_is_unpacked_as_its_agent_packs_it() {
     assert!(!home.path().join("out").exists() && !home.path().parent().unwrap().join("out").exists());
     assert!(unpack("missing", &build("package/stand", "stand"), &[("package/else", b"no")]).is_err());
 }
+
+#[cfg(unix)]
+fn program_at(path: &std::path::Path, text: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, format!("#!/bin/sh\n{text}\n")).unwrap();
+    std::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}
+
+/// The system also kills a whole program, when memory runs out: found wanting then, it's there again
+/// once it says its version to whoever needs it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_killed_as_it_was_looked_at_counts_again_once_it_says_its_version() {
+    let home = tempfile::tempdir().unwrap();
+    let (program, short) = (home.path().join("agy"), home.path().join("memory-is-short"));
+    let counts = || whole::counts("agy", &program, &kuvo_os::platform::Environment::new());
+    std::fs::write(&short, "").unwrap();
+    program_at(&program, &format!("[ ! -f '{}' ] || kill -9 $$; echo 2.0.0", short.display()));
+    assert!(!whole::look(home.path(), &program).await);
+    assert!(whole::look_again(home.path(), None).await.is_empty() && !counts(), "Still killed.");
+    std::fs::remove_file(&short).unwrap();
+    assert!(whole::look_again(home.path(), Some(AgentKind::Codex)).await.is_empty() && !counts(), "Another agent's.");
+    assert_eq!(whole::look_again(home.path(), Some(AgentKind::Antigravity)).await, [AgentKind::Antigravity]);
+    assert!(counts());
+    assert!(!home.path().join("run/agents/installs/halves.json").exists());
+}
+
+/// What was found wanting is the file that ran, not a whole one put in its place meanwhile.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_replaced_as_it_was_looked_at_isnt_found_wanting() {
+    for asked in ["look", "version"] {
+        let home = tempfile::tempdir().unwrap();
+        let (program, better) = (home.path().join("agy"), home.path().join("better"));
+        let at = home.path().display();
+        let last = if asked == "look" { 2 } else { 1 };
+        program_at(&better, "echo 3.0.0");
+        program_at(&program, &format!("echo >>'{at}/tries'; [ $(wc -l <'{at}/tries') -lt {last} ] || mv '{at}/better' '{at}/agy'; kill -9 $$"));
+        match asked {
+            "look" => _ = whole::look(home.path(), &program).await,
+            _ => assert_eq!(whole::version(home.path(), &program, None).await, None),
+        }
+        assert!(!better.exists(), "{asked}: it was never replaced.");
+        assert!(whole::counts("agy", &program, &kuvo_os::platform::Environment::new()), "{asked}");
+    }
+}

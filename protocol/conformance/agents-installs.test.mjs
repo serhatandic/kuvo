@@ -109,6 +109,7 @@ INSTALL
   const row = async id => (await request(listener, "GET", "kuvo/accounts/catalog?agents=1", undefined, headers, 30000)).json.agents.find(row => row.id === id);
   return {
     box, said, row,
+    request: (method, path) => request(listener, method, path, undefined, headers, 30000),
     runs: name => { try { return fs.readFileSync(said(`${name}-runs`), "utf8").trim().split("\n").map(Number); } catch { return []; } },
     install: async (id, query = "") => (await request(listener, "POST", `kuvo/agents/api/integration/${id}/install${query}`, {}, headers, 60000)).json.data,
     cancel: id => request(listener, "DELETE", `kuvo/agents/api/integration/${id}/install`, undefined, headers, 30000),
@@ -271,6 +272,50 @@ test("half a program from before this version, which can't even start, is offere
   // Asked for by hand it's settled: that one is none, and its installer runs.
   assert.equal((await install("antigravity")).version, "1.0.0");
   assert.ok(fs.existsSync(said("agy-runs")));
+});
+
+test("a program the system killed as it was looked at is there again when Kuvo starts and when someone needs it", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, row, restart, request: ask } = await installers(t, () => ({ agy: "" }));
+  const short = said("memory-is-short"), agy = path.join(box.root, ".local/bin/agy");
+  const there = async () => (await row("antigravity")).state !== "notInstalled";
+  const refresh = () => ask("GET", "kuvo/agents/api/integration?fresh=1");
+  // (One look serves the reads of a while: long but in the last, which only reads the accounts.)
+  for (const [version, needs, serves] of [["2.0.0", restart, 600000], ["2.1.0", refresh, 600000], ["2.2.0", () => {}, 500]]) {
+    box.env.KUVO_TEST_LOOKS_AGAIN_MS = String(serves);
+    // As one just updated, on a computer out of memory.
+    write(short, "");
+    write(agy, `#!/bin/sh\n[ ! -f "${short}" ] || kill -9 $$\necho ${version}\n`, { mode: 0o700 });
+    await restart();
+    await until(async () => !await there(), "It was never found wanting.", 15000);
+    await new Promise(done => setTimeout(done, 700));
+    assert.equal(await there(), false, "Still killed.");
+    fs.rmSync(short);
+    await needs();
+    await until(there, `It stayed hidden: ${version}.`, 5000);
+    await until(async () => (await row("antigravity")).metadata.version === version, "Its version was never read.");
+  }
+});
+
+test("a session finds its agent's program again that the system killed as it was looked at", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, row, restart } = await installers(t, () => ({}));
+  const short = said("memory-is-short"), codex = path.join(box.root, ".local/bin/codex"), id = "ses_memoryWasShort";
+  box.env.KUVO_TEST_LOOKS_AGAIN_MS = "600000";
+  box.seed(id);
+  box.script("Hello", [["item/completed", { item: { type: "agentMessage", id: "m1", text: "Hello yourself." } }]]);
+  write(short, "");
+  const [first, ...rest] = fs.readFileSync(codex, "utf8").split("\n");
+  write(codex, [first, `if (process.argv[2] === "--version" && require("node:fs").existsSync(${JSON.stringify(short)})) process.kill(process.pid, "SIGKILL");`, ...rest].join("\n"), { mode: 0o700 });
+  await restart();
+  await until(async () => (await row("codex-cli")).state === "notInstalled", "It was never found wanting.", 15000);
+  await new Promise(done => setTimeout(done, 700));
+  fs.rmSync(short);
+  await box.prompt(id, "Hello");
+  assert.match(JSON.stringify(await box.idles(id)), /Hello yourself/);
+  assert.notEqual((await row("codex-cli")).state, "notInstalled");
 });
 
 test("while an install ends, no row says the agent isn't there with nothing under way", {

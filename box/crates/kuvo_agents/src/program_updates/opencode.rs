@@ -267,7 +267,7 @@ pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::C
     result.version = value.installed.or(result.version);
     result.message = value.compatibility;
     if result.version.is_none() {
-        whole::settle(home, &found.executable, false);
+        whole::unsettle(home, &found.executable);
         return InstallResult::failed("OpenCode", Why::Damaged, Installer::here(crate::accounts::AgentKind::OpenCode).expect("OpenCode has an installer"), "");
     }
     if result.message.is_none() {

@@ -93,7 +93,10 @@ a time limit:
   stamp in `run/agents/installs/halves.json` until it changes, and whatever looks for the program
   passes over it: the row says it isn't installed, and Install runs the installer. One that somebody
   else's installer left counts as half only where the system can't start it, tried twice. A slow
-  program, or one that fails for a reason of its own, stays.
+  program, or one that fails for a reason of its own, stays. The system also kills a whole program when
+  memory runs out, so the same file is asked for its version again as the box starts, when someone
+  reads the accounts (once in 30 seconds at most, while there is such a file) and before a session
+  opens the agent. It counts again once it says it.
 - **A sign-in** (`sign_in/starting.rs`) is there from the moment it's asked for. Its start answers
   within 5 seconds, and at once while something loads; its page comes with a later status. An agent
   that gives no page in 90 seconds, not counting what it loads, is stopped. A new start takes over from one
