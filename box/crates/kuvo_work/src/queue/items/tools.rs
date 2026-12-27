@@ -461,7 +461,7 @@ impl Writer {
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             let seen_words = seen_words(&issue.state);
-            mutate::fields(&mut row, &args, now, &who)?;
+            mutate::fields(&mut row, &args, now, &who, operation.as_ref())?;
             let published = writer.files.publish(&writer.store, &mut row, &staged, false, now)?;
             let item = Item::read(&owner, &row).expect("new GitHub queue item");
             let where_ = status_name(&writer.store.as_shown(&item, Some(&caller.root)).status).to_owned();

@@ -3,13 +3,14 @@
 mod book;
 mod edit;
 mod fences;
+pub(super) use fences::remove_deleted;
 mod importing;
 mod main_writes;
 pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::FEATURE as MOVE_FEATURE;
-mod offline;
+pub(super) mod offline;
 mod peer_actions;
 mod replace;
 #[cfg(test)]
@@ -761,8 +762,7 @@ impl Writer {
                 let numberable = writer.numberable(&items);
                 items.iter().any(|item| {
                     item.removed.is_none()
-                        && numberable.contains(&item.owner)
-                        && item.source().is_none()
+                        && Self::may_number(item, &numberable)
                         && (item.number.is_none() || book::wanted(item).is_some())
                 })
             })
@@ -778,7 +778,7 @@ impl Writer {
             .iter()
             .filter(|item| {
                 (item.number.is_none() || book::wanted(item).is_some())
-                    && item.source().is_none()
+                    && Self::needs_number(item)
             })
             .map(|item| item.owner.as_str())
             .collect::<HashSet<_>>()
@@ -788,9 +788,14 @@ impl Writer {
             .collect()
     }
 
+    // An issue added as such uses its outside number alone. A queue item linked to an
+    // issue later keeps a queue number too, including when its first one had to change.
+    fn needs_number(item: &Item) -> bool {
+        item.source().is_none() || book::flag(item, "renumber")
+    }
+
     fn may_number(item: &Item, owners: &HashSet<String>) -> bool {
-        item.source().is_none()
-            && owners.contains(&item.owner)
+        Self::needs_number(item) && owners.contains(&item.owner)
     }
 
     async fn number_waiting(&self, received: Option<Grant>) -> Result<(), Error> {
@@ -801,45 +806,47 @@ impl Writer {
             let sync_mentions = crate::queue::mentions::before_numbering(&items);
             let mut book = book::Book::new(&items);
             let now = kuvo_store::now_ms();
-            let grant = match received {
-                Some(answer) => Some(answer),
-                None => {
-                    let asked = numbers.asking_claims()?;
-                    let claims = book
-                        .items
-                        .iter()
-                        .filter(|item| item.removed.is_none() && Self::may_number(item, &numberable))
-                        .filter_map(|item| {
-                            let number = book::wanted(item)?;
-                            (!book::flag(item, "backGranted")
-                                && !super::numbers::contains(&asked, number))
-                            .then_some((number, item.number.is_some()))
-                        })
-                        .collect::<Vec<_>>();
-                    let restores = claims
-                        .iter()
-                        .filter(|(_, returns)| *returns)
-                        .map(|(number, _)| *number)
-                        .collect();
-                    let claims = claims.into_iter().map(|(number, _)| number).collect();
-                    numbers.claim(claims, restores, &Held::by(&book.items), now)?
+            writer.store.change(|| {
+                let grant = match received {
+                    Some(answer) => Some(answer),
+                    None => {
+                        let asked = numbers.asking_claims()?;
+                        let claims = book
+                            .items
+                            .iter()
+                            .filter(|item| item.removed.is_none() && Self::may_number(item, &numberable))
+                            .filter_map(|item| {
+                                let number = book::wanted(item)?;
+                                (!book::flag(item, "backGranted")
+                                    && !super::numbers::contains(&asked, number))
+                                .then_some((number, item.number.is_some()))
+                            })
+                            .collect::<Vec<_>>();
+                        let restores = claims
+                            .iter()
+                            .filter(|(_, returns)| *returns)
+                            .map(|(number, _)| *number)
+                            .collect();
+                        let claims = claims.into_iter().map(|(number, _)| number).collect();
+                        numbers.claim(claims, restores, &Held::by(&book.items), now)?
+                    }
+                };
+                let (waiting, used) = book.settle(grant, |item| Self::may_number(item, &numberable), now);
+                let assigned = numbers.allocate_with_used(waiting.len(), used, &Held::by(&book.items), now)?;
+                for (index, number) in waiting.into_iter().zip(assigned) {
+                    book::assign(book.mark(index), number);
                 }
-            };
-            let (waiting, used) = book.settle(grant, |item| Self::may_number(item, &numberable), now);
-            let assigned = numbers.allocate_with_used(waiting.len(), used, &Held::by(&book.items), now)?;
-            for (index, number) in waiting.into_iter().zip(assigned) {
-                book::assign(book.mark(index), number);
-            }
-            if let Some(before) = sync_mentions {
-                book.sync_mentions(writer, &before);
-            }
-            book.save(writer, None, None, &Value::Null).map_err(|error| {
-                io::Error::other(format!(
-                    "Cannot persist Work Queue numbers (status {}).",
-                    error.reply().status
-                ))
-            })?;
-            Ok(())
+                if let Some(before) = sync_mentions {
+                    book.sync_mentions(writer, &before);
+                }
+                book.save(writer, None, None, &Value::Null).map_err(|error| {
+                    io::Error::other(format!(
+                        "Cannot persist Work Queue numbers (status {}).",
+                        error.reply().status
+                    ))
+                })?;
+                Ok(())
+            })
         })
         .await
     }
@@ -1278,7 +1285,7 @@ async fn wait_exchange(at: Option<i64>) {
 pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bool {
     let roster = |view: &View| {
         view.roster.members.iter().map(|member| {
-            let caps = [told::FEATURE, super::copies::FEATURE, MOVE_FEATURE].map(|feature| view.advertises(&member.key, feature));
+            let caps = [told::FEATURE, super::copies::FEATURE, MOVE_FEATURE, kuvo_peers::WORK_QUEUE_RECOVERY].map(|feature| view.advertises(&member.key, feature));
             (member.key, member.address, member.name.clone(), member.kind,
                 view.away(&member.key), view.standing(member.key, now),
                 view.peer_updates(&member.key, now).0, caps)
@@ -1410,8 +1417,10 @@ fn nonce<'a>(headers: &'a HeaderMap, body: &'a Value) -> Result<&'a str, Refusal
         .ok_or_else(invalid)
 }
 
-pub(in crate::queue) fn has_deleted_receipt(store: &Store, id: &str) -> Result<bool, Error> {
-    Ok(store.fence(Fence::Deleted, id)?.is_some())
+/// Whether an item was removed for good in this setup, or while there was none. What another setup
+/// removed says nothing of this one's list.
+pub(in crate::queue) fn has_deleted_receipt(store: &Store, setup: Option<&str>, id: &str) -> Result<bool, Error> {
+    Ok(store.fence(Fence::Deleted, id)?.is_some_and(|kept| kept["setup"].as_str().zip(setup).is_none_or(|(of, setup)| of == setup)))
 }
 
 fn key(value: Value) -> String {
@@ -1420,6 +1429,18 @@ fn key(value: Value) -> String {
 
 fn event(item: &mut Value, now: i64, kind: &str) {
     append_event(item, json!({"at":now,"by":{"user":true},"kind":kind}));
+}
+
+/// A notice about a number isn't a reference to the item now holding it. Keep one
+/// empty slot for it, so existing links still refer to the same items after a clash.
+pub(super) fn number_note(row: &mut Value, text: String, now: i64) {
+    append_note(row, json!({"at":now,"by":{"user":true},"text":text}));
+    let count = store::array(row.get("notes")).len();
+    if let Ok(mut index) = serde_json::from_value::<Index>(row["mentionIndex"].clone()) {
+        index.notes.push(Vec::new());
+        index.notes.drain(..index.notes.len().saturating_sub(count));
+        row["mentionIndex"] = json!(Index::from_ranges(index.body, index.notes));
+    }
 }
 
 /// A note added to an item: its newest 200 are kept.

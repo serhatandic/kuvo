@@ -557,6 +557,10 @@ impl<S: Schema> Database<S> {
         done
     }
 
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
     /// Release the owner's handle and prevent it reopening while moving
     /// a damaged database aside. The caller excludes other writers.
     pub(crate) fn while_closed<T>(&self, f: impl FnOnce() -> T) -> T {

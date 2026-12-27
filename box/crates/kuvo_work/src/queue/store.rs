@@ -1,4 +1,4 @@
-use super::{saved::{Place, Saved}, status};
+use super::{copies::reconcile::Links, saved::{Place, Saved}, status};
 use kuvo_store::{
     format::{self, Fields},
     locks::{LINE_LIMIT, Turn},
@@ -29,6 +29,8 @@ pub(super) enum Error {
     Database(sqlite::Error),
     #[error("The Work Queue is still starting.")]
     Starting,
+    #[error("The saved Work Queue database is missing. Turn on your other computers to get the list back, or put run/work-queue/queue.db back from a backup and restart Kuvo.")]
+    Missing,
     #[error("The Work Queue is busy. Try again in a moment.")]
     Busy,
 }
@@ -106,6 +108,7 @@ const OPENS_WITHIN: Duration = Duration::from_secs(10);
 pub(super) struct Store {
     pub root: PathBuf,
     pub(super) saved: Arc<Saved>,
+    pub(super) computer: String,
     /// What the sessions on the items do, once that's followed here (`turns`).
     turns: Option<Arc<super::turns::Turns>>,
     startup: tokio::sync::watch::Sender<Startup>,
@@ -127,7 +130,7 @@ enum Startup {
 impl Store {
     pub fn new(home: &Path) -> Self {
         let root = home.join("run").join("work-queue");
-        Self { saved: Saved::of(&root), root, turns: None, startup: tokio::sync::watch::channel(Startup::Ready).0 }
+        Self { saved: Saved::of(&root), computer: String::new(), root, turns: None, startup: tokio::sync::watch::channel(Startup::Ready).0 }
     }
 
     pub(super) fn deferred(home: &Path) -> Self {
@@ -150,6 +153,12 @@ impl Store {
         }
     }
 
+    /// `check_ready`, for what's shown or changed: the list of a missing database isn't an empty one.
+    pub(super) fn available(&self) -> Result<(), Error> {
+        self.check_ready()?;
+        if self.saved.missing() { Err(Error::Missing) } else { Ok(()) }
+    }
+
     pub(super) async fn wait_ready(&self) -> Result<(), Error> {
         let mut startup = self.startup.subscribe();
         let _ = startup.wait_for(|state| !matches!(state, Startup::Pending | Startup::Opening)).await;
@@ -160,9 +169,10 @@ impl Store {
     /// is said to be still starting, and one that can't be read is said so at once.
     pub(super) async fn opened(&self) -> Result<(), Error> {
         match tokio::time::timeout(OPENS_WITHIN, self.wait_ready()).await {
-            Ok(ready) => ready,
-            Err(_) => self.check_ready(),
+            Ok(ready) => ready?,
+            Err(_) => self.check_ready()?,
         }
+        self.available()
     }
 
     /// Waits until the box answers requests, whether or not the queue can be read by then.
@@ -216,13 +226,12 @@ impl Store {
         let Some(mark) = view.state::<super::copies::files::Mark>(kuvo_store::work_queue::state::COPY)? else { return Ok(copy) };
         let pending = view.items(&Place::Merge(mark.setup));
         if pending.is_empty() { return Ok(copy) }
+        let links = [&copy, &pending].map(|items| super::copies::files::links_of(items));
         let mut items = copy.as_ref().clone();
         let mut positions: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
         for item in pending.iter() {
             if let Some(index) = positions.get(&item.id).copied() {
-                if changed_at(item) > changed_at(&items[index]) {
-                    items[index] = item.clone();
-                }
+                items[index] = combined((&items[index], &links[0]), (item, &links[1]));
             } else {
                 positions.insert(item.id.clone(), items.len());
                 items.push(item.clone());
@@ -289,12 +298,12 @@ impl Store {
         } else if own.is_empty() {
             copy
         } else {
+            let links = [&copy, &own].map(|items| super::copies::files::links_of(items));
             let mut positions: HashMap<&str, usize> = HashMap::new();
             let mut all: Vec<Arc<Item>> = Vec::with_capacity(own.len() + copy.len());
             for item in copy.iter().chain(own.iter()) {
                 match positions.get(item.id.as_str()) {
-                    Some(&index) if changed_at(&all[index]) >= changed_at(item) => {}
-                    Some(&index) => all[index] = item.clone(),
+                    Some(&index) => all[index] = combined((&all[index], &links[0]), (item, &links[1])),
                     None => {
                         positions.insert(&item.id, all.len());
                         all.push(item.clone());
@@ -307,6 +316,15 @@ impl Store {
         Ok(all)
     }
 
+}
+
+fn combined((copy, links): (&Arc<Item>, &Links), (item, others): (&Arc<Item>, &Links)) -> Arc<Item> {
+    let row = super::copies::files::row_of;
+    let joined = super::copies::reconcile::join_in((&row(copy), links), (&row(item), others));
+    let mut merged = Item::read(&joined.owner, &joined.item).expect("two valid items");
+    merged.on_main = true;
+    merged.seen_holds = copy.seen_holds.clone();
+    Arc::new(merged)
 }
 
 /// Every item of a view, shared with its other readers: one that's to be changed is copied first.
@@ -395,6 +413,8 @@ pub(super) struct Item {
     pub saved: Arc<Fields>,
     /// A read copy of the main computer's item: changed through the main (`copies`).
     pub on_main: bool,
+    /// Local arrival time of each hold. What was here on opening predates every new turn.
+    pub seen_holds: Vec<(String, i64)>,
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,
     /// Its digest, made once for the saved fields it was read with (named
@@ -509,6 +529,7 @@ impl Item {
             asked: None,
             saved: Arc::new(saved.clone()),
             on_main: false,
+            seen_holds: Vec::new(),
             waiting: false,
             digest: Arc::default(),
         })
@@ -618,6 +639,10 @@ impl Item {
     /// Since when it's Needs you, or later: its last change, or the question that shows it so.
     pub fn needs_you_at(&self) -> i64 {
         self.asked.unwrap_or_default().max(self.updated.at as i64)
+    }
+
+    pub fn hold_seen(&self, session: &str) -> i64 {
+        self.seen_holds.iter().find(|(id, _)| id == session).map_or(0, |(_, at)| *at)
     }
 
     pub fn source(&self) -> Option<&Value> {

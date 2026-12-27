@@ -7,6 +7,15 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
+- An item deleted on beta 104 no longer comes back because an older copy of it was edited.
+- If two main computers each changed the same Work Queue item while they couldn’t reach each other, the comments and changes of both stay.
+- A computer that remembers a permanently deleted Work Queue item no longer gets the whole list again every half minute from a main computer still on beta 104.
+- If the file with your Work Queue goes missing, Kuvo says so and gets the list back from your other computers. Before, a main computer on its own went on with an empty list.
+- A Work Queue item restored on beta 104 stays restored when an older copy arrives, even after the restore has dropped out of the item’s history.
+- After a restore, the Work Queue keeps offline edits that still need your decision. A computer that remembers a permanent deletion keeps the item out of its copy and tells the main computer again if the first notice gets lost.
+- After a backup restore or a change of main computer, the Work Queue combines edits and comments, keeps the other version of conflicting edits in the item’s history, and remembers permanent deletions. Items that need new numbers keep their original links.
+- Work Queue imports keep their numbers after an interruption. Linked issues get a replacement number after a clash, slow connections avoid repeat transfers, and a worker stopping or another computer’s clock running ahead no longer overrides your choice of status.
 - Undo can still put the files back if Kuvo stops while a session is being moved to a project, and also in the moment an update takes in what earlier versions kept for it.
 - Any number of settings you change while your main computer is away wait for it, and reach it in the order you made them. Before, no more than 200 could wait.
 - Never, when Kuvo offers to save a sign-in, works however many sites you said it to: past 1,000, the first one can be offered again. Before, it was refused.

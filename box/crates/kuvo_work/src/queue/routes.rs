@@ -53,7 +53,10 @@ pub async fn register(
         memory,
         owners,
     } = network;
-    let store = Store::deferred(home);
+    let mut store = Store::deferred(home);
+    if let Some(key) = peers.view().roster.here {
+        store.computer = kuvo_wire::keys::encode(&key[..8]);
+    }
     let startup = store.clone();
     tokio::task::spawn_blocking(move || {
         github::sign_in::prepare(&startup.root.with_file_name("github-sign-in"))?;
@@ -85,7 +88,7 @@ pub async fn register(
             if apart {
                 return Ok(());
             }
-            let opened = if at_once { ready.check_ready() } else { ready.opened().await };
+            let opened = if at_once { ready.available() } else { ready.opened().await };
             opened.map_err(|error| {
                 if route.path.starts_with("kuvo/work-queue/items/:item")
                     && (route.method != "GET" || route.path.ends_with("/files/:name"))
@@ -270,7 +273,7 @@ fn register_routes(
             // The desktop sends this once on entering the queue. Keep that visit
             // while the queue opens; never mark an unconfirmed empty queue seen.
             tokio::select! {
-                result = here.store.wait_ready() => result.map_err(storage_refusal)?,
+                result = here.store.wait_ready() => result.and_then(|()| here.store.available()).map_err(storage_refusal)?,
                 () = call.cancel.cancelled() => return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The Work Queue is still starting.")),
             }
             blocking(move || {
@@ -511,7 +514,7 @@ struct Standing {
 impl Standing {
     fn read(views: &Views) -> Result<Self, Error> {
         let store = &views.store;
-        store.check_ready()?;
+        store.available()?;
         let assignees = super::assignees::Assignees::read(store);
         let mut bots = assignees.rows();
         bots.extend(assignees.bots().map(|(id, _, session)| json!([id, session])));
@@ -657,6 +660,7 @@ pub(super) fn storage_refusal(error: Error) -> Refusal {
         // tool automatically on a later lock failure. Forwarded writes have
         // their own operation receipt and retry path.
         Error::Busy => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        // (One that's missing is said like one that can't be read: "not now" would show as still loading.)
         _ => internal(error),
     }
 }

@@ -14,9 +14,9 @@ const ABOUT: [&str; 15] = [
 ];
 
 /// What a message in `workQueue` says, the first of these it has: the ones about the queue itself.
-const QUEUE: [&str; 12] = [
+const QUEUE: [&str; 13] = [
     "part", "steps", "queue", "check", "ask", "held", "copyState", "copyHas", "copyGive", "copyGiven",
-    "copyMerge", "copyMerged",
+    "copyMerge", "copyMerged", "copyDeletes",
 ];
 /// What an `act` in it asks for: `work-queue-main` is the queue, the others only travel the same way.
 const AREAS: [&str; 5] = ["work-queue-main", "ownership", "computers", "marketplace", "library"];

@@ -46,6 +46,8 @@ pub const WORK_QUEUE_MAIN: &str = "work-queue.main";
 /// It sends and takes just what changed in the queue: the main's changes one after another, each
 /// checked, rather than the items they're in.
 pub const WORK_QUEUE_STEPS: &str = "work-queue.steps";
+/// Can take the changed fields of an item returned after a restore.
+pub const WORK_QUEUE_RECOVERY: &str = "work-queue.recovery";
 /// A computer that moves its own older Work Queue items to the main once, and takes another's
 /// move as the main (#5340).
 pub const WORK_QUEUE_MOVE: &str = "work-queue.move";

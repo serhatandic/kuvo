@@ -233,6 +233,79 @@ its in-memory send history. Unknown revisions, a peer missing its base, or an ol
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
 
+## Work Queue edits and recovery
+
+`work-queue-traffic.test.mjs` counts packed relay frames with 3,000 items, 2,000 comments
+on the edited item, two online copies and one offline. The item starts with a
+4,000-character description and offline history enabled. The first priority edit
+establishes its base snapshot. A local change sends two steps and gets one acknowledgement.
+A change on a member sends a request, a reply with the step and one step to the other
+online member. The offline computer gets nothing until it returns.
+
+| Action | Bytes before compact steps | Bytes per frame now | Total now |
+|---|---:|---:|---:|
+| Idle, read, unchanged status or repeated operation | 0 | none | 0 |
+| Status | 1,105 | 289 + 284 + 156 | 729 |
+| Description of 1,500 characters | 2,942 | 1,263 + 1,259 + 157 | 2,679 |
+| One word in it | 940 | 306 + 300 + 158 | 764 |
+| Comment of 600 characters | 26,855 | 763 + 759 + 157 | 1,679 |
+| Status requested by a member | 27,125 | 268 + 315 + 360 | 943 |
+
+Frame sizes vary slightly with packing. The status operation also changes the display
+order and completion date. All three stamps share one clock on the wire. The receiver
+computes the value checks and the offline snapshot. With ten items and no comments
+the status change went from 6,388 to 730 bytes. The old patch could send more for
+a small history because a large snapshot can push its predecessor out of the history
+window. Without offline history the earlier measurements were 645 bytes on beta 104
+and 917 with individual stamps. A turn alone sends no Work Queue messages.
+
+Starting offline history on a previously untracked item also reuses the text the
+recipient already holds. With a 4,800-character description and an existing comment,
+the first checked step fell from 5,195 to 145 JSON bytes before packing. The
+expanded step remains available to beta 104.
+
+An ordinary deletion step includes an extra 29 bytes of JSON for a 13-digit date and
+the item's short check. A peer that understands recovery includes a deletion check in
+the existing `ask` or `copyState`. The extra JSON costs 13 bytes with no deletions, or
+25 plus the decimal digits in the count. Matching checks need no further messages.
+On takeover one `copyState` per reachable holder took 180–183 bytes. An `ask` took
+163–164 bytes with no deletions and 177–179 with one. Recovering that one missing deletion
+among 2,002 items took two `copyDeletes` frames, 172–176 bytes for the shorter list's
+check and 185–188 for the missing ID and date. A positive answer adds 15 JSON bytes
+(`,"deleted":true`) to the check, step answer or final page. The ordinary copy and
+takeover pages already name their check, so binding them to it adds no bytes.
+When two branches delete different items they compare short keys (11 characters each)
+before requesting the missing pairs.
+
+When the first 185-byte answer was lost, the member kept the deletion through a
+483-byte whole copy and recomputed its own check. The retry used a 178-byte ask,
+a 174-byte prefix and a 187-byte answer. The main then sent a 209-byte removal
+step. The changed check did not trigger another copy during the receipt exchange.
+
+A restored main on beta 104 can't be told of a deletion. Its member holds the item as the main
+has it, so its check matches and the whole queue comes once. Before, the member left the item
+out, and the whole queue came again every 30 to 40 seconds and with each change. A main counts as
+able to compare deletions once it did on this connection: what it announced before can be of a
+newer release it went back from, and going by that cost a second whole queue. The member
+asks once more with its deletion check as soon as that main can compare them, also where the
+update was so quick that the connection never seemed to end. A deletion made in another setup
+counts for nothing here, so it can't cause a difference either.
+
+With 150,000 missing entries, each of `rows`, `keys` and `want` needs ten pages.
+The largest page of 16,384 entries, with a three-byte setup ID and 13-digit times,
+takes 704,552, 229,462 and 229,416 JSON bytes respectively before packing. The two
+key bounds let a receiver compare one interval without inferring anything about another.
+
+When the restored main had lost its steps, it first supplied the usual copy to
+establish a common base. Returning a title from beta 104 then took one 315–317 byte
+`copyMerge` and a 308–311 byte step. Acknowledging it cost 156 bytes. Only missing items
+and returns to a main without `work-queue.recovery` need the old whole row.
+For a missing item with 30,000 characters, delaying delivery by 12 seconds used
+one 19,798-byte page, two 162-byte checks and a 157-byte acknowledgement.
+Previously a second page went after 10 seconds. Dropping
+the page altogether caused three 162-byte checks in this run and one replacement
+page after the main answered. Nothing repeats once the main has the item.
+
 ## A new main
 
 A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,

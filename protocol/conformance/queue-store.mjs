@@ -112,9 +112,10 @@ function put(db, owner, item, place) {
   db.prepare("INSERT OR REPLACE INTO item (place, id, owner, number, status, removed, json) VALUES (?, ?, ?, ?, ?, ?, ?)")
     .run(place, item.id, owner, item.number ?? null, item.status ?? null, item.removed ? 1 : 0, JSON.stringify(json));
 }
+const apart = ["note", "event", "mention", "part", "version", "said"];
 function forget(db, place, which, ...given) {
   if (version(db) === 1) return;
-  for (const table of ["note", "event", "mention", "part", "version", "said"]) db.prepare(`DELETE FROM ${table} WHERE place = ? AND item ${which}`).run(place, ...given);
+  for (const table of apart) db.prepare(`DELETE FROM ${table} WHERE place = ? AND item ${which}`).run(place, ...given);
 }
 /** `items` are all there is of `owner`'s. */
 export function saveItems(root, owner, items, place = "own", as) {
@@ -124,6 +125,17 @@ export function saveItems(root, owner, items, place = "own", as) {
     db.prepare("DELETE FROM item WHERE place = ? AND owner = ?").run(place, owner);
     for (const item of items) put(db, owner, item, place);
   }, as);
+}
+/** The same database as 0.8.0-beta.104 has it, which opens no newer one. (Without the changes kept
+ * for others: this version leaves out of them what the items say.) */
+export function asBeta104(root) {
+  open(root, db => {
+    if (version(db) === 1) return;
+    const whole = db.prepare("SELECT DISTINCT place FROM item").all().flatMap(({ place }) => wholeItems(db, place).map(row => ({ place, ...row })));
+    const save = db.prepare("UPDATE item SET json = ? WHERE place = ? AND id = ?");
+    for (const { place, json } of whole) save.run(JSON.stringify(json), place, json.id);
+    db.exec(apart.map(table => `DROP TABLE ${table};`).join("") + "DELETE FROM step; PRAGMA user_version = 1;");
+  });
 }
 /** Every item kept in `place`, each with whose queue it's in. */
 export const savedRows = (root, place = "own") => older(root) ? olderItems(root, place)
@@ -186,7 +198,8 @@ export function saveReceipt(root, kind, id, receipt) {
 /** What a running Kuvo can't save from now on: `when` says of which new rows (`NEW.id = 'x'`).
  * Returns what lets it save them again. */
 export function refuseSaves(root, table, when = "1") {
-  open(root, db => db.exec(`CREATE TRIGGER fixture_refuses BEFORE INSERT ON ${table} WHEN ${when} BEGIN SELECT RAISE(ABORT, 'The fixture refuses it'); END`));
+  // Change the condition in the same transaction, with no gap for a waiting write.
+  open(root, db => db.exec(`DROP TRIGGER IF EXISTS fixture_refuses; CREATE TRIGGER fixture_refuses BEFORE INSERT ON ${table} WHEN ${when} BEGIN SELECT RAISE(ABORT, 'The fixture refuses it'); END`));
   return () => open(root, db => db.exec("DROP TRIGGER fixture_refuses"));
 }
 /** Kuvo can't save anything there until what this returns is called. */
@@ -205,3 +218,8 @@ export const savedFence = (root, kind, id) => read(root, db => {
   const row = db.prepare("SELECT json FROM fence WHERE kind = ? AND id = ?").get(kind, id);
   return row && JSON.parse(row.json);
 });
+
+/** A backup that predates the final removal of this item. */
+export const forgetDeletion = (root, id) => open(root, db => db.prepare("DELETE FROM fence WHERE kind = 'deleted' AND id = ?").run(id));
+export const rememberDeletion = (root, id, value) => open(root, db =>
+  db.prepare("INSERT OR REPLACE INTO fence (kind, id, json) VALUES ('deleted', ?, ?)").run(id, JSON.stringify(value)));

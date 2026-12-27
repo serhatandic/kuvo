@@ -383,6 +383,7 @@ work-queue.move
 work-queue.notes.edit
 work-queue.pages
 work-queue.preferences
+work-queue.recovery
 work-queue.steps
 work.background.items
 work.background.output
