@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
-import { agentsOn } from '../../protocol/conformance/acp.mjs';
+import { agentsOn, providers } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
 import { digest, encode, envelope, keypair, target } from '../../protocol/conformance/install-media.mjs';
@@ -1139,7 +1139,7 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     // The Mac goes away: the project can't come yet, and the session starts anyway.
     await main.stop();
     await until(async()=>(await guest.ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===mainKey&&row.reach==='away'),'the sandbox saw the Mac away',60000,300);
-    const start={project:{from:mainKey,source:made.folder},model:{providerID:'grok-cli',id:'acp-test'}};
+    const start={project:{from:mainKey,source:made.folder},model:{providerID:providers.agy,id:'acp-test'}};
     const pending=await guest.ask('POST','kuvo/sessions',{...start,worktree:true});
     assert.equal(pending.status,409,pending.text);
     assert.equal(pending.json.info,undefined);
