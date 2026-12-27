@@ -52,6 +52,7 @@
 #   KUVO_WIN_HOST, KUVO_WIN_KEY   the PC the Windows and Linux apps are built on (scripts/build-desktop-pc.sh)
 #   SIGN_IDENTITY  the Developer ID's SHA-1 (default: the one "Developer ID Application" in the Keychain)
 set -euo pipefail
+umask 022
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/.." && pwd -P)
@@ -346,9 +347,15 @@ assemble() {
     local of
     while read -r name of; do copy "$dir/$of" "$dir/$name"; done < <(lanes copies "$VERSION")
     node scripts/release-check.mjs list "$R" || die "nothing staged: the release isn't whole (above)."
-    check_dmg "$dir/Kuvo.dmg" || die "nothing staged: the Mac's disk image isn't right (above)."
+    check_media "$dir" || die "nothing staged: check the release files above."
     rm -rf "$R/release"
     mv "$dir" "$R/release"
+}
+
+# Recheck even on resume. release-check.mjs compares KuvoCode.dmg byte for byte with Kuvo.dmg.
+check_media() {
+    python3 scripts/release-modes.py "$1" "$1"/*.tar.gz "$1"/*.zip || return 1
+    check_dmg "$1/Kuvo.dmg"
 }
 
 # The Mac app as people get it: in the disk image, its version, ID and commit, signed whole, carrying the
@@ -356,7 +363,8 @@ assemble() {
 check_dmg() {
     local dmg=$1 mount app bad=0
     mount=$(mktemp -d "$R/tmp/dmg.XXXXXXXX")
-    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null || { say "The disk image doesn't open." >&2; return 1; }
+    hdiutil attach -nobrowse -readonly -owners on -mountpoint "$mount" "$dmg" >/dev/null || { say "The disk image doesn't open." >&2; return 1; }
+    python3 scripts/release-modes.py "$mount" || bad=1
     app="$mount/Kuvo.app"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$VERSION" ]] || { say "The Mac app isn't $VERSION." >&2; bad=1; }
     [[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" == "$APP_ID" ]] || { say "The Mac app isn't $APP_ID." >&2; bad=1; }
@@ -475,6 +483,10 @@ codesign_program() {
 
 sign_box() {
     local id=$1 target dir work="$R/signed/box-work"
+    local bridge
+    bridge=$(json "$R/meta.json" bridge)
+    python3 scripts/release-modes.py "$R/mac/build/Kuvo.app" "$R/mac/helper/bin/Kuvo Helper.app" \
+        "$R"/packs/*/box-*.tar.gz "$bridge"/box-*.tar.gz
     rm -rf "$work" "$R/signed/carried"
     mkdir -p "$work" "$R/signed/carried"
     # The Mac's two programs for each processor, and Kuvo Helper, with its entitlements.
@@ -514,8 +526,6 @@ sign_box() {
     # The stored bridge, which older computers that run TypeScript take first: its manifest, checked to be
     # Kuvo's, signed again with the release's key and its pack's address on this release's own tag, where
     # the pack goes too, byte for byte as stored. (Its stored address is the private feed's.)
-    local bridge
-    bridge=$(json "$R/meta.json" bridge)
     mkdir "$work/bridge"
     KUVO_BOX_SIGNING_KEY="$(release_key)" node - "$bridge/boxes.json" "$(sed -n 's/.*RELEASE_UPDATE_KEY: &str = "\(.*\)";/\1/p' box/crates/kuvo_keeper/src/manifest.rs)" \
         "$ADDRESS/download/v$VERSION" > "$work/bridge/boxes.json" <<'EOF'
@@ -551,6 +561,7 @@ bridge_pack_name() {
 
 sign_apps() {
     local id=$1 work="$R/signed/mac-work" app
+    python3 scripts/release-modes.py "$R"/pc/{Kuvo-linux-*,app-"$VERSION"-*}.tar.gz "$R"/pc/KuvoSetup-*.exe
     rm -rf "$work" "$R/signed/mac"
     mkdir -p "$work" "$R/signed/mac"
     app="$work/Kuvo.app"
@@ -576,6 +587,7 @@ sign_apps() {
     # The Mac app as its computer's Kuvo updates it: the bundle, signed and stapled, as ditto packs it.
     local mac_pack="$R/signed/mac/app-$VERSION-aarch64-apple-darwin.zip"
     ditto -c -k --keepParent "$app" "$mac_pack"
+    python3 scripts/release-modes.py "$mac_pack"
     printf '%s\n' "$COMMIT" > "$mac_pack.built-from"
     say "  packed Kuvo.app for updates"
     local dmg_identity=""
@@ -607,6 +619,7 @@ sign_apps() {
 # --- Test keys and a test release's site ---------------------------------------------------------
 
 test_keys() {
+    umask 077
     [[ $# == 2 ]] || usage
     local folder=$1 address=${2%/}
     [[ "$address" =~ ^http://127\.0\.0\.1:[0-9]+(/.*)?$ ]] || die "a test release is served on 127.0.0.1: http://127.0.0.1:<port>[/path]."
@@ -647,6 +660,7 @@ site() {
     # Test sites can start empty, or with the shared feed that shipped on v0.7.2.
     if [[ "$LANE" == before && -f "$latest" ]]; then merge_legacy "$latest"; fi
     prepare_files
+    python3 scripts/release-modes.py "$R/out"
     while read -r name _ _; do put "$R/out/own/$name" "$site/download/v$VERSION/$name"; done < <(lanes entries "$PLAN" own)
     if [[ "$(json "$PLAN" latest)" == true ]]; then
         rm -rf "$site/latest.new"
@@ -1053,7 +1067,7 @@ publish() {
     phase release-check
     say "Checking $VERSION as it's staged…"
     node scripts/release-check.mjs "$([[ -n "$trial" ]] && echo listed || echo publishable)" "$R" || die "it isn't publishable (above): nothing was done."
-    check_dmg "$R/release/Kuvo.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
+    check_media "$R/release" || die "the release files aren't publishable (above): nothing was done."
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
     phase release-target
@@ -1188,6 +1202,7 @@ EOF
     # Every file as it goes up: the manifest signed as published now, 0.8.0's frozen feeds checked.
     prepare_files
     if [[ "$LANE" == before ]]; then mkdir -p "$R/out/latest"; copy "$R/tmp/legacy.xml" "$R/out/latest/appcast.xml"; fi
+    python3 scripts/release-modes.py "$R/out"
 
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then

@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 
+process.umask(0o022);
 const linux = { kuvo: 0o755, launcher: 0o755, "kuvo.png": 0o644, "kuvo-install": 0o755 };
 const windows = { "kuvo.exe": 0o755, "launcher.exe": 0o755 };
 const targets = {

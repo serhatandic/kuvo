@@ -48,6 +48,7 @@ def main():
     written = asked.folder / "install.ps1"
     new = written.with_name("install.ps1.new")
     new.write_text(text, "ascii")
+    new.chmod(0o644)
     new.replace(written)
     print(f"{written}: Kuvo {version}, from {address}")
 

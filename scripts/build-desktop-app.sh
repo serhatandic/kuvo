@@ -54,6 +54,7 @@
 # heavy build: run it through scripts/heavy.sh mac-build. When it's built it's checked
 # (scripts/check-desktop-app.sh), without being run.
 set -eu
+umask 022
 cd "$(dirname "$0")/.."
 
 if [ $# -ne 0 ]; then
@@ -292,6 +293,7 @@ for target in $RUST_TARGETS; do
 done
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     # COMPAT(2027-03-11): Sign the bridge alongside native packs until all supported updates use native packs.
+    python3 scripts/release-modes.py "$TYPESCRIPT_BRIDGE"/box-*.tar.gz
     set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
 fi
 KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$PACKS/box-$VERSION.tar.gz" "$BOX_URL" \
@@ -316,6 +318,7 @@ rm -rf "$APP"
 mv "$NEW" "$APP"
 if [ "${ZIP:-}" = 1 ]; then
     ditto -c -k --keepParent "$APP" "$OUT/Kuvo-$VERSION.zip"
+    python3 scripts/release-modes.py "$OUT/Kuvo-$VERSION.zip"
     echo "Packed $OUT/Kuvo-$VERSION.zip"
 fi
 if [ "$IDENTITY" = "-" ]; then SIGNED_SAY="signed ad hoc"; else SIGNED_SAY="signed with $IDENTITY"; fi

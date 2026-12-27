@@ -5,6 +5,7 @@
 #   DMG             where it goes (default build/Kuvo.dmg)
 #   SIGN_IDENTITY   if set to a real identity, the disk image is signed too
 set -eu
+umask 022
 cd "$(dirname "$0")/.."
 
 APP="${APP:-build/Kuvo.app}"
@@ -24,6 +25,7 @@ fi
 
 rm -f "$DMG"
 "$VENV/bin/dmgbuild" -s scripts/dmg-settings.py -D app="$APP" "Kuvo" "$DMG"
+python3 scripts/release-modes.py "$DMG"
 
 if [ -n "${SIGN_IDENTITY:-}" ] && [ "$SIGN_IDENTITY" != "-" ]; then
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG"

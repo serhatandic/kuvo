@@ -75,10 +75,12 @@ build-desktop-pc.sh)
             printf 'kuvo-app/1 %s 1\n' "$version"
             tar --format ustar -cf - -C "$app" . | zstd -q
         } > "$out/KuvoSetup-${7#windows-}.exe"
+        chmod 755 "$out/KuvoSetup-${7#windows-}.exe"
     else
         cp "$release/kuvo-install-bin" "$app/kuvo"
         echo "$commit" > "$app/built-from"
         for name in kuvo.png launcher install.sh; do echo test > "$app/$name"; done
+        chmod 755 "$app/launcher" "$app/install.sh"
         tar --format ustar -czf "$out/Kuvo-linux-${target%%-*}.tar.gz" -C "$(dirname "$app")" kuvo
     fi
     node scripts/app-pack.mjs "$target" "$version" "$app" "$out" "$commit" ;;

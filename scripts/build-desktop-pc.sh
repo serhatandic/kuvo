@@ -6,6 +6,7 @@
 # carrying one release, the install.sh that downloads them (scripts/linux-installer.py). For each, also
 # the pack installed apps are updated from, app-<version>-<target>.tar.gz (scripts/app-pack.mjs).
 set -euo pipefail
+umask 022
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(git -C "$here" rev-parse --show-toplevel)
@@ -141,6 +142,8 @@ fi
 # What a person downloads on Windows, as it's published.
 if [[ "$target" == windows-* ]]; then
     setup="$out/KuvoSetup-${target#windows-}.exe"
+    # scp can bring back a private file even with a public umask.
+    chmod 755 "$work/KuvoSetup.exe"
     mv "$work/KuvoSetup.exe" "$setup"
     wc -c "$setup" | tee -a "$log"
 fi

@@ -33,6 +33,7 @@
 #   xcrun notarytool submit helper.zip --wait …   then   xcrun stapler staple "<folder>/Kuvo Helper.app"
 #   (kuvo-keys, a bare program, is notarized inside the app that carries it: it can't be stapled.)
 set -eu
+umask 022
 
 if [ $# -ne 1 ] || [ -z "$1" ]; then
     echo "Usage: scripts/build-helper.sh <folder>" >&2
@@ -130,6 +131,7 @@ for key in KuvoHelperKeepsMachine KuvoHelperRenews; do plutil -remove "$key" "$N
 # one set for both, read by the service's id (`ServiceMark`).
 mkdir -p "$NEW/Contents/Resources/Marks"
 cp "$PACKAGE/../../gpui/assets/marks/"*.svg "$NEW/Contents/Resources/Marks/"
+python3 scripts/release-modes.py "$NEW" "$NEW_IN_APP"
 
 if [ "$SIGN_IDENTITY" = "-" ]; then
     set -- --force --sign - --options runtime

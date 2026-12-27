@@ -82,6 +82,9 @@ class Ship(unittest.TestCase):
     def setup_tools(self, address):
         home, repo = self.home, self.repo
         self.ok("scripts/release.sh", "test-keys", str(home/"keys"), address)
+        self.assertEqual((home/"keys").stat().st_mode & 0o777, 0o700)
+        for name in ("release.pem", "sparkle.seed", "boat-key"):
+            self.assertEqual((home/"keys"/name).stat().st_mode & 0o777, 0o600)
         self.env["TEST_SPARKLE"] = subprocess.check_output([ROOT/"scripts/sparkle.sh"], text=True).strip()
         shutil.copy(repo/"scripts/release-test/gh.py", home/"gh")
         (home/"gh").chmod(0o700)
@@ -187,11 +190,13 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
         for name in ["KuvoHelper.entitlements", "Info.plist"]:
             shutil.copy(ROOT/"mac/helper"/name, repo/"mac/helper")
         (home/"bridge").mkdir()
+        pack = home/"bridge/box-0.8.0-beta.1.tar.gz"
+        self.ok("tar", "-czf", pack, "-C", "box/resources/shared", "engine-pin.json")
+        pack.chmod(0o644)
         self.ok("node", "-e", r"""
 const fs = require("fs"), crypto = require("crypto"), base = process.env.BRIDGE;
 const key = crypto.createPrivateKey(fs.readFileSync(base+"/../keys/release.pem"));
-const pack = Buffer.from("bridge");
-fs.writeFileSync(base+"/box-0.8.0-beta.1.tar.gz", pack);
+const pack = fs.readFileSync(base+"/box-0.8.0-beta.1.tar.gz");
 const bytes = Buffer.from(JSON.stringify({version:"0.8.0-beta.1",kuvo:"box/1",spreads:true,
     engine:require("./box/resources/shared/engine-pin.json").version,
     pack:{size:pack.length, sha256:crypto.createHash("sha256").update(pack).digest("hex")}}));
@@ -241,7 +246,10 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         addresses = ["latest/download/"+name for name in ["boxes.json", "appcast.xml", "boxes-current.json", "appcast-current.xml"]]
         self.behind({address: b"an older file" for address in addresses})
         self.catches_up_one_by_one()
-        published = self.ok(*ship)
+        published = self.ok("bash", "-c", 'umask 077; exec "$@"', "ship", *ship)
+        for folder in ("release", "out"):
+            for path in (home/"test-releases/0.8.0"/folder).rglob("*"):
+                self.assertIn(path.stat().st_mode & 0o7777, (0o644, 0o755), path)
         self.assertIn("GitHub's Latest becomes v0.8.0 instead of v0.7.2", published)
         for address in addresses:
             self.assertIn(f"/{address}: still an older file", published)
@@ -334,6 +342,14 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
             self.assertNotEqual(result.returncode, 0, result.stdout)
             phase = {"upload": "publish", "interrupted": "latest-appcast"}.get(step, step)
             self.assertIn("Stopped at "+phase, result.stdout, result.stdout)
+            if step == "sign-box":
+                app = stage/"mac/build/Kuvo.app"
+                app.chmod(0o700)
+                refused = self.call("scripts/release.sh", "sign", VERSION, "--test", home/"keys")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("Kuvo.app is 0700", refused.stdout)
+                self.assertFalse((stage/"signed/box-work").exists())
+                app.chmod(0o755)
             if step == "latest-appcast":
                 self.assertEqual(latest.read_bytes(), (home/"appcast.xml").read_bytes())
             if step == "interrupted":
@@ -432,6 +448,10 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
                 self.assertEqual(self.releases(), before, why)
 
         stops("is a beta, and the command says --stable. Nothing was done.", "--stable")
+        setup = self.stage/"release/KuvoSetup-x64.exe"
+        setup.chmod(0o700)
+        stops("KuvoSetup-x64.exe is 0700")
+        setup.chmod(0o755)
         # The commit of the files, of the checkout and of the tag.
         tags = home/"tags.json"
         tags.write_text(json.dumps({"v"+VERSION: other}))

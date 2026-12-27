@@ -8,6 +8,7 @@
 # the desktop app read the same feed the same way. A new version is its own commit: VERSION and
 # SHA256 together, from the release's Sparkle-<version>.tar.xz.
 set -eu
+umask 022
 cd "$(dirname "$0")/.."
 
 VERSION=2.10.0
