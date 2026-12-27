@@ -1,5 +1,8 @@
 //! Agent holders, accounts, sign-in, tools and handover.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod account_check;
 pub mod acp;
 pub mod account_rows;

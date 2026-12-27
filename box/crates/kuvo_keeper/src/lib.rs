@@ -3,6 +3,9 @@
 //! The keeper checks the installed channel, stages verified complete packs and
 //! switches executable code. It records the trial and never restores a data snapshot.
 
+#[macro_use]
+extern crate kuvo_log;
+
 mod admission;
 pub use admission::Admission;
 pub mod app;

@@ -21,7 +21,7 @@ pub use progress::close_progress;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("opening SQLite at {}: {source}", path.display())]
+    #[error("opening SQLite at {}: {}", path.display(), said(source))]
     Open {
         path: std::path::PathBuf,
         source: rusqlite::Error,
@@ -30,7 +30,7 @@ pub enum Error {
     Retiring(PathBuf),
     #[error(transparent)]
     ReadLease(#[from] io::Error),
-    #[error(transparent)]
+    #[error("{}", said(.0))]
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
     Format(#[from] format::Error),
@@ -39,6 +39,19 @@ pub enum Error {
         path: std::path::PathBuf,
         mode: String,
     },
+}
+
+/// There was no room on the disk, also where SQLite says that of the memory its connections share: a
+/// file beside the database, which it makes as the first one opens it.
+fn no_room(error: &rusqlite::Error) -> bool {
+    error.sqlite_error().is_some_and(|error| {
+        error.code == rusqlite::ErrorCode::DiskFull || error.extended_code == ffi::SQLITE_IOERR_SHMSIZE
+    })
+}
+
+/// (SQLite's own words for the second are "disk I/O error".)
+fn said(error: &rusqlite::Error) -> String {
+    if no_room(error) { "this computer’s disk is full".into() } else { error.to_string() }
 }
 
 impl Error {
@@ -51,7 +64,7 @@ impl Error {
     /// There was no room on the disk.
     pub fn full(&self) -> bool {
         match self {
-            Self::Open { source, .. } | Self::Sql(source) => source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            Self::Open { source, .. } | Self::Sql(source) => no_room(source),
             Self::ReadLease(error) => error.kind() == io::ErrorKind::StorageFull,
             _ => false,
         }
@@ -67,7 +80,7 @@ impl From<Error> for io::Error {
         };
         let kind = match &error {
             Error::Sql(source) | Error::Open { source, .. } => match source.sqlite_error_code() {
-                Some(rusqlite::ErrorCode::DiskFull) => io::ErrorKind::StorageFull,
+                _ if no_room(source) => io::ErrorKind::StorageFull,
                 Some(rusqlite::ErrorCode::DatabaseBusy) => io::ErrorKind::WouldBlock,
                 _ if is_damaged(source) => io::ErrorKind::InvalidData,
                 _ => io::ErrorKind::Other,
@@ -211,14 +224,26 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
         let _ = restrict(path);
     }
     // The connection drops before the lease, including on error paths.
+    let connection = match reads(path, busy, false) {
+        // On a full disk a conversation can still be read: a connection that has the database to
+        // itself shares no memory, so it needs no file for that.
+        Err(error) if error.full() => reads(path, busy, true)?,
+        connection => connection?,
+    };
+    Ok(AgentIndex { connection: Some(connection), path: path.to_owned(), _lease: lease })
+}
+
+fn reads(path: &Path, busy: Duration, alone: bool) -> Result<Connection, Error> {
     let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
-    let index = AgentIndex { connection: Some(connection), path: path.to_owned(), _lease: lease };
+    if alone {
+        connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    }
     // It changes nothing itself. But only a connection that may write can fold and remove the log
     // as it closes: one opened to read alone left it, and SQLite's shared memory, beside every
     // conversation that was looked at.
-    index.pragma_update(None, "query_only", true)?;
-    settle_the_disk(&index)?;
-    Ok(index)
+    connection.pragma_update(None, "query_only", true)?;
+    settle_the_disk(&connection)?;
+    Ok(connection)
 }
 
 /// What's folded into a database, or taken back in it, is on the disk before its log or journal goes.

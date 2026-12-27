@@ -1680,6 +1680,7 @@ dependencies = [
  "kuvo_engine",
  "kuvo_installed_app",
  "kuvo_keeper",
+ "kuvo_log",
  "kuvo_move",
  "kuvo_os",
  "kuvo_peers",
@@ -1724,6 +1725,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_protocol",
  "kuvo_store",
@@ -1763,6 +1765,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_protocol",
  "kuvo_server",
@@ -1791,6 +1794,7 @@ dependencies = [
 name = "kuvo_installed_app"
 version = "0.1.0"
 dependencies = [
+ "kuvo_log",
  "libc",
  "tempfile",
  "windows",
@@ -1806,6 +1810,7 @@ dependencies = [
  "hex",
  "jiff",
  "kuvo_installed_app",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_server",
  "kuvo_store",
@@ -1826,6 +1831,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuvo_log"
+version = "0.1.0"
+
+[[package]]
 name = "kuvo_move"
 version = "0.1.0"
 dependencies = [
@@ -1833,6 +1842,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "jiff",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_setup",
  "kuvo_store",
@@ -1858,6 +1868,7 @@ dependencies = [
  "hmac 0.12.1",
  "hostname",
  "jiff",
+ "kuvo_log",
  "libc",
  "notify",
  "percent-encoding",
@@ -1886,6 +1897,7 @@ dependencies = [
  "jiff",
  "kuvo_agents",
  "kuvo_engine",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_protocol",
  "kuvo_server",
@@ -1913,6 +1925,7 @@ name = "kuvo_protocol"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "kuvo_log",
  "serde",
  "serde_json",
  "url",
@@ -1934,6 +1947,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_protocol",
  "kuvo_store",
@@ -1981,6 +1995,7 @@ dependencies = [
  "kuvo_agents",
  "kuvo_engine",
  "kuvo_keeper",
+ "kuvo_log",
  "kuvo_move",
  "kuvo_os",
  "kuvo_peers",
@@ -2041,6 +2056,7 @@ dependencies = [
  "kuvo_agents",
  "kuvo_installed_app",
  "kuvo_keeper",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_peers",
  "kuvo_protocol",
@@ -2074,6 +2090,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "jiff",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_protocol",
  "libc",
@@ -2095,6 +2112,7 @@ name = "kuvo_telemetry"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_store",
  "reqwest",
@@ -2167,6 +2185,7 @@ dependencies = [
  "jiff",
  "kuvo_agents",
  "kuvo_engine",
+ "kuvo_log",
  "kuvo_os",
  "kuvo_peers",
  "kuvo_protocol",

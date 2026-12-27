@@ -1,3 +1,6 @@
+#[macro_use]
+extern crate kuvo_log;
+
 #[cfg(any(target_os = "linux", windows))]
 mod install_fresh;
 mod install_checks;
@@ -84,7 +87,8 @@ fn run() -> Outcome {
         }
         Err(Refusal::Plain(message)) => return Err(message.into()),
     };
-    if matches!(command, Command::AtHome(AtHome::Serve { .. } | AtHome::Keep(_))) {
+    let stays = matches!(command, Command::AtHome(AtHome::Serve { .. } | AtHome::Keep(_)));
+    if stays {
         kuvo_os::process::run_at_ordinary_priority();
     }
     let _release = if command.leases_release() {
@@ -96,6 +100,15 @@ fn run() -> Outcome {
     } else {
         None
     };
+    let status = answered(command, wakes_home)?;
+    // (What the ones that stay print is only for their log.)
+    if !stays && kuvo_log::answer_lost() {
+        return Err("What this command answers couldn't be written.".into());
+    }
+    Ok(status)
+}
+
+fn answered(command: Command<'_>, wakes_home: Option<PathBuf>) -> Outcome {
     match command {
         Command::AtHome(command) => at_home(command),
         #[cfg(all(windows, feature = "agent-runtime-fixture"))]
