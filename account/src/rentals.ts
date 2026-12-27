@@ -693,8 +693,8 @@ export class Rentals {
         // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
         // few times in a row at most.
         if (failed) await provider.release(row.machine_id!, "failed_init");
-        const inRow = failed ? (this.failedMakes.get(id) ?? 0) + 1 : 0;
-        if (failed) this.failedMakes.set(id, inRow);
+        const inRow = (this.failedMakes.get(id) ?? 0) + 1;
+        this.failedMakes.set(id, inRow);
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
         const what = staleClaim ? "has an obsolete claim" : info.state === "error" ? "is error" : "is gone";
         if (inRow >= FAILED_MAKES) await this.fail(this.row(id), provider, "machine_failed", `its machine ${what} before joining, ${inRow} in a row`);
