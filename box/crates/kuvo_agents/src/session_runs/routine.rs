@@ -160,7 +160,7 @@ impl Service {
         let Ok(models) = entry.agent.choice_models().await else {
             return true;
         };
-        let Some(model_id) = cheap_model(provider.kind, provider_id, &models.models) else {
+        let Some(model_id) = small_model(provider.kind, provider_id, selected["id"].as_str(), &models.models) else {
             return true;
         };
         let model = ModelRef {
@@ -214,9 +214,16 @@ impl Service {
     }
 }
 
-/// The cheapest model of those its provider lists: it decides routine wakes and writes suggestions.
-/// None when no such model is listed.
-pub(crate) fn cheap_model(kind: AgentKind, provider_id: &str, models: &[Model]) -> Option<String> {
+/// The model that decides routine wakes and writes suggestions for a conversation on `own`: the
+/// cheapest its provider lists. On one OpenCode gives away it stays that one, as another may learn
+/// from what it's sent.
+pub(crate) fn small_model(kind: AgentKind, provider_id: &str, own: Option<&str>, models: &[Model]) -> Option<String> {
+    let given = own.filter(|id| provider_id == "opencode" && id.ends_with("-free"));
+    given.map(str::to_owned).or_else(|| cheap_model(kind, provider_id, models))
+}
+
+/// The cheapest model of those its provider lists. None when no such model is listed.
+fn cheap_model(kind: AgentKind, provider_id: &str, models: &[Model]) -> Option<String> {
     let tokens: &[&str] = match kind {
         AgentKind::Claude => &["haiku"],
         AgentKind::Codex => &["mini", "nano", "small"],
@@ -440,6 +447,14 @@ mod tests {
         // "gemini" contains "mini", but isn't a mini model.
         let gemini = listed("gemini-4-neon", "Gemini 4 Neon");
         assert_eq!(cheap_model(AgentKind::Antigravity, "antigravity", &[gemini]), None);
+    }
+
+    #[test]
+    fn a_conversation_on_a_free_model_has_no_other_read_it() {
+        let models = [listed("opencode/gpt-6-mini-free", "GPT-6 Mini Free"), listed("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free")];
+        let small = |own: &str| small_model(AgentKind::OpenCode, "opencode", Some(own), &models);
+        assert_eq!(small("deepseek-v4.1-flash-free").as_deref(), Some("deepseek-v4.1-flash-free"));
+        assert_eq!(small("claude-opus-5-6").as_deref(), Some("gpt-6-mini-free"));
     }
 
     #[test]

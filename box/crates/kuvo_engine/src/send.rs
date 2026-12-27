@@ -464,7 +464,7 @@ async fn take(
                 None => None,
             };
             let force = engine.holds(session)
-                || engine.project_backlog(session).await
+                || engine.has_backlog(session).await
                 || !request.immediate && queue::limit::admit(engine, place.target(), session, request.prompt.delivery).await.map_err(disk_failure)?;
             admitted = engine
                 .queues

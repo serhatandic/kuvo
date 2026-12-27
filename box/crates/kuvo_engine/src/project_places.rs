@@ -74,6 +74,10 @@ impl Engine {
     /// `session` has one: what's sent to it goes, and what waited with [`Engine::release`]. Whether
     /// it had none until now.
     pub fn has_model(&self, session: &str) -> bool {
+        // (Its messages go behind those that waited from here on, with no moment in between.)
+        if self.waits_for_model(session) && let Ok(mut awaited) = self.awaited_model.lock() {
+            awaited.insert(session.to_owned());
+        }
         self.awaits_model.lock().is_ok_and(|mut held| held.remove(session).is_some())
     }
 
@@ -91,11 +95,18 @@ impl Engine {
         self.project_holds(session) || self.waits_for_model(session)
     }
 
-    /// A session in a project put here with messages still waiting from when it held: a new one
-    /// waits behind them, so they go in order.
-    pub(crate) async fn project_backlog(&self, session: &str) -> bool {
-        self.project_places.get().is_some_and(|places| places.placed(session))
-            && self.queues.get(session).await.is_ok_and(|queue| queue.has_waiting())
+    /// A session with messages still waiting from when it held, for its project or for a model: a
+    /// new one waits behind them, so they go in order.
+    pub(crate) async fn has_backlog(&self, session: &str) -> bool {
+        let awaited = self.awaited_model.lock().is_ok_and(|awaited| awaited.contains(session));
+        if !awaited && !self.project_places.get().is_some_and(|places| places.placed(session)) {
+            return false;
+        }
+        let waits = self.queues.get(session).await.is_ok_and(|queue| queue.has_waiting());
+        if awaited && !waits && let Ok(mut awaited) = self.awaited_model.lock() {
+            awaited.remove(session);
+        }
+        waits
     }
 
     /// `session`'s project as its page tells it (`project`), where it's one put here.

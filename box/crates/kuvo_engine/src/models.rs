@@ -1387,7 +1387,7 @@ pub(crate) async fn starting_here_with(
     if !matches!(purpose, StartFor::Conversation)
         && wanted.is_none() && chosen.agent.as_deref() != Some(kuvo_store::new_sessions::OPENCODE)
     {
-        let own = agents.as_ref().filter(|agents| agents.listing().is_empty()).and(catalog.as_deref()).and_then(Catalog::own);
+        let own = agents.as_ref().filter(|agents| agents.listing().is_empty() && !agents.opencode_removed()).and(catalog.as_deref()).and_then(Catalog::own);
         wanted = Some(own?);
     }
     let starting = settle_starting(
