@@ -56,7 +56,7 @@ fn said(key: &str, created: f64, words: String) -> Drawn {
         finish: None,
         error: None,
         metadata: None,
-    })
+    }.into())
 }
 
 /// A file that came with a message, as its tile. One that isn't on this computer has no address.
@@ -110,7 +110,7 @@ impl Chat {
                 let key = format!("group-chat-message-{}", m.sequence);
                 let created = m.at.as_f64().unwrap_or_default();
                 let drawn = match m.kind {
-                    MessageKind::User => Some(Drawn::User(yours(key.clone(), m))),
+                    MessageKind::User => Some(Drawn::User(yours(key.clone(), m).into())),
                     MessageKind::Speech | MessageKind::Question | MessageKind::Result => Some(said(&key, created, m.text.clone())),
                     _ => None,
                 };
