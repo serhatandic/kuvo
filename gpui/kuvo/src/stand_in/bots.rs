@@ -87,64 +87,59 @@ pub struct Bots {
     pub pin_changes: Vec<String>,
 }
 
-/// Chief, as a box keeps it: its id, and how far the setup has got with what it shows around.
+/// Chief, as a box keeps it: its id, and what it has to think with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Primary {
     pub bot: String,
     /// Chief's computer has a coding agent signed in.
     pub signed_in: bool,
-    /// A sign-in started from here is under way (its window open).
-    pub signing_in: bool,
-    /// The first session is running, not yet finished.
-    pub session_running: bool,
-    pub session_run: bool,
-    pub computer_added: bool,
-    pub bot_made: bool,
-    /// × was taken (`onboardingDismissed`).
-    pub dismissed: bool,
-    /// How many times × was sent.
-    pub dismissals: u32,
+    /// Who'll answer once it's here ("Claude Code"), while Chief has no model.
+    pub comes: Option<String>,
+    /// How it stands with a model that needs no account.
+    pub free: Free,
+    /// The computer Chief lives on, by its key, where it isn't this one.
+    pub computer: Option<String>,
     /// A box from before the guide (`bots.primary` alone): it names Chief, nothing more.
     pub older: bool,
 }
 
-impl Primary {
-    /// Its getting-started part is over: put away, or the steps the setup needs done.
-    pub fn onboarding_done(&self) -> bool {
-        self.dismissed || (self.signed_in && self.session_run)
-    }
+/// A model that needs no account, as the box has it (`free.model`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Free {
+    #[default]
+    Offered,
+    Coming,
+    Failed,
+    Learns,
+    None,
+    Given,
+}
 
+impl Primary {
     /// What a box says to draw around its conversation (`primaryGuide`), in a box's words.
-    fn guide(&self, name: &str) -> Value {
+    fn guide(&self) -> Value {
         let mut guide = json!({});
-        if !self.signed_in {
-            guide["signIn"] = json!({
-                "words": format!("Sign in to a coding agent to start talking to {name}"),
-                "agents": [{ "account": "claude-code", "name": "Claude Code" }, { "account": "codex-cli", "name": "Codex" }],
-                "more": "More agents…",
-            });
+        if self.signed_in {
+            return guide;
         }
-        if !self.onboarding_done() {
-            guide["starters"] = json!(["Open a project", "What can Kuvo do?", "Make a bot that runs on a schedule"]);
+        if self.free != Free::Given {
+            guide["signIn"] = json!({ "words": "I need one agent to start.", "agents": [{ "account": "claude-code", "name": "Claude Code" }], "more": "More agents…" });
         }
-        if !self.dismissed {
-            let state = |done: bool, going: bool| if done { "done" } else if going { "underWay" } else { "toDo" };
-            let step = |id: &str, title: &str, state: &str, optional: bool, opens: &str| json!({ "id": id, "title": title, "state": state, "optional": optional, "opens": opens });
-            let needed = self.signed_in && self.session_run;
-            let all = needed && self.computer_added && self.bot_made;
-            let mut checklist = json!({ "title": if all { "Setup complete" } else if needed { "Ready to go" } else { "Get started with Kuvo" }, "items": [
-                step("agentSignedIn", "Connect a coding agent", state(self.signed_in, self.signing_in), false, "accounts"),
-                step("firstSessionRun", "Run your first session", state(self.session_run, self.session_running), false, "session"),
-                step("computerAdded", "Add another computer", state(self.computer_added, false), true, "computer"),
-                step("firstBotMade", "Make another bot", state(self.bot_made, false), true, "bot"),
-            ] });
-            if needed {
-                checklist["ready"] = json!(true);
-            }
-            if all {
-                checklist["complete"] = json!(true);
-            }
-            guide["checklist"] = checklist;
+        if let Some(computer) = &self.computer {
+            guide["signIn"]["computer"] = json!(computer);
+            return guide;
+        }
+        guide["free"] = match self.free {
+            Free::Offered => json!({ "state": "offered", "label": "Use a Free Model" }),
+            Free::Coming => json!({ "state": "coming", "words": "Free models need no account. I’ll start on one that doesn’t learn from what you send.", "now": "Installing OpenCode, which runs them" }),
+            Free::Failed => json!({ "state": "failed", "words": "OpenCode couldn’t be downloaded: there’s no connection.", "label": "Try Again" }),
+            Free::Learns => json!({ "state": "learns", "words": "Every model that’s free right now may learn from what you send. This would be Big Pickle.", "model": "Big Pickle", "label": "Use It Anyway" }),
+            Free::None => json!({ "state": "none", "words": "OpenCode has no free model right now." }),
+            Free::Given => json!({ "state": "given", "words": "I’m on Hy4.1 flash. It’s free, and doesn’t learn from what you send.", "model": "Hy4.1 flash" }),
+        };
+        let comes = if self.free == Free::Coming { Some("a free model") } else { self.comes.as_deref() };
+        if let Some(name) = comes {
+            guide["comes"] = json!({ "name": name, "words": format!("Goes to {name} as soon as it’s ready") });
         }
         guide
     }
@@ -386,6 +381,11 @@ impl Bots {
     pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, projects: &[(String, String)], market: &super::marketplace::Market, now: f64) -> Option<(u16, Value)> {
         let segments: Vec<&str> = route.split('/').collect();
         Some(match (method, segments.as_slice()) {
+            // A model that needs no account (`free.model`), asked for or not any more.
+            ("POST" | "DELETE", ["kuvo", "free-model"]) if let Some(primary) = &mut self.primary => {
+                primary.free = if method == "DELETE" { Free::Offered } else if body["learns"] == json!(true) { Free::Given } else { Free::Coming };
+                (200, json!({}))
+            }
             ("GET", ["kuvo", "bots"]) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
             ("GET", ["kuvo", "bots"]) => {
                 // The lists, empty too; none of the three while it can't check its seals (as a box does).
@@ -398,11 +398,10 @@ impl Bots {
                     }
                 }
                 if let Some(primary) = &self.primary {
-                    let name = self.bots.iter().chain(&self.elsewhere).find(|bot| bot["id"] == json!(primary.bot)).and_then(|bot| bot["name"].as_str()).unwrap_or("Chief").to_owned();
                     said["primaryBot"] = json!(primary.bot);
                     if !primary.older {
-                        said["primaryOnboardingDone"] = json!(primary.onboarding_done());
-                        said["primaryGuide"] = primary.guide(&name);
+                        said["primaryOnboardingDone"] = json!(primary.signed_in);
+                        said["primaryGuide"] = primary.guide();
                     }
                 }
                 if self.primary.is_none() && self.primary_coming {
@@ -669,18 +668,6 @@ impl Bots {
         let base = change.remove("jobBase");
         if body.get("name").is_some_and(|name| name.as_str().is_none_or(|name| name.trim().is_empty())) {
             return (400, explained(bot_words::NEEDS_NAME));
-        }
-        // Chief's checklist put away for good (`bots.primary.dismiss`), as a box takes it.
-        if body.get("onboardingDismissed").is_some() {
-            return match self.primary.as_mut().filter(|primary| primary.bot == id) {
-                Some(primary) if body["onboardingDismissed"] == json!(true) && change.len() == 1 => {
-                    primary.dismissed = true;
-                    primary.dismissals += 1;
-                    let bot = self.bots.iter().find(|bot| bot["id"] == json!(id)).map(said);
-                    (200, json!({ "bot": bot }))
-                }
-                _ => (400, json!({ "message": "This bot has no getting-started checklist to dismiss." })),
-            };
         }
         if let Some(refusal) = unknown(body, &[]) {
             return refusal;

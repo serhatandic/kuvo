@@ -129,7 +129,7 @@ impl Workspace {
     /// Opens the search (one open already takes the keyboard again).
     pub fn open_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TextField>> {
         // (Nor under a sheet, which covers it.)
-        if self.first_run().is_some() || self.awaits_box() || self.sheet_is_up(cx) {
+        if self.opening.is_some() || self.awaits_box() || self.sheet_is_up(cx) {
             return None;
         }
         if let Some(search) = &self.quick_search {
@@ -180,7 +180,7 @@ impl Workspace {
             || self.image_viewer.read(cx).is_open()
     }
 
-    /// Puts it away where the window has nothing to search (the first run, a box not reached yet),
+    /// Puts it away where the window has nothing to search (its first minutes, a box not reached yet),
     /// and where the keyboard went elsewhere (another shortcut's place, a sheet): it stays there.
     pub(super) fn dismiss_hidden_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &self.quick_search else { return };
@@ -188,8 +188,8 @@ impl Workspace {
             self.quick_search = None;
             return;
         }
-        let focus = match self.first_run() {
-            Some(run) => run.focus_handle(cx),
+        let focus = match self.opening() {
+            Some(opening) => opening.focus_handle(cx),
             None if self.awaits_box() => self.focus.clone(),
             None => return,
         };

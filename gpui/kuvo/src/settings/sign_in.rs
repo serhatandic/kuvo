@@ -264,6 +264,11 @@ impl SignIn {
             && is_page(&attempt.url))
     }
 
+    /// Whether it ends on something to paste here, its field open.
+    pub(crate) fn pastes(&self) -> bool {
+        self.pasting
+    }
+
     pub fn step(&self) -> &Step {
         &self.step
     }

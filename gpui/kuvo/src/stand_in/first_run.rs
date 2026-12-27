@@ -15,9 +15,9 @@ const DAY: f64 = 24.0 * 60.0 * 60_000.0;
 pub enum Scenario {
     /// A new computer: no coding agent installed, nothing signed in, only the free models run.
     Nothing,
-    /// Several agents: two signed in, one whose sign-in ended, one signed out.
+    /// The sample box, with several agents: two signed in, one whose sign-in ended, one signed out.
     Crowded,
-    /// A model runs already and nothing needs you: every sign-in there is works.
+    /// The sample box, where a model runs already and nothing needs you: every sign-in there is works.
     Running,
     /// Two agents ready (Claude Code, Codex), one signed out (Grok Build), two not installed.
     Mixed,
@@ -68,11 +68,13 @@ pub struct FirstRun {
     pub folders_fail: bool,
     /// The folders New Folder… made (`POST kuvo/folders {"in", "name"}`), by their full paths.
     pub made_folders: Vec<String>,
+    /// How many things to do first it finds in its projects (none: it can't say now, `503`).
+    pub jobs: Option<usize>,
 }
 
 impl Default for FirstRun {
     fn default() -> FirstRun {
-        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, free: false, only_free: false, no_folders: false, folders_fail: false, made_folders: Vec::new() }
+        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, free: false, only_free: false, no_folders: false, folders_fail: false, made_folders: Vec::new(), jobs: Some(3) }
     }
 }
 

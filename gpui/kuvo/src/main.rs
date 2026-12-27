@@ -203,7 +203,7 @@ fn main() {
             window_min_size: Some(size(px(720.), px(480.))),
             ..Default::default()
         };
-        let opened = if stand_in() {
+        let opened = if stand_in() && first_run().is_none() {
             let (boxes, first) = stand_in_boxes();
             cx.open_window(options, |window, cx| {
                 Theme::init(kuvo::yours::appearance(Appearance::of(window), cx), cx);
@@ -222,8 +222,12 @@ fn main() {
             })
         } else {
             // This computer's Kuvo, set up where it isn't yet, then the app.
-            kuvo::usage_note::launched(launched, cx);
-            let opens = opens();
+            let opens = if stand_in() {
+                stand_in_opens()
+            } else {
+                kuvo::usage_note::launched(launched, cx);
+                opens()
+            };
             cx.open_window(options, |window, cx| {
                 Theme::init(kuvo::yours::appearance(Appearance::of(window), cx), cx);
                 kuvo::yours::follow_system(window);
@@ -522,26 +526,68 @@ fn your_boxes(root: &str, app_id: &str) -> Result<(Boxes, BoxClient), String> {
     first.map(|first| (boxes, first)).ok_or_else(|| missing.unwrap_or_else(|| format!("Kuvo isn't set up on {}.", kuvo_box::place::LOCAL_LABEL)))
 }
 
-/// The made-up box; with `--first-run <nothing|crowded|running>`, one whose first run hasn't been
-/// had, standing so. Its other computers are made up too, reached as it says (no relay, no key).
+/// The made-up box. Its other computers are made up too, reached as it says (no relay, no key).
 #[cfg(feature = "stand-in")]
 fn stand_in_boxes() -> (Boxes, BoxClient) {
-    use kuvo::stand_in::{Replies, StandIn, first_run::Scenario};
-    let arguments = arguments();
-    let first_run = arguments.iter().position(|argument| argument == "--first-run").map(|at| {
-        let name = arguments.get(at + 1).map(String::as_str).unwrap_or("crowded");
-        Scenario::named(name).unwrap_or_else(|| {
-            eprintln!("There's no first run “{name}”. Use nothing, crowded or running.");
-            std::process::exit(2);
-        })
-    });
-    let stand_in = match first_run {
-        Some(scenario) => StandIn::first_run(Replies::Live, kuvo::time::now_ms(), scenario),
-        None => StandIn::new(Replies::Live),
-    };
+    use kuvo::stand_in::{Replies, StandIn};
+    answering(StandIn::new(Replies::Live))
+}
+
+#[cfg(feature = "stand-in")]
+fn answering(stand_in: kuvo::stand_in::StandIn) -> (Boxes, BoxClient) {
     let boxes = kuvo::home::stand_in_boxes(stand_in);
     let first = boxes.nearest().expect("the stand-in is the nearest box");
     (boxes, first)
+}
+
+/// With `--first-run <name>`, how the made-up computer stands as the app is first opened on it.
+fn first_run() -> Option<String> {
+    let mut arguments = arguments().into_iter().skip_while(|argument| argument != "--first-run");
+    arguments.next().map(|_| arguments.next().unwrap_or_else(|| "crowded".into()))
+}
+
+/// The app's first minutes on a made-up computer: its made-up installer takes about as long as a
+/// real one, and then the made-up box answers. `moving`: it moves an earlier Kuvo Code there;
+/// `stopped`: it can't set it up.
+#[cfg(feature = "stand-in")]
+fn stand_in_opens() -> Opens {
+    use kuvo::stand_in::{Replies, StandIn, first_run::Scenario};
+    use kuvo_box::install::{OnlyAttaches, stand_in::Bundle};
+    let name = first_run().unwrap_or_default();
+    let scenario = match name.as_str() {
+        "moving" | "stopped" => Scenario::Nothing,
+        name => Scenario::named(name).unwrap_or_else(|| {
+            eprintln!("There's no first run “{name}”. Use nothing, crowded, running, moving or stopped.");
+            std::process::exit(2);
+        }),
+    };
+    let folder = std::env::temp_dir().join(format!("kuvo-first-run-{}", std::process::id()));
+    let bundle = Bundle::make(&folder, "run.kuvo.code.trial.first-run");
+    let steps = ["Checking this computer", "Copying your sessions and settings", "Bringing your sessions up to date", "Checking nothing is missing", "Finishing up"];
+    let step = |(ix, title): (usize, &&str)| format!(r#"{{"step":"step{ix}","title":"{title}","index":{},"of":{}}}"#, ix + 1, steps.len());
+    let moves: Vec<String> = steps.iter().enumerate().map(step).chain([r#"{"result":"done","verdict":"ours","started":true,"status":{}}"#.into()]).collect();
+    bundle.takes("status", 0.7).takes("new", 1.8).takes("move", 2.5);
+    if name == "moving" {
+        let listed: Vec<String> = steps.iter().enumerate().map(|(ix, title)| format!(r#"{{"step":"step{ix}","title":"{title}"}}"#)).collect();
+        bundle.says("status", None, 0, &[&format!(r#"{{"verdict":"app-07","verb":"move","status":{{"steps":[{}]}}}}"#, listed.join(","))]);
+    } else {
+        bundle.says("status", None, 0, &[r#"{"verdict":"fresh","verb":"new","status":{}}"#]);
+    }
+    bundle.says("move", None, 0, &moves.iter().map(String::as_str).collect::<Vec<_>>());
+    bundle.says("new", None, 0, &[r#"{"step":"engine"}"#, r#"{"result":"done","verdict":"ours","started":true,"status":{}}"#]);
+    if name == "stopped" {
+        bundle.says("new", None, 1, &[r#"{"step":"engine"}"#, r#"{"result":"failed","message":"This computer is offline, so Kuvo’s engine can’t be downloaded. Connect to the internet, then try again."}"#]);
+    }
+    // (Its script needs a shell to run it: elsewhere the box is there at once.)
+    let installer = if cfg!(unix) { Installer::for_app(&bundle.executable(), Some(".kuvo-trial-first-run"), &folder) } else { Err(OnlyAttaches(String::new())) };
+    let stand_in = if name == "moving" { StandIn::new(Replies::Live) } else { StandIn::first_run(Replies::Live, kuvo::time::now_ms(), scenario) };
+    let attach = move || if name == "stopped" { Err("Kuvo isn’t running on this computer.".into()) } else { Ok(answering(stand_in.clone())) };
+    Opens { installer, attach: Arc::new(attach), waits_within: kuvo::launch::WAITS_WITHIN }
+}
+
+#[cfg(not(feature = "stand-in"))]
+fn stand_in_opens() -> Opens {
+    unreachable!("built without the stand-in box")
 }
 
 /// A made-up updater for the stand-in's app: it updates itself, and was last checked an hour ago.

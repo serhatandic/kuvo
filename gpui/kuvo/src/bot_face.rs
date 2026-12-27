@@ -531,7 +531,8 @@ pub fn look(id: &str, face: &str, sight: Sight, cx: &mut App) {
 }
 
 /// The creature drawn as `from` until now is bot `to` from here on, wherever that's drawn: it goes
-/// on as it moves and looks now, and plays the change to what `to` was last said to be doing.
+/// on as it moves and looks now, and plays the change to what `to` was last said to be doing. What
+/// it has finished isn't played: that's what whoever looks at it comes to now.
 pub fn becomes(from: &str, to: &str, cx: &mut App) {
     let now = cx.background_executor().now();
     let reduced = cx.reduce_motion();
@@ -547,7 +548,7 @@ pub fn becomes(from: &str, to: &str, cx: &mut App) {
     creature.viewers.extend(was.viewers);
     if let Some(mut living) = was.lively {
         living.catch_up(now, reduced);
-        if let Some(told) = told {
+        if let Some(told) = told.filter(|told| told.state != State::Done) {
             living.apply(told, now);
         }
         creature.lively = Some(living);

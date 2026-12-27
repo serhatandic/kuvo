@@ -37,8 +37,9 @@ pub fn lights(window: &gpui::Window) -> Pixels {
     if window.is_fullscreen() { px(0.) } else { px(LIGHTS) }
 }
 
-/// `column`: how wide the column under it is, while it shows; `narrow`: as a strip.
-pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, window: &gpui::Window, cx: &mut Context<Workspace>) -> AnyElement {
+/// `column`: how wide the column under it is, while it shows; `narrow`: as a strip; `slides`: how far
+/// it still is from its place.
+pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, slides: Option<Pixels>, window: &gpui::Window, cx: &mut Context<Workspace>) -> AnyElement {
     let viewport = window.viewport_size();
     let frame = crate::chrome::Frame::current(window, cx);
     let mac = matches!(frame, crate::chrome::Frame::Mac);
@@ -167,6 +168,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
                 .items_center()
                 .gap(space::S1_5)
                 .h_full()
+                .when_some(slides, |zone, by| zone.relative().left(by))
                 .child(start)
                 .when_some(over, |zone, width| zone
                     .map(|zone| if mac { zone.w(width) } else { zone.min_w(width) })

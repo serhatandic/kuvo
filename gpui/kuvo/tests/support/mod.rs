@@ -1,6 +1,19 @@
 //! Helpers shared by the app's tests.
 
+use std::time::Duration;
+
 use gpui::{Entity, VisualTestContext};
+
+/// `seconds` of the test's clock at 60 frames a second, each frame delivered.
+#[allow(dead_code)]
+pub fn run_for(cx: &mut VisualTestContext, seconds: f32) {
+    for _ in 0..(seconds * 60.).round() as usize {
+        cx.executor().advance_clock(Duration::from_micros(16_667));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
 
 /// Runs the window until `done`, waiting (on no clock) for what the follows' own threads hand on:
 /// each time it's still not done, until `view` is told something again.

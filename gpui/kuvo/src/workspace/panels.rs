@@ -437,7 +437,7 @@ impl Workspace {
     /// its computer. (One whose Kuvo is too old for this app has an empty list there, and the way to
     /// everything else.)
     pub fn sidebar_available(&self) -> bool {
-        self.first_run().is_none() && !self.awaits_box()
+        !self.awaits_box()
     }
 
     pub(super) fn panel_shown(&self) -> bool {

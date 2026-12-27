@@ -316,6 +316,15 @@ impl Workspace {
         true
     }
 
+    /// Whether he's still on his way: the bots aren't read yet, or his box is making him.
+    pub(super) fn chief_comes(&self, cx: &App) -> bool {
+        match self.area_view(Area::Bots).map(|view| view.read(cx).bots()) {
+            Some(Reading::Ready(bots)) => bots.primary_coming,
+            Some(Reading::NotYet) => true,
+            _ => false,
+        }
+    }
+
     /// Whether the window waits for Chief's conversation, to open on it. (A computer that can't be
     /// reached says so in its place.)
     pub(super) fn awaits_chief(&self) -> bool {
@@ -334,12 +343,7 @@ impl Workspace {
         self.restoring_now = true;
         let opened = !elsewhere && self.open_chief(window, cx);
         self.restoring_now = false;
-        let comes = match self.area_view(Area::Bots).map(|view| view.read(cx).bots()) {
-            Some(Reading::Ready(bots)) => bots.primary_coming,
-            Some(Reading::NotYet) => true,
-            _ => false,
-        };
-        if elsewhere || opened || !comes {
+        if elsewhere || opened || !self.chief_comes(cx) {
             self.chief_first = false;
             self.chief_waits = None;
             return;
@@ -364,19 +368,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The bot conversation kept for Bots, where it's Chief's: what its box says to draw around
-    /// it (a checklist × put away here gone at once).
+    /// The bot conversation kept for Bots, where it's Chief's: what his box says to draw around it.
     fn show_chief_guide(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = &self.bot_chat else { return };
+        let Some(chat) = &self.bot_chat else { return self.follow_chief_guide(cx) };
         let (view, bot) = (chat.view.clone(), chat.bot.clone());
         let said = self.area_view(Area::Bots).and_then(|area| {
             let Reading::Ready(bots) = area.read(cx).bots() else { return None };
             bots.primary.clone().filter(|primary| primary.bot == bot).map(|primary| primary.guide)
         });
-        let shown = said.map(|mut guide| {
-            if self.chief_dismissed.contains(&bot) {
-                guide.checklist = None;
-            }
+        let shown = said.map(|guide| {
             let this = cx.entity().downgrade();
             crate::chief::Shown {
                 guide,
@@ -386,73 +386,33 @@ impl Workspace {
             }
         });
         view.update(cx, |view, cx| view.set_chief(shown, cx));
+        self.follow_chief_guide(cx);
     }
 
     /// What's asked from around Chief's conversation.
     pub fn chief_act(&mut self, act: crate::chief::Act, window: &mut Window, cx: &mut Context<Self>) {
         use crate::chief::Act;
         match act {
-            Act::SignIn { account, .. } => {
-                // (On Chief's own computer, where it lives elsewhere.)
-                let chiefs = self.primary_bot(cx).and_then(|primary| primary.guide.sign_in.and_then(|said| said.computer));
+            Act::SignIn { computer: None } => self.open_plans(cx),
+            // (On his own computer, where he lives elsewhere.)
+            Act::SignIn { computer: Some(computer) } => {
                 self.show_setting(crate::settings::ACCOUNTS, window, cx);
                 if let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned()) {
-                    settings.update(cx, |settings, cx| settings.sign_in_to(&account, chiefs.as_deref(), cx));
+                    settings.update(cx, |settings, cx| settings.reveal_account("", &computer, cx));
                 }
             }
-            Act::MoreAgents => self.show_setting(crate::settings::ACCOUNTS, window, cx),
-            Act::Starter(words) => {
-                let Some(composer) = self.bot_chat().map(|(_, view)| view.read(cx).composer().clone()) else { return };
-                composer.update(cx, |composer, cx| {
-                    composer.restore(&words, &[], cx);
-                    composer.send(cx);
-                });
-            }
-            Act::Open(opens) => match opens.as_str() {
-                "accounts" => self.show_setting(crate::settings::ACCOUNTS, window, cx),
-                "session" => self.new_session(None, window, cx),
-                "computer" => self.show_in_computers("add", window, cx),
-                "bot" => {
-                    self.restoring.bot = None;
-                    self.in_bot_chat = false;
-                    if let Some(view) = self.area_view(Area::Bots).cloned() {
-                        view.update(cx, |view, cx| view.select(Some("new".into()), cx));
-                    }
-                    self.show_area(Area::Bots, window, cx);
-                }
-                // (One a newer box names: nowhere this app knows.)
-                _ => {}
-            },
-            Act::Dismiss => self.dismiss_chief_checklist(cx),
+            Act::FreeModel { learns } => self.want_free_model(learns, cx),
         }
     }
 
-    /// × on Chief's checklist: gone at once, and the box told once to put it away for good. Should
-    /// the box not take it, it comes back.
-    fn dismiss_chief_checklist(&mut self, cx: &mut Context<Self>) {
-        let Some(primary) = self.primary_bot(cx) else { return };
-        let bot = primary.bot;
-        if !self.chief_dismissed.insert(bot.clone()) {
-            return;
-        }
-        self.show_chief_guide(cx);
+    /// Chief on a model that needs no account: his guide says how it goes from here.
+    fn want_free_model(&mut self, learns: bool, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let taken = |this: &mut Workspace, bot: &str, taken: bool, cx: &mut Context<Workspace>| {
-            if !taken {
-                this.chief_dismissed.remove(bot);
-                this.show_chief_guide(cx);
-            }
-        };
         if !self.live {
-            let done = client.dismiss_onboarding(&bot).is_ok();
-            taken(self, &bot, done, cx);
+            client.want_free_model(learns).ok();
             return;
         }
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let asked = bot.clone();
-            let done = cx.background_executor().spawn(async move { client.dismiss_onboarding(&asked).is_ok() }).await;
-            this.update(cx, |this, cx| taken(this, &bot, done, cx)).ok();
-        }));
+        self.tasks.push(cx.background_spawn(async move { client.want_free_model(learns).ok(); }));
     }
 
     /// ⌃1: Bots opens on Chief's conversation, unless you were last at another
@@ -491,6 +451,7 @@ impl Workspace {
         self.wire_open_workers(cx);
         self.prune_session_popover(cx);
         self.show_chief_guide(cx);
+        self.close_opening(false, window, cx);
         if self.chief_when_listed && self.bots_read(cx) {
             // (Read: Chief named or not, the wait is over.)
             self.chief_when_listed = false;

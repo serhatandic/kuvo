@@ -115,7 +115,8 @@ impl Workspace {
         self.news.due
             && !self.news.asking
             && self.on_this_computer()
-            && matches!(self.welcome, Welcome::Had)
+            && matches!(self.welcome, Welcome::Known)
+            && self.opening.is_none()
             && !self.is_restoring()
             && !self.chief_first
             && self.restoring.bot.is_none()

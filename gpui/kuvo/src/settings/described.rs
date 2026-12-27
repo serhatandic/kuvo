@@ -643,12 +643,12 @@ pub(super) fn sign_in_sheet(page: &Page, account: &str, computer: Option<&str>) 
         .map(|(sheet, title)| account_act(sheet, title))
 }
 
-/// The key of the row with the account `known` (`account-agents-codex-cli`) of `computer` (its key;
-/// empty: the window's).
+/// The key of the row with the account `known` (`account-agents-codex-cli`; empty: whichever comes
+/// first) of `computer` (its key; empty: the window's).
 pub(super) fn account_row(page: &Page, known: &str, computer: &str) -> Option<String> {
     let is_it = |on: &Value| {
         let there = if computer.is_empty() { on["here"] == true } else { on["computer"] == computer };
-        there && format!("account-{}-{}", on["side"].as_str().unwrap_or_default(), on["account"].as_str().unwrap_or_default()) == known
+        there && (known.is_empty() || format!("account-{}-{}", on["side"].as_str().unwrap_or_default(), on["account"].as_str().unwrap_or_default()) == known)
     };
     page.rows().find(|row| row.value.as_ref().and_then(|value| value["on"].as_array()).into_iter().flatten().any(is_it)).map(|row| key(&row.id))
 }

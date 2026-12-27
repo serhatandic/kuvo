@@ -214,6 +214,7 @@ impl Workspace {
             .px(space::S2)
             .pt(space::S1_5)
             .pb(space::S2)
+            .children(self.coming_row(cx))
             .child(self.queue_row(cx))
             .child(
                 div().flex().items_center().gap(space::S1_5).h(px(40.)).pt(space::S1).pl(space::S1)

@@ -1,0 +1,361 @@
+//! The small card beside a plan, for what its sign-in wants here: a key, a code, or which way in.
+//! A maker's plans and regions are chosen in it, and every other provider is found in it. What
+//! goes on in the browser alone never opens one.
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
+use kuvo_ui::{
+    ActiveTheme as _, Button, ButtonSize, Icon, IconName, IconSize, PickerItem, PickerList, Raised as _, SearchField, Segment, Segmented, StyledType as _, TextField, TypeSize,
+    anchor::{Placement, Popover},
+    small::spinner,
+    text_field::TextFieldEvent,
+    theme::space,
+};
+
+use super::Opening;
+use super::accounts::{Keyed, Maker, Now, Row, mark};
+use super::plans::tile_name;
+
+const WIDTH: f32 = 372.;
+/// How many of the other providers are listed before some are typed for.
+const LISTED: usize = 6;
+
+pub(super) struct Card {
+    /// The name of the tile or chip it opens from.
+    beside: SharedString,
+    of: Of,
+}
+
+enum Of {
+    /// One account's sign-in, by its key.
+    Account(String),
+    /// A maker's plan: which of its ways in, by its account's key.
+    Maker { id: String, way: String },
+    /// Every other provider, and the one picked of them.
+    Others { search: Entity<TextField>, picked: Option<String>, _typed: Subscription },
+}
+
+impl Card {
+    pub fn account(key: &str) -> Self {
+        Self { beside: tile_name(key), of: Of::Account(key.to_owned()) }
+    }
+
+    /// The account whose sign-in it holds.
+    fn key(&self) -> Option<&str> {
+        match &self.of {
+            Of::Account(key) | Of::Maker { way: key, .. } => Some(key),
+            Of::Others { picked, .. } => picked.as_deref(),
+        }
+    }
+
+    pub fn is_of(&self, key: &str) -> bool {
+        self.key() == Some(key)
+    }
+}
+
+impl Opening {
+    pub(super) fn open_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        // (From here the field in it takes the keyboard.)
+        self.wants_focus = Some(self.sign_ins.read(cx).focus().clone());
+        self.card = Some(card);
+        cx.notify();
+    }
+
+    /// Puts it away. A sign-in that only waited for something typed in it goes with it; one that
+    /// goes on elsewhere (an install, a page in the browser) goes on.
+    pub(super) fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card.take() else { return };
+        if let Some(key) = card.key() {
+            let only_here = self.sign_ins.read(cx).row_of(key, cx).is_some_and(|row| matches!(row.now, Now::Asks { browser: false, .. } | Now::Stopped { .. }));
+            if only_here {
+                let key = key.to_owned();
+                self.sign_ins.update(cx, |sign_ins, cx| sign_ins.cancel(&key, cx));
+            }
+        }
+        // (To what it opened from, where that's seen to have the keyboard: after a click Return is the way on.)
+        let back = if window.last_input_was_keyboard() { self.place_of(&card.beside, cx) } else { self.focus_handle(cx) };
+        window.focus(&back, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_card_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.card.as_ref().is_some_and(|card| card.is_of(key)) {
+            self.close_card(window, cx);
+        }
+    }
+
+    /// What the sign-ins ask for is shown as it comes, once each, where nothing else is open; what's
+    /// signed in or given up is put away.
+    pub(super) fn follow_cards(&mut self, cx: &mut Context<Self>) {
+        let sign_ins = self.sign_ins.read(cx);
+        let asking = sign_ins.asking(cx);
+        let over = self.card.as_ref().and_then(Card::key).is_some_and(|key| {
+            sign_ins.row_of(key, cx).is_none_or(|row| matches!(row.now, Now::In) || (self.asked.contains(key) && matches!(row.now, Now::Out { .. })))
+        });
+        if over && self.card.take().is_some() {
+            self.wants_focus = Some(sign_ins.focus().clone());
+        }
+        let keyed = sign_ins.keyed();
+        self.asked.retain(|key| asking.contains(key));
+        for key in asking {
+            if !self.asked.insert(key.clone()) || self.card.is_some() {
+                continue;
+            }
+            let maker = keyed.makers.iter().find(|maker| maker.ways.iter().any(|way| way.key == key));
+            let card = match maker {
+                Some(maker) => Card { beside: maker_name(&maker.id), of: Of::Maker { id: maker.id.clone(), way: key } },
+                None => Card::account(&key),
+            };
+            self.open_card(card, cx);
+        }
+    }
+
+    /// A maker's chip pressed: its key is asked for, or its card put away again.
+    pub(super) fn open_maker(&mut self, id: &str, cx: &mut Context<Self>) {
+        let keyed = self.sign_ins.read(cx).keyed();
+        let Some(maker) = keyed.makers.iter().find(|maker| maker.id == id) else { return };
+        let sign_ins = self.sign_ins.read(cx);
+        // (The one in use, or on its way, else its first.)
+        let way = maker.ways.iter().find(|way| sign_ins.in_use(&way.key)).or(maker.ways.first());
+        let Some(way) = way.map(|way| way.key.clone()) else { return };
+        let starts = !sign_ins.in_use(&way);
+        self.open_card(Card { beside: maker_name(id), of: Of::Maker { id: id.to_owned(), way: way.clone() } }, cx);
+        if starts {
+            self.sign_in(&way, cx);
+        }
+    }
+
+    /// What a press on a maker's chip, or on Another provider, does (shots and tests).
+    #[cfg(feature = "stand-in")]
+    pub fn press_maker(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_maker(id, cx);
+    }
+
+    #[cfg(feature = "stand-in")]
+    pub fn press_others(&mut self, cx: &mut Context<Self>) {
+        self.open_other(None, cx);
+    }
+
+    /// Another of its plans or regions.
+    fn pick_way(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(Card { of: Of::Maker { way, .. }, .. }) = &mut self.card else { return };
+        let was = std::mem::replace(way, key.to_owned());
+        if was == key {
+            return;
+        }
+        let key = key.to_owned();
+        self.wants_focus = Some(self.sign_ins.read(cx).focus().clone());
+        self.sign_ins.update(cx, |sign_ins, cx| {
+            if sign_ins.is_in(&key) {
+                sign_ins.cancel(&was, cx);
+            } else {
+                sign_ins.instead(&was, &key, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// The list of every other provider, or one of them that's in use.
+    pub(super) fn open_other(&mut self, picked: Option<String>, cx: &mut Context<Self>) {
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
+        let typed = cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Submit(_) => {
+                if let Some((key, ..)) = this.found(cx).into_iter().next() {
+                    this.pick_other(Some(key), cx);
+                }
+            }
+            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Cancel => {}
+        });
+        let beside = picked.as_deref().map_or_else(|| "opening-others".into(), tile_name);
+        let search_first = picked.is_none().then(|| search.focus_handle(cx));
+        self.open_card(Card { beside, of: Of::Others { search, picked, _typed: typed } }, cx);
+        if search_first.is_some() {
+            self.wants_focus = search_first;
+        }
+    }
+
+    /// One of them, or back to the list.
+    fn pick_other(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        let Some(Card { of: Of::Others { picked, search, .. }, .. }) = &mut self.card else { return };
+        let was = std::mem::replace(picked, key.clone());
+        self.wants_focus = Some(if key.is_some() { self.sign_ins.read(cx).focus().clone() } else { search.focus_handle(cx) });
+        self.sign_ins.update(cx, |sign_ins, cx| {
+            if let Some(was) = was.filter(|was| !sign_ins.is_in(was)) {
+                sign_ins.cancel(&was, cx);
+            }
+            if let Some(key) = key.filter(|key| !sign_ins.in_use(key)) {
+                sign_ins.act(&key, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// The other providers what's typed names, by their name or what else they're known as.
+    fn found(&self, cx: &gpui::App) -> Vec<(String, String, SharedString)> {
+        let Some(Card { of: Of::Others { search, .. }, .. }) = &self.card else { return Vec::new() };
+        let typed = search.read(cx).text().trim().to_lowercase();
+        let Keyed { others, .. } = self.sign_ins.read(cx).keyed();
+        others.into_iter().filter(|(_, id, name)| typed.is_empty() || name.to_lowercase().contains(&typed) || kuvo_box::welcome::known_as(id).iter().any(|word| word.contains(&typed))).collect()
+    }
+
+    /// The card, where `name` is what it opens from.
+    pub(super) fn card_beside(&mut self, name: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = self.card.as_ref().filter(|card| card.beside == *name)?;
+        let inside = match &card.of {
+            Of::Account(key) => {
+                let row = self.sign_ins.read(cx).row_of(key, cx)?;
+                vec![self.whose(&row, None, false, cx), self.body(row, cx)]
+            }
+            Of::Maker { id, way } => {
+                let keyed = self.sign_ins.read(cx).keyed();
+                let maker = keyed.makers.iter().find(|maker| maker.id == *id)?;
+                let row = self.sign_ins.read(cx).row_of(way, cx)?;
+                let row = Row { name: maker.name.clone(), ..row };
+                let mut inside = vec![self.whose(&row, self.regions(maker, way, cx), false, cx)];
+                inside.extend(self.kinds(maker, way, cx));
+                inside.push(self.body(row, cx));
+                inside
+            }
+            Of::Others { picked: Some(key), .. } => {
+                let row = self.sign_ins.read(cx).row_of(key, cx)?;
+                vec![self.whose(&row, None, card.beside == "opening-others", cx), self.body(row, cx)]
+            }
+            Of::Others { search, picked: None, .. } => {
+                let search = search.clone();
+                vec![self.list(&search, cx)]
+            }
+        };
+        let list = matches!(card.of, Of::Others { picked: None, .. });
+        // (What's typed in a password's field goes to it alone; anywhere else puts the card away.)
+        let shell = div()
+            .id("opening-card")
+            .debug_selector(|| "opening-card".into())
+            .occlude()
+            .w(px(WIDTH))
+            .max_w(window.viewport_size().width - px(16.))
+            .popover_shell(cx)
+            .p(if list { px(0.) } else { px(14.) })
+            .flex()
+            .flex_col()
+            .gap(space::S3)
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_card(window, cx)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(inside);
+        Some(Popover::new(SharedString::from(format!("opening-card-{name}")), Placement::below(), shell).into_any_element())
+    }
+
+    /// Whose it is, what runs it, and where it's sold in several regions, which of them.
+    fn whose(&self, row: &Row, end: Option<AnyElement>, back: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let back = back.then(|| Button::icon_only("opening-card-back", IconName::ChevronLeft, "Back").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.pick_other(None, cx))));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .children(back)
+            .child(mark(row.agent, &row.id).size(px(20.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).truncate().child(row.name.clone()))
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).truncate().child(format!("Runs in {}", row.runs))),
+            )
+            .children(end)
+            .into_any_element()
+    }
+
+    fn regions(&self, maker: &Maker, way: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = maker.ways.iter().find(|one| one.key == way)?;
+        let ways: Vec<_> = maker.ways.iter().filter(|one| one.kind == now.kind).collect();
+        let segments = ways.iter().map(|one| (one.region.clone().unwrap_or_default(), one.key.clone(), one.key == way));
+        (ways.len() > 1).then(|| self.one_of("opening-region", segments, cx))
+    }
+
+    fn kinds(&self, maker: &Maker, way: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = maker.ways.iter().find(|one| one.key == way)?;
+        let mut kinds: Vec<&'static str> = maker.ways.iter().map(|one| one.kind).collect();
+        kinds.dedup();
+        if kinds.len() < 2 {
+            return None;
+        }
+        // (In the region it's in now, where that kind is sold there.)
+        let segments = kinds.into_iter().filter_map(|kind| {
+            let of = |region: bool| maker.ways.iter().find(|one| one.kind == kind && (!region || one.region == now.region));
+            Some((kind.to_owned(), of(true).or_else(|| of(false))?.key.clone(), kind == now.kind))
+        });
+        Some(self.one_of("opening-kind", segments, cx))
+    }
+
+    fn one_of(&self, id: &'static str, of: impl Iterator<Item = (String, String, bool)>, cx: &mut Context<Self>) -> AnyElement {
+        let segments = of.map(|(label, key, on)| Segment::new(label).selected(on).on_click(cx.listener(move |this, _, _, cx| this.pick_way(&key, cx))));
+        div().flex_none().child(segments.fold(Segmented::new(id).small(), Segmented::segment)).into_any_element()
+    }
+
+    /// How its sign-in goes, or what it wants.
+    fn body(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let line = |start: AnyElement, words: SharedString| div().min_h(px(32.)).flex().items_center().gap(px(9.)).text_ui(TypeSize::Small).text_color(c.text_muted).child(start).child(div().flex_1().min_w_0().child(words));
+        let turns = || spinner("opening-card-turns", IconSize::Nav, c.text_muted).into_any_element();
+        let key = row.key.clone();
+        let stop = Button::new("opening-card-cancel", "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| {
+            this.sign_ins.update(cx, |sign_ins, cx| sign_ins.cancel(&key, cx));
+            this.close_card(window, cx);
+        }));
+        let under = row.under();
+        match row.now {
+            Now::Asks { sheet, .. } => sheet.into_any_element(),
+            Now::Coming { cancels } | Now::Browser { cancels, .. } => line(turns(), under).when(cancels, |line| line.child(stop)).into_any_element(),
+            Now::In => line(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success).into_any_element(), "Signed in".into()).into_any_element(),
+            Now::Stopped { why, .. } => {
+                let key = row.key.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S3)
+                    .child(kuvo_ui::Notice::said("opening-card-why", kuvo_ui::Tone::Error, why))
+                    .child(div().flex().justify_end().child(Button::new("opening-card-again", "Try Again").primary().on_click(cx.listener(move |this, _, _, cx| this.sign_in(&key, cx)))))
+                    .into_any_element()
+            }
+            Now::Unknown | Now::Out { .. } => {
+                let says = match row.now {
+                    Now::Out { says: Some(says), .. } => says,
+                    _ => "It can’t be signed in to from here.".into(),
+                };
+                div().text_ui(TypeSize::Small).text_color(c.text_muted).child(says).into_any_element()
+            }
+        }
+    }
+
+    fn list(&self, search: &Entity<TextField>, cx: &mut Context<Self>) -> AnyElement {
+        let found = self.found(cx);
+        let more = found.len().saturating_sub(LISTED);
+        let items: Vec<PickerItem> = found
+            .into_iter()
+            .take(LISTED)
+            .map(|(key, id, name)| {
+                let picked = key.clone();
+                PickerItem::new(SharedString::from(format!("opening-other-{key}")), name)
+                    .leading(mark(false, &id).size(px(16.)))
+                    .trailing(kuvo_ui::OpensMark::new())
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_other(Some(picked.clone()), cx)))
+            })
+            .collect();
+        let muted = cx.theme().colors.text_muted;
+        PickerList::new("opening-other-list")
+            .inline()
+            .max_height(kuvo_ui::theme::scaled(px(LISTED as f32 * 30. + 12.)))
+            .search(SearchField::new("opening-other-search", search))
+            .items(items)
+            .empty("Nothing found.")
+            .when(more > 0, |list| list.footer(div().px(space::S3).py(space::S2).text_ui(TypeSize::Small).text_color(muted).child(format!("{more} more. Type to find them."))))
+            .into_any_element()
+    }
+}
+
+pub(super) fn maker_name(id: &str) -> SharedString {
+    format!("opening-maker-{id}").into()
+}

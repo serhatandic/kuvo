@@ -69,7 +69,7 @@ pub struct Home {
     /// The first-launch note about anonymous usage (`usage_note`): whether this computer's box
     /// says it's due (`noteDue`), its words and link, whether it's drawn and has the pointer over
     /// it, and how much of its time is left (counted by `_usage_clock` only while it's looked at).
-    /// It waits for the first run and What's New to end, following the workspace meanwhile
+    /// It waits for the first minutes and What's New to end, following the workspace meanwhile
     /// (`_usage_waits`).
     usage_note_due: bool,
     usage_note_words: Option<kuvo_box::settings::UsageNote>,
@@ -358,7 +358,7 @@ impl Home {
     }
 
     /// The box said whether the note is due, and its words: where it is (and has words), it's
-    /// drawn once the first run and What's New are over (the window follows the workspace until
+    /// drawn once the first minutes and What's New are over (the window follows the workspace until
     /// then).
     fn usage_note_said(&mut self, said: kuvo_box::settings::Analytics, cx: &mut Context<Self>) {
         self.usage_asking = false;
@@ -396,7 +396,7 @@ impl Home {
     fn usage_note_ready(&self, cx: &App) -> bool {
         let workspace = self.workspace().read(cx);
         // (Not first while Help is read: What's New may be on its way, and comes first.)
-        self.usage_note_due && self.restoring.is_none() && workspace.first_run().is_none() && !workspace.awaits_box() && !workspace.whats_new_shown()
+        self.usage_note_due && self.restoring.is_none() && workspace.opening().is_none() && !workspace.awaits_box() && !workspace.whats_new_shown()
             && (self.usage_note_drawn || !workspace.reading_help())
     }
 
@@ -540,7 +540,7 @@ impl Home {
         window.activate_window();
         // (Every computer's sessions are in the one window: it opens there, whichever it's on.)
         let shown = if open.computer == NEAREST || self.boxes.nearest().is_some() {
-            self.leave_first_run(cx);
+            self.drop_openings(cx);
             self.workspaces.contains_key(&self.shown)
         } else {
             self.switch_to(&open.computer, window, cx)
@@ -604,7 +604,7 @@ impl Home {
             workspace.set_shown(is_shown, cx);
             workspace.moves().update(cx, |moves, _| moves.set_computers(self.boxes.clone()));
             if switching {
-                workspace.skip_first_run(cx);
+                workspace.drop_opening(cx);
             }
             workspace
         });
@@ -664,11 +664,19 @@ impl Home {
         }
     }
 
+    /// The app's first minutes go on in this computer's window. Says whether there's one: with no
+    /// Kuvo here the window is another computer's, which had them.
+    pub fn take_opening(&mut self, view: Entity<crate::opening::Opening>, cx: &mut Context<Self>) -> bool {
+        let Some((here, _)) = self.workspaces.get(NEAREST) else { return false };
+        here.update(cx, |here, cx| here.take_opening(view, cx));
+        true
+    }
+
     /// Selecting work ends this device's onboarding for all cached computers.
-    fn leave_first_run(&mut self, cx: &mut Context<Self>) {
+    fn drop_openings(&mut self, cx: &mut Context<Self>) {
         crate::yours::change(crate::yours::Change::Welcomed, cx);
         for (workspace, _) in self.workspaces.values() {
-            workspace.update(cx, |workspace, cx| workspace.skip_first_run(cx));
+            workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
         }
     }
 
@@ -700,7 +708,7 @@ impl Home {
                 self.workspaces[&slot].0.update(cx, |workspace, cx| workspace.read_at_once(cx));
             }
         }
-        self.leave_first_run(cx);
+        self.drop_openings(cx);
         self.shown = slot;
         self.sync_shown(cx);
         self.rows_changed(cx);

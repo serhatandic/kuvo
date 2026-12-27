@@ -99,11 +99,11 @@ impl Render for Workspace {
         let layout = self.layout;
         let compact = layout.compact;
         self.dismiss_hidden_quick_search(window, cx);
-        // The first run takes the whole window until it's done; while the box is first being
-        // asked whether it's been had, the window waits, empty, rather than show the app and
-        // take it away again.
-        if let Some(run) = self.first_run() {
-            return div().relative().size_full().child(run.clone());
+        // The app's first minutes take the whole window until it's there behind them; while the box is
+        // first being asked whether they were had, the window waits, empty, rather than show the app
+        // and take it away again.
+        if let Some(opening) = self.opening().filter(|_| self.is_covered(cx)) {
+            return div().relative().size_full().child(opening.clone());
         }
         if self.awaits_box() {
             // How the box stands, in the window's middle: being reached, or why it can't be.
@@ -254,8 +254,15 @@ impl Render for Workspace {
         let sessions_visible = layout.sidebar.is_some() && !compact && !self.settings_in_column() && !self.client.gate().is_held();
         let opened_area = crate::usage_note::opened_area(self.area, self.is_landing(), in_library, in_market);
         crate::usage_note::workspace_frame(sessions_visible, matches!(self.lists, Lists::Ready), opened_area, cx);
-        let bar = title_bar::render(self, layout.sidebar, compact, window, cx);
-        let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
+        // (The column comes in from its side as the app closes around Chief: the page has its place
+        // from the start.)
+        let closed = self.opening().map_or(1., |opening| opening.read(cx).closed());
+        let slides = layout.sidebar.filter(|_| closed < 1.).map(|width| width * (closed - 1.));
+        let bar = title_bar::render(self, layout.sidebar, compact, slides, window, cx);
+        let column = layout.sidebar.map(|width| self.draw_column(width, window, cx)).map(|column| match slides {
+            Some(by) => div().relative().left(by).h_full().flex_none().child(column).into_any_element(),
+            None => column,
+        });
         // (What was just done to a row is said over the page where the column has no room for it.)
         let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
         let back = (!self.noted).then(|| crate::restart::card(self.composer_in_view(cx), cx)).flatten();
@@ -415,6 +422,7 @@ impl Render for Workspace {
             .child(self.image_viewer.clone())
             .children(self.shortcuts().cloned())
             .children(self.feedback.clone())
+            .children(self.opening().map(|opening| div().absolute().inset_0().child(opening.clone())))
     }
 }
 

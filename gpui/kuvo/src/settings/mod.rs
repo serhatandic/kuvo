@@ -220,7 +220,7 @@ impl Draft {
 enum AskedOfAccounts {
     /// Its sign-in opened (none: on the window's computer).
     SignIn { account: String, computer: Option<String> },
-    /// The page at its row (empty: the window's computer).
+    /// The page at its row (empty: the window's computer; no account: the first there).
     Show { account: String, computer: String },
 }
 

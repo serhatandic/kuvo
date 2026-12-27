@@ -27,6 +27,7 @@ pub mod bots;
 pub mod browser;
 pub mod cloud;
 mod contract;
+pub mod first_jobs;
 pub mod first_run;
 pub mod permissions;
 pub mod proposals;
@@ -776,20 +777,22 @@ impl StandIn {
     }
 
     /// A box whose first run hasn't been had (`welcomed: false`), standing as `scenario` says: a
-    /// new computer with nothing on it, or the sample box with its sessions and your computers.
+    /// computer that's new to Kuvo, or the sample box with its sessions and your computers.
     pub fn first_run(replies: Replies, now: f64, scenario: first_run::Scenario) -> StandIn {
         use first_run::Scenario;
-        let stand_in = if scenario == Scenario::Nothing { Self::empty(replies) } else { Self::at(replies, now) };
+        let stand_in = if matches!(scenario, Scenario::Crowded | Scenario::Running) { Self::at(replies, now) } else { Self::empty(replies) };
         {
             let mut state = stand_in.state();
             state.made = Some(now);
             state.settings.finishes = replies == Replies::Live;
             state.first_run.welcomed = false;
             state.first_run.free = true;
+            state.settings.more_plans();
             match scenario {
                 Scenario::Nothing => {
                     state.first_run.only_free = true;
                     state.first_run.no_folders = true;
+                    state.first_run.jobs = Some(0);
                     state.settings.nothing_installed();
                 }
                 Scenario::Crowded => {}
@@ -5007,6 +5010,12 @@ impl StandIn {
                     said["welcome"] = welcome;
                 }
                 return answer(200, said);
+            }
+            // What to do first, for the agents signed in now.
+            if !state.older && (method, route) == ("GET", "kuvo/first-jobs") {
+                let Some(found) = state.first_run.jobs else { return answer(503, json!({ "message": "Kuvo on this computer isn’t answering." })) };
+                let agents = state.settings.welcome_agents().map(|(agents, _)| agents).unwrap_or_default();
+                return answer(200, first_jobs::answer(found, &agents, made));
             }
             // (A folder its git lists is git's to answer, with its files; the home's are these.)
             let gits = route == "kuvo/folders" && query(path, "path").map(decoded).is_some_and(|folder| state.git.as_ref().is_some_and(|git| git.folders.contains_key(&folder)));
