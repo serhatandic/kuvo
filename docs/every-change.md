@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Canceling an export while it finishes saving keeps the previous file intact.
+
 - Agent messages, session queue changes and requests for models, projects or a conversation now wake a sandbox from standby. Browsing the list of agents leaves it asleep and shows when it last answered.
 - A failed sandbox export keeps the file you previously saved there. Kuvo confirms the new archive only after it is in place.
 - Export Data saves your sandbox home as one ordinary tar archive. It includes the last version of each file and leaves out deleted files. Kuvo checks available space, retries interrupted downloads and stops if it cannot verify the files.
