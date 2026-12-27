@@ -130,6 +130,13 @@ fn add_owned(value: &mut Shape, path: &[&str], name: &'static str, kind: String)
     add(value, path, name, &kind)
 }
 
+pub(super) const NEEDS: &str = r#"{"object":{
+    "first":{"oneOf":[{"literal":"signIn"},{"literal":"install"},{"literal":"key"}]},
+    "why":{"oneOf":[{"literal":"never"},{"literal":"ended"}]},
+    "side":{"oneOf":[{"literal":"agents"},{"literal":"engine"}]},
+    "account":{"object":{"id":"string","name":"string","shortName":"string","label?":"string"}},
+    "words":"string"}}"#;
+
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for route in &mut answers.routes {
         if route.route.split_once(' ').is_some_and(|(_, path)| {
@@ -162,6 +169,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         // (Every answer that's a queue's state says whether it's held at a limit, #5631.)
         for place in queue_states(answer) {
             queue_limit(answer, place)?;
+            add(answer, place, "needs", NEEDS)?;
+        }
+        if route.route == "GET kuvo/sessions/models" {
+            add(answer, &["sessions", "*"], "needs", NEEDS)?;
         }
         if matches!(
             route.route.as_str(),

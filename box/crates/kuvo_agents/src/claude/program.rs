@@ -140,7 +140,7 @@ impl Program {
 
     /// When the sign-in was last written: signing in, or renewing it. Claude Code keeps it in
     /// `.credentials.json` in its folder, or on a Mac in the Keychain, by the folder's name.
-    fn credentials_written(&self) -> SystemTime {
+    pub(super) fn credentials_written(&self) -> SystemTime {
         let env: Environment = std::env::vars_os().collect();
         let platform = Platform::current();
         let own = self.managed.clone().or_else(|| {

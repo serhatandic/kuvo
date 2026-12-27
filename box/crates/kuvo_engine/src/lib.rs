@@ -31,6 +31,7 @@ mod model_refresh;
 pub mod model_name;
 pub mod session_provider;
 mod models;
+pub use models::signed;
 mod naming;
 pub use naming::{Kind as MentionKind, Name as MentionName};
 mod notes;

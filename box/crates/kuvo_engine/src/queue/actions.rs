@@ -143,6 +143,10 @@ pub(crate) const PAUSED: &str = "Queue paused";
 /// `queue`: whatever is sent meanwhile waits for the run to end.
 /// (Not a field of its own: an older box refuses a queue with one it doesn't know.)
 pub(crate) fn bar(shown: &mut Value, unseen: bool, steers: bool) {
+    if shown["needs"].is_object() {
+        shown["bar"] = json!({ "running": {}, "idle": {} });
+        return;
+    }
     let mut idle = json!({});
     let unseen = unseen && shown["paused"] == true;
     if unseen && shown["line"].is_null() {

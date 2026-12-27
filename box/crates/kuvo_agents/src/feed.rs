@@ -40,7 +40,7 @@ impl Feed {
 
     /// An account's sign-in, name or place on this computer changed.
     pub(crate) fn account_changed(&self, provider: &crate::accounts::Provider) {
-        self.1.send_replace(());
+        self.sign_in_read();
         self.emit(
             "kuvo.agent.account.changed",
             serde_json::json!({"integrationID": provider.to_string()}),
@@ -61,7 +61,13 @@ impl Feed {
         self.0.subscribe()
     }
 
-    pub(crate) fn account_changes(&self) -> tokio::sync::watch::Receiver<()> {
+    /// Wake local work that might have stopped on the old credentials.
+    /// A renewal under the same name changes no client or peer account row.
+    pub(crate) fn sign_in_read(&self) {
+        self.1.send_replace(());
+    }
+
+    pub fn account_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.1.subscribe()
     }
 }

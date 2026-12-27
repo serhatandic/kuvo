@@ -396,6 +396,22 @@ impl Bots {
         lapses
     }
 
+    /// A choice made for this conversation survives the app closing. A
+    /// later choice, a deletion or a move wins over a late sign-in.
+    pub(crate) async fn choose_for_wait(&self, session: &str, before: &Value, model: &Value) -> bool {
+        let engine = self.inner.engine.work_engine();
+        let Ok(header) = engine.session_data(session).await else { return false };
+        if header["model"] != *before { return false; }
+        if let Some(id) = header["metadata"]["kuvo"]["bot"].as_str() {
+            let Some(bot) = BotHere::read(&self.inner.bots, id) else { return false };
+            if bot.session != session || bot.moving() { return false; }
+            return self.put_primary_on(&bot, model, None, |now| super::edit::same_model(now, Some(before).filter(|v| !v.is_null()))).await.is_ok();
+        }
+        if !engine.select_model_if_unchanged(session, before, model).await { return false; }
+        self.let_go(session);
+        true
+    }
+
     /// `bot` put on `model`, in its settings and in its conversation, if it may take the place
     /// (`over`) of the one its settings have as it's written. `free`: what's kept of one that's
     /// given away.

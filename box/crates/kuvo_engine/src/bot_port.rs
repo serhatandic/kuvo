@@ -502,6 +502,14 @@ impl BotEngine {
 
     /// The conversation put on `model`, as its person's pick is: a turn under way goes on there once
     /// the step it's at is done. Whether it was.
+    pub async fn select_model_if_unchanged(&self, session: &str, before: &Value, model: &Value) -> bool {
+        let _turn = self.engine.turn(session).await;
+        let Ok(_move) = crate::session_move::admit(&self.engine, session, None).await else { return false };
+        let Ok(header) = self.session_data(session).await else { return false };
+        if header["model"] != *before { return false; }
+        self.select_model(session, model).await
+    }
+
     pub async fn select_model(&self, session: &str, model: &Value) -> bool {
         let Some(source) = self.theirs(session).await else {
             return false;
@@ -567,7 +575,7 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        if self.engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
+        if self.engine.agent_models.is_some() || self.engine.holds(session) {
             let Ok(message) = crate::send::new_id(&self.engine) else { return false; };
             let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description},"answersYou":true}});
             let prompt = crate::AgentLinePrompt {

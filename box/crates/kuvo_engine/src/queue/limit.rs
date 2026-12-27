@@ -369,7 +369,8 @@ struct CapReading {
 }
 
 /// How long each saved conversation is waited for where the conversation's turn is held.
-const CAP_READ: Option<Duration> = Some(Duration::from_secs(1));
+pub(super) const RECORD_WAIT: Duration = Duration::from_secs(1);
+const CAP_READ: Option<Duration> = Some(RECORD_WAIT);
 
 async fn saved_context(
     source: &dyn crate::AgentSessionSource,
@@ -487,7 +488,11 @@ pub(super) fn check_later(engine: &Engine, session: &str) {
     }
     let (engine, session) = (engine.clone(), session.to_owned());
     tokio::spawn(async move {
-        let context = cap_reading(&engine, &session, None).await.context;
+        let context = if engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
+            cap_reading(&engine, &session, None).await.context
+        } else {
+            None
+        };
         engine.queues.cap_checks.checks().insert(session.clone(), CapCheck::Read(context));
         if let Err(error) = checked(&engine, &session).await {
             eprintln!("Kuvo could not go on with what waits in {session} after looking at its usage cap: {error}");
@@ -602,6 +607,9 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
         return Ok(true);
     }
     let saved = engine.queues.get(session).await?;
+    if saved.held_for_sign_in() || super::sign_in::check(engine, target, session, &saved, None).await? {
+        return Ok(true);
+    }
     if saved.is_paused() && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
         return Ok(true);
     }
@@ -710,7 +718,7 @@ pub(crate) async fn keep_first(engine: &Engine, source: &dyn crate::AgentSession
         id: prompt.id.clone(), text: prompt.text.clone(), files: vec![], send_now: false,
         delivery: super::Delivery::Queue, metadata: prompt.metadata.clone().map(serde_json::Value::Object),
     };
-    engine.queues.keep(session, &waiting, None, None, None, false).await
+    engine.queues.keep(session, &waiting, None, None, None, true).await
 }
 
 /// Whether the oldest of what waits in the box waited longer than `OLD`: it isn't sent by itself.
@@ -720,7 +728,7 @@ pub(super) fn waited_too_long(saved: &super::Queue, now: u64) -> bool {
 
 /// Why what waits shouldn't go by itself now: its conversation's folder is gone, or the oldest
 /// waited too long.
-async fn held_back(engine: &Engine, session: &str, saved: &super::Queue) -> Option<super::WaitReason> {
+pub(super) async fn held_back(engine: &Engine, session: &str, saved: &super::Queue) -> Option<super::WaitReason> {
     if waited_too_long(saved, disk::now()) {
         return Some(super::WaitReason::Old);
     }
@@ -810,6 +818,14 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                 let now = disk::now();
                 if let Ok(index) = engine.queues.index().await {
                     for (session, queue) in index {
+                        if queue.held_for_sign_in() || queue.after_sign_in {
+                            if queue.unread_sign_in {
+                                let retry = now.saturating_add(30_000);
+                                next = Some(next.map_or(retry, |at: u64| at.min(retry)));
+                            }
+                            caps.push(session);
+                            continue;
+                        }
                         let Some(stop) = queue.limit_stop else { continue; };
                         if stop.cap.is_some() {
                             // A reset may uncover another capped window. Recheck accepted readings,
@@ -851,11 +867,16 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                         }
                     }
                 }
-                futures_util::stream::iter(caps)
-                    .for_each_concurrent(8, |session| {
+                let attempts = futures_util::stream::iter(caps)
+                    .map(|session| {
                         let engine = &engine;
-                        async move { let _ = release(engine, &session).await; }
-                    }).await;
+                        async move { release(engine, &session).await }
+                    })
+                    .buffer_unordered(8);
+                if attempts.fold(false, |retry, result| async move { retry || result.is_err() }).await {
+                    let retry = disk::now().saturating_add(1000);
+                    next = Some(next.map_or(retry, |at| at.min(retry)));
+                }
                 if !due.is_empty() {
                     futures_util::stream::iter(due)
                         .for_each_concurrent(8, |session| {
@@ -965,20 +986,24 @@ enum Resume {
 
 /// With nothing queued to continue the turn, send a hidden note.
 async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str, text: &str) -> io::Result<()> {
+    let prompt = continuation(engine, text)?;
+    if hold_at_cap(engine, target, session).await? {
+        engine.queues.keep(session, &prompt, None, None, None, true).await?;
+        return Ok(());
+    }
+    crate::send::post(engine, target, session, &prompt).await.map(drop).map_err(|_| io::Error::other("The agent didn't take the word to go on."))
+}
+
+pub(super) fn continuation(engine: &Engine, text: &str) -> io::Result<super::Prompt> {
     let id = crate::send::new_id(engine).map_err(|_| io::Error::other("No message ID"))?;
-    let prompt = super::Prompt {
+    Ok(super::Prompt {
         id,
         text: text.to_owned(),
         delivery: super::Delivery::Queue,
         send_now: false,
         files: Vec::new(),
         metadata: Some(serde_json::json!({ "kuvo": { "note": { "from": "Kuvo", "line": "" }, "goesOn": true } })),
-    };
-    if hold_at_cap(engine, target, session).await? {
-        engine.queues.keep(session, &prompt, None, None, None, true).await?;
-        return Ok(());
-    }
-    crate::send::post(engine, target, session, &prompt).await.map(drop).map_err(|_| io::Error::other("The agent didn't take the word to go on."))
+    })
 }
 
 /// Called with the conversation's turn lock and move admission held: the limit is over (its reset,
@@ -1065,6 +1090,9 @@ pub(super) async fn model_changed(
     model: &str,
 ) -> io::Result<()> {
     let saved = engine.queues.get(session).await?;
+    if saved.held_for_sign_in() {
+        return super::sign_in::release(engine, target, session, &saved).await;
+    }
     let Some(stop) = saved.limit_stop.as_ref().filter(|stop| !stop.releasing) else {
         return Ok(());
     };
@@ -1131,7 +1159,7 @@ async fn plan_reset(engine: &Engine, session: &str, stop: &LimitStop) -> Option<
 pub(super) async fn release(engine: &Engine, session: &str) -> io::Result<()> {
     let _turn = engine.turn(session).await;
     let saved = engine.queues.get(session).await?;
-    if saved.limit_stop.is_none() {
+    if saved.limit_stop.is_none() && !saved.held_for_sign_in() && !saved.after_sign_in {
         return Ok(());
     }
     let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
@@ -1140,6 +1168,13 @@ pub(super) async fn release(engine: &Engine, session: &str) -> io::Result<()> {
     let Ok(place) = super::command_target(engine, session).await else {
         return Ok(());
     };
+    if saved.held_for_sign_in() {
+        return super::sign_in::release(engine, place.target(), session, &saved).await;
+    }
+    if saved.after_sign_in {
+        let rows = inbox(engine, place.target(), session).await.map_err(io::Error::other)?;
+        return super::sign_in::drain_after_sign_in(engine, place.target(), session, &saved, &rows).await;
+    }
     release_ready(engine, place.target(), session, &saved).await?;
     Ok(())
 }

@@ -75,10 +75,14 @@ impl Engine {
     /// it had none until now.
     pub fn has_model(&self, session: &str) -> bool {
         // (Its messages go behind those that waited from here on, with no moment in between.)
-        if self.waits_for_model(session) && let Ok(mut awaited) = self.awaited_model.lock() {
+        if self.waits_for_model(session) { self.keep_order(session); }
+        self.awaits_model.lock().is_ok_and(|mut held| held.remove(session).is_some())
+    }
+
+    pub(crate) fn keep_order(&self, session: &str) {
+        if let Ok(mut awaited) = self.awaited_model.lock() {
             awaited.insert(session.to_owned());
         }
-        self.awaits_model.lock().is_ok_and(|mut held| held.remove(session).is_some())
     }
 
     pub fn waits_for_model(&self, session: &str) -> bool {

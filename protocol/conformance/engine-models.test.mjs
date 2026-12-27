@@ -383,6 +383,8 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   assert.deepEqual(response.json.sessions, {
     ses_free: { model: free, name: "Free", runs: true, effectiveEffort: "default", provider: "opencode" },
     ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", provider: "codex", account: { id: "openai", name: "OpenAI" },
+      needs: { first: "key", side: "engine", why: "never", account: { id: "openai", name: "OpenAI", shortName: "OpenAI" },
+        words: "OpenAI isn’t signed in on {computer} yet." },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" } },
@@ -558,6 +560,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.deepEqual(start.ses_signIn, {
     model: copilot, name: "Base", runs: false, missing: "signIn", provider: "copilot",
     account: { id: "github-copilot", name: "GitHub Copilot" },
+    needs: { first: "signIn", side: "engine", why: "never", account: { id: "github-copilot", name: "GitHub Copilot", shortName: "GitHub Copilot" },
+      words: "GitHub Copilot isn’t signed in on {computer} yet." },
     refusal: "Base needs a sign-in to GitHub Copilot: sign in, or choose another model.",
     action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
   });

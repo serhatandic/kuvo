@@ -66,6 +66,7 @@ async fn account(
     let mut watched = FileSet::new(WatchHub::default());
     watched.set_files(files);
     let provider = entry.account.provider();
+    let mut written = entry.agent.credential_written();
     let initial = entry.status(false).await.ok();
     let codex_mark = || async {
         if provider.kind == crate::accounts::AgentKind::Codex {
@@ -79,12 +80,20 @@ async fn account(
     loop {
         watched.changed().await;
         timer_fires::sleep(Timer::AgentSignInSettle, SETTLE).await;
+        let revision = entry.agent.credential_written();
         let status = entry.status(true).await.ok();
         let Some(now) = status.clone().and_then(Seen::of) else {
             continue;
         };
         let current = codex_mark().await;
+        let renewed = written != revision;
+        written = revision;
         if seen.as_ref() == Some(&now) && mark == current {
+            // The identity needn't change after a refusal, and the cached
+            // status may already have been read again by another conversation.
+            if renewed && now.signed_in && !now.ended {
+                feed.sign_in_read();
+            }
             continue;
         }
         // Only a confirmed new sign-in, never a changed plan label or token refresh.

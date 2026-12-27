@@ -465,6 +465,7 @@ async fn take(
             };
             let force = engine.holds(session)
                 || engine.has_backlog(session).await
+                || request.immediate && queue::sign_in::check(engine, place.target(), session, &queue, None).await.map_err(disk_failure)?
                 || !request.immediate && queue::limit::admit(engine, place.target(), session, request.prompt.delivery).await.map_err(disk_failure)?;
             admitted = engine
                 .queues

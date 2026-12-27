@@ -10,6 +10,12 @@ use crate::models::{ModelRef, ModelSpeed, order};
 pub type CatalogRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
 pub trait AgentModelSource: Send + Sync {
+    /// The account behind one model. Does not enumerate or start other agents.
+    fn sign_in<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<crate::signed::Reading>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// The local sign-in files' revision survives a restart of the resident.
+    fn sign_in_revision(&self, _provider: &str) -> Option<String> { None }
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog>;
     /// `catalog` as far as it's known: no agent is started for it.
     fn known_catalog(&self) -> CatalogRead<'_, AgentCatalog> { self.catalog(false) }

@@ -268,6 +268,11 @@
       "relayBytes": 2048000,
       "area": "bots"
     },
+    "GET kuvo/free-model": {
+      "relayBytes": 4096,
+      "area": "bots",
+      "description": "Progress of the free model requested for a conversation, or for a new one (for=new)."
+    },
     "POST kuvo/free-model": {
       "relayBytes": 32768,
       "area": "bots",

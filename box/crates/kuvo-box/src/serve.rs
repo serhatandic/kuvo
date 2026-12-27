@@ -782,7 +782,7 @@ pub async fn run(
             let peers = peers.reader();
             move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)
         });
-    accounts_told.register(&mut routes);
+
     engine.attach_session_writes(work_queue.session_write_forward());
     let queue_reads = work_queue.reads();
     let search_engine = engine.clone();
@@ -1102,6 +1102,8 @@ pub async fn run(
     bots.set_vault(vault.clone());
     bots.set_proposals(proposals.clone());
     bots.set_signing_in(signing_in);
+    let accounts_told = accounts_told.for_conversations(bots.clone(), agent_shutdown.clone());
+    accounts_told.register(&mut routes);
     bots.register(&mut routes, Some(resident_marketplace.service.clone()));
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
@@ -2210,11 +2212,21 @@ async fn follow_agent_sign_ins(
     signed_in: tokio::sync::watch::Sender<SignIns>,
 ) {
     let feed = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
+    let renewals = async {
+        if let Some(accounts) = &accounts {
+            let mut changed = accounts.feed().account_changes();
+            while changed.changed().await.is_ok() {
+                engine.sign_ins_read();
+            }
+        }
+        std::future::pending::<()>().await
+    };
     let files = engine.sign_in_files(told.github_file().into_iter().collect()).await;
     let (due, mut again) = tokio::sync::watch::channel(());
     let read = async {
         loop {
             let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+            engine.sign_ins_read();
             let read = told.told(dispatcher.clone()).await.map(Arc::new);
             signed_in.send_if_modified(|prior| {
                 // (Agents that couldn't be read just now: as they were.)
@@ -2228,6 +2240,7 @@ async fn follow_agent_sign_ins(
     };
     tokio::select! {
         () = signed_in.closed() => {}
+        () = renewals => {}
         () = sign_ins::tell_changes(files, feed, told.github_changes(), due) => {}
         () = read => {}
     }

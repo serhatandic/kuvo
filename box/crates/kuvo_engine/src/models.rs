@@ -5,6 +5,7 @@ mod early;
 mod place;
 mod plan;
 mod sign_in_files;
+pub mod signed;
 pub(crate) mod order;
 #[cfg(test)]
 mod picker_catalog;
@@ -1515,6 +1516,9 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
         let Ok(catalog) = source.catalog(false).await else {
             return Some(None);
         };
+        if matches!(source.sign_in(&model.provider).await, Ok(Some(signed::Reading::Checking(_)))) {
+            return Some(None);
+        }
         let known = |names: &Names| catalog.readiness(&model, names.get(&model));
         let mut answer = named(engine, Some(&model), known).await;
         if model.variant.is_none()
@@ -1557,20 +1561,29 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let rows = futures_util::future::join_all(ids.into_iter().map(|id| {
                 let engine = &engine;
                 async move {
-                    agent_readiness(engine, &id)
-                        .await
-                        .flatten()
-                        .map(|mut answer| {
-                            let provider = crate::session_provider::resolve_session_provider(
-                                answer["model"]["providerID"].as_str().or(answer["plan"]["provider"].as_str()).or(answer["account"]["id"].as_str()),
-                                answer["model"]["id"].as_str(),
-                                answer["account"]["name"].as_str(),
-                            );
-                            if answer["provider"].is_null() {
-                                if let Some(provider) = provider { answer["provider"] = json!(provider); }
-                            }
-                            (id, answer)
-                        })
+                    let mut answer = agent_readiness(engine, &id).await.flatten()?;
+                    if let Some(need) = engine.sign_in_words(&id, &answer["model"]).await {
+                        if answer["runs"] == true {
+                            let name = need["account"]["name"].as_str().unwrap_or_default();
+                            answer["runs"] = false.into();
+                            answer["missing"] = need["first"].clone();
+                            answer["refusal"] = format!("Sign in to {name} again to go on.").into();
+                            answer["action"] = action("signIn", "Sign In Again", format!("Sign in to {name}"));
+                            answer["account"] = need["account"].clone();
+                        }
+                        answer["needs"] = need;
+                    }
+                    let provider = crate::session_provider::resolve_session_provider(
+                        answer["model"]["providerID"].as_str().or(answer["plan"]["provider"].as_str()).or(answer["account"]["id"].as_str()),
+                        answer["model"]["id"].as_str(),
+                        answer["account"]["name"].as_str(),
+                    );
+                    if answer["provider"].is_null()
+                        && let Some(provider) = provider
+                    {
+                        answer["provider"] = json!(provider);
+                    }
+                    Some((id, answer))
                 }
             }))
             .await;

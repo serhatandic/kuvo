@@ -44,6 +44,7 @@ pub use actions::sending_offer;
 pub(crate) mod edit;
 pub(crate) mod limit;
 mod owner;
+pub(crate) mod sign_in;
 mod store;
 mod target;
 mod views;
@@ -79,6 +80,14 @@ pub(crate) struct Queue {
     /// The limit it waits at (`HeldBy::Limit`), or was just let go from (`releasing`).
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_stop: Option<LimitStop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_stop: Option<sign_in::Stop>,
+    /// New steers stay behind the messages already released, even after a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    after_sign_in: bool,
+    /// A saved pause is proof that a message waits, not that the account is still missing.
+    #[serde(skip)]
+    unread_sign_in: bool,
     /// When it was last stopped, by the person or its lead, once its turn had been told to: a limit
     /// a turn ended at by then, heard of only afterwards, isn't one it waits at.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -377,6 +386,9 @@ impl Inbox {
 impl Queue {
     /// What only counted for a while no longer does.
     fn expire(&mut self, now: u64) {
+        if self.is_paused() || self.waiting.is_empty() {
+            self.after_sign_in = false;
+        }
         self.arriving.retain(|_, expires| *expires > now);
         self.resumed.take_if(|at| now.saturating_sub(*at) >= 60_000);
     }
@@ -414,6 +426,7 @@ impl Queue {
 
     /// Held at a usage limit that hasn't reset: what's sent waits with the rest, in order.
     fn holds_sends(&self, now: u64) -> bool {
+        if self.held_for_sign_in() { return true; }
         self.held_by.is_some_and(|by| by != HeldBy::Person)
             && (self.waits_for_you.is_some()
                 || self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && !stop.due(now)))
@@ -473,6 +486,9 @@ impl Queue {
                 .as_str()
                 .map_or_else(String::new, |line| format!(" {line}"));
             return format!("Your message is queued for that conversation.{line} {returns}");
+        }
+        if let Some(stop) = self.sign_in().filter(|_| !self.unread_sign_in) {
+            return format!("Your message waits for a sign-in to {}. {returns}", stop.need.account.name);
         }
         if let Some(wait) = &self.waits_for_you {
             return format!("That conversation stopped. {} Your message waits there. {returns}", limit::waits_line(wait.reason));
@@ -597,6 +613,9 @@ impl Queue {
                 shown.news = false;
                 shown
             }).collect::<Vec<_>>());
+        }
+        if let Some(stop) = self.sign_in().filter(|_| !self.unread_sign_in) {
+            value["needs"] = stop.shown();
         }
         if self.is_paused() {
             if let Some(line) = self.limit_line(home) {
@@ -768,6 +787,7 @@ impl Queue {
     /// limit's reset either. What the person held before its lead stopped it stays theirs.
     fn stop(&mut self, how: Hold, turns: &[String]) {
         if how == Hold::LeadStop && !self.held_for_person() {
+            self.sign_in_stop = None;
             self.held_by = Some(HeldBy::Lead);
             self.limit_stop = None;
         } else {
@@ -786,6 +806,7 @@ impl Queue {
     /// The person's to let go from here, whatever held it before: a limit's reset or another model
     /// doesn't.
     fn hold_for_person(&mut self) {
+        self.sign_in_stop = None;
         self.held_by = Some(HeldBy::Person);
         self.limit_stop = None;
     }
@@ -796,6 +817,7 @@ impl Queue {
 
     /// Released as of `now`: a send that ends at once (at a limit) is after it, and holds it again.
     fn release_from(&mut self, now: u64) {
+        self.sign_in_stop = None;
         self.held_by = None;
         self.resumed = Some(now);
         if let Some(stop) = &mut self.stopped_by {
@@ -889,7 +911,12 @@ async fn with_items(
     // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
     // until someone lets it go. At a usage limit it still goes by itself.)
     let stays = queue.is_paused() && queue.limit_stop.is_none();
-    let model = engine.model_awaited(session);
+    let model = if queue.held_for_sign_in() {
+        Some(queue.sign_in().filter(|_| !queue.unread_sign_in)
+            .map(|stop| format!("Waits for a sign-in to {}.", stop.need.account.name)))
+    } else {
+        engine.model_awaited(session)
+    };
     for id in queue.order(inbox) {
         let held = queue.held.iter().any(|held| held == id);
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
@@ -960,6 +987,9 @@ async fn with_items(
             }
             // A queued start stays over the composer through preparation
             // and any unconfirmed handoff, with the actions for its real state.
+            if queue.held_for_sign_in() && !item.unconfirmed && !item.handed_over {
+                actions::for_a_model(&mut row, model.as_ref().and_then(Option::as_deref));
+            }
             if item.preparing {
                 row["shownIn"] = json!("composer");
             }
@@ -1424,7 +1454,7 @@ async fn advance_batch(
         return Ok(true);
     }
     // (Waiting for its project to be here, or for a model: nothing goes, sent now or not.)
-    if engine.holds(session) {
+    if engine.holds(session) || engine.queues.get(session).await.map_err(save_failed)?.held_for_sign_in() {
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
@@ -1607,6 +1637,12 @@ pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> R
     if queue.held_for_person() {
         return Ok(LedQueue::UsersPause);
     }
+    if queue.held_for_sign_in() {
+        let line = queue.sign_in().filter(|_| !queue.unread_sign_in)
+            .map(|stop| format!("Waiting for a sign-in to {}.", stop.need.account.name))
+            .unwrap_or_else(|| "Checking the sign-in.".into());
+        return Ok(LedQueue::ForUser(line));
+    }
     if let Some(wait) = &queue.waits_for_you {
         return Ok(LedQueue::ForUser(limit::waits_line(wait.reason).into()));
     }
@@ -1644,6 +1680,8 @@ pub(crate) async fn model_selected(engine: &Engine, session: &str, model: &Value
 }
 
 async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result<Value, Refusal> {
+    let prior = engine.queues.get(session).await.map_err(save_failed)?;
+    if prior.held_for_sign_in() { return Ok(prior.shown(&engine.home)); }
     let saved = engine
         .queues
         .put(session, Queue::release)
@@ -3127,7 +3165,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
         engine
             .queues
             .put(session, move |state| {
-                if state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
+                if state.held_for_sign_in() || state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
                     return;
                 }
                 // (What stopped it after the message, the end of the very turn it started perhaps,
@@ -3203,6 +3241,12 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                 drain(engine, lease, session, &saved, &entries).await?;
                 return Ok(());
             }
+        }
+        if let Some(end) = failed_end(&page)
+            && matches!(end["error"]["type"].as_str(), Some("signin" | "provider.auth"))
+            && saved.stopped.is_none_or(|stopped| stopped < at)
+        {
+            sign_in::check(engine, lease, session, &saved, Some((at, &end["error"]["model"]))).await?;
         }
         if let Some(limit) = limit
             && (!saved.is_paused() || saved.limit_stop.is_some())

@@ -355,6 +355,14 @@ fn every_row(connection: &rusqlite::Connection, query: &str) -> rusqlite::Result
     query.query_map([], |row| (0..columns).map(|at| row.get(at)).collect())?.collect()
 }
 
+/// An absent database on a new computer is empty. An unreadable one is unknown.
+pub(super) fn current_credentials(home: &Path) -> Option<BTreeSet<(String, String)>> {
+    if !database(home).try_exists().ok()? {
+        return Some(BTreeSet::new());
+    }
+    active_credential_ids(home)
+}
+
 /// The active credential IDs, not their secrets. An unavailable database is
 /// different from an available database with no active credentials.
 pub(crate) fn active_credential_ids(home: &Path) -> Option<BTreeSet<(String, String)>> {

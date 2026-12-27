@@ -33,8 +33,9 @@ fn restore(status: StatusCode, message: &str, text: &str) -> Refusal {
     )
 }
 
-async fn decision(engine: &Engine, session: &str, text: &str) -> Result<Value, Refusal> {
-    // Sent, unless its model can't run now (a sign-in, its agent installed, or another model).
+/// A legacy composer asks whether it could run now. An actual draft can
+/// wait for a sign-in, just like a direct send. Other refusals still restore it.
+async fn decision(engine: &Engine, session: &str, text: &str, draft: bool) -> Result<Value, Refusal> {
     engine
         .agent_session(session)
         .await
@@ -42,6 +43,7 @@ async fn decision(engine: &Engine, session: &str, text: &str) -> Result<Value, R
         .ok_or_else(|| restore(StatusCode::NOT_FOUND, "There's no such conversation here.", text))?;
     if let Some(Some(ready)) = models::agent_readiness(engine, session).await
         && ready["refusal"].is_string()
+        && !(draft && engine.needs_here(&ready["model"], Some(session)).await.is_some())
     {
         return Ok(refused(text, &ready));
     }
@@ -95,7 +97,7 @@ async fn typed(
     id: Option<String>,
 ) -> Result<Value, Refusal> {
     let Some(id) = id else {
-        return decision(engine, session, text).await;
+        return decision(engine, session, text, false).await;
     };
     let key = format!("typed\n{session}\n{id}");
     let _turn = engine.draft_turns.acquire(&key).await;
@@ -110,7 +112,7 @@ async fn typed(
     {
         return Ok(value);
     }
-    let answer = decision(engine, session, text).await?;
+    let answer = decision(engine, session, text, false).await?;
     let bytes = serde_json::to_vec(&answer).expect("serializable decision");
     if bytes.len() <= KEEP_BYTES {
         let _writer = engine
@@ -300,7 +302,7 @@ pub(crate) async fn submit(
             crate::submissions::guard_legacy_draft(engine, session, &draft.id, submission).await?;
             Begun {
                 author: author.to_owned(),
-                decision: decision(engine, session, &draft.text).await?,
+                decision: decision(engine, session, &draft.text, true).await?,
                 draft,
                 submission: submission.map(str::to_owned),
                 from,

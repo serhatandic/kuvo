@@ -2432,7 +2432,7 @@ fn idle(id: String, at: u64, result: &TurnResult, ran_on: &ModelRef) -> Value {
         // here, even after the conversation's model has changed.
         if error.limit.is_some()
             || kuvo_protocol::usage_limit::scope(&row["error"]).is_some()
-            || matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent")
+            || matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent" | "signin" | "provider.auth")
         {
             row["error"]["model"] = model(ran_on);
         }

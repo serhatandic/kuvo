@@ -1023,6 +1023,16 @@ every client, and with no client connected.
   Now, Steer or a message of yours sent as `steer` unpauses it, also while the stopped run is still
   ending; a letter, a wake-up or a note doesn't. Steer into a run that goes on, its queue held
   without a Stop, sends that one message and leaves the rest held.
+- An account checked on this computer can add `needs` to an entry of `kuvo/sessions/models` and
+  to a held queue. It gives the `account` (id, name, shortName and optional label), `side` (agents or
+  engine), `first` (install, signIn or key), `why` (never or ended) and `words` with a `{computer}`
+  placeholder. Missing means there is no confirmed need. The existing refusal and action remain.
+  A send or draft waits in the conversation with Edit and Remove. Signing into that slot releases
+  all its waits in order, except those a person paused or a week old. A stopped turn resumes once.
+  A sign-in start or addKey can name a session in `for` to change its plan on success. An unknown
+  session returns 404. POST and GET `kuvo/free-model` take `for` in the body and query respectively.
+  Supply a session ID to change it or `new` to get a model for creation. A `given` result has the
+  model reference. Without a target the choice belongs to Chief as before.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

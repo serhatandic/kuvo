@@ -318,6 +318,12 @@ pub trait Agent: Adoption {
         Vec::new()
     }
 
+    /// Revision of the credentials themselves. Adapters which also watch
+    /// preferences distinguish those from the files that represent a login.
+    fn credential_written(&self) -> Option<std::time::SystemTime> {
+        self.sign_in_files().iter().filter_map(|path| path.metadata().ok()?.modified().ok()).max()
+    }
+
     /// Its sign-in changed outside Kuvo: what still runs on the old one makes way once its turns
     /// end, never during one.
     fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
@@ -424,6 +430,10 @@ impl Entry {
             AgentKind::Claude | AgentKind::Codex => self.agent.plan_sign_in().await.map(|s| s.mark),
             _ => status.identity.clone(),
         }
+    }
+
+    pub async fn seen_signed_in(&self) -> bool {
+        self.known.seen_signed_in().await
     }
 
     pub async fn known_status(&self) -> Option<AccountStatus> {

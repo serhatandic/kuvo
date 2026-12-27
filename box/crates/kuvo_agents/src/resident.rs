@@ -321,6 +321,12 @@ impl ResidentAgents {
         })
     }
 
+    /// Observe the same attempt as the sign-in screen without consuming its answer.
+    pub async fn completed_sign_in(&self, provider: &Provider, id: &str) -> bool {
+        let Some(completion) = self.sign_ins.lock().await.completion(provider, id) else { return false };
+        completion.result().await == Status::Complete
+    }
+
     pub async fn sign_in_status(&self, provider: &Provider, id: &str) -> io::Result<Status> {
         let (status, completion) = {
             let mut attempts = self.sign_ins.lock().await;

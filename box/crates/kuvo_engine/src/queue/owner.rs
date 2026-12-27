@@ -15,6 +15,8 @@ pub(crate) enum HeldBy {
     Failure,
     /// A usage limit, until it's over; or for the person after one (`waits_for_you`).
     Limit,
+    /// The selected account must be signed in before the conversation can run.
+    SignIn,
     /// What waits is too old to go by itself.
     Age,
     /// Nothing says who: an older version's pause, or an owner a newer one named.
@@ -45,6 +47,10 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<H
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn settle(row: &mut Map<String, Value>) {
     let yours = row.remove("userPaused").is_some_and(|yours| yours == true);
+    // An earlier reader can stop or resume a newer version's queue.
+    if yours || row.get("paused") != Some(&json!(true)) || row.get("heldBy") != Some(&json!("signIn")) {
+        row.remove("signInStop");
+    }
     if row.get("paused") != Some(&json!(true)) {
         row.remove("heldBy");
         return;

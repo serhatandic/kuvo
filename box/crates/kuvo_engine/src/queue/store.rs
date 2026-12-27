@@ -29,6 +29,7 @@ pub(crate) struct QueueStore {
     gate: Arc<RwLock<()>>,
     /// Those being deleted (`Leaving`): nothing more goes into their queues.
     leaving: Arc<Mutex<BTreeSet<String>>>,
+    checked: Arc<Mutex<BTreeSet<String>>>,
     pub(super) changes: watch::Sender<u64>,
     /// The list need not read the queue on unrelated message edits.
     limit_changes: watch::Sender<u64>,
@@ -92,6 +93,7 @@ impl QueueStore {
             messages: Messages::of(home),
             gate: Arc::default(),
             leaving: Arc::default(),
+            checked: Arc::default(),
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
             limits_unkept: broadcast::channel(256).0,
@@ -100,10 +102,23 @@ impl QueueStore {
         }
     }
 
+    pub(super) fn checked(&self, session: &str, current: bool) {
+        let mut known = locked(&self.checked);
+        let changed = if current { known.insert(session.to_owned()) } else { known.remove(session) };
+        if changed { self.notify(); }
+    }
+
+    fn read_queue(&self, db: &Connection, session: &str) -> Result<Queue, Error> {
+        let mut queue = load(db, session)?;
+        queue.unread_sign_in = queue.held_for_sign_in() && !locked(&self.checked).contains(session);
+        Ok(queue)
+    }
+
     pub(super) async fn index(&self) -> io::Result<Index> {
-        self.messages.read(|db| {
+        let store = self.clone();
+        self.messages.read(move |db| {
             rows::wholes(db, Of::Queue)?.into_iter().map(|(session, _)| {
-                let queue = load(db, &session)?;
+                let queue = store.read_queue(db, &session)?;
                 Ok((session, queue))
             }).collect()
         }).await
@@ -111,7 +126,8 @@ impl QueueStore {
 
     pub(crate) async fn get(&self, session: &str) -> io::Result<Queue> {
         let session = session.to_owned();
-        self.messages.read(move |db| load(db, &session)).await
+        let store = self.clone();
+        self.messages.read(move |db| store.read_queue(db, &session)).await
     }
 
     pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
@@ -193,8 +209,10 @@ impl QueueStore {
         // (Those who follow it are told even where who asked is gone.)
         let saved = tokio::spawn(async move {
             let _among = among;
+            let reader = store.clone();
+            let id = session.clone();
             let (before, queue, value) = store.messages.change(move |db| {
-                let before = load(db, &session)?;
+                let before = reader.read_queue(db, &session)?;
                 let mut queue = before.clone();
                 let value = edit(&mut queue, db)?;
                 queue.expire(disk::now());
@@ -206,6 +224,9 @@ impl QueueStore {
             if queue != before {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("queue-saved");
+                if before.held_for_sign_in() && !queue.held_for_sign_in() {
+                    locked(&store.checked).remove(&id);
+                }
                 store.notify();
                 if before.limit_stop != queue.limit_stop || before.limit_stop.is_some() && before.is_paused() != queue.is_paused() {
                     store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
@@ -268,6 +289,7 @@ impl QueueStore {
             {
                 prompt.delivery = Delivery::Queue;
             }
+            let force = force || queue.after_sign_in;
             let steers = prompt.delivery == Delivery::Steer && !arriving && !limited;
             // (Behind those still waiting here, though nothing holds them any more: each turn's end
             // lets one go.)
@@ -279,7 +301,7 @@ impl QueueStore {
             if message_origin::persons_mark(prompt.metadata.as_ref()).is_none() {
                 prompt.mark_person(false);
             }
-            if arriving {
+            if arriving || queue.held_for_sign_in() {
                 prompt.send_now = false;
             }
             // (Held for the limit, it waits its turn over the composer, not for a step under way.)
@@ -311,6 +333,10 @@ impl QueueStore {
             queue.held.retain(|held| *held != id);
             queue.order.retain(|ordered| *ordered != id);
             queue.came_held.retain(|held| *held != id);
+            if !sent && queue.waiting.is_empty() && queue.held.is_empty() && queue.order.is_empty()
+                && queue.held_for_sign_in() && queue.sign_in().is_none_or(|stop| !stop.interrupted) {
+                queue.release();
+            }
         }).await
     }
 }

@@ -526,6 +526,10 @@ impl Agent for Codex {
         Duration::from_secs(30)
     }
 
+    fn credential_written(&self) -> Option<std::time::SystemTime> {
+        self.shared.program.codex_home()?.join("auth.json").metadata().ok()?.modified().ok()
+    }
+
     /// `auth.json`, and `config.toml` that says where it's kept. (One kept in the Keychain or
     /// keyring is read again only when asked for.)
     fn sign_in_files(&self) -> Vec<PathBuf> {

@@ -358,6 +358,39 @@ impl Models {
 }
 
 impl AgentModelSource for Models {
+    fn sign_in_revision(&self, id: &str) -> Option<String> {
+        let roster = self.agents.roster();
+        let entry = roster.find(&Provider::parse(id)?)?;
+        let written = entry.agent.credential_written()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(written.as_nanos().to_string())
+    }
+
+    fn sign_in<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
+        use kuvo_engine::signed::{Account, First, Need, Reading, Side, Why};
+        Box::pin(async move {
+            let Some(provider) = Provider::parse(id) else { return Ok(None) };
+            let roster = self.agents.roster();
+            let Some(entry) = roster.find(&provider) else { return Ok(None) };
+            if self.agents.removed().has(provider.kind) { return Ok(None); }
+            let status = entry.status(false).await.ok().filter(|status| !status.unchecked);
+            let name = entry.account.display_name(status.as_ref());
+            let account = Account {
+                id: id.into(), short_name: kuvo_agents::accounts::short_account_name(&name).into(),
+                name, label: entry.account.label.clone(),
+            };
+            let Some(status) = status else { return Ok(Some(Reading::Checking(account))) };
+            Ok(Some(if status.installed && status.signed_in && !status.ended {
+                Reading::Ready(account, entry.display_mark(&status).await.or(status.identity))
+            } else {
+                Reading::Missing(Need {
+                    account, side: Side::Agents,
+                    first: if status.installed { First::SignIn } else { First::Install },
+                    why: if status.ended || entry.seen_signed_in().await { Why::Ended } else { Why::Never },
+                })
+            }))
+        })
+    }
+
     fn plan_limit_reset(&self, provider: &str, model: &str, stopped_at: u64, model_scoped: bool) -> Option<u64> {
         self.limits.as_ref()?.plan_limit_reset(provider, model, stopped_at, model_scoped)
     }
