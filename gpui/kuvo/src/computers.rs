@@ -529,6 +529,15 @@ impl ComputersView {
         self.confirm.as_ref().map(|(confirm, _)| (confirm.title.clone(), confirm.message.clone(), confirm.label.clone()))
     }
 
+    /// The button that leaves things as they are in the confirm open: beside Cancel Sandbox, a plain
+    /// Cancel wouldn't say which of the two keeps it.
+    pub fn confirm_keep(&self) -> &'static str {
+        match &self.confirm {
+            Some((_, act)) if act.what == What::CancelSandbox => "Keep Sandbox",
+            _ => "Cancel",
+        }
+    }
+
     /// Reads again whether the box adds computers (where that isn't followed).
     pub fn read_adding(&mut self, cx: &mut Context<Self>) {
         let read = self.client.adding();
@@ -1665,9 +1674,11 @@ impl Render for ComputersView {
             window.focus(&handle, cx);
         }
         // The box's confirm, as Settings draws one: its question, what it comes to, its button.
+        let keep = self.confirm_keep();
         let confirm = self.confirm.clone().map(|(confirm, act)| {
             let card = kuvo_ui::ConfirmDialog::new("computers-confirm", confirm.title, confirm.label)
                 .message(confirm.message)
+                .keep(keep)
                 .button_ids("computers-confirm-cancel", "computers-confirm-go")
                 .track_focus(&self.confirm_focus)
                 .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {

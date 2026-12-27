@@ -265,7 +265,7 @@ impl AccountView {
                 row.end_slot(Button::new("account-fix-payment", label).size(ButtonSize::Row).primary().away().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx))))
             } else if let (Some(cancel), Some(subscription)) = (cancel, thing.subscription) {
                 row.end_slot(Button::new("account-licence-cancel", "Cancel…").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
-                    this.asking = Some(Asking { title: cancel.title.clone(), words: cancel.message.clone(), keep: "Keep It", go: cancel.label.clone(), does: Does::Cancel(subscription.clone()) });
+                    this.asking = Some(Asking { title: cancel.title.clone(), words: cancel.message.clone(), keep: "Keep Licence", go: cancel.label.clone(), does: Does::Cancel(subscription.clone()) });
                     cx.notify();
                 })))
             } else {

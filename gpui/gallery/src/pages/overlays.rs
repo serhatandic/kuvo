@@ -267,6 +267,14 @@ fn confirms(cx: &App) -> impl IntoElement {
             cx,
         ))
         .child(labelled(
+            "What goes ahead is a cancellation",
+            ConfirmDialog::new("ov-confirm-keep", "Cancel builder-2?", "Cancel Sandbox")
+                .message("It keeps working until 28 December 2026, then it and everything on it are deleted.")
+                .keep("Keep Sandbox")
+                .button_ids("ov-c4", "ov-g4"),
+            cx,
+        ))
+        .child(labelled(
             "Calm: nothing is destroyed",
             ConfirmDialog::new("ov-confirm-calm", "Move “Mira” to Studio?", "Move")
                 .message("Its memory, files, wake-ups and conversation move with it.")
