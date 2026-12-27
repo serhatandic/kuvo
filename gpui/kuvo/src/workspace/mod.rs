@@ -476,7 +476,7 @@ pub struct Workspace {
     /// The app's first minutes, or its plans again, over the window.
     opening: Option<opening::Over>,
     /// The installs and sign-ins asked for there, while any of them goes on.
-    sign_ins: Option<(Entity<crate::opening::accounts::SignIns>, Subscription)>,
+    sign_ins: Option<(Entity<crate::plan_list::sign_ins::SignIns>, Subscription)>,
     /// What Chief asks first, once it was in his chat; the view of his chat it's in; and whether he
     /// had an agent as his guide last said, or which is on its way.
     first_jobs: Option<(Entity<crate::first_jobs::FirstJobs>, Subscription)>,

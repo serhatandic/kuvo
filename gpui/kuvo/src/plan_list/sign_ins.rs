@@ -1,5 +1,5 @@
-//! The plans as this computer's box knows them, with every install and sign-in under way for them.
-//! It's kept once the opening has closed: a sign-in still opens its own page as soon as what it
+//! The plans as a computer's box knows them, with every install and sign-in under way for them.
+//! It's kept once the first minutes have closed: a sign-in still opens its own page as soon as what it
 //! needs is here, and the app says what's on its way.
 
 use std::collections::{HashMap, HashSet};
@@ -129,7 +129,7 @@ fn key_of(entry: &AccountEntry) -> String {
     key(entry.side == Side::Agents, &entry.integration.id)
 }
 
-/// The accounts the opening is about, in the box's order.
+/// The accounts a list is about, in the box's order.
 fn offered(accounts: &Accounts) -> Vec<&AccountEntry> {
     accounts.agents.iter().chain(&accounts.engine).filter(|entry| !entry.added && !entry.removed).collect()
 }

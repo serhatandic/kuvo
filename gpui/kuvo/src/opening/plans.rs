@@ -3,15 +3,14 @@
 //! in right there, and whatever else is going on for a plan is said in its own tile.
 
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
     canvas, div, px,
 };
 use kuvo_box::bots::{FreeModel, FreeState};
 use kuvo_box::welcome::Says;
 use kuvo_ui::{
-    ActiveTheme as _, Button, ButtonSize, IconSize, PlanChip, PlanTile, StyledType as _, TypeSize,
+    ActiveTheme as _, Button, ButtonSize, IconSize, StyledType as _, TypeSize,
     icon::Mark,
-    menu::OwnTrigger,
     plan_tile::{self, fills},
     small::spinner,
     stage::{Place, Time, crosses, ease_in_out, ease_out, lerp, shows},
@@ -19,9 +18,9 @@ use kuvo_ui::{
     work_card::{self, MARK_AT},
 };
 
-use super::accounts::{Now, Row};
+use crate::plan_list::{RING, tile_name};
+
 use super::example::{self, HANDS, Telling};
-use super::key::{Card, OTHERS, maker_name};
 use super::{Opening, Step, WAITS_FROM, puts, title, under_title};
 
 pub(super) const TITLE: &str = "Now with your own agents.";
@@ -33,8 +32,6 @@ const TO_FOOT: f32 = 34.;
 const FOOT: f32 = 40.;
 /// The foot where it stays in view while the rest scrolls under it.
 const BAR: f32 = 70.;
-/// Room for a tile's focus ring at the top of what scrolls.
-const RING: f32 = 8.;
 /// Room for the button beside his words.
 const BESIDE: f32 = 130.;
 
@@ -72,11 +69,6 @@ impl Turning {
     }
 }
 
-/// What a plan's tile is called here, for the keyboard, the pointer and the tests.
-pub(super) fn tile_name(key: &str) -> SharedString {
-    format!("opening-plan-{key}").into()
-}
-
 impl Opening {
     /// What Chief says over the plans, and what the way on is.
     pub fn says(&self, cx: &App) -> Says {
@@ -102,49 +94,17 @@ impl Opening {
 
     /// Where the plan under the pointer is, or the one the keyboard is at.
     pub(super) fn lit_tile(&self, cx: &App) -> Option<Place> {
-        let lit = self.at_keyboard.as_ref().or(self.hovered.as_ref())?;
+        let lit = self.list.read(cx).lit()?;
         let at = self.sign_ins.read(cx).tiles(cx).iter().position(|row| tile_name(&row.key) == *lit)?;
         Some(self.lay.tile(at).moved(0., f32::from(self.scroll.offset().y)))
-    }
-
-    /// The plan the keyboard is at, by its tile's name (tests).
-    #[cfg(feature = "stand-in")]
-    pub fn keyboard_at(&self) -> Option<&SharedString> {
-        self.at_keyboard.as_ref()
-    }
-
-    /// The pointer came to a plan, or left it.
-    fn point_at(&mut self, name: SharedString, on: bool, cx: &mut Context<Self>) {
-        if on {
-            self.hovered = Some(name);
-        } else if self.hovered.as_ref() == Some(&name) {
-            self.hovered = None;
-        } else {
-            return;
-        }
-        self.tick(cx);
-        self.tell_him(cx);
-        cx.notify();
-    }
-
-    /// Which plan the keyboard is at, where that's what the person goes by. One with nothing left
-    /// to press gives it back: from there Return is the way on.
-    fn see_keyboard(&mut self, rows: &[Row], window: &mut Window, cx: &mut Context<Self>) {
-        let at = rows.iter().find(|row| self.places.get(&tile_name(&row.key)).is_some_and(|place| place.is_focused(window)));
-        if at.is_some_and(|row| !row.now.takes_press()) {
-            window.focus(&self.focus_handle(cx), cx);
-        }
-        let at = at.filter(|row| row.now.takes_press() && window.last_input_was_keyboard()).map(|row| tile_name(&row.key));
-        if self.at_keyboard != at {
-            self.at_keyboard = at;
-            self.tell_him(cx);
-        }
     }
 
     pub(super) fn wall(&mut self, time: &Time, stay: f32, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (lay, still) = (self.lay, cx.reduce_motion());
         let rows = self.sign_ins.read(cx).tiles(cx);
-        self.see_keyboard(&rows, window, cx);
+        if self.list.update(cx, |list, cx| list.see_keyboard(&rows, window, cx)) {
+            self.tell_him(cx);
+        }
         let said = self.says(cx);
         let mut all = Vec::new();
         all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title(TITLE, &lay, cx)));
@@ -164,7 +124,7 @@ impl Opening {
             for (card, (account, place, inner)) in works.into_iter().enumerate() {
                 let Some(ix) = rows.iter().position(|row| row.agent && row.id == account) else { continue };
                 let p = ease_in_out(time.ramp(0.04 * card as f32, MORPH - 0.15));
-                let words = self.tile(&rows[ix], cx).words(cx).into_any_element();
+                let words = self.list.update(cx, |list, cx| list.words_of(&rows[ix], cx));
                 let old = 1. - time.ramp(0., 0.2);
                 turned.push(ix);
                 turning.push(Turning {
@@ -188,11 +148,8 @@ impl Opening {
                 if p <= 0.001 || turned.contains(&ix) || self.into_card(&row.key) {
                     return None;
                 }
-                let (name, trigger) = (tile_name(&row.key), OwnTrigger::new());
-                let card = self.card_beside(&name, &trigger, window, cx);
-                let sees = self.keeps_in_view(&name, window, cx);
-                let tile = trigger.around(self.tile(row, cx)).size_full();
-                Some(lay.tile(ix).moved(0., RING - lay.wall_y).frame().opacity(p).child(tile).children(sees).children(card).into_any_element())
+                let plan = self.list.update(cx, |list, cx| list.plan(row, window, cx));
+                Some(lay.tile(ix).moved(0., RING - lay.wall_y).frame().opacity(p).children(plan).into_any_element())
             })
             .collect();
         let tiles_h = lay.tiles_h(rows.len());
@@ -200,8 +157,10 @@ impl Opening {
         let keys_h = self.keys_h.get().max(100. * lay.text);
         let foot_y = lay.wall_y + tiles_h + TO_KEYS + keys_h + TO_FOOT;
         self.bar = lay.small || foot_y + FOOT > lay.h - 60.;
+        let scrolls = self.bar.then(|| self.scroll.clone());
+        self.list.update(cx, |list, _| list.scrolls_in(scrolls));
         let keys = ease_out(time.ramp(0.65, 0.35)) * stay;
-        let makers = (keys > 0.001).then(|| self.makers(window, cx)).flatten().map(|makers| {
+        let makers = (keys > 0.001).then(|| self.list.update(cx, |list, cx| list.makers(window, cx))).flatten().map(|makers| {
             let (kept, view) = (self.keys_h.clone(), cx.entity_id());
             let measures = canvas(
                 move |at, window, _| {
@@ -282,90 +241,6 @@ impl Opening {
         Some(Button::new("opening-free", label).ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.want_free_model(learns, cx))))
     }
 
-    /// One plan as it stands, a press on it doing what can be done about it.
-    pub(super) fn tile(&mut self, row: &Row, cx: &mut Context<Self>) -> PlanTile {
-        let name = tile_name(&row.key);
-        let focus = self.place_of(&name, cx);
-        let hovered = name.clone();
-        let tile = PlanTile::new(name.clone(), row.mark(), row.name.clone(), row.under())
-            .lit(self.hovered.as_ref() == Some(&name))
-            .track_focus(focus)
-            .on_hover(cx.listener(move |this, on: &bool, _, cx| this.point_at(hovered.clone(), *on, cx)));
-        let stop = |cx: &mut Context<Self>| {
-            let key = row.key.clone();
-            Button::new(SharedString::from(format!("{name}-cancel")), "Cancel").on_click(cx.listener(move |this, _, window, cx| {
-                this.sign_ins.update(cx, |sign_ins, cx| sign_ins.cancel(&key, cx));
-                this.close_card_of(&key, window, cx);
-            }))
-        };
-        let key = row.key.clone();
-        match &row.now {
-            Now::Unknown | Now::Out { does: None, .. } => tile,
-            Now::Out { does: Some(does), .. } => tile.does(*does, cx.listener(move |this, _, _, cx| this.sign_in(&key, cx))),
-            Now::In => tile.ready("Signed in"),
-            Now::Coming { cancels } | Now::Browser { cancels, .. } => tile.busy(cancels.then(|| stop(cx))),
-            Now::Asks { .. } if self.card.as_ref().is_some_and(|card| card.is_of(&key)) => tile.busy(Some(stop(cx))),
-            // (What it asks for was put away.)
-            Now::Asks { .. } => tile.does("Continue", cx.listener(move |this, _, _, cx| this.open_card(Card::account(&key), cx))),
-            Now::Stopped { .. } => tile.stopped(true).does("Try Again", cx.listener(move |this, _, _, cx| this.sign_in(&key, cx))),
-        }
-    }
-
-    /// Sign In, Add Key or Try Again on a plan.
-    pub(super) fn sign_in(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.tick(cx);
-        self.sign_ins.update(cx, |sign_ins, cx| sign_ins.act(key, cx));
-        cx.notify();
-    }
-
-    /// The makers whose plans come with a key, those of the others that are in use, and what opens
-    /// the list of them all. None while nobody knows who's there.
-    fn makers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sign_ins = self.sign_ins.clone();
-        let (keyed, known) = { let sign_ins = sign_ins.read(cx); (sign_ins.keyed(), sign_ins.known()) };
-        if !known || (keyed.makers.is_empty() && keyed.others.is_empty()) {
-            return None;
-        }
-        let mut chips = Vec::new();
-        for maker in &keyed.makers {
-            let name = maker_name(&maker.id);
-            let ready = maker.ways.iter().any(|way| sign_ins.read(cx).is_in(&way.key));
-            let id = maker.id.clone();
-            let chip = PlanChip::new(name.clone(), maker.name.clone()).mark(super::accounts::mark(false, &maker.id)).ready(ready);
-            chips.push(self.chip(name, chip, cx.listener(move |this, _, window, cx| this.open_maker(&id, window.last_input_was_keyboard(), cx)), window, cx));
-        }
-        for (key, id, words) in &keyed.others {
-            if !sign_ins.read(cx).in_use(key) {
-                continue;
-            }
-            let (name, ready) = (tile_name(key), sign_ins.read(cx).is_in(key));
-            let of = key.clone();
-            let chip = PlanChip::new(name.clone(), words.clone()).mark(super::accounts::mark(false, id)).ready(ready);
-            chips.push(self.chip(name, chip, cx.listener(move |this, _, window, cx| this.open_other(Some(of.clone()), window.last_input_was_keyboard(), cx)), window, cx));
-        }
-        if !keyed.others.is_empty() {
-            let name: SharedString = "opening-others".into();
-            chips.push(self.chip(name.clone(), PlanChip::new(name, OTHERS), cx.listener(|this, _, window, cx| this.open_other(None, window.last_input_was_keyboard(), cx)), window, cx));
-        }
-        let c = &cx.theme().colors;
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Or a plan that comes with a key"))
-                .child(div().flex().flex_wrap().gap(space::S2).children(chips))
-                .into_any_element(),
-        )
-    }
-
-    fn chip(&mut self, name: SharedString, chip: PlanChip, press: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (focus, trigger) = (self.place_of(&name, cx), OwnTrigger::new());
-        let card = self.card_beside(&name, &trigger, window, cx);
-        let sees = self.keeps_in_view(&name, window, cx);
-        trigger.around(chip.selected(card.is_some()).track_focus(focus).on_click(press)).children(sees).children(card).into_any_element()
-    }
-
     /// The other ways in, and the way on.
     fn foot(&mut self, said: &Says, time: &Time, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().colors.text_muted;
@@ -395,57 +270,6 @@ impl Opening {
         let go = Button::new("opening-go", if self.over_app { "Done" } else { said.go }).size(ButtonSize::Large).loading(waits).on_click(cx.listener(|this, _, _, cx| this.start(cx)));
         let go = if said.enough { go.primary().shortcut("↵") } else { go.ghost() };
         div().w_full().h(px(FOOT)).flex().items_center().gap(space::S4).child(ways).child(div().flex_none().child(go))
-    }
-
-    /// The arrow keys go round the plans that can be pressed, from the first where the keyboard is at
-    /// none.
-    pub(super) fn walk(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let rows = self.sign_ins.read(cx).tiles(cx);
-        let places: Vec<FocusHandle> = rows.iter().map(|row| self.place_of(&tile_name(&row.key), cx)).collect();
-        let presses = |ix: &usize| rows[*ix].now.takes_press();
-        let across = self.lay.across();
-        let to = match places.iter().position(|place| place.is_focused(window)) {
-            None if self.focus_handle(cx).is_focused(window) => (0..rows.len()).find(presses),
-            None => return false,
-            Some(at) => match key {
-                "left" => (0..at).rev().find(presses),
-                "right" => (at + 1..rows.len()).find(presses),
-                "up" => (0..at).rev().filter(|ix| (at - ix) % across == 0).find(presses),
-                _ => (at + 1..rows.len()).filter(|ix| (ix - at) % across == 0).find(presses),
-            },
-        };
-        if let Some(to) = to {
-            window.focus(&places[to], cx);
-            cx.notify();
-        }
-        true
-    }
-
-    /// Scrolls to the thing called `name` where the keyboard is at it and it's out of sight.
-    fn keeps_in_view(&mut self, name: &SharedString, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.bar || !window.last_input_was_keyboard() || !self.place_of(name, cx).is_focused(window) {
-            return None;
-        }
-        let (scroll, view) = (self.scroll.clone(), cx.entity_id());
-        Some(
-            canvas(
-                move |at, window, _| {
-                    let shown = scroll.bounds();
-                    let (over, under) = (shown.top() - at.top(), at.bottom() - shown.bottom());
-                    let by = if over > px(-RING) { over + px(RING) } else if under > px(-RING) { -(under + px(RING)) } else { return };
-                    let was = scroll.offset();
-                    let to = (was.y + by).min(px(0.)).max(-scroll.max_offset().y);
-                    if (to - was.y).abs() > px(0.5) {
-                        scroll.set_offset(gpui::point(was.x, to));
-                        window.on_next_frame(move |_, cx| cx.notify(view));
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full()
-            .into_any_element(),
-        )
     }
 
     // MARK: A free model
