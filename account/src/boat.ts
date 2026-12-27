@@ -187,7 +187,10 @@ export class BoatClient {
         if (rental !== undefined && machine.labels?.["kuvo-rental"] !== rental) throw new Error("Inconsistent Boat label lookup");
         if (machine.state !== "cancelled") yield machine;
       }
-      if (answer.pageInfo?.hasMore === false) return;
+      if (answer.pageInfo?.hasMore === false) {
+        if (answer.pageInfo.nextCursor) throw new Error("Conflicting Boat page");
+        return;
+      }
       const next = answer.pageInfo?.hasMore === true ? answer.pageInfo.nextCursor : null;
       if (typeof next !== "string" || !next) throw new Error("Incomplete Boat page");
       if (next === cursor) throw new Error("Boat pagination did not advance");

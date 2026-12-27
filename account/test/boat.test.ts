@@ -250,6 +250,9 @@ describe("boat client", () => {
     boat.pageSize = 1;
     try {
       for (const rental of ["sbx_a", "sbx_b", "sbx_c"]) await client.create(rental, "small", 60, "claim", "https://broker.test/", `${rental}.1`);
+      boat.conflictingCursor = true;
+      try { await assert.rejects(client.absent("not-on-first-page")); }
+      finally { boat.conflictingCursor = false; }
       const found = await client.find("sbx_b");
       assert.equal(found?.labels?.["kuvo-rental"], "sbx_b");
       assert.equal(await client.find("sbx_missing"), undefined);
