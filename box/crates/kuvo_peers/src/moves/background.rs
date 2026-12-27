@@ -1,16 +1,10 @@
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use serde::Deserialize;
 
 use crate::reach::Millis;
 
 const WORK_LIMIT: Millis = 6 * 3_600_000;
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct WorkPlace {
-    sessions: BTreeMap<String, Work>,
-}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -37,10 +31,9 @@ pub(super) fn refusal<'a>(
     name: &str,
     now: Millis,
 ) -> Option<String> {
-    let data: BTreeMap<String, WorkPlace> = crate::kept::read(&run.join("work/background.json"))?;
+    let kept = kuvo_store::background::kept::<Work>(&run.join(kuvo_store::background::FOLDER));
     let counts = sessions.into_iter().flat_map(|session| {
-        data.values()
-            .filter_map(move |place| place.sessions.get(session))
+        kept.iter().filter(move |((_, of), _)| of == session).map(|(_, work)| work)
     });
     let live = |at| now.saturating_sub(at) < WORK_LIMIT;
     let mut commands = 0;

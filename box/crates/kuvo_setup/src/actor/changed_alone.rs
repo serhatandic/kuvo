@@ -2,7 +2,8 @@
 //! it took over from an older copy. Whoever has them asks the new main for each again, as a change made
 //! here, where the main's value is still the one it was changed from. Where both changed the same one,
 //! the main's stays; so it does for all of a kind where the main's copy has its own changes in it already
-//! and nothing says what they were made from, except labels added here.
+//! and nothing says what they were made from, except labels added here. What isn't taken is kept to read
+//! (`NOT_TAKEN`).
 use std::collections::BTreeMap;
 
 use super::analytics::SetupAnalytics;
@@ -17,6 +18,10 @@ pub(super) const FIELD: &str = "changesUntold";
 const AGAIN: Duration = Duration::from_secs(5);
 const TRIES: u32 = 10;
 const KEPT: u64 = 30 * 24 * 60 * 60_000;
+/// What was changed here and never got to be the setup's, for the person: the last of them.
+const NOT_TAKEN: &str = "run/settings-not-taken.json";
+const NOT_READ: &str = "run/settings-not-taken-earlier.json";
+const MOST_NOT_TAKEN: usize = 20;
 const KINDS: [SharedKind; 12] = [
     SharedKind::SetupNames,
     SharedKind::SetupTimeZone,
@@ -49,6 +54,49 @@ struct Change {
     was: String,
     /// (Null: it's gone.)
     now: Value,
+    /// Which change of the main's value that was, where the value is changed as a whole: one that was
+    /// changed there since and put back is that one's choice too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotTaken {
+    format_version: u8,
+    rows: Vec<Lost>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Lost {
+    at: u64,
+    kind: SharedKind,
+    field: String,
+    /// (Null: it was taken out here.)
+    value: Value,
+}
+
+fn keep_to_read(files: &Files, mut lost: Vec<(SharedKind, String, Value)>) -> Result<(), Error> {
+    // (What's one computer's own it tells again itself.)
+    lost.retain(|(kind, field, _)| *kind != SharedKind::SetupChoices || crate::choices::whose(field).is_none());
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let path = files.path(NOT_TAKEN);
+    let kept = files.read::<NotTaken>(NOT_TAKEN).ok().flatten().filter(|kept| kept.format_version == 1);
+    if kept.is_none() && path.exists() {
+        // (Another version's, or damaged: it stays readable beside this one.)
+        let bytes = std::fs::read(&path).map_err(|source| Error::File { action: "reading", path, source })?;
+        files.write_bytes(NOT_READ, &bytes)?;
+    }
+    let mut kept = kept.unwrap_or(NotTaken { format_version: 1, rows: Vec::new() });
+    for (kind, field, value) in lost {
+        eprintln!("A setting changed here isn't the setup's, as the main computer's stays ({}, {field}): it's in {NOT_TAKEN}", json!(kind));
+        kept.rows.retain(|row| (row.kind, &row.field, &row.value) != (kind, &field, &value));
+        kept.rows.push(Lost { at: lease::wall(), kind, field, value });
+    }
+    kept.rows.drain(..kept.rows.len().saturating_sub(MOST_NOT_TAKEN));
+    files.write(NOT_TAKEN, &kept)
 }
 
 /// When the main is asked next, and how often it was since it last took one.
@@ -82,6 +130,29 @@ fn at<'a>(fields: &'a Fields, key: &str) -> &'a Value {
     fields.get(key).unwrap_or(&Value::Null)
 }
 
+/// Whether both say the same, whoever chose it and when.
+fn same(kind: SharedKind, one: &Value, other: &Value) -> bool {
+    one == other || kind == SharedKind::SetupChoices && one.is_object() && other.is_object() && one["value"] == other["value"]
+}
+
+const DELETED: &str = "deleted";
+
+/// The fingerprint of `key` as it is in `fields` of `link`. One that was deleted isn't the same as one
+/// that never was.
+fn mark(link: &Link, kind: SharedKind, fields: &Fields, key: &str) -> String {
+    let deleted = |list: &str, key: &str| link.value(kind).is_some_and(|value| value[list].as_array().is_some_and(|gone| gone.iter().any(|gone| gone == key)));
+    let deleted = !fields.contains_key(key) && match kind {
+        SharedKind::QueueLabels => deleted("removed", key),
+        SharedKind::SetupSubagents => deleted("retired", &key.to_lowercase()),
+        _ => false,
+    };
+    if deleted { DELETED.into() } else { fingerprint(at(fields, key)) }
+}
+
+fn sequence(link: &Link, kind: SharedKind) -> u64 {
+    link.shared.get(&kind).map_or(0, |entry| entry.sequence)
+}
+
 /// Whether both know the change `sequence` of `kind` and it isn't the same one.
 fn forked(here: &Outcomes, there: &Outcomes, kind: SharedKind, sequence: u64) -> bool {
     let of = |outcomes: &Outcomes| -> Vec<String> {
@@ -101,6 +172,18 @@ pub(super) fn note(files: &Files, before: &Link, next: &mut Link, outcomes: &Out
     }
     let read = |link: &Link| link.extra.get(FIELD).and_then(|kept| serde_json::from_value::<Untold>(kept.clone()).ok()).filter(|kept| kept.setup == setup);
     let mut untold = read(next).unwrap_or(Untold { setup: setup.clone(), since: lease::wall(), kinds: BTreeMap::new() });
+    let mut lost = Vec::new();
+    let members = |link: &Link| Ok::<Vec<_>, Error>(link.member_list()?.boxes.into_iter().map(|peer| peer.key).collect());
+    let (ours_too, theirs_too) = (members(before)?, members(next)?);
+    // (What's of a computer that only one of them has goes with it.)
+    let of_another = |kind, key: &str| {
+        let whose = match kind {
+            SharedKind::SetupNames => Some(key),
+            SharedKind::SetupChoices => crate::choices::whose(key),
+            _ => None,
+        };
+        whose.is_some_and(|computer| ![&ours_too, &theirs_too].iter().all(|members| members.iter().any(|member| member == computer)))
+    };
     for kind in KINDS {
         let Some(ours) = before.shared.get(&kind) else { continue };
         let theirs = next.shared.get(&kind);
@@ -109,37 +192,70 @@ pub(super) fn note(files: &Files, before: &Link, next: &mut Link, outcomes: &Out
         let apart = forked(&before.shared_outcomes, outcomes, kind, sequence.min(ours.sequence))
             || sequence == 0 && matches!(kind, SharedKind::SetupTimeZone | SharedKind::SetupPersonalities);
         if ours.sequence <= sequence || apart {
-            if (apart || ours.sequence == sequence) && theirs.is_none_or(|theirs| theirs.value != ours.value) {
-                eprintln!("A setting was changed here and on the new main computer: the main one's stays ({})", json!(kind));
+            if !apart && ours.sequence != sequence || theirs.is_some_and(|theirs| theirs.value == ours.value) {
+                continue;
             }
-            if apart && kind == SharedKind::QueueLabels {
-                let (there, removed) = (fields(files, next, kind)?, theirs.map_or(&Value::Null, |theirs| &theirs.value["removed"]));
-                for (id, label) in fields(files, before, kind)? {
-                    let gone = removed.as_array().is_some_and(|removed| removed.contains(&json!(id)));
-                    if !gone && !there.contains_key(&id) && !there.values().any(|other| other["name"] == label["name"]) {
-                        untold.kinds.entry(kind).or_default().insert(id, Change { was: fingerprint(&Value::Null), now: label });
+            let (there, here) = (fields(files, next, kind)?, fields(files, before, kind)?);
+            for key in there.keys().filter(|key| mark(before, kind, &here, key) == DELETED) {
+                lost.push((kind, key.clone(), Value::Null));
+            }
+            for (key, mut now) in here.clone() {
+                let was = mark(next, kind, &there, &key);
+                let added = apart && kind == SharedKind::QueueLabels && was == fingerprint(&Value::Null)
+                    && !there.values().any(|other| other["name"] == now["name"]);
+                if added {
+                    let changes = untold.kinds.entry(kind).or_default();
+                    // (One still to be told, made on what's here, is the later: a deletion too.)
+                    if let Some(waiting) = changes.remove(&key) {
+                        if waiting.was == mark(before, kind, &here, &key) {
+                            now = waiting.now;
+                        } else if waiting.now != now {
+                            lost.push((kind, key.clone(), waiting.now));
+                        }
                     }
+                    if !now.is_null() {
+                        changes.insert(key, Change { was, now, from: None });
+                    }
+                } else if !now.is_null() && !same(kind, at(&there, &key), &now) && !of_another(kind, &key) {
+                    lost.push((kind, key, now));
                 }
             }
             continue;
         }
-        let (was, now) = (fields(files, next, kind)?, fields(files, before, kind)?);
-        for key in was.keys().chain(now.keys().filter(|key| !was.contains_key(*key))) {
-            let change = Change { was: fingerprint(at(&was, key)), now: at(&now, key).clone() };
+        let (was, here) = (fields(files, next, kind)?, fields(files, before, kind)?);
+        for key in was.keys().chain(here.keys().filter(|key| !was.contains_key(*key))) {
+            let mut now = at(&here, key).clone();
+            // (One still to be told from the last time, made on what's here: it's the later.)
+            if let Some(waiting) = untold.kinds.get_mut(&kind).and_then(|changes| changes.remove(key)) {
+                if waiting.was == mark(before, kind, &here, key) && waiting.from.is_none_or(|from| ours.sequence <= from) {
+                    now = waiting.now;
+                } else if waiting.now != now {
+                    lost.push((kind, key.clone(), waiting.now));
+                }
+            }
+            if same(kind, &now, at(&was, key)) || of_another(kind, key) {
+                continue;
+            }
+            // (An "off" of the usage data counts whenever it comes.)
+            let whole = matches!(kind, SharedKind::SetupInstructions | SharedKind::SetupQueueUse) || kind == SharedKind::SetupAnalytics && now == true;
             // (An edit takes nothing out, and adds no personality.)
-            let sent = !edited(kind) || !change.now.is_null()
+            let sent = !edited(kind) || !now.is_null()
                 && (was.contains_key(key) || !matches!(kind, SharedKind::SetupNames | SharedKind::SetupPersonalities));
-            if sent && fingerprint(&change.now) != change.was {
+            if sent {
+                let change = Change { was: mark(next, kind, &was, key), now, from: whole.then_some(sequence) };
                 untold.kinds.entry(kind).or_default().insert(key.clone(), change);
+            } else {
+                lost.push((kind, key.clone(), now));
             }
         }
     }
+    untold.kinds.retain(|_, changes| !changes.is_empty());
     if untold.kinds.is_empty() {
         next.extra.shift_remove(FIELD);
     } else {
         next.extra.insert(FIELD.into(), json!(untold));
     }
-    Ok(())
+    keep_to_read(files, lost)
 }
 
 impl Owner {
@@ -147,8 +263,14 @@ impl Owner {
     pub(super) async fn tell_changed_alone(&mut self) -> Result<Option<Instant>, Error> {
         let Some(kept) = self.link.extra.get(FIELD) else { return Ok(None) };
         let setup = self.link.setup()?;
-        let mut untold = serde_json::from_value::<Untold>(kept.clone()).ok().filter(|kept| kept.setup == setup.position.id && lease::wall().saturating_sub(kept.since) < KEPT)
+        let give_up = |untold: &mut Untold| -> Vec<_> {
+            std::mem::take(&mut untold.kinds).into_iter()
+                .flat_map(|(kind, changes)| changes.into_iter().map(move |(key, change)| (kind, key, change.now))).collect()
+        };
+        let mut untold = serde_json::from_value::<Untold>(kept.clone()).ok().filter(|kept| kept.setup == setup.position.id)
             .unwrap_or(Untold { setup: setup.position.id.clone(), since: 0, kinds: BTreeMap::new() });
+        let expired = lease::wall().saturating_sub(untold.since) >= KEPT;
+        let mut lost = if expired { give_up(&mut untold) } else { Vec::new() };
         let ended = untold.kinds.is_empty();
         let here = setup.role == Role::Primary;
         // (What it started from says nothing of what it changed since: its own copy does.)
@@ -163,12 +285,14 @@ impl Owner {
         let before = count(&untold);
         let mut present = BTreeMap::new();
         for (kind, changes) in &mut untold.kinds {
-            let fields = fields(&self.files, &self.link, *kind)?;
+            let (fields, sequence) = (fields(&self.files, &self.link, *kind)?, sequence(&self.link, *kind));
             changes.retain(|key, change| {
-                let now = at(&fields, key);
-                let kept = *now != change.now && fingerprint(now) == change.was;
-                if *now != change.now && !kept {
-                    eprintln!("A setting was changed here and on the new main computer: the main one's stays ({}, {key})", json!(kind));
+                if same(*kind, at(&fields, key), &change.now) {
+                    return false;
+                }
+                let kept = mark(&self.link, *kind, &fields, key) == change.was && change.from.is_none_or(|from| sequence <= from);
+                if !kept {
+                    lost.push((*kind, key.clone(), change.now.clone()));
                 }
                 kept
             });
@@ -180,8 +304,9 @@ impl Owner {
         }
         if self.changed_alone.times >= TRIES {
             eprintln!("The main computer didn't take {} settings that were changed here.", count(&untold));
-            untold.kinds.clear();
+            lost.extend(give_up(&mut untold));
         }
+        keep_to_read(&self.files, lost)?;
         if count(&untold) != before || ended {
             let mut next = self.link.clone();
             if untold.kinds.is_empty() {
@@ -213,6 +338,18 @@ impl Owner {
 
     /// The same as when it's changed here now. Its copy says whether the main took it.
     async fn change_again(&mut self, kind: SharedKind, present: &Fields, changes: Fields) -> Result<(), Error> {
+        // (One the person made here just now is the newer, and may be on its way still.)
+        let area = match kind {
+            SharedKind::SetupInstructions => "instructions",
+            SharedKind::SetupQueueUse => "queueUse",
+            SharedKind::SetupSubagents => "subagents",
+            SharedKind::SetupAnalytics => "analytics",
+            _ => "",
+        };
+        if self.forwarding.on_its_way(area) {
+            return Ok(());
+        }
+        let seen = Some(sequence(&self.link, kind));
         let reply = || oneshot::channel().0;
         let all = |changes: Fields| {
             let mut all = present.clone();
@@ -249,12 +386,12 @@ impl Owner {
             SharedKind::SetupSubagents => self.change_subagents(json!(present), json!(all(changes)), reply()).await,
             SharedKind::SetupInstructions => {
                 if let Ok(kept) = serde_json::from_value::<SetupInstructions>(json!(changes)) {
-                    self.instructions(kept.text, reply()).await;
+                    self.instructions(kept.text, seen, reply()).await;
                 }
             }
             SharedKind::SetupQueueUse => {
                 if let Some(enabled) = changes.get("enabled").and_then(Value::as_bool) {
-                    self.queue_use(enabled, reply()).await;
+                    self.queue_use(enabled, seen, reply()).await;
                 }
             }
             SharedKind::SetupAnalytics => {

@@ -14,7 +14,7 @@ import { DAY, HOUR, iso, MINUTE } from "./clock.ts";
 import { productFor } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
-import { ApiError, parseErrorCode } from "./errors.ts";
+import { ApiError, parseErrorCode, type ErrorCode } from "./errors.ts";
 import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, WITH_LICENCE, type Billing, type PlanId } from "./plans.ts";
 import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
@@ -41,7 +41,8 @@ export const SANDBOXES_PER_ACCOUNT = 10;
 
 // The SQL pieces every capacity decision shares. `now` is the parameter holding the time now.
 const CAPACITY = "(SELECT capacity_units FROM sales_settings WHERE id = 1)";
-const LIVE_UNITS = "(SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live')";
+// (With the room of a bigger plan Creem is being asked for.)
+const LIVE_UNITS = "((SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live') + (SELECT COALESCE(SUM(extra_units), 0) FROM subscription_changes))";
 const openHold = (now: string) => `state = 'open' AND expires_at > ${now}`;
 const heldUnits = (now: string) => `(SELECT COALESCE(SUM(units), 0) FROM holds WHERE ${openHold(now)})`;
 // A paid resubscription keeps its provider and skips placement. It still needs to observe the account-wide pause.
@@ -81,7 +82,7 @@ export function planFits(state: SalesState, plan: PlanId): boolean {
 
 export async function setCapacity(deps: Deps, units: number): Promise<void> {
   deps.db.run("UPDATE sales_settings SET capacity_units = ?1 WHERE id = 1", units);
-  await notifyWaitlist(deps);
+  notifyWaitlist(deps);
 }
 
 export interface HoldView {
@@ -161,8 +162,8 @@ export interface Resume { sandboxId: string; provider: string; grantId: string |
 export function resumable(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): Resume {
   const row = deps.db.get<{ plan: PlanId; state: string; ended_reason: string | null; billing_end: number | null; grant_id: string | null;
     provider: string | null; machine_id: string | null; erase_requested: number | null; deleted_at: number | null; rental_end: number | null;
-    billed_by: string | null }>(
-    `SELECT s.plan, s.state, s.ended_reason, s.ended_at AS billing_end, h.grant_id, r.provider, r.machine_id, r.erase_requested,
+    billed_by: string | null; ends_at: number | null }>(
+    `SELECT s.plan, s.state, s.ended_reason, s.ends_at, s.ended_at AS billing_end, h.grant_id, r.provider, r.machine_id, r.erase_requested,
        r.deleted_at, r.ended_at AS rental_end, sub.status AS billed_by
      FROM sandboxes s JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id
        LEFT JOIN subscriptions sub ON sub.id = s.subscription_id
@@ -171,8 +172,9 @@ export function resumable(deps: Deps, accountId: string, sandboxId: string, plan
   const ended = row.rental_end ?? row.billing_end;
   const provider = row.provider === null ? undefined : deps.providers.get(row.provider);
   // Its old subscription must be over for good: one unpaid or paused can still be collected and
-  // come back, and then two subscriptions would bill one sandbox.
-  if (row.state !== "ended" || row.ended_reason === "chargeback" || (row.billed_by !== null && row.billed_by !== "canceled") ||
+  // come back, and then two subscriptions would bill one sandbox. (One cancelled by itself is no
+  // longer billed by it, however long the others go on.)
+  if (row.state !== "ended" || row.ended_reason === "chargeback" || (row.billed_by !== null && row.billed_by !== "canceled" && row.ends_at === null) ||
       !provider || row.machine_id === null || row.erase_requested !== 0 ||
       row.deleted_at !== null || ended === null || deps.clock.now() >= ended + EXPORT_WINDOW) throw new ApiError("not_resumable");
   if (plan !== row.plan && !provider.capabilities.resize) throw new ApiError("plan_change_unsupported");
@@ -212,24 +214,23 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
   });
 }
 
+/** The sandboxes a subscription goes on billing: running, and not cancelled by themselves. */
+export function renewingSandboxes(deps: Deps, subscriptionId: string): { id: string; plan: PlanId; billing: Billing; units: number }[] {
+  return deps.db.all("SELECT id, plan, billing, units FROM sandboxes WHERE subscription_id = ?1 AND state = 'live' AND ends_at IS NULL ORDER BY created_at, rowid", subscriptionId);
+}
+
 /**
- * Takes what moving a subscription's sandboxes to `plan` adds to them, by a hold's own verdict and
- * before Creem is asked, or refuses. Nothing is added by a smaller plan or another billing period,
- * so those always go through. Returns how to give the units back if the change doesn't happen.
+ * What moving a subscription's sandboxes to `plan` adds to them, and why that's refused, if it is, by a
+ * hold's own verdict. Nothing is added by a smaller plan or another billing period, so those always go
+ * through.
  */
-export function takeUpgrade(deps: Deps, who: Signedin, subscriptionId: string, plan: PlanId): () => void {
-  return deps.db.transaction(() => {
-    const sandboxes = deps.db.all<{ id: string; units: number }>("SELECT id, units FROM sandboxes WHERE subscription_id = ?1 AND state = 'live'", subscriptionId);
-    const extra = sandboxes.reduce((sum, { units }) => sum + Math.max(0, PLANS[plan].units - units), 0);
-    if (extra === 0) return () => {};
-    if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
-    // (Its machine stays where it is and no sandbox is added: a place for it, and none more of them.)
-    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, deps.clock.now(), who.accountId, extra, null, 1, 0)!;
-    if (why.refusal) throw new ApiError(parseErrorCode(why.refusal));
-    const set = (id: string, units: number) => deps.db.run("UPDATE sandboxes SET units = ?2 WHERE id = ?1", id, units);
-    for (const { id, units } of sandboxes) set(id, Math.max(units, PLANS[plan].units));
-    return () => sandboxes.forEach(({ id, units }) => set(id, units));
-  });
+export function upgradeRoom(deps: Deps, accountId: string, subscriptionId: string, plan: PlanId): { extra: number; refusal: ErrorCode | null } {
+  const extra = renewingSandboxes(deps, subscriptionId).reduce((sum, { units }) => sum + Math.max(0, PLANS[plan].units - units), 0);
+  if (extra === 0) return { extra, refusal: null };
+  if (!salesOpen(deps, "rentals", accountId)) return { extra, refusal: "sales_paused" };
+  // (Its machine stays where it is and no sandbox is added: a place for it, and none more of them.)
+  const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, deps.clock.now(), accountId, extra, null, 1, 0)!;
+  return { extra, refusal: why.refusal === null ? null : parseErrorCode(why.refusal) };
 }
 
 /** The buyer cancels in the app: the units are free at once. */
@@ -245,7 +246,7 @@ export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Pr
     const mine = deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND account_id = ?2", holdId, who.accountId);
     throw new ApiError(mine ? "hold_ended" : "not_found");
   }
-  await notifyWaitlist(deps);
+  notifyWaitlist(deps);
 }
 
 /** Every minute: holds that ran out are marked so. (The minute's waitlist round tells of the room.) */
@@ -275,13 +276,13 @@ export function recordSale(deps: Deps, holdId: string): Sale {
   return deps.db.transaction(() => {
     const revived = deps.db.get<{ id: string; over_capacity: number }>(
       `UPDATE sandboxes SET hold_id = h.id, plan = h.plan, billing = h.billing, units = h.units, state = 'live',
-         ended_at = NULL, ended_reason = NULL, pending_plan = NULL, pending_billing = NULL, pending_from = NULL, licence_kept = 0,
+         ended_at = NULL, ended_reason = NULL, ends_at = NULL, pending_plan = NULL, pending_billing = NULL, pending_from = NULL, licence_kept = 0,
          over_capacity = CASE WHEN h.state = 'open' AND h.expires_at > ?2 THEN 0
               WHEN ${LIVE_UNITS} + ${heldUnits("?2")} + h.units > ${CAPACITY} THEN 1 ELSE 0 END
        FROM holds h
        WHERE h.id = ?1 AND h.state <> 'sold' AND h.quantity = 1 AND sandboxes.id = h.resumes AND sandboxes.account_id = h.account_id
          AND sandboxes.state = 'ended' AND COALESCE(sandboxes.ended_reason, '') <> 'chargeback'
-         AND NOT EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.id = sandboxes.subscription_id AND sub.status <> 'canceled')
+         AND (sandboxes.ends_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.id = sandboxes.subscription_id AND sub.status <> 'canceled'))
          AND EXISTS (SELECT 1 FROM rentals r WHERE r.sandbox_id = sandboxes.id AND r.machine_id IS NOT NULL
            AND r.erase_requested = 0 AND r.deleted_at IS NULL AND COALESCE(r.ended_at, sandboxes.ended_at) + ?3 > ?2)
        RETURNING id, over_capacity`,

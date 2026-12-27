@@ -6,8 +6,9 @@ import { salesOpen } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { roomOnWaitlistMail } from "./mail.ts";
+import { post } from "./outbox.ts";
 import { PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
-import { salesState } from "./sales.ts";
+import { planFits, salesState } from "./sales.ts";
 
 /**
  * How long whoever was mailed has the room to themselves before the next in line hears of it. Unpaid
@@ -15,10 +16,13 @@ import { salesState } from "./sales.ts";
  */
 export const HEAD_START = HOUR;
 
-/** A mail that couldn't be sent waits a minute, then twice as long each time, at most a day. */
-const retryAfter = (failures: number) => Math.min(DAY, MINUTE * 2 ** Math.min(failures, 11));
+/** How long a mail may take to go out. After that the room is offered to the next in line. */
+const OFFER_SENT_WITHIN = 10 * MINUTE;
 
-/** How far down the list one round of mail looks. */
+/** Whoever couldn't be mailed waits longer each time, at most a day. */
+const retryAfter = (failures: number) => Math.min(DAY, 8 * MINUTE * 2 ** Math.min(failures, 11));
+
+/** How far down the list one round looks. */
 const LOOK_AHEAD = 200;
 
 /**
@@ -28,7 +32,7 @@ const LOOK_AHEAD = 200;
  * so nobody can change, move or have mailed again someone else's entry. It mails nothing, so it
  * answers the same either way, as fast: the entry hears of room the next time some opens.
  */
-export async function joinWaitlist(deps: Deps, email: string, plan: PlanId, proven: boolean): Promise<void> {
+export function joinWaitlist(deps: Deps, email: string, plan: PlanId, proven: boolean): void {
   const now = deps.clock.now();
   if (!proven) {
     deps.db.run("INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO NOTHING", email, plan, now);
@@ -44,16 +48,11 @@ export async function joinWaitlist(deps: Deps, email: string, plan: PlanId, prov
     );
   });
   // Joining while there is room (a stale page, say) gets the mail at once.
-  await notifyWaitlist(deps);
+  notifyWaitlist(deps);
 }
 
 export function leaveWaitlist(deps: Deps, email: string): void {
   deps.db.run("DELETE FROM waitlist WHERE email = ?1", email);
-}
-
-export interface NotifyResult {
-  notified: number;
-  failed: number;
 }
 
 /** The units people were mailed about within their head start and haven't used yet. */
@@ -68,44 +67,46 @@ function offeredUnits(deps: Deps): number {
 }
 
 /**
- * Called whenever units may have freed up or capacity rose, and every minute: mails the next people
- * in order whose plan fits the free units, counting each one's plan against them (for their head
- * start, whatever happens meanwhile) so one free unit doesn't mail everyone.
+ * Called whenever units may have freed up or capacity rose, and every minute: the next people in order
+ * whose plan fits the free units are told, counting each one's plan against them (for their head
+ * start, whatever happens meanwhile) so one free unit doesn't mail everyone. Their mails are written
+ * down here with their turn, and sent apart (outbox.ts).
  */
-export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
-  const result: NotifyResult = { notified: 0, failed: 0 };
-  const state = salesState(deps);
-  if (!salesOpen(deps, "rentals", null) || state.paused || state.providersPaused) return result;
-  let free = state.freeUnits - offeredUnits(deps);
-  if (free < SMALLEST_PLAN_UNITS) return result;
+export function notifyWaitlist(deps: Deps): void {
+  deps.db.transaction(() => {
+    const state = salesState(deps);
+    if (!salesOpen(deps, "rentals", null) || state.paused || state.providersPaused) return;
+    let free = state.freeUnits - offeredUnits(deps);
+    if (free < SMALLEST_PLAN_UNITS) return;
 
-  const entries = deps.db.all<{ position: number; email: string; plan: PlanId; failures: number }>(
-    "SELECT position, email, plan, failures FROM waitlist WHERE notified_at IS NULL AND (retry_at IS NULL OR retry_at <= ?2) ORDER BY position LIMIT ?1",
-    LOOK_AHEAD, deps.clock.now(),
-  );
-  for (const entry of entries) {
-    if (free < SMALLEST_PLAN_UNITS || !salesOpen(deps, "rentals", null)) break;
-    const { units } = PLANS[entry.plan];
-    if (units > free) continue;
-    // Claimed before sending, so two rounds at once never mail one person twice.
-    const claimed = deps.db.run(
-      "UPDATE waitlist SET notified_at = ?1 WHERE position = ?2 AND notified_at IS NULL",
-      deps.clock.now(),
-      entry.position,
+    const now = deps.clock.now();
+    const entries = deps.db.all<{ position: number; email: string; plan: PlanId }>(
+      "SELECT position, email, plan FROM waitlist WHERE notified_at IS NULL AND (retry_at IS NULL OR retry_at <= ?2) ORDER BY position LIMIT ?1",
+      LOOK_AHEAD, now,
     );
-    if (claimed === 0) continue;
-    try {
-      await deps.mailer.send(roomOnWaitlistMail(entry.email, entry.plan));
-      result.notified++;
+    for (const { position, email, plan } of entries) {
+      if (free < SMALLEST_PLAN_UNITS) break;
+      const { units } = PLANS[plan];
+      if (units > free) continue;
+      deps.db.run("UPDATE waitlist SET notified_at = ?1 WHERE position = ?2", now, position);
+      post(deps, `kuvo-room-${position}-${now}`, roomOnWaitlistMail(email, plan), { waitlist: position, within: OFFER_SENT_WITHIN });
       free -= units;
-    } catch (error) {
-      deps.db.run("UPDATE waitlist SET notified_at = NULL, failures = failures + 1, retry_at = ?2 WHERE position = ?1",
-        entry.position, deps.clock.now() + retryAfter(entry.failures));
-      console.error("waitlist mail failed", error);
-      result.failed++;
     }
-  }
-  return result;
+  });
+}
+
+/** Whether what a mail not sent yet tells of is still so. */
+export function offerStands(deps: Deps, position: number): boolean {
+  const entry = deps.db.get<{ plan: PlanId }>("SELECT plan FROM waitlist WHERE position = ?1 AND notified_at IS NOT NULL", position);
+  return !!entry && salesOpen(deps, "rentals", null) && planFits(salesState(deps), entry.plan);
+}
+
+/** Their mail never went out: they're back in their place, and hear of the next room (later, if it `failed`). */
+export function offerEnded(deps: Deps, position: number, failed: boolean): void {
+  const entry = deps.db.get<{ failures: number }>("SELECT failures FROM waitlist WHERE position = ?1", position);
+  if (!entry) return;
+  deps.db.run("UPDATE waitlist SET notified_at = NULL, failures = failures + ?2, retry_at = ?3 WHERE position = ?1",
+    position, Number(failed), failed ? deps.clock.now() + retryAfter(entry.failures) : null);
 }
 
 export function waitlistCounts(deps: Deps): { waiting: number; notified: number } {

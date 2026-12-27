@@ -49,6 +49,7 @@ pub enum Event {
     /// It goes to sleep, or (`ends`) your session ends. `done` goes once that's said.
     Leaving { ends: bool, done: Sender<()> },
     Woke,
+    Display(bool),
 }
 
 /// What's been said, and what's known besides the system's own answers.
@@ -58,6 +59,7 @@ pub struct Watch {
     said: Option<Stands>,
     locked: Option<bool>,
     asleep: bool,
+    display_asleep: bool,
     /// When a log out or shutdown under way counts as called off.
     ends: Option<i64>,
 }
@@ -69,6 +71,7 @@ impl Watch {
                 (self.after, self.said, self.locked) = (Some(*after), None, None);
             }
             Event::Locked(locked) => self.locked = Some(*locked),
+            Event::Display(on) => self.display_asleep = !on,
             Event::Used => {}
             Event::Leaving { ends: false, .. } => self.asleep = true,
             Event::Leaving { ends: true, .. } => self.ends = Some(now + LEAVING),
@@ -111,12 +114,27 @@ impl Watch {
 
 /// Tells this computer's Kuvo from now on, for as long as the app runs (once: a window made again
 /// changes nothing).
-pub fn start(nearest: BoxClient) {
+pub fn start(nearest: BoxClient, cx: &mut gpui::App) {
     static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| follow(nearest));
+    STARTED.call_once(|| {
+        let (send, receive) = async_channel::unbounded();
+        follow(nearest, send);
+        cx.spawn(async move |cx| {
+            while let Ok(visible) = receive.recv().await {
+                cx.update(|cx| cx.set_global(Screen { visible }));
+            }
+        }).detach();
+    });
 }
 
-fn follow(nearest: BoxClient) {
+/// Idle time alone never hides a window.
+pub(crate) struct Screen {
+    pub visible: bool,
+}
+
+impl gpui::Global for Screen {}
+
+fn follow(nearest: BoxClient, screen: async_channel::Sender<bool>) {
     let (tell, heard) = channel();
     let told = tell.clone();
     // (macOS says these on the main thread. A Linux desktop may answer late: not on it.)
@@ -131,11 +149,12 @@ fn follow(nearest: BoxClient) {
         let system = windows::Windows::follow(told);
         #[cfg(target_os = "linux")]
         let system = linux::Linux::follow(told);
-        run(&system, &heard, &nearest, &app, follows);
+        run(&system, &heard, &nearest, &app, follows, screen);
     });
 }
 
-fn run(system: &dyn System, heard: &Receiver<Event>, nearest: &BoxClient, app: &str, _follows: Following) {
+fn run(system: &dyn System, heard: &Receiver<Event>, nearest: &BoxClient, app: &str, _follows: Following, screen: async_channel::Sender<bool>) {
+    let mut visible = true;
     let mut watch = Watch::default();
     let mut again: Option<Duration> = None;
     loop {
@@ -150,6 +169,11 @@ fn run(system: &dyn System, heard: &Receiver<Event>, nearest: &BoxClient, app: &
         }
         let now = now();
         let (say, next) = watch.look(system, now);
+        let showing = !watch.asleep && !watch.display_asleep && !watch.locked.unwrap_or_else(|| system.locked());
+        if showing != visible {
+            visible = showing;
+            let _ = screen.try_send(visible);
+        }
         again = next;
         if let Some(stands) = say
             && nearest.say_at_computer(app, stands, crate::pasted::utc_offset(now / 1000)).is_err()

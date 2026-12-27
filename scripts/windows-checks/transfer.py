@@ -20,7 +20,7 @@ def git(root, *args):
 
 def snapshot(output, root, runner, config, wsl, binary=None):
     # Match the Linux runners' test inputs, including sibling sources and built resources.
-    scopes = ("box", "catalog", "protocol", "scripts", "mac/helper/Sources", "docs/architecture/stored-formats.md")
+    scopes = ("box", "catalog", "protocol", "scripts", "mac/helper/Sources", "docs/architecture/stored-formats.md", "docs/architecture/kept-files.md")
     tracked = {Path(os.fsdecode(name)) for name in git(root, "ls-files", "-z", "--", *scopes).split(b"\0") if name}
     with tarfile.open(fileobj=output, mode="w|gz", format=tarfile.PAX_FORMAT, dereference=not wsl) as tar:
         for name in sorted(tracked):

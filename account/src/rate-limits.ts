@@ -20,6 +20,8 @@ export const RATE_RULES = {
   // Checkouts one account opens at Creem, so a script can't open them without end.
   sandbox_checkout_account: { limit: 10, windowMs: FIFTEEN_MINUTES },
   licence_checkout_account: { limit: 5, windowMs: FIFTEEN_MINUTES },
+  // Asking for one, also when it's the open one given out again.
+  licence_checkout_ask_account: { limit: 20, windowMs: FIFTEEN_MINUTES },
 } as const;
 
 export type RateRule = keyof typeof RATE_RULES;

@@ -12,6 +12,11 @@ of it starts unless the person said no. This is `kuvo_agents::project_starts`.
 its repository down to the conversation's folder. It runs nothing and fills in no reference. The
 person's own folder and settings are never a project's.
 
+Without a repository the conversation's folder is the project (`Found::top`), and those above it are read
+too. `Found::levels` is always from the farthest down, so what's nearest comes last and counts for a name
+that's there twice. Whoever needs the project or the conversation's folder takes `top` or `folder`, never
+a place in that list.
+
 **OpenCode stops at no repository** (2.2.6, 2.4.4 and 2.6.7): it takes `opencode.json(c)` and `.opencode`
 of every folder up to the disk's top, from the folder's path as it was given. So a submodule, a clone in
 another project or a folder reached through a link has more above it than its repository. All of that is

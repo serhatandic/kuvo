@@ -505,13 +505,14 @@ impl SignIn {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let Ok(Some((client, side, account, attempt))) = this.update(cx, |this, _| match &this.step {
-                    Step::Waiting { attempt, .. } => Some((this.client.clone(), this.side, this.account.clone(), attempt.id.clone())),
+                let Ok(Some((client, side, account, attempt, heard))) = this.update(cx, |this, _| match &this.step {
+                    Step::Waiting { attempt, status } => Some((this.client.clone(), this.side, this.account.clone(), attempt.id.clone(), status.clone())),
                     _ => None,
                 }) else {
                     break;
                 };
-                let status = if live { cx.background_executor().spawn(async move { client.sign_in_status(side, &account, &attempt) }).await } else { client.sign_in_status(side, &account, &attempt) };
+                let ask = move || client.sign_in_status(side, &account, &attempt, heard.as_ref());
+                let status = if live { cx.background_executor().spawn(async move { ask() }).await } else { ask() };
                 let going = this.update(cx, |this, cx| this.heard(status, cx)).unwrap_or(false);
                 if !going {
                     break;
@@ -607,8 +608,8 @@ impl SignIn {
 
     /// Asks how the sign-in goes once, now, on this thread (shots, which run no clock).
     pub fn ask_now(&mut self, cx: &mut Context<Self>) {
-        let Step::Waiting { attempt, .. } = &self.step else { return };
-        let status = self.client.sign_in_status(self.side, &self.account, &attempt.id);
+        let Step::Waiting { attempt, status } = &self.step else { return };
+        let status = self.client.sign_in_status(self.side, &self.account, &attempt.id, status.as_ref());
         self.heard(status, cx);
     }
 

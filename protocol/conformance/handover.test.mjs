@@ -551,12 +551,15 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
     await asks(lab, "PATCH", `kuvo/computers/${spare.key}`, { name: "Lab's Spare" });
     await asks(lab, "POST", "kuvo/work-queue/labels", { add: "Lab's", color: "mint" });
     await asks(lab, "POST", "kuvo/work-queue/labels", { change: label.id, color: "coral" });
+    await asks(lab, "POST", "kuvo/work-queue/labels", { add: "Review", color: "sky" });
     await asks(lab, "POST", "kuvo/models/starred", { providerID: "openai", id: "lab-one", starred: true });
     await lab.process.stop();
 
     await attic.leads(3, kuvo);
     await asks(attic, "PATCH", `kuvo/computers/${spare.key}`, { name: "Attic's Spare" });
     await asks(attic, "POST", "kuvo/work-queue/labels", { add: "Attic's", color: "pink" });
+    const { label: again } = await asks(attic, "POST", "kuvo/work-queue/labels", { add: "Review", color: "mint" });
+    await asks(attic, "POST", "kuvo/work-queue/labels", { remove: again.id });
     const from = relay.delivered.length;
     await lab.start();
     const all = { studio: "Lab's Studio", spare: "Attic's Spare", text: "From Lab, alone.", labels: ["Attic's pink", "Both coral", "Lab's mint"], stars: ["lab-one"] };
@@ -564,6 +567,9 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
       await until(() => JSON.stringify(has(each)) === JSON.stringify(all), () => `it has ${JSON.stringify(has(each))}`, 60_000, 250);
     }
     await until(() => !lab.link().changesUntold, "Lab goes on telling it", 60_000, 250);
+    const { rows } = JSON.parse(fs.readFileSync(path.join(lab.box.home, "run/settings-not-taken.json"), "utf8"));
+    assert.deepEqual(rows.map(row => [row.kind, row.field, row.value?.name ?? row.value]).sort(), [["queueLabels", again.id, "Review"], ["setupNames", spare.key, "Lab's Spare"]]);
+    assert.deepEqual(has(attic), all);
     const told = relay.delivered.slice(from).filter(mail => mail.from.equals(lab.address) && mail.to.equals(attic.address));
     t.diagnostic(`Lab to Attic: ${told.length} messages, ${told.reduce((all, mail) => all + mail.payload.length, 0)} bytes`);
   });
@@ -672,11 +678,38 @@ test("the main that comes after one hears what a removed computer said to that o
 });
 
 // Alone, it says it once and is quiet from then on, whenever the other comes back.
+test("a removed computer never leads, though one that took over still had it in its list", { timeout: 420_000 }, async t => {
+  const { studio, lab, spare, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab", "Spare"] });
+  await studio.start();
+  await studio.removes(lab, false);
+  await until(() => leases.removals.get(id)?.[lab.key], "Studio left nothing for Lab", 60_000, 250);
+  await studio.process.stop();
+  await spare.leads(2);
+  const from = leases.calls.length;
+  await until(() => askedOf(leases, spare, from).some(call => call.action === "renew"), "Spare never renewed", 60_000, 250);
+  await spare.process.stop();
+  // Lab is back with nobody else there, and Spare's lease ended long ago.
+  leases.advance(400_000);
+  const asked = leases.calls.length;
+  await lab.start();
+  await until(() => askedOf(leases, lab, asked).length >= 4, "Lab never asked who leads", 120_000, 250);
+  assert.deepEqual([holder(), lab.link().setup.role], [spare.key, "member"], "Lab leads");
+  await studio.start();
+  await spare.start();
+  await until(() => studio.follows(spare, 2) && spare.knowsOf(lab), "Spare never heard that Lab was removed", 120_000, 250);
+  await until(() => lab.link().setup.role === "primary" && lab.link().setup.id !== id, "Lab never let go", 120_000, 250);
+  await studio.writes("Saved from Studio");
+  for (const each of [studio, spare]) await each.has("Saved from Studio");
+});
+
 test("a lost main computer is erased as it comes back, by the only one that's left, which says nothing more until somebody looks", {
   skip: process.platform === "win32", timeout: 420_000,
 }, async t => {
   const { id, studio, lab, relay, leases } = await usedInTurn(t, { canonical: true, names: ["Studio", "Lab"] });
   await lab.leads(2);
+  // (What it says as it starts isn't of the removal: on a slow machine that goes on for seconds.)
+  let sent;
+  await until(() => sent === (sent = relay.carried(lab.address).frames), "Lab never stopped talking", 60_000, 3_000);
   const removed = leases.calls.length, before = relay.carried(lab.address);
   await lab.removes(studio, true);
   await until(() => leases.removals.get(id)?.[studio.key], "Lab left nothing for Studio", 60_000, 250);

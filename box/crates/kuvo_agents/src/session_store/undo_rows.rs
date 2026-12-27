@@ -10,7 +10,7 @@
 //! changed there. `Old` goes after 0.8.0's first update, but for `beforePrompts`, which is also how a
 //! move between computers brings those.
 
-use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, snapshot_notes::Note, write_messages};
+use super::{FORMAT, SessionStore, TRANSCRIPT, open_transcript, read_agent, snapshot_notes::Note, write_messages};
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::{files, kuvo_updates::on_trial, sqlite};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -266,6 +266,7 @@ impl Undo<'_> {
         Ok(Taken { notes, places: self.rows("SELECT agent, message, place FROM before_prompt")?, since: None })
     }
 
+    #[cfg(test)]
     fn all(&self) -> io::Result<Taken> {
         Ok(Taken {
             notes: self.rows("SELECT about, message, note FROM undo_note")?,
@@ -290,11 +291,8 @@ impl Undo<'_> {
         taken.since.map_or(Ok(()), |at| self.memory_noted_from(at))
     }
 
-    /// Nothing of before counts any more: the conversation goes on in another folder. What went.
-    pub(super) fn clear(&self) -> io::Result<Taken> {
-        let taken = self.all()?;
-        self.0.execute_batch("DELETE FROM undo_note; DELETE FROM undo_memory_since; DELETE FROM before_prompt;").map_err(io::Error::other)?;
-        Ok(taken)
+    fn clear(&self) -> io::Result<()> {
+        self.0.execute_batch("DELETE FROM undo_note; DELETE FROM undo_memory_since; DELETE FROM before_prompt;").map_err(io::Error::other)
     }
 }
 
@@ -345,6 +343,13 @@ pub(super) struct Place {
 
 /// Reads what's kept, wherever it is. Nothing is taken in for that.
 pub(super) fn read<T>(folder: &Path, read: impl FnOnce(&Undo<'_>) -> io::Result<T>) -> io::Result<T> {
+    // (First: they leave it only once they're rows, so without rows after this it had them.)
+    let agent = read_agent(folder)?;
+    #[cfg(test)]
+    tests::meanwhile(folder, "between its two places");
+    if has_moved(folder, &agent)? {
+        return read(&Undo(&Old::read(&Map::new())?));
+    }
     let file = folder.join(TRANSCRIPT);
     if file.try_exists()? {
         let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
@@ -352,7 +357,14 @@ pub(super) fn read<T>(folder: &Path, read: impl FnOnce(&Undo<'_>) -> io::Result<
             return read(&Undo(&db));
         }
     }
-    read(&Undo(&Old::read(&read_agent(folder)?)?))
+    read(&Undo(&Old::read(&agent)?))
+}
+
+/// Whether what's noted is of the folder before a move that was cut off once the conversation was moved.
+fn has_moved(folder: &Path, agent: &Map<String, Value>) -> io::Result<bool> {
+    let Some(to) = agent.get(MOVING) else { return Ok(false) };
+    let header = FORMAT.read(&folder.join("session.json")).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    Ok(header.is_some_and(|header| header.fields.get("location").and_then(|location| location.get("directory")) == Some(to)))
 }
 
 impl Place {
@@ -385,14 +397,42 @@ impl Place {
         })
     }
 
+    /// Ends a move to another folder on this computer, also one that was cut off (`MOVING`): where the
+    /// conversation got there, what's noted goes.
+    pub(super) fn end_move(&self, folder: &Path) -> io::Result<()> {
+        let mut agent = read_agent(folder)?;
+        if !agent.contains_key(MOVING) {
+            return Ok(());
+        }
+        if has_moved(folder, &agent)? {
+            let file = folder.join(TRANSCRIPT);
+            if file.try_exists()? {
+                let mut db = open_transcript(&file)?;
+                if has_rows(&db)? {
+                    let clearing = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io::Error::other)?;
+                    Undo(&clearing).clear()?;
+                    clearing.commit().map_err(io::Error::other)?;
+                }
+            }
+            Old::remove(&mut agent);
+        }
+        #[cfg(test)]
+        tests::meanwhile(folder, "before agent.json forgets the move");
+        agent.shift_remove(MOVING);
+        files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
+    }
+
     /// Makes sure that they're in the conversation's database, before it's opened for a change of both.
     pub(super) fn ready(&self, folder: &Path) -> io::Result<()> {
-        self.opened(folder).map(drop)
+        let written = last_written(folder);
+        self.opened(folder)?;
+        stays_as_old(folder, written)
     }
 
     /// The conversation's database, with what an earlier Kuvo kept in `agent.json` taken in. None while
     /// that has to stay there.
     fn opened(&self, folder: &Path) -> io::Result<Option<Connection>> {
+        self.end_move(folder)?;
         let file = folder.join(TRANSCRIPT);
         let there = file.try_exists()?;
         if self.home.as_deref().is_some_and(on_trial) {
@@ -432,10 +472,7 @@ impl Place {
         tests::cut_off(folder, "before the rows are saved")?;
         taking.commit().map_err(io::Error::other)?;
         db.close().map_err(|(_, error)| io::Error::other(error))?;
-        // (Whether a turn was stopped just now is judged by when the conversation was last written.)
-        if let Some(written) = written {
-            kuvo_os::files::set_modified(&file, written)?;
-        }
+        stays_as_old(folder, written)?;
         #[cfg(test)]
         tests::cut_off(folder, "before agent.json is written")?;
         if Old::is_in(&agent) {
@@ -455,11 +492,27 @@ fn last_written(folder: &Path) -> Option<std::time::SystemTime> {
         .max()
 }
 
+/// Whether a turn was stopped just now is judged by when the conversation was last written, which
+/// taking in its notes isn't. The log stays, with them in it, while someone else has it open.
+fn stays_as_old(folder: &Path, written: Option<std::time::SystemTime>) -> io::Result<()> {
+    let Some(written) = written else { return Ok(()) };
+    for name in [TRANSCRIPT.to_owned(), format!("{TRANSCRIPT}-wal")] {
+        match kuvo_os::files::set_modified(&folder.join(name), written) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// A day more than Undo keeps the files for, so that no note is cut short while it's still asked for.
 pub(super) fn oldest() -> u64 {
     crate::snapshots::cutoff(crate::turn_projection::now()).saturating_sub(24 * 60 * 60 * 1000)
 }
 
+/// In `agent.json`, the folder a conversation is moving to on this computer: once it's there, what's
+/// noted is of the folder before, and goes. (Its header says where it is, and is written after this.)
+pub(super) const MOVING: &str = "movingTo";
 pub(super) const FILES: &str = "snapshots";
 pub(super) const MEMORY: &str = "memoryNotes";
 const PLACES: &str = "beforePrompts";
@@ -666,4 +719,4 @@ fn with_old_notes(root: &Path) -> io::Result<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

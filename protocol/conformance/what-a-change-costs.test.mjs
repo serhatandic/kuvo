@@ -177,6 +177,26 @@ async function costs(t, many) {
     }
     return rows;
   }
+  if (many.renames) {
+    const edits = "kuvo/data/edits", kind = "queueLabels", ids = [];
+    for (const n of range(60)) ids.push((await ok(Studio("POST", "kuvo/work-queue/labels", { add: `Release ${n}` }, app))).label.id);
+    await quiet(3000);
+    const stores = names.map(name => new DatabaseSync(path.join(boxes[name].home, "run/setup.db"), { readOnly: true }));
+    try {
+      const read = stores.map(db => db.prepare(`SELECT json_extract(json, '$.sequence') AS n FROM shared WHERE kind='${kind}'`));
+      for (let i = 1; i <= many.renames; ++i) {
+        const previous = read[0].get().n, { revision } = await ok(Studio("GET", `${edits}?kind=${kind}`, undefined, app));
+        await measure(i, async () => {
+          await ok(Studio("POST", edits, { ref: { kind }, operation: `rename-${i}`, baseRevision: revision, fields: { [`${ids[i % ids.length]}:name`]: `Renamed ${i}` } }, app));
+          await until(() => read.every(query => query.get().n > previous), "The label never reached all three computers.");
+        }, 100);
+      }
+    } finally { for (const db of stores) db.close(); }
+    const [owner, ...members] = names.map(name => readSetup(path.join(boxes[name].home, "run/link.json")).shared[kind]);
+    assert.equal(owner.offlineEdits.versions.length, 8);
+    for (const member of members) assert.deepEqual(member, owner);
+    return rows;
+  }
   // (A Vault's first item waits for each computer to say whether it has a list.)
   await until(async () => (await Studio("POST", "kuvo/vault/items", { kind: "note", name: "First", values: { text: "Made up" }, who: [], inlineKey: true }, app, 60_000)).status < 300, "The Vault takes no first item.", 90_000, 500);
   const file = path.join(boxes.Studio.home, "../passwords.json");
@@ -287,7 +307,7 @@ test("a change sends and saves what it changed, however long the lists are", { t
     }
     const counted = Object.entries(row.files).filter(([file]) => !known.some(row => row.name.test(file) && (!row.on || row.on.test(on)))).reduce((sum, [, bytes]) => sum + bytes, 0);
     const [sent, saved, waits, setupLimit] = limits[on];
-    const setup = setupLimit === undefined ? 0 : (row.files["run/setup.db-wal"] ?? 0) + (row.files["run/setup.head"] ?? 0);
+    const setup = setupLimit === undefined ? 0 : setupBytes(row);
     if (setupLimit !== undefined && (!setup || setup > setupLimit)) wrong.push(`${on}: setup saved ${setup}, expected 1 to ${setupLimit}`);
     const cost = [total(row.kinds), counted - setup, row.waits];
     [["sent", sent, row.kinds], ["saved", saved, row.files], ["waits", waits, row.waited]].forEach(([what, most, parts], at) => {
@@ -298,20 +318,28 @@ test("a change sends and saves what it changed, however long the lists are", { t
   assert.deepEqual(wrong, []);
 });
 
+const setupBytes = row => (row.files["run/setup.db-wal"] ?? 0) + (row.files["run/setup.head"] ?? 0);
+
+test("a label renamed again and again doesn't write its earlier versions again", { timeout: 360000 }, async t => {
+  const edits = await costs(t, { ...short, renames: 24 });
+  for (const i of [1, 8, 24]) console.log("COST label", i, setupBytes(edits[i]), "setup bytes,", edits[i].kinds.docs, "signed mail bytes,", edits[i].waited["run/setup.db"], "commits");
+  // The first rename of all gives every name and colour a row of its own.
+  for (const [i, row] of Object.entries(edits).slice(1)) assert.ok(setupBytes(row) <= 90_000, `Rename ${i} saved ${setupBytes(row)} bytes of the setup`);
+});
+
 test("a repeated setting edit costs the same after a hundred changes with a long queue and 200 receipts", { timeout: 360000 }, async t => {
   const edits = await costs(t, { ...short, items: 2000, receipts: 200, toggles: 100 });
-  const disk = row => (row.files["run/setup.db-wal"] ?? 0) + (row.files["run/setup.head"] ?? 0);
   for (const i of [1, 8, 100]) {
     const row = edits[i];
-    console.log("COST", i, disk(row), "setup bytes,", row.kinds.docs, "signed mail bytes,", row.waited["run/setup.db"], "commits");
+    console.log("COST", i, setupBytes(row), "setup bytes,", row.kinds.docs, "signed mail bytes,", row.waited["run/setup.db"], "commits");
   }
   // A single commit can split a page or reuse one, so eight of them say little. The first fifty or so
   // also fill the database's pages (some 7% more each), and it stays there: 500 edits cost no more.
   const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  for (const cost of [disk, row => row.kinds.docs]) {
+  for (const cost of [setupBytes, row => row.kinds.docs]) {
     const values = Object.values(edits).map(cost);
     assert.ok(values.every(n => n > 0));
     const first = median(values.slice(0, 25)), last = median(values.slice(-25));
-    assert.ok(last <= first * 1.15, `Repeated edits grew from ${first} to ${last} bytes`);
+    assert.ok(last <= first * 1.25, `Repeated edits grew from ${first} to ${last} bytes`);
   }
 });

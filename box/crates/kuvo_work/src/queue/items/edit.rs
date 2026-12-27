@@ -121,6 +121,9 @@ impl Writer {
                     Value::Object((*item.saved).clone()),
                     changes.as_deref_mut(),
                     |row| {
+                        if fields.get("comment").is_some() {
+                            Once::name_note(once.as_ref(), row);
+                        }
                         writer.observe_known(row, &item.id);
                         Ok(())
                     },

@@ -47,7 +47,7 @@ The service may add fields: the box drops those its route doesn't list and check
 known field that is missing or of another type is still a 503. New values are lenient only here
 (`LENIENT` in `account_plans.rs`): a plan in availability's `plans` with an id or currency the box
 doesn't know is left out; a sandbox `state` it doesn't know becomes `starting`, and an unknown
-`pendingPlan` or `pendingBilling` null (in subscriptions, change and cancel). A subscription is never
+`pendingPlan` or `pendingBilling` null, and a word in `changes` `sold_out` (in subscriptions, change and cancel). A subscription is never
 left out, so any other new value in one, and every other new value (a hold's `state`, `sales`), is
 still a 503.
 
@@ -64,7 +64,8 @@ still a 503.
 | DELETE holds/:id | hold id or licence requestId | 204 |
 | GET subscriptions | — | 200: subscriptions[] (see below) |
 | POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence | 200: updated subscription |
-| POST subscriptions/:id/cancel | — | 200: updated subscription; a scheduled cancellation remains until period end |
+| POST subscriptions/:id/cancel | — | 200: updated subscription; a scheduled cancellation remains until period end. 409 `several_sandboxes` while several it bills still run, also ones cancelled by themselves: an older app offers it on those too, and would end the others |
+| POST subscriptions/:id/sandboxes/:sandbox/cancel | — | 200: updated subscription, that sandbox with `endsAt` and the others going on; the last one cancels the subscription |
 | POST billing/portal | — | 200: url |
 | GET licence | — | 200: active, via (subscription / plan / null), subscriptionId (string or null) |
 | POST licence/checkout | billing | 201: requestId, checkoutUrl |
@@ -81,7 +82,12 @@ purchase. Cancellation of a checkout is not cancellation of a subscription.
 A subscription has `id`, `kind: sandbox / licence`, `status` (the billing subscription status),
 `billing`, `periodEnd` (ISO date or null), and `sandbox` (object or null). The sandbox object is
 `{id,plan,billing,state,pendingPlan,pendingBilling,overCapacity,name?,computerKey?,region?,cpus?,
-memoryGb?,diskGb?}`. Pending plan/billing may be null. Lifecycle states are `starting`, `ready`,
+memoryGb?,diskGb?,endsAt?}`. Pending plan/billing may be null. `endsAt` (ISO or null) is when one cancelled
+by itself stops, while the others of its subscription go on: it isn't renewed, and has no Cancel. `sandboxes`
+lists every one a subscription bills, and `sandbox` is the first that goes on. `changes?` says of each other
+size whether the plan can be changed to it now (`room`, `sold_out`, `sales_paused`), counting only the units it
+adds; without it (an older service) Plans goes by availability. A sandbox's `cancel.only` says to ask the sandbox's own
+route, set while another its subscription bills still runs; else the subscription's is asked, which an older service knows too. Lifecycle states are `starting`, `ready`,
 `failed`, `renewal_failed`, `paused`, `ended` (the real service's legacy `live` is also accepted).
 A sandbox upgrade to more units on the same billing period takes effect immediately and Creem
 charges the prorated difference. A smaller plan or any switch between monthly and yearly takes
@@ -99,7 +105,7 @@ name in the subscription list. A live Medium or Large includes the work licence;
 bought while it did, until its plan changes. A plan moving to Small keeps it until the move. Once
 Creem confirms a payment for a plan with the licence, the account service schedules a separate licence to end at its paid-through
 date if the sandbox renews or its scheduled end reaches the licence renewal. If the person
-reactivates that licence in the portal, the service leaves its renewals alone. The minute job
+reactivates that licence in the portal, the service leaves its renewals alone, until they buy or change to another plan with the licence. The minute job
 retries pending requests and checks coverage again just before sending each cancellation. Once
 Creem confirms cancellation, the account reports the sandbox as the licence source. If the
 sandbox ends first, the separate licence still covers the rest of its paid period.

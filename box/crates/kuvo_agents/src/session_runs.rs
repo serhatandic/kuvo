@@ -423,6 +423,8 @@ struct Conversation {
     behind_asked: Option<Option<bool>>,
     /// Messages its agent was asked about and nobody could settle: they wait for the person.
     left_to_person: BTreeSet<String>,
+    /// How often they were looked at in vain (`line::LATE_CHECKS`).
+    asked_in_vain: u8,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
     step_seen_while_starting: bool,
@@ -2237,6 +2239,18 @@ impl Service {
             || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))
     }
 
+    /// Why nothing may rewrite `session` or its place now, where a message in it waits for the
+    /// person: it could go again, or get lost. (Not `edited`, which leaves with its edit, nor what
+    /// `turn`, the one under way, was handed.)
+    async fn unconfirmed_in(&self, session: &str, edited: Option<&str>, turn: Option<&str>) -> Option<io::Error> {
+        let line = self.store.line(session).await.ok().flatten()?;
+        line.iter().any(|input| input.waits_for_person() && edited != Some(input.id.as_str())
+            && turn != Some(input.handoff_turn())).then(|| io::Error::new(
+            ErrorKind::WouldBlock,
+            "A message here isn’t confirmed. Send it again or remove it first.",
+        ))
+    }
+
     /// `command`, now: one at a time, none inside another (`State::passed_on`).
     async fn run_command(&self, state: &mut State, command: Command) {
         debug_assert!(!state.running, "A command started inside another: pass it on (State::passed_on).");
@@ -2406,14 +2420,18 @@ impl Service {
                     let _ = reply.send(Ok(true));
                     return;
                 }
-                // (Every line read off the actor: one a client holds waits there, not here.)
+                // (Every line read off the actor: one a client holds waits there, not here. What waits
+                // for the person can wait for ever.)
+                let left: BTreeMap<_, _> = state.conversations.iter().filter(|(_, c)| !c.left_to_person.is_empty())
+                    .map(|(session, c)| (session.clone(), c.left_to_person.clone())).collect();
                 let store = self.store.clone();
                 tokio::spawn(async move {
                     let result = async {
                         for header in store.headers().await? {
                             if let Some((line, held, _)) = store.admitted_line(header.id()).await?
-                                && line.iter().any(|input| input.start_state.is_some() || input.steer_receipt.is_some()
-                                    || ((input.send_now || input.held) && !held.contains(&input.id))) {
+                                && line.iter().any(|input| !(input.waits_for_person() && left.get(header.id()).is_some_and(|left| left.contains(&input.id)))
+                                    && (input.start_state.is_some() || input.steer_receipt.is_some()
+                                        || ((input.send_now || input.held) && !held.contains(&input.id)))) {
                                 return Ok(true);
                             }
                         }
@@ -2434,6 +2452,11 @@ impl Service {
                         "Wait until the conversation has finished working.")));
                     return;
                 }
+                if let Some(error) = self.unconfirmed_in(&session, None, None).await {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+                let conversation = state.conversation(&session);
                 conversation.doing = Doing::Files;
                 state.disarm_idle(&session);
                 let store = self.store.clone();
@@ -2631,6 +2654,12 @@ impl Service {
                     }
                 };
                 let conversation = state.conversation(&session);
+                if !conversation.checking
+                    && let Some(error) = self.unconfirmed_in(&session, Some(&message), conversation.doing.turn()).await
+                {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
                 // (What the turn under way has, it records as it's stopped.)
                 let stops = conversation.doing.live().is_some();
                 if conversation.checking
@@ -3324,6 +3353,7 @@ impl Service {
             entry.agent.close_thread(session).await?;
             context.state.clear();
         }
+        self.agents.look_again(Some(parsed.kind)).await;
         entry.agent.open_thread(context).await
     }
 

@@ -12,6 +12,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
+import { post } from "./outbox.ts";
 import { openPause } from "./pauses.ts";
 
 /**
@@ -87,15 +88,7 @@ export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, t
   for (const subject of subjects) {
     deps.db.run("INSERT OR IGNORE INTO rate_counters (rule, subject, window_start, count) VALUES (?, ?, ?, 1)", rule, subject, now);
   }
-  try {
-    await deps.mailer.send(adminAlertMail(to, summary, text));
-  } catch (error) {
-    deps.db.run("UPDATE alerts SET mailed_at = NULL WHERE kind = ?1 AND mailed_at = ?2", kind, now);
-    for (const subject of subjects) {
-      deps.db.run("DELETE FROM rate_counters WHERE rule = ? AND subject = ? AND window_start = ?", rule, subject, now);
-    }
-    console.error("alert mail failed", error);
-  }
+  post(deps, randomId("alert"), adminAlertMail(to, summary, text));
 }
 
 /** Alerts seen in the last hour, for the admin overview. */

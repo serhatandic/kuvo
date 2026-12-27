@@ -17,6 +17,7 @@ mod releases;
 pub(crate) mod rental;
 mod opencode;
 mod installer;
+pub(crate) mod whole;
 pub use installer::Installer;
 pub use opencode::install_computer_opencode;
 
@@ -886,6 +887,8 @@ fn download_stalled(ran: &Ran) -> bool {
 
 fn update_output(ran: &Ran) -> String {
     let text = versions::plain(&format!("{}\n{}", ran.stderr, ran.stdout));
+    // (A progress bar writes over its own line: only how it stood last.)
+    let text = text.lines().map(|line| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
     crate::claude::diagnostic::redact(text.trim())
 }
 
@@ -1120,7 +1123,8 @@ impl InstallResult {
 
 /// Installs an agent's program with its maker's own installer, run as you'd run
 /// it in Terminal: it goes where that installer puts it. Once at a time per program, and not while
-/// it updates; then whether `found` finds it. One that's there already isn't installed again.
+/// it updates; then whether `found` finds it and it says its version: half a program is none
+/// (`whole`). One that's there already isn't installed again.
 /// It goes on for as long as something moves. One that stands still is stopped. That one, and one
 /// whose connection failed, is run once more (`told.again`), when the installs beside it are
 /// done: they share the connection, and Codex's own installer gives up on 180 MB after 5 minutes.
@@ -1144,13 +1148,26 @@ pub async fn install(
     let one = one_at_a_time(name);
     let Some(_one) = cancel.run_until_cancelled(one.lock()).await else { return InstallResult::default() };
     crate::login_path::refresh(home).await;
+    let found = || whole::halves_too(&found);
     if let Some(there) = found() {
-        return InstallResult {
-            installed: true,
-            version: installed_version(&there).await,
-            ..InstallResult::default()
-        };
+        let Some(version) = cancel.run_until_cancelled(whole::version(home, &there, None)).await else { return InstallResult::default() };
+        if version.is_some() {
+            return InstallResult { installed: true, version, ..InstallResult::default() };
+        }
     }
+    let _written = whole::written(kind);
+    // What's there once an installer ended, however it did: whole only if it says its version.
+    // (Given up before that's known, it stays a half: asked for again, it answers at once if it's whole.)
+    let unsettled = whole::Unsettled::new(home, &found);
+    let left = async || {
+        if !cancel.is_cancelled() {
+            // (Its installer can have put it on the PATH just now.)
+            crate::login_path::refresh(home).await;
+        }
+        unsettled.settle();
+        let there = found()?;
+        whole::version(home, &there, cancel.is_cancelled().then_some(Duration::from_secs(3))).await
+    };
     let _ = files::private_folder(temporary);
     let mut environment = crate::login_path::environment();
     if cfg!(unix) && !environment.contains_key(std::ffi::OsStr::new("SHELL"))
@@ -1172,22 +1189,25 @@ pub async fn install(
         let _beside = Beside::enter();
         attempt().await
     };
-    if !cancel.is_cancelled() && found().is_none() && matches!(why(&ran), Why::Stalled | Why::NoConnection) {
+    let mut version = left().await;
+    if !cancel.is_cancelled() && version.is_none() && matches!(why(&ran), Why::Stalled | Why::NoConnection) {
         (told.again)();
         let Some(_turn) = cancel.run_until_cancelled(Beside::alone()).await else { return InstallResult::default() };
+        let unsettled = whole::Unsettled::new(home, &found);
         let _beside = Beside::enter();
         ran = attempt().await;
+        drop(unsettled);
+        version = left().await;
     }
-    crate::login_path::refresh(home).await;
-    if let Some(executable) = found() {
-        return InstallResult {
-            installed: true,
-            version: installed_version(&executable).await,
-            ran_installer: ran.is_some(),
-            ..InstallResult::default()
-        };
+    if version.is_some() {
+        return InstallResult { installed: true, version, ran_installer: ran.is_some(), ..InstallResult::default() };
     }
-    InstallResult::failed(name, why(&ran), installer, &ran.as_ref().map(update_output).unwrap_or_default())
+    let why = match why(&ran) {
+        // Its installer said nothing was wrong.
+        Why::Installer if found().is_some() && ran.as_ref().is_some_and(|ran| ran.success) => Why::Damaged,
+        why => why,
+    };
+    InstallResult::failed(name, why, installer, &ran.as_ref().map(update_output).unwrap_or_default())
 }
 
 /// What whoever asked for an install hears of it on its way.

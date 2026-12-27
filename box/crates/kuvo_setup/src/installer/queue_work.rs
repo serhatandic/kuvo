@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use kuvo_store::work_queue::{OWN, change, state};
+use kuvo_store::{background, work_queue::{OWN, change, state}};
 use serde_json::Value;
 
 use crate::{Error, storage::Files};
@@ -154,21 +154,21 @@ fn waiting_forwards(files: &Files, now: u64) -> Result<bool, Error> {
 }
 
 /// Background commands, subagents or tasks a session still has running.
-fn background_work(files: &Files) -> Result<bool, Error> {
-    let Some(places) = files.read::<Value>("run/work/background.json")? else {
-        return Ok(false);
+pub(super) fn background_work(files: &Files) -> Result<bool, Error> {
+    let runs = |work: &Value| {
+        ["commands", "subagents", "tasks"].into_iter().any(|kind| work[kind].as_array().is_some_and(|rows| !rows.is_empty()))
     };
-    Ok(places.as_object().is_some_and(|places| {
-        places.values().any(|place| {
-            place["sessions"].as_object().is_some_and(|sessions| {
-                sessions.values().any(|work| {
-                    ["commands", "subagents", "tasks"]
-                        .into_iter()
-                        .any(|kind| work[kind].as_array().is_some_and(|rows| !rows.is_empty()))
-                })
-            })
-        })
-    }))
+    let folder = format!("run/{}", background::FOLDER);
+    for name in files.names(&folder)? {
+        if background::named(&name).is_some() && files.read::<Value>(&format!("{folder}/{name}"))?.is_some_and(|work| runs(&work)) {
+            return Ok(true);
+        }
+    }
+    // COMPAT(0.8.1): the one file 0.7.2 and the betas kept, where no newer Kuvo has run yet.
+    if files.path(&folder).exists() { return Ok(false); }
+    let places = files.read::<Value>("run/work/background.json")?.unwrap_or_default();
+    Ok(places.as_object().is_some_and(|places| places.values()
+        .any(|place| place["sessions"].as_object().is_some_and(|sessions| sessions.values().any(runs)))))
 }
 
 #[cfg(test)]

@@ -58,6 +58,19 @@ pub enum PlansEvent {
     Changed,
 }
 
+/// How often an open checkout is read.
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+/// The status that says it was asked too often, and perhaps when to ask again.
+const TOO_OFTEN: u16 = 429;
+
+/// How long to wait before a checkout just `read` is read again: as long as it asks, up to a few minutes.
+fn next_check(read: &kuvo_box::Result<CheckoutRead>) -> std::time::Duration {
+    match read {
+        Err(kuvo_box::Error::Refused(refusal)) if refusal.status == TOO_OFTEN => std::time::Duration::from_secs(refusal.retry_after.unwrap_or(60).clamp(3, 300)),
+        _ => CHECK_EVERY,
+    }
+}
+
 pub struct PlansView {
     account: Entity<Account>,
     billing: Billing,
@@ -69,8 +82,8 @@ pub struct PlansView {
     problem: Option<String>,
     /// A checkout was cancelled here: its page in the browser can still be paid, which is said.
     left_open: bool,
-    /// The plans you'll be told about when they're back.
-    waitlisted: Vec<String>,
+    /// The plan you'll be told about when it's back: the waitlist keeps one, the last asked for.
+    waitlisted: Option<String>,
     focus: FocusHandle,
     /// A sandbox's plan change under way.
     changing_busy: bool,
@@ -88,6 +101,8 @@ pub struct PlansView {
     /// A checkout let go, on its own so nothing asked next drops it.
     release: Option<Task<()>>,
     poll: Option<Task<()>>,
+    /// How long until the checkout's read again.
+    next_check: std::time::Duration,
     /// Draws the time left again each second while a spot is reserved.
     ticks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -116,7 +131,7 @@ impl PlansView {
             step: Step::Choosing,
             problem: None,
             left_open: false,
-            waitlisted: Vec::new(),
+            waitlisted: None,
             focus: cx.focus_handle(),
             changing_busy: false,
             counts: Default::default(),
@@ -127,6 +142,7 @@ impl PlansView {
             work: None,
             release: None,
             poll: None,
+            next_check: CHECK_EVERY,
             ticks: None,
             _subscriptions: vec![observed, quits],
         }
@@ -317,9 +333,11 @@ impl PlansView {
         if !self.account.read(cx).live() {
             return;
         }
+        self.next_check = CHECK_EVERY;
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let Ok(wait) = this.update(cx, |this, _| this.next_check) else { break };
+                cx.background_executor().timer(wait).await;
                 let Ok(Some((client, id))) = this.update(cx, |this, cx| match &this.step {
                     Step::Paying { checkout, state: CheckoutState::Pending, .. } => Some((this.client(cx).0, checkout.id.clone())),
                     _ => None,
@@ -365,9 +383,11 @@ impl PlansView {
     fn take_state(&mut self, read: kuvo_box::Result<CheckoutRead>, cx: &mut Context<Self>) {
         let Step::Paying { state, kept, unheard, feedback, .. } = &mut self.step else { return };
         if *state != CheckoutState::Pending { return; }
+        self.next_check = next_check(&read);
         let now = match read {
-            // (Refused for good. A service that can't be reached now is asked again.)
-            Err(kuvo_box::Error::Refused(refusal)) if refusal.status < 500 => {
+            // (Refused for good. A service that can't be reached now, or was asked too often, is
+            // asked again.)
+            Err(kuvo_box::Error::Refused(refusal)) if refusal.status < 500 && refusal.status != TOO_OFTEN => {
                 let message = match refusal.reason.as_deref() {
                     Some("signed_out") => "You’re signed out. Sign in to check your plan.".to_owned(),
                     _ => refusal.message.clone(),
@@ -465,7 +485,7 @@ impl PlansView {
         let joined = plan.clone();
         self.run(move |client| client.join_waitlist(&plan), move |this, done, cx| {
             match done {
-                Ok(()) => this.waitlisted.push(joined),
+                Ok(()) => this.waitlisted = Some(joined),
                 Err(error) => this.problem = Some(said(&error)),
             }
             cx.notify();
@@ -575,3 +595,17 @@ impl Render for PlansView {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkout_is_read_again_when_the_service_asks() {
+        let refused = |status: u16, body: &str| next_check(&Err(kuvo_box::Error::Refused(kuvo_box::Refusal::from_answer(status, body.as_bytes())))).as_secs();
+        assert_eq!(refused(429, r#"{"reason":"rate_limited","retryAfterSeconds":40}"#), 40);
+        assert_eq!(refused(429, r#"{"reason":"rate_limited"}"#), 60, "it doesn't say: a minute");
+        assert_eq!((refused(429, r#"{"retryAfterSeconds":0}"#), refused(429, r#"{"retryAfterSeconds":86400}"#)), (3, 300));
+        assert_eq!(refused(503, "{}"), 3);
+        assert_eq!(next_check(&Ok(CheckoutRead::default())), CHECK_EVERY);
+    }
+}

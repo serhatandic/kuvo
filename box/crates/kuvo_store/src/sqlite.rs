@@ -12,7 +12,7 @@ use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use thiserror::Error;
 
@@ -103,8 +103,33 @@ pub fn counts_memory() -> Result<bool, Error> {
     Ok(unsafe { ffi::sqlite3_memory_used() } > 0)
 }
 
+/// Only reads, also where that means it can't be read (`open_saved`).
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
+}
+
+/// A database of Kuvo's own, to read what was last saved in it, its version first.
+///
+/// Where Kuvo was stopped in the middle of a save from before SQLite's log was on, as a database's
+/// first one is, SQLite's journal is still beside it. Until what that save had begun is taken back,
+/// the file is neither the old one nor the new one, and SQLite refuses to read it. Only a connection
+/// that may write can take it back: it's done here, so nobody has to open it for writing first.
+pub fn open_saved(path: &Path, busy: Duration) -> Result<Connection, Error> {
+    let first_read = |db: &Connection| db.pragma_query_value(None, "schema_version", |row| row.get::<_, i64>(0));
+    let reader = open_index(path, busy)?;
+    match first_read(&reader) {
+        Err(error) if error.sqlite_error().is_some_and(|error| error.extended_code == ffi::SQLITE_READONLY_ROLLBACK) => {}
+        read => return Ok(read.map(|_| reader)?),
+    }
+    drop(reader);
+    crate::fence::check()?;
+    // (One another Kuvo is still saving isn't meant: SQLite sees its lock, and reads what was before.
+    // Where the file can't be written either, this says so.)
+    let writer = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
+    settle_the_disk(&writer)?;
+    first_read(&writer)?;
+    drop(writer);
+    open_index(path, busy)
 }
 
 /// A transcript reader owns a shared lease for the lifetime of the connection.
@@ -134,11 +159,19 @@ impl Drop for AgentIndex {
         let written = |path: &Path| std::fs::metadata(path).ok().filter(|file| file.len() > 0)?.modified().ok();
         let last = written(&log).map(|at| written(&self.path).map_or(at, |kept| kept.max(at)));
         drop(self.connection.take());
+        let closed = SystemTime::now();
         if let Some(last) = last
             && !log.try_exists().unwrap_or(true)
         {
-            let _ = platform::set_modified(&self.path, last);
+            put_back_time(&self.path, last, closed);
         }
+    }
+}
+
+/// Gives `path` the time `last` again, unless something was written to it after `closed`.
+fn put_back_time(path: &Path, last: SystemTime, closed: SystemTime) {
+    if std::fs::metadata(path).and_then(|file| file.modified()).is_ok_and(|at| at <= closed) {
+        let _ = platform::set_modified(path, last);
     }
 }
 
@@ -188,14 +221,14 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
     Ok(index)
 }
 
-/// What's folded into a database is on the disk before its log goes.
+/// What's folded into a database, or taken back in it, is on the disk before its log or journal goes.
+/// (`synchronous` is last: it reads the file, and that's when SQLite takes back what was cut short.)
 fn settle_the_disk(connection: &Connection) -> rusqlite::Result<()> {
-    connection.pragma_update(None, "synchronous", "FULL")?;
     if cfg!(target_os = "macos") {
         connection.pragma_update(None, "fullfsync", true)?;
         connection.pragma_update(None, "checkpoint_fullfsync", true)?;
     }
-    Ok(())
+    connection.pragma_update(None, "synchronous", "FULL")
 }
 
 /// Its caller has fenced writes. Drain every reader, then hold exclusive access
@@ -365,6 +398,7 @@ fn open_for_schema(
             mode,
         });
     }
+    crate::declarations::kept::opened(path, &connection)?;
     // WAL mode was verified above; do not depend on a build-time default.
     let synchronous: i64 = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
     if synchronous < 2 {
@@ -440,6 +474,7 @@ fn derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Op
         made.commit()?;
     }
     empty_log(&db)?;
+    crate::declarations::kept::opened(path, &db)?;
     Ok(Some(db))
 }
 
@@ -547,6 +582,10 @@ impl<S: Schema> Database<S> {
         done
     }
 
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
     /// Release the owner's handle and prevent it reopening while moving
     /// a damaged database aside. The caller excludes other writers.
     pub(crate) fn while_closed<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -582,7 +621,7 @@ impl<S: Schema> Database<S> {
         if !path.try_exists().map_err(Error::from)? {
             return Ok(None);
         }
-        let connection = open_index(&path, SCHEMA_BUSY)?;
+        let connection = open_saved(&path, SCHEMA_BUSY)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(Error::from)?;
         if format::check_version(S::FAMILY, Some(&Value::from(version)), 1, S::STEPS.len() as u32).map_err(Error::from)? == 0 {
             return Ok(None);
@@ -609,5 +648,25 @@ pub(crate) fn stop_for_test(file: &str, point: &str) {
         && REACHED.fetch_add(1, Ordering::SeqCst) == *times
     {
         std::process::abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_another_wrote_since_keeps_its_own_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("database");
+        std::fs::write(&path, "folded").unwrap();
+        let written = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (closed, last) = (SystemTime::now() + Duration::from_secs(60), SystemTime::now() - Duration::from_secs(3600));
+        platform::set_modified(&path, closed + Duration::from_secs(1)).unwrap();
+        let since = written();
+        put_back_time(&path, last, closed);
+        assert_eq!(written(), since, "a write after the log was folded in");
+        put_back_time(&path, last, closed + Duration::from_secs(5));
+        assert!(written() <= last, "nothing wrote since");
     }
 }

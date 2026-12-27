@@ -747,9 +747,12 @@ fn the_desktop_reads_and_resumes_a_real_residents_line() {
     let updates = waiting.updates().clone();
     let (send, update) = channel();
     std::thread::spawn(move || { let _ = send.send(updates.recv_blocking()); });
+    // This home has no session list yet. Unlike the missing topic above,
+    // the counts route is installed and says why it can't answer.
     assert!(matches!(
         update.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(),
-        kuvo_box::follow::Followed::Failed(Error::Refused(refusal)) if refusal.status == 404
+        kuvo_box::follow::Followed::Failed(Error::Refused(refusal))
+            if refusal.status == 503 && refusal.message == "The waiting counts aren’t ready yet."
     ));
     assert!(client.line().heard_within(Duration::from_secs(10)));
 }
@@ -800,7 +803,7 @@ fn bot_and_sidebar_watches_share_the_line_and_keep_receiving_after_relink() {
     let sidebar = direct.follow_waiting();
     until("sidebar's topic", || first.state().names.contains_key("kuvo/setup/waiting/counts/events"));
     let activity = bot.follow_session_background(SESSION);
-    until("bot's topic", || first.state().names.contains_key("kuvo/work/background/ses_1/events"));
+    until("bot's topic", || first.state().names.contains_key("kuvo/work/background/ses_1/events?changes=fields"));
     assert_eq!(first.opened().len(), 1, "both views should watch a single event stream");
 
     // While the old line's watch update is in flight, replace the connection.
@@ -817,7 +820,7 @@ fn bot_and_sidebar_watches_share_the_line_and_keep_receiving_after_relink() {
     boxes.take(&[computer("second")], true);
     until("both topics on the replacement", || {
         let state = second.state();
-        state.names.contains_key("kuvo/setup/waiting/counts/events") && state.names.contains_key("kuvo/work/background/ses_1/events")
+        state.names.contains_key("kuvo/setup/waiting/counts/events") && state.names.contains_key("kuvo/work/background/ses_1/events?changes=fields")
     });
     // Wait for an event actually delivered on the replacement, not merely its open request.
     second.push("kuvo/setup/waiting/counts/events", json!({"sessions": 3, "bots": 0, "queue": 0}));
@@ -830,7 +833,7 @@ fn bot_and_sidebar_watches_share_the_line_and_keep_receiving_after_relink() {
     let computers = direct.follow_computers();
     until("the fourth topic", || second.state().names.contains_key("kuvo/computers/events"));
     second.push("kuvo/setup/waiting/counts/events", json!({"sessions": 7, "bots": 0, "queue": 0}));
-    second.push("kuvo/work/background/ses_1/events", json!({
+    second.push("kuvo/work/background/ses_1/events?changes=fields", json!({
         "commands": [{"id": "cmd_1", "command": "run tests", "started": 1}]
     }));
     until("new bot activity", || !activity.updates().is_empty());
@@ -895,4 +898,53 @@ fn a_waiter_keeps_the_line_and_hears_the_box_come_back() {
     live.send(format!("{}\n", json!({ "beat": 0 })).into_bytes()).unwrap();
     hears.recv_timeout(Duration::from_secs(5)).expect("not told by a heartbeat");
     waiting.join().unwrap();
+}
+
+#[test]
+fn activity_catches_up_by_fields_and_repairs_just_the_page_that_missed_an_edit() {
+    use kuvo_box::follow::Followed;
+    use kuvo_protocol::activity::Change;
+    const SUB: &str = "kuvo/work/subagents/ses_1/events?changes=fields";
+    const WAKES: &str = "kuvo/wakes/ses_1/events?changes=fields";
+    let source = StandIn::default();
+    let client = BoxClient::new(source.clone());
+    let feed = client.follow_subagents(SESSION);
+    let wakes = client.follow_wake_schedule(SESSION);
+    until("two sections", || source.state().names.len() == 2);
+    // Beta 104 ignores the query, supplies its own words and has no revision.
+    source.push(WAKES, json!({"wakes":[{"id":"w","due":100,"dueWords":"due now","summary":"Run"}],"watches":[],"paused":false}));
+    until("older box", || matches!(wakes.updates().try_recv(), Ok(Followed::Now(page))
+        if page.wakes[0].due_words.as_deref() == Some("due now")));
+
+    let done: Vec<_> = (0..2000).map(|n| json!({
+        "session":format!("ses_{n}"), "title":"Earlier", "ended":1000, "state":"finished"
+    })).collect();
+    let old = json!({"active": [], "done":done});
+    source.push(SUB, json!({"revision":"a","page":old}));
+    until("all rows", || matches!(feed.updates().try_recv(), Ok(Followed::Now(page))
+        if page.done.len() == 2000 && page.done[0].ended_short.is_some()));
+    let mut new = old.clone();
+    let rows = new["done"].as_array_mut().unwrap();
+    rows.remove(1);
+    let mut moved = rows.pop().unwrap();
+    moved["title"] = "Changed".into();
+    rows.insert(0, moved);
+    rows.push(json!({"session":"ses_last","ended":1200,"state":"failed"}));
+    let delta = json!({"revision":"b","since":"a","changes":Change::between(&old, &new)});
+    eprintln!("Activity, remove, move, rename and add in 2,000 rows: {} B", delta.to_string().len());
+    assert!(delta.to_string().len() < 400);
+    source.push(SUB, delta);
+    until("one row added, one gone and one moved and renamed", || matches!(feed.updates().try_recv(),
+        Ok(Followed::Now(page)) if page.done.len() == 2000 && page.done[0].title == "Changed"
+        && page.done[0].session == "ses_1999" && page.done[2].session == "ses_2" && page.done[1999].session == "ses_last"));
+    source.push(SUB, json!({"revision":"d","since":"c","changes":{"fields":{}}}));
+    until("just that page requested", || {
+        let state = source.state();
+        state.names.contains_key(WAKES) && state.names.keys().any(|path| path.starts_with(&format!("{SUB}&reset=")))
+    });
+    let reset = source.state().names.keys().find(|path| path.starts_with(SUB)).unwrap().clone();
+    source.push(&reset, json!({"revision":"e","page":old}));
+    until("repaired", || matches!(feed.updates().try_recv(), Ok(Followed::Now(page))
+        if page.done[0].title == "Earlier"));
+    assert_eq!(source.opened().len(), 1);
 }

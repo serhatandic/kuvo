@@ -413,6 +413,8 @@ impl Workspace {
     /// Whether this workspace is the one the window currently shows: background computers keep
     /// their workspaces alive, while only the shown one updates shared bot faces (`bot_face`).
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.front = shown;
+        self.update_content_visibility(cx);
         if !shown { self.update_reads = Default::default(); }
         self.image_viewer.update(cx, |viewer, cx| viewer.set_shown(shown, cx));
         if let Some(view) = self.area_view(Area::Bots).cloned() {

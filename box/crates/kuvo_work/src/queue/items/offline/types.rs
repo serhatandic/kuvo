@@ -6,8 +6,6 @@ use kuvo_wire::keys::decode_exact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(super) const MAX_PENDING: usize = 200;
-
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Target {
     kind: Kind,

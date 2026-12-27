@@ -57,6 +57,10 @@ impl Mac {
         said(&workspace, "NSWorkspaceSessionDidBecomeActiveNotification", locked(false));
         said(&workspace, "NSWorkspaceWillSleepNotification", leaves(false));
         said(&workspace, "NSWorkspaceWillPowerOffNotification", leaves(true));
+        for (name, on) in [("NSWorkspaceScreensDidSleepNotification", false), ("NSWorkspaceScreensDidWakeNotification", true)] {
+            let display = tell.clone();
+            said(&workspace, name, Box::new(move || drop(display.send(Event::Display(on)))));
+        }
         let woke = tell.clone();
         said(&workspace, "NSWorkspaceDidWakeNotification", Box::new(move || drop(woke.send(Event::Woke))));
         let distributed: Option<Retained<AnyObject>> = AnyClass::get(c"NSDistributedNotificationCenter").and_then(|class| unsafe { msg_send![class, defaultCenter] });

@@ -1,4 +1,5 @@
 // Session and message behavior through the selected resident and its engine API.
+import { savedSessions } from "./work-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -1345,12 +1346,8 @@ test("session list cursors carry changes and tombstones, then read whole after a
   }, "Both conversations were never listed.", 20000, 100);
   assert.equal(newest.full, true);
   assert.deepEqual(Object.keys(newest.sessions).sort(), [gone, kept]);
-  const savedList = path.join(here.home, "run", "lists", "sessions.json");
-  // (Once kept whole.)
-  await until(() => {
-    try { const book = readJSON(savedList); return !book.pending?.length && book.sessions?.[gone] && book.sessions?.[kept]; } catch { return false; }
-  }, "the resident to retain its inventory", 20000, 50);
-  const keptBytes = fs.readFileSync(savedList, "utf8");
+  await until(() => { const saved = savedSessions(here.home); return saved[gone] && saved[kept]; }, "the resident to retain its inventory", 20000, 50);
+  const before = savedSessions(here.home);
   const routeArgs = ["route"];
   for (let reads = 0; reads < 2; reads++) {
     const requestPath = `kuvo/sessions/list?since=${encodeURIComponent(newest.at)}`;
@@ -1362,7 +1359,7 @@ test("session list cursors carry changes and tombstones, then read whole after a
     assert.equal(local.at, newest.at);
     assert.deepEqual(local.sessions, {});
   }
-  assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes);
+  assert.deepEqual(savedSessions(here.home), before);
   const followedChanges = await openLine(record, `?since=${encodeURIComponent(newest.at)}`, "kuvo/sessions/list/events", desktop);
   t.after(() => followedChanges.close());
   const changes = followedChanges.frames();
@@ -1398,16 +1395,14 @@ test("session list cursors carry changes and tombstones, then read whole after a
   // The current resident keeps changes and tombstones without replacing its
   // whole rollback seed. Wait for the durable revision, not a wall-clock sleep.
   const revision = Number(removed.at.split(".").at(-1));
-  const index = path.join(here.home, "run", "lists", "sessions-v1.sqlite");
+  const index = path.join(here.home, "run", "lists", "sessions-v2.sqlite");
   await until(() => {
-    if (readJSON(savedList).seq >= revision) return true;
     if (!fs.existsSync(index)) return false;
     const db = new DatabaseSync(index, { readOnly: true });
     try {
-      return JSON.parse(db.prepare("SELECT facts FROM seed WHERE id=1").get()?.facts ?? "{}").seq >= revision;
+      return JSON.parse(db.prepare("SELECT facts FROM list WHERE id=1").get()?.facts ?? "{}").seq >= revision;
     } finally { db.close(); }
   }, "the renamed conversation and removal to be kept");
-  assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes, "changing one conversation must not replace every conversation's saved list");
   await first.stop();
   record = await here.start().ready();
   const added = await request(record, "POST", "kuvo/sessions", { title: "Since restart", folder: here.home, model: { providerID: "antigravity", id: "acp-test" } }, desktop);

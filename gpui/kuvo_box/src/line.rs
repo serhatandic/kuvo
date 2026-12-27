@@ -9,6 +9,8 @@
 //!
 //! No GPUI here: a thread of its own reads the line, and hands each topic what it says.
 
+mod activity;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
@@ -59,6 +61,7 @@ type Sink = Arc<dyn Fn(Said) + Send + Sync>;
 type RefreshRoute = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 struct Topic {
+    activity: Option<Arc<Mutex<activity::Feed>>>,
     route: String,
     sink: Sink,
     refresh: Option<RefreshRoute>,
@@ -68,6 +71,7 @@ struct Topic {
 
 #[derive(Default)]
 struct State {
+    recent: activity::Recent,
     topics: BTreeMap<String, Topic>,
     next: u64,
     /// Changed each time the topics do, and the change the box has.
@@ -125,13 +129,14 @@ impl Heard {
 
 /// A topic followed on a line. Dropping it ends it.
 pub(crate) struct Watch {
+    reader: u64,
     line: Arc<Line>,
     name: String,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.line.unwatch(&self.name);
+        self.line.unwatch(&self.name, self.reader);
     }
 }
 
@@ -238,12 +243,48 @@ impl Line {
     }
 
     fn watch_topic(self: &Arc<Self>, route: String, refresh: Option<RefreshRoute>, unconfirmed: bool, sink: impl Fn(Said) + Send + Sync + 'static) -> Watch {
-        let (name, start) = {
+        let (name, start, reader) = {
             let mut state = self.state();
             state.next += 1;
-            let name = state.next.to_string();
+            let reader = state.next;
+            let name = reader.to_string();
+            let mut route = route;
+            let mut sink: Sink = Arc::new(sink);
+            let mut activity = None;
+            if kuvo_protocol::activity::asked(&route) {
+                for (name, topic) in &state.topics {
+                    if let Some(feed) = &topic.activity {
+                        let mut feed = feed.lock().unwrap();
+                        if feed.route == route {
+                            feed.join(reader, sink);
+                            return Watch { line: self.clone(), name: name.clone(), reader };
+                        }
+                    }
+                }
+                let mut feed = activity::Feed::open(route, &mut state.recent);
+                route = feed.request();
+                feed.join(reader, sink);
+                let feed = Arc::new(Mutex::new(feed));
+                activity = Some(feed.clone());
+                let line = Arc::downgrade(self);
+                let key = name.clone();
+                sink = Arc::new(move |said| {
+                    let missed = feed.lock().unwrap().take(said).is_none();
+                    let Some(line) = line.upgrade() else { return };
+                    if missed {
+                        let mut state = line.state();
+                        state.version += 1;
+                        let version = state.version;
+                        let Some(topic) = state.topics.get_mut(&key) else { return };
+                        topic.route = format!("{}&reset={version}", feed.lock().unwrap().route);
+                        drop(state);
+                        line.tell();
+                    }
+                    line.woken.notify_all();
+                });
+            }
             state.topics.insert(name.clone(), Topic {
-                route, sink: Arc::new(sink), refresh, unconfirmed_since: unconfirmed.then(Instant::now),
+                route, sink, activity, refresh, unconfirmed_since: unconfirmed.then(Instant::now),
             });
             state.version += 1;
             state.empty = None;
@@ -253,7 +294,7 @@ impl Line {
                 state.since = Some(Instant::now());
                 state.heard = None;
             }
-            (name, start)
+            (name, start, reader)
         };
         if start {
             let line = self.clone();
@@ -264,11 +305,15 @@ impl Line {
             self.tell();
         }
         self.woken.notify_all();
-        Watch { line: self.clone(), name }
+        Watch { line: self.clone(), name, reader }
     }
 
-    fn unwatch(self: &Arc<Self>, name: &str) {
+    fn unwatch(self: &Arc<Self>, name: &str, reader: u64) {
         let mut state = self.state();
+        if let Some(feed) = state.topics.get(name).and_then(|topic| topic.activity.clone())
+            && !feed.lock().unwrap().leave(reader, &mut state.recent) {
+            return;
+        }
         if state.topics.remove(name).is_some() {
             state.version += 1;
             if state.topics.is_empty() {
@@ -409,7 +454,9 @@ impl Line {
                     }
                     continue;
                 }
-                let _ = line.woken.wait_timeout(state, (quiet / 4).max(Duration::from_millis(5)));
+                let next = state.topics.values().filter_map(|topic| topic.activity.as_ref()?.lock().unwrap().tick())
+                    .fold(quiet / 4, Duration::min);
+                let _ = line.woken.wait_timeout(state, next.max(Duration::from_millis(5)));
             }
         });
         loop {

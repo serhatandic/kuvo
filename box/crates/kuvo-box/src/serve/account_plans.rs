@@ -48,6 +48,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
         (".sandboxes[].state", Some("starting")),
         (".sandboxes[].pendingPlan", None),
         (".sandboxes[].pendingBilling", None),
+        (".changes.starter", Some("sold_out")),
+        (".changes.pro", Some("sold_out")),
+        (".changes.max", Some("sold_out")),
     ];
     &[
         Lenient { route: "GET kuvo/account/availability", left_out: &[".plans"], neutral: &[] },
@@ -61,6 +64,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
                 (".subscriptions[].sandboxes[].state", Some("starting")),
                 (".subscriptions[].sandboxes[].pendingPlan", None),
                 (".subscriptions[].sandboxes[].pendingBilling", None),
+                (".subscriptions[].changes.starter", Some("sold_out")),
+                (".subscriptions[].changes.pro", Some("sold_out")),
+                (".subscriptions[].changes.max", Some("sold_out")),
             ],
         },
         // (A spot in a state it doesn't know isn't one to count on. Its checkout goes on.)
@@ -68,6 +74,7 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
         Lenient { route: "GET kuvo/account/holds/:id", left_out: &[], neutral: &[(".reservation.state", Some("ended"))] },
         Lenient { route: "POST kuvo/account/subscriptions/:id/change", left_out: &[], neutral: SANDBOX },
         Lenient { route: "POST kuvo/account/subscriptions/:id/cancel", left_out: &[], neutral: SANDBOX },
+        Lenient { route: "POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel", left_out: &[], neutral: SANDBOX },
     ]
 };
 
@@ -455,11 +462,14 @@ impl Account {
     /// the next subscription-list read fails. Do not manufacture a partial list.
     fn remember_plan_change(&self, cache: &mut RentalCache, value: &Value) {
         cache.checked = None;
-        let Some(rental) = rental_from_subscription(value) else { return };
+        let Some(first) = rental_from_subscription(value) else { return };
+        let Some(listed) = rentals_of_subscription(value) else { return };
         let mut known = cache.known.clone();
-        // (Its plan and billing are the subscription's: every sandbox it bills changes with it.)
+        // (A change is for every sandbox that goes on; one cancelled by itself keeps its plan to
+        // its end. A service before several per checkout says only the first.)
         let mut changed = false;
-        for row in known.rows.iter_mut().flatten().filter(|row| row.subscription_id == rental.subscription_id) {
+        for row in known.rows.iter_mut().flatten().filter(|row| row.subscription_id == first.subscription_id) {
+            let rental = listed.iter().find(|rental| rental.id == row.id).unwrap_or(&first);
             row.plan = rental.plan;
             row.billing = rental.billing;
             row.pending_plan = rental.pending_plan.clone();
@@ -1182,6 +1192,8 @@ impl Account {
             return Answer::unavailable();
         };
         let status = response.status().as_u16();
+        // (In front of the service, one asked too often says when to come back only here.)
+        let retry_after = response.headers().get("retry-after").and_then(|after| after.to_str().ok()?.parse::<u64>().ok());
         let mut bytes = Vec::new();
         loop {
             match response.chunk().await {
@@ -1216,6 +1228,9 @@ impl Account {
                 if path == "me" {
                     return Answer::me_signed_out();
                 }
+            }
+            if let Some(after) = retry_after && value.is_object() && value["retryAfterSeconds"].is_null() {
+                value["retryAfterSeconds"] = json!(after);
             }
             return refusal(path, status, &value);
         }
@@ -1271,7 +1286,7 @@ impl Account {
             || kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
             return Answer::unavailable();
         }
-        if status == 200 && is_plan_change(&call.method, &call.path) {
+        if status == 200 && changes_subscription(&call.method, &call.path) {
             let mut cache = self.cache(&scope);
             self.remember_plan_change(&mut cache, &value);
         }
@@ -1480,8 +1495,12 @@ impl Account {
             includes_licence: &|plan| availability.as_ref().is_some_and(|available| available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["includesLicence"] == true))),
             export: &|id| self.exports.shown(id),
         };
+        let running: Vec<(String, String, bool)> = rows.iter().filter(|rental| super::rental_shown::runs(rental))
+            .map(|rental| (rental.id.clone(), rental.subscription_id.clone(), super::rental_shown::goes_on(rental))).collect();
         for rental in &mut rows {
-            super::rental_shown::say(rental, &said);
+            let others = running.iter().filter(|(id, subscription, _)| *id != rental.id && *subscription == rental.subscription_id);
+            let others = super::rental_shown::Others { running: others.clone().count(), going_on: others.filter(|(.., goes_on)| *goes_on).count() };
+            super::rental_shown::say(rental, others, &said);
         }
         rows
     }
@@ -1660,8 +1679,8 @@ fn refusal(path: &str, status: u16, value: &Value) -> Answer {
 fn account_message(path: &str, reason: &str) -> &'static str {
     match reason {
         // (Refused before anything was charged.)
-        "sold_out" if path.ends_with("/change") => "There isn’t room for a bigger plan right now. This sandbox keeps its plan, and you weren’t charged.",
-        "sales_paused" if path.ends_with("/change") => "Bigger plans aren’t on sale right now. This sandbox keeps its plan, and you weren’t charged.",
+        "sold_out" if path.ends_with("/change") => "There isn’t room for a bigger plan right now. The plan stays as it is, and you weren’t charged.",
+        "sales_paused" if path.ends_with("/change") => "Bigger plans aren’t on sale right now. The plan stays as it is, and you weren’t charged.",
         // (Its waitlist is for sandboxes.)
         "sales_paused" if path == "licence/checkout" => "The work licence isn’t on sale right now.",
         "account_mismatch" => "Use the email address for the Kuvo Account on your other computer.",
@@ -1675,6 +1694,9 @@ fn account_message(path: &str, reason: &str) -> &'static str {
         "human_check_failed" => "Please complete the check in your browser.",
         "licence_active" => "You already have a work licence.",
         "payments_unavailable" => "Payment isn't available right now. Try again later.",
+        // (Or a service from before one could be cancelled by itself.)
+        "not_found" if is_cancel_of_one(path) => "This sandbox can’t be cancelled by itself right now, and nothing was cancelled. Try again later.",
+        "several_sandboxes" => "Several sandboxes are billed together. Update Kuvo to cancel one of them.",
         "sandbox_limit" => "You’ve reached your sandbox limit.",
         // (From a service before reservations: a new checkout takes the open one's place since.)
         "hold_open" => "You already have a checkout open. Finish it in your browser, or try again in an hour.",
@@ -1709,6 +1731,10 @@ fn payment_link(path: &str, status: u16, value: &mut Value) -> bool {
 /// doesn't know: drop them, as from the service. One that doesn't fit is passed on as it came.
 fn forwarded(call: &Call, mut answer: Answer) -> Answer {
     if !payment_link(&call.path, answer.status, &mut answer.value) { return Answer::unavailable(); }
+    if answer.status == 400 && answer.value["reason"] == "invalid_request" && is_cancel_of_one(&call.path) {
+        // (It doesn't know the route.)
+        answer.value["message"] = json!("Update Kuvo on your main computer to cancel one of several sandboxes. Nothing was cancelled.");
+    }
     if answer.status < 400 {
         let mut known = answer.value.clone();
         if kuvo_protocol::conform_answer(&call.method, &call.path, answer.status, &mut known, LENIENT).is_ok() {
@@ -1718,8 +1744,13 @@ fn forwarded(call: &Call, mut answer: Answer) -> Answer {
     answer
 }
 
-fn is_plan_change(method: &str, path: &str) -> bool {
-    method == "POST" && path.starts_with("kuvo/account/subscriptions/") && path.ends_with("/change")
+fn is_cancel_of_one(path: &str) -> bool {
+    path.contains("/sandboxes/") && path.ends_with("/cancel")
+}
+
+/// A change or a cancellation: its answer is how the subscription stands since.
+fn changes_subscription(method: &str, path: &str) -> bool {
+    method == "POST" && path.starts_with("kuvo/account/subscriptions/") && (path.ends_with("/change") || path.ends_with("/cancel"))
 }
 
 /// The rented computers of a subscriptions answer, or None if one of its sandboxes can't be read
@@ -1769,6 +1800,11 @@ fn rental_of(sub: &Value, sandbox: &Value) -> Option<Rental> {
     rental.insert("subscriptionId".into(), sub["id"].clone());
     rental.insert("renews".into(), sub["periodEnd"].clone());
     rental.insert("status".into(), sub["status"].clone());
+    // (Cancelled by itself: the subscription's status and renewal are the others'.)
+    if let Some(ends) = rental.remove("endsAt").filter(Value::is_string) {
+        rental.insert("renews".into(), ends);
+        rental.insert("status".into(), json!(if sandbox["state"] == "ended" { "canceled" } else { "scheduled_cancel" }));
+    }
     if let Some(granted) = sub.get("granted").filter(|granted| granted.is_boolean()) {
         rental.insert("granted".into(), granted.clone());
     }
@@ -1787,7 +1823,7 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             };
             let scope = (account.setup)();
             let owner = account.owner();
-            let remote_change = is_plan_change(R::ROUTE.method, &call.request.path)
+            let remote_change = changes_subscription(R::ROUTE.method, &call.request.path)
                 && owner != account.peers.view().roster.here;
             let revision = remote_change.then(|| account.cache(&scope).revision);
             let asked = Call { method: R::ROUTE.method.into(), path: call.request.path.clone(), body };
@@ -1836,8 +1872,7 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 account.rentals();
             }
             let mut answer = answer;
-            if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || is_plan_change(R::ROUTE.method, &call.request.path)
-                || call.request.path.ends_with("/cancel")) {
+            if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || changes_subscription(R::ROUTE.method, &call.request.path)) {
                 account.say_subscriptions(&mut answer.value);
             }
             if answer.status == 200 && call.request.path == "kuvo/account/availability" {
@@ -1863,6 +1898,7 @@ pub fn register(registry: &mut Registry, account: &Account) {
         get_kuvo_account_subscriptions,
         post_kuvo_account_subscriptions_id_change,
         post_kuvo_account_subscriptions_id_cancel,
+        post_kuvo_account_subscriptions_id_sandboxes_sandbox_cancel,
         post_kuvo_account_billing_portal,
         get_kuvo_account_licence,
         post_kuvo_account_licence_checkout,
@@ -2123,6 +2159,23 @@ mod tests {
         assert_eq!(read[1].sleeping, None);
         let second = serde_json::to_value(&read[1]).expect("a rental");
         assert_eq!((second["subscriptionId"].as_str(), second["state"].as_str()), (Some("sub_5"), Some("starting")), "billed by the one subscription; a state it doesn't know is getting ready");
+        // One of them cancelled by itself: its own end, not the others' renewal, and once ended the
+        // way back a cancelled one has.
+        let mut one_ends = shown["subscriptions"][0].clone();
+        one_ends["sandboxes"][1]["endsAt"] = json!("2027-01-14T12:00:00Z");
+        one_ends["sandboxes"][0]["endsAt"] = json!(null);
+        one_ends["changes"] = json!({"starter":"room","pro":"room","max":"in a while"});
+        for path in ["kuvo/account/subscriptions/sub_5/cancel", "kuvo/account/subscriptions/sub_5/sandboxes/sb_sub_5b/cancel", "kuvo/account/subscriptions/sub_5/change"] {
+            let answered = conform("POST", path, one_ends.clone()).expect("shown");
+            assert_eq!((&answered["changes"]["pro"], &answered["changes"]["max"]), (&json!("room"), &json!("sold_out")), "a word it doesn't know offers nothing");
+            let read = super::rentals_of_subscription(&answered).expect("read");
+            let of = |rental: &super::Rental| { let said = serde_json::to_value(rental).unwrap(); (said["status"].clone(), said["renews"].clone()) };
+            assert_eq!(of(&read[0]), (json!("active"), json!(null)));
+            assert_eq!(of(&read[1]), (json!("scheduled_cancel"), json!("2027-01-14T12:00:00Z")));
+        }
+        one_ends["sandboxes"][1]["state"] = json!("ended");
+        let read = super::rentals_of_subscription(&one_ends).expect("read");
+        assert_eq!(serde_json::to_value(&read[1]).unwrap()["status"], json!("canceled"));
         // Elsewhere values stay a closed set: a checkout in a state the box doesn't know is refused.
         assert_eq!(conform("GET", "kuvo/account/holds/checkout-1", json!({"id":"checkout-1","state":"refunded"})), None);
         // And a missing field or a state of another type is a broken answer.
@@ -2151,8 +2204,15 @@ mod tests {
         assert_eq!(licence.value["message"], "The work licence isn’t on sale right now.");
         for (reason, words) in [("sold_out", "There isn’t room for a bigger plan right now."), ("sales_paused", "Bigger plans aren’t on sale right now.")] {
             let kept = super::refusal("subscriptions/sub_1/change", 409, &json!({"error":reason}));
-            assert_eq!(kept.value["message"], format!("{words} This sandbox keeps its plan, and you weren’t charged."));
+            assert_eq!(kept.value["message"], format!("{words} The plan stays as it is, and you weren’t charged."));
         }
+        let several = super::refusal("subscriptions/sub_1/cancel", 409, &json!({"error":"several_sandboxes"}));
+        assert_eq!(several.value["message"], "Several sandboxes are billed together. Update Kuvo to cancel one of them.");
+        let unknown = super::refusal("subscriptions/sub_1/sandboxes/sbx_1/cancel", 404, &json!({"error":"not_found"}));
+        assert_eq!(unknown.value["message"], "This sandbox can’t be cancelled by itself right now, and nothing was cancelled. Try again later.");
+        let older = |path: &str| forwarded(&Call { method: "POST".into(), path: path.into(), body: None }, Answer::error(400, "invalid_request", "That isn't an account request."));
+        assert_eq!(older("kuvo/account/subscriptions/sub_1/sandboxes/sbx_1/cancel").value["message"], "Update Kuvo on your main computer to cancel one of several sandboxes. Nothing was cancelled.");
+        assert_eq!(older("kuvo/account/subscriptions/sub_1/cancel").value["message"], "That isn't an account request.");
         let limited = super::refusal("holds", 429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
         assert_eq!(limited.value, json!({"reason":"rate_limited","message":generic,"retryAfterSeconds":30}));
         let wrong = super::refusal("holds", 400, &json!({"error":"wrong_code","attemptsLeft":2}));

@@ -218,7 +218,12 @@ pub struct Found {
     /// The files and folders (with all that's in them) that say so, there or not.
     pub files: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
-    /// The project's folders they were looked for in, from its top down.
+    /// The conversation's folder.
+    pub folder: PathBuf,
+    /// The project's own: its repository's top, or the conversation's folder where there's none.
+    pub top: PathBuf,
+    /// The folders they were looked for in, from the farthest down to `folder`: the nearest is last,
+    /// also where `top` isn't the first. None in the person's own folder.
     pub levels: Vec<PathBuf>,
     /// The folders above those, which only OpenCode reads, from the farthest down.
     pub above: Vec<PathBuf>,
@@ -242,23 +247,25 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
     let person = person.map(kuvo_store::folders::real);
     let levels = levels(&folder, person.as_deref());
     let (persons, above) = above(given, &folder, &levels, person.as_deref());
-    let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
+    let top = top(&folder, &levels);
     let main = main_checkout(&top);
     let project = project(home, &top, person.as_deref());
     let doubt = project.is_err();
     let project = project.ok().flatten();
     // (Its own word for it is enough to ask, never to let anything start.)
-    let checkout = main.as_deref().filter(|_| project.is_none()).map(|main| self::levels(main, person.as_deref()).into_iter().next().unwrap_or_else(|| main.to_owned()));
+    let checkout = main.as_deref().filter(|_| project.is_none()).map(|main| self::top(main, &self::levels(main, person.as_deref())));
     let mut reader = Reader {
         top: top.clone(), main, level: top.clone(), folder: folder.clone(),
-        found: Found { project: project.unwrap_or_else(|| top.clone()), checkout, doubt, levels: levels.clone(), above: above.clone(), persons, ..Found::default() },
+        found: Found { project: project.unwrap_or_else(|| top.clone()), checkout, doubt, folder, top: top.clone(), levels: levels.clone(), above: above.clone(), persons, ..Found::default() },
         off: Vec::new(),
     };
     for level in above {
         reader.level = level;
         opencode::read(&mut reader);
     }
-    for level in levels {
+    // (The project's own first, also where those above it aren't in it.)
+    let (own, others): (Vec<_>, Vec<_>) = levels.into_iter().partition(|level| *level == top);
+    for level in own.into_iter().chain(others) {
         reader.level = level;
         claude::read(&mut reader);
         opencode::read(&mut reader);
@@ -266,8 +273,9 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
         cursor::read(&mut reader);
         antigravity::read(&mut reader);
     }
-    if Some(&folder) != person.as_ref() {
-        claude::read_below(&mut reader, below::skills(&folder, &top));
+    if Some(&reader.folder) != person.as_ref() {
+        let below = below::skills(&reader.folder, &top);
+        claude::read_below(&mut reader, below);
     }
     if let Some(main) = reader.main.clone() {
         reader.level = main;
@@ -293,12 +301,12 @@ fn levels(folder: &Path, person: Option<&Path>) -> Vec<PathBuf> {
         }
     }
     levels.reverse();
-    // (Without a repository its own folder is the project; those above only add to it.)
-    if !levels.first().is_some_and(|top| top.join(".git").symlink_metadata().is_ok()) {
-        let own = usize::from(!levels.is_empty());
-        levels.rotate_right(own);
-    }
     levels
+}
+
+/// The project's own of those. Without a repository that's `folder`: those above only add to it.
+fn top(folder: &Path, levels: &[PathBuf]) -> PathBuf {
+    levels.first().filter(|top| top.join(".git").symlink_metadata().is_ok()).map_or_else(|| folder.to_owned(), Clone::clone)
 }
 
 /// The folders above a project that OpenCode reads as well, from the farthest down: it stops at no
@@ -333,11 +341,7 @@ fn main_checkout(top: &Path) -> Option<PathBuf> {
 /// The folder the answers for `top` are kept under, where that's another. Only Kuvo's own list says
 /// what's a worktree of what: a project could name another one as its own.
 fn project(home: &Path, top: &Path, person: Option<&Path>) -> io::Result<Option<PathBuf>> {
-    let kept: Value = match fs::read(home.join("box/worktrees.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
+    let Some(kept) = kuvo_store::work::WORKTREES.read(&home.join("run")).map_err(io::Error::other)? else { return Ok(None) };
     if !kept.is_object() || !matches!(kept["worktrees"], Value::Null | Value::Array(_)) {
         return Err(io::ErrorKind::InvalidData.into());
     }

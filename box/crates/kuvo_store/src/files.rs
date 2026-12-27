@@ -226,6 +226,7 @@ fn publish_unflushed(
 ) -> io::Result<()> {
     let _change = crate::attachment_changes::publishing(path, bytes);
     let replaced = (|| {
+        crate::declarations::kept::written(path, Some(bytes.len() as u64))?;
         crate::fence::check()?;
         let folder = parent(path)?;
         platform::private_dirs(folder)?;
@@ -309,6 +310,7 @@ fn draft_batch(
     platform::private_dirs(folder).map_err(|error| at("making private folders at", folder, error))?;
     let mut drafts = Vec::with_capacity(writes.len());
     for (path, bytes) in writes {
+        crate::declarations::kept::written(path, Some(bytes.len() as u64))?;
         let mut temp = tempfile::Builder::new()
             .prefix(DRAFT_PREFIX)
             .tempfile_in(staging)
@@ -549,6 +551,7 @@ fn publish_draft(
     platform::private_dirs(folder)?;
     let mut temp = make(folder)?;
     temp.flush()?;
+    crate::declarations::kept::written(path, Some(temp.as_file().metadata()?.len()))?;
     cut("file", path)?;
     settle_file(temp.as_file(), temp.path())?;
     // Close the writable handle before replacement. TempPath cleans up the
@@ -582,6 +585,7 @@ fn existing_ancestor(mut folder: &Path) -> io::Result<&Path> {
 }
 
 pub fn replace_synced(from: &Path, to: &Path) -> io::Result<()> {
+    crate::declarations::kept::written(to, None)?;
     crate::fence::check()?;
     platform::replace(from, to).map_err(|error| at("moving", from, error))?;
     renamed(from, to);
@@ -1190,6 +1194,7 @@ pub fn append_staged_line(path: &Path, complete_length: u64, line: &[u8]) -> io:
             file.set_len(complete_length)?;
         }
         file.seek(SeekFrom::Start(complete_length))?;
+        crate::declarations::kept::written(path, Some(complete_length + line.len() as u64))?;
         file.write_all(line)?;
         platform::note_added(path, line.len());
         cut("file", path)?;
@@ -1216,6 +1221,7 @@ pub fn append_unflushed(path: &Path, complete_length: u64, line: &[u8]) -> io::R
             file.set_len(complete_length)?;
         }
         file.seek(SeekFrom::Start(complete_length))?;
+        crate::declarations::kept::written(path, Some(complete_length + line.len() as u64))?;
         platform::note_added(path, line.len());
         file.write_all(line)
     };
@@ -1358,17 +1364,17 @@ mod durability_scenarios {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap().join("agents/sessions/ses_stream");
         fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("messages.sqlite");
+        let path = folder.join("messages-v1.sqlite");
         let batch = crate::sqlite::WalBatch::default();
         let open = || crate::sqlite::open_wal_in_batch(
             &path, std::time::Duration::ZERO, "transcript",
-            &[|db| db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY)")],
+            &[|db| db.execute_batch("CREATE TABLE message(id INTEGER PRIMARY KEY)")],
             Some(&batch),
         );
         let append = |id: i64| {
             let db = open().unwrap();
             db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
-            db.execute("INSERT INTO messages VALUES (?)", [id]).unwrap();
+            db.execute("INSERT INTO message VALUES (?)", [id]).unwrap();
         };
         // The first commit creates the WAL. Reopen with that name in place.
         append(0);
@@ -1383,7 +1389,7 @@ mod durability_scenarios {
 
         // A writer that closes the database cleanly takes its WAL away: the next one's name is
         // sealed before its commit is confirmed.
-        let wal = folder.join("messages.sqlite-wal");
+        let wal = folder.join("messages-v1.sqlite-wal");
         assert!(wal.exists());
         drop(open().unwrap());
         assert!(!wal.exists());
@@ -1400,9 +1406,9 @@ mod durability_scenarios {
 
         // Restart without the shared memory index or a clean shutdown checkpoint.
         drop(batch);
-        fs::remove_file(folder.join("messages.sqlite-shm")).unwrap();
+        fs::remove_file(folder.join("messages-v1.sqlite-shm")).unwrap();
         let db = rusqlite::Connection::open(&path).unwrap();
-        let kept: i64 = db.query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        let kept: i64 = db.query_row("SELECT count(*) FROM message", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, 22);
     }
 
@@ -1412,7 +1418,7 @@ mod durability_scenarios {
         let root = home.path().canonicalize().unwrap();
         let folder = root.join("sessions/ses_stream");
         fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("messages.sqlite");
+        let path = folder.join("messages-v1.sqlite");
         let batch = crate::sqlite::WalBatch::default();
         let open = || crate::sqlite::open_wal_in_batch(
             &path, std::time::Duration::ZERO, "transcript", &[], Some(&batch),
@@ -1431,9 +1437,9 @@ mod durability_scenarios {
     fn precreated_parent_is_sealed_before_acknowledgement() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
-        let file = root.join("run/new/store");
+        let file = root.join("any/new/store");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fail("directory", &root.join("run"));
+        fail("directory", &root.join("any"));
         assert!(write_atomic(&file, b"new").is_err());
         write_atomic(&file, b"new").unwrap();
         assert_eq!(fs::read(file).unwrap(), b"new");
@@ -1481,7 +1487,7 @@ mod durability_scenarios {
         power::check(&steps, &one, None, Some(b"1")).unwrap();
         power::check(&steps, &two, Some(b"2"), None).unwrap();
 
-        let journal = root.join("run/log.jsonl");
+        let journal = root.join("any/log.jsonl");
         append_journal_record(&journal, b"first\n").unwrap();
         let steps = power::record(|| append_journal_record(&journal, b"second\n").unwrap());
         assert!(steps.contains(&power::Step::Bytes(journal.clone(), b"first\nsecond\n".to_vec())));
@@ -1502,11 +1508,11 @@ mod durability_scenarios {
     fn a_folder_unchanged_since_it_was_settled_isnt_settled_again() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
-        let file = root.join("run/record");
+        let file = root.join("any/record");
         let save = |bytes: &[u8]| power::record(|| write_atomic(&file, bytes).unwrap());
         // (A folder that changed a moment ago is settled each time: its time can't tell yet.)
         let aged = || std::thread::sleep(std::time::Duration::from_millis(50));
-        fs::create_dir(root.join("run")).unwrap();
+        fs::create_dir(root.join("any")).unwrap();
         aged();
         fail("directory", &root);
         assert!(write_atomic(&file, b"0").is_err());
@@ -1514,12 +1520,12 @@ mod durability_scenarios {
         assert!(first.contains(&power::Step::Names(root.clone())), "a save that failed settled nothing");
         let second = save(b"2");
         assert!(second.contains(&power::Step::Kept(root.clone())) && !second.contains(&power::Step::Names(root.clone())));
-        assert!(second.contains(&power::Step::Names(root.join("run"))));
+        assert!(second.contains(&power::Step::Names(root.join("any"))));
         power::check_each_is_needed(&second, &file, Some(b"1"), Some(b"2"));
 
         // The folder itself, moved away and put back by someone who settled nothing.
-        fs::rename(root.join("run"), root.join("away")).unwrap();
-        fs::rename(root.join("away"), root.join("run")).unwrap();
+        fs::rename(root.join("any"), root.join("away")).unwrap();
+        fs::rename(root.join("away"), root.join("any")).unwrap();
         aged();
         let third = save(b"3");
         assert!(third.contains(&power::Step::Names(root.clone())));
@@ -1616,17 +1622,17 @@ mod durability_scenarios {
     fn failed_journal_append_does_not_advance_the_acknowledged_prefix() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
-        let file = root.join("run/log.jsonl");
+        let file = root.join("any/log.jsonl");
         let mut offset = 0;
         append_journal_line(&file, &mut offset, b"first\n").unwrap();
-        fail("directory", &root.join("run"));
+        fail("directory", &root.join("any"));
         assert!(append_journal_line(&file, &mut offset, b"second\n").is_err());
         assert_eq!(offset, 6);
         append_journal_line(&file, &mut offset, b"second\n").unwrap();
         assert_eq!(fs::read(file).unwrap(), b"first\nsecond\n");
         assert_eq!(offset, 13);
         assert_eq!(complete_journal_prefix(b"first\nsec"), b"first\n");
-        let tail = root.join("run/tail.jsonl");
+        let tail = root.join("any/tail.jsonl");
         write_atomic(&tail, b"first\npartial").unwrap();
         append_journal_record(&tail, b"second\n").unwrap();
         assert_eq!(fs::read(tail).unwrap(), b"first\nsecond\n");

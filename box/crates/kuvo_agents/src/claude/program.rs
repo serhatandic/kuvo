@@ -12,7 +12,7 @@ use std::{
 };
 
 use kuvo_os::{
-    platform::{Environment, Executable, Platform, env_value, which},
+    platform::{Environment, Executable, Platform, env_value},
     process::{Spawn, Stdio},
 };
 use kuvo_store::home::Home;
@@ -429,7 +429,7 @@ impl Program {
         if env_value(platform, env, "KUVO_TEST_PATH_ONLY") != Some(OsStr::new("1")) {
             folders.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
         }
-        which(OsStr::new("claude"), env, &folders)
+        crate::program_updates::whole::find("claude", env, &folders)
     }
 
     pub(crate) fn kept_version(&self) -> Option<String> {

@@ -187,6 +187,22 @@ Feature `line`. A client opens one stream to each box, and everything it follows
 - **Older box.** A `404` for `kuvo/line` means a box from before the line, which is updating. Retry
   as after a drop, keep what each topic last said, and never show the `404`.
 
+For `kuvo/work/background/<session>/events`, `kuvo/work/subagents/<session>/events` and
+`kuvo/wakes/<session>/events`, a topic can ask for `?changes=fields`. Its first `d` is
+`{revision, page}`. The page has times in place of changing age words. Session and command
+times are Unix milliseconds, wake and watch times Unix seconds. The reader uses the same
+display words as the box. The box still decides which jobs have ended and when a row expires.
+
+Later `d` values are `{since, revision, changes}`. Apply changes to the raw page at `since`.
+A `set` replaces one value. A `fields` object maps keys to changes, with null removing a key.
+A `rows` array holds ordered edits, each with one key. `remove` takes an index, `insert` and
+`edit` take an index paired with a row or change, and `move` takes the old and new indices.
+Indices start at zero and refer to the result of all preceding edits. A returning view
+can append `&since=<revision>`. The same caller may resume the same route while the box
+retains that revision. Otherwise it gets the current page. A reader missing a base or
+edit requests just that topic anew without `since`. A reader omitting `changes` gets the
+usual fully worded states. An older box ignores the query and sends those same states.
+
 Setup-wide topics publish the kept peer copies in their first state. `pendingComputers`
 names reachable setup members whose first copy is still coming. An empty copy is complete.
 Away peers keep their last-seen rows and cannot act on this line.
@@ -527,7 +543,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   - Any other setting is asked for again, as a change made there now, where the main's value is still the
     one it was changed from: field by field for names, choices, labels, starred models, subagents and
     usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
-    took, and none after 30 days. Where both changed the same one, the main's stays.
+    took, and none after 30 days. Where both changed the same one, the main's stays, as it was made later. A
+    label or subagent the main deleted since stays deleted, and instructions or a switch it changed and put
+    back stay as they are.
+  - The main may have changed it while that was on its way. So a change of the instructions or the Work
+    Queue switch made earlier says `seen`, the `sequence` of the value it's for, and the main answers 409
+    where it has another by then. An older main ignores `seen`, and a change made now has none. The other
+    kinds say what they were made on already, but for a star, which is only on or off.
+  - Of one entry of a list, only what it is now is known. So one the main changed and put back, a star it
+    added and took off again, and a subagent it deleted for the second time become as they were changed alone.
+  - What isn't taken is kept where it was made, the last 20 of them, in `run/settings-not-taken.json`.
   - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
     computer took over from it), nothing says what they were made from. For each kind that both changed,
     all of the main's stays then, also what only the other changed. Labels added on the other are kept all
@@ -700,7 +725,10 @@ billing action's `billingLabel`), `cancel` (its row and confirmation) and `size`
 them as they are and draws no plan row the box hasn't said. Plans draws availability's `shown`
 words per plan (each billing's price, the line under it, the buy label and total for one to ten),
 `licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
-that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
+that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills; one
+cancelled by itself has `endsAt`. `cancel.only` says others go on: cancel it with
+`POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel`, else its subscription. A
+subscription's `changes` says which sizes it can change to now (none said: go by availability).
 Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.

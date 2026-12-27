@@ -7,6 +7,26 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
+
+- After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
+- An item deleted on beta 104 no longer comes back because an older copy of it was edited.
+- If two main computers each changed the same Work Queue item while they couldn’t reach each other, the comments and changes of both stay.
+- A computer that remembers a permanently deleted Work Queue item no longer gets the whole list again every half minute from a main computer still on beta 104.
+- If the file with your Work Queue goes missing, Kuvo says so and gets the list back from your other computers. Before, a main computer on its own went on with an empty list.
+- A Work Queue item restored on beta 104 stays restored when an older copy arrives, even after the restore has dropped out of the item’s history.
+- After a restore, the Work Queue keeps offline edits that still need your decision. A computer that remembers a permanent deletion keeps the item out of its copy and tells the main computer again if the first notice gets lost.
+- After a backup restore or a change of main computer, the Work Queue combines edits and comments, keeps the other version of conflicting edits in the item’s history, and remembers permanent deletions. Items that need new numbers keep their original links.
+- Work Queue imports keep their numbers after an interruption. Linked issues get a replacement number after a clash, slow connections avoid repeat transfers, and a worker stopping or another computer’s clock running ahead no longer overrides your choice of status.
+- Undo can still put the files back if Kuvo stops while a session is being moved to a project, and also in the moment an update takes in what earlier versions kept for it.
+- Any number of settings you change while your main computer is away wait for it, and reach it in the order you made them. Before, no more than 200 could wait.
+- Never, when Kuvo offers to save a sign-in, works however many sites you said it to: past 1,000, the first one can be offered again. Before, it was refused.
+- When the settings your computers share take up all their room, Kuvo lets go of what they were before, and takes your change. Before, it could refuse it.
+- A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes.
+- A Mac you removed from your computers can join them again with a code, also after it was off. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
+- If the computer or Kuvo stops while Kuvo makes one of its databases, as right after an update, Kuvo starts again and goes on with everything it had. Before, it could fail at every start after that.
+- A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
+- Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.
 - When another agent gives a bot something to do, the bot no longer notifies you of what it’s about to do. You hear from it for a result, a problem or a question of yours, and once it has started sessions or handed out work.
 - What you write while a browser step, a sign-in, a code or a Vault request waits for you reaches the agent at once, in the same turn, with every coding agent. The browser's card goes away; a Vault request stays for you to answer.
 - A long quiet step, like a build or a deployment, no longer ends the answer halfway as if the agent were done. Before, that could happen after you wrote to it while it worked.
@@ -21,6 +41,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A session keeps its own rules, for what it asks about and what it never does, when you pick another mode for it or move it to another computer.
 - A group chat no longer stops for good when you, or another agent, write to its leader or a member while they work on their turn in it. They answer you in their own chat, and the discussion goes on.
 - When Send Now, a restart or an agent that quits cuts a turn in a group chat short, its leader gets the turn again, and nobody is asked the same twice. A leader that ends its turn without asking anyone gets one more. If that one ends the same way, the chat says so and waits for you.
+- When a restart, an update or an agent that quits cuts off work a group chat handed out, whoever has it goes on with it by itself, and what waits for it still comes. Before, the chat called it cancelled and the rest never started. What you stop yourself stays stopped.
+- When a restart cuts a member’s answer in a group chat short, the chat says its turn was cut off, no longer that it stopped.
+- When a computer is off for half an hour while it works on its part of a group chat, the leader hears of it once and can wait, do the part itself or give it to someone else. Once that computer is back, it goes on only if the part is still its own, so nothing is done twice. Before, everyone waited for up to a week.
+- A group chat’s member says since when its computer is offline.
+- A new member that can’t be started for a group chat says why on its row, instead of that it was deleted.
 - Ask a group chat’s leader in its own chat to go on, and it takes the discussion up where it stopped, with the answers there already.
 - After the first setup, Kuvo opens Chief’s conversation however the setup ended: also if you skipped a step, closed Kuvo right after, or came from Kuvo 0.7.2. If Chief is still being made, Kuvo says it’s loading instead of showing an empty view first. After that, it opens where you left it, as before.
 - A bot or group chat pinned alone on top of the sidebar stands in the middle, and moves to the left once another is pinned beside it.
@@ -29,6 +54,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Signing in to Grok Build the first time no longer runs out of time while Kuvo gets what it needs. The sign-in says it’s downloading, and its page opens when it’s ready. If the connection breaks, it goes on from what was loaded.
 - If an agent doesn’t open its sign-in page, Kuvo says so after a minute and a half, also when you sign in on another computer.
 - Cancel and Try Again work at any moment of an install or a sign-in, also after Kuvo was restarted in the middle. An install that was under way then goes on by itself.
+- OpenCode is found right after its install also where its installer doesn’t add it to your terminal’s settings, as with bash on a Mac. Before, Kuvo called that a failed install.
+- If an install is cut off halfway, by a full disk, Cancel or a restart, Kuvo no longer takes the half program for an installed one. It offers Install again, and that installs it.
 - Installing, updating or signing in to an agent yourself is no longer slowed down or held up while the computer is busy.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
@@ -70,6 +97,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Plans no longer marks prices as launch prices.
 - Computers from Kuvo has its own button at the foot of the sidebar, beside your plans’ rings.
 - Moving a sandbox to a bigger plan needs room for it. When there’s none, Kuvo says so before anything is charged. You can always move to a smaller plan.
+- When you’ve bought several sandboxes together, you can cancel just one: it works until the end of what you paid for, and the others go on and renew without it. Before, cancelling one ended all of them. An older version of Kuvo cancels none of them, and says it couldn’t.
+- When Kuvo asks whether to cancel a sandbox or your licence, the other button says Keep Sandbox or Keep Licence.
+- Changing the plan of sandboxes you bought together names every one that changes and what they cost together.
+- A cancelled sandbox says until when it works, not that it renews.
+- Moving a sandbox to a bigger plan needs only the room it adds, so Plans offers it even when a new sandbox of that size is sold out.
+- If you cancel a sandbox right after paying, you still get it for the time you paid for.
+- You can’t pay for the work licence twice by opening two checkouts: Kuvo gives you the open one again. If both get paid anyway, the second is cancelled and refunded, and you get an email about it.
+- A work licence you turned back on in the billing portal stops renewing when you buy or change to another plan that includes it, as Plans says before you pay.
+- If changing a plan is cut off halfway, the plan and price you had stay as they were, including a smaller plan waiting for the renewal.
+- Kuvo keeps checking your payment when it’s asked to slow down, instead of saying it can’t confirm it.
+- Plans says “You’re on the list” only for the size you asked for last, the one Kuvo keeps.
+- When your main computer was a sandbox whose plan ended, Kuvo asks you to open it on another computer, not on a Mac.
 - While you pay for a sandbox it’s reserved for five minutes: Kuvo shows the time left, and what you can do when it ends. Cancel or quit, and the spot is free again. Others on your network never stop you from buying.
 - If Kuvo can’t check your payment for a moment, it says so and keeps trying.
 - The work licence can be on sale while sandboxes aren’t. Plans then shows it first, and you can still ask for an email when sandboxes are back.
@@ -158,7 +197,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer you remove, or erase from afar, hears it whenever it's back within a year, also when another computer became the main one since, or when it was the main computer itself, like a lost laptop. Before, it lost its access but could keep its data. The computer that removed it says so once and then needs no connection for it any more.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
 - A phone or computer you remove stays removed when another computer becomes the main one without having heard of it, as with two laptops you use in turn. Before, it had its access again. An erase you asked for still happens too.
-- Settings you changed on your main computer while the others were off are kept when another one takes over, like names, instructions, labels and starred models. Where you changed the same one on both, the main computer’s stays. With three or more computers that can also hold for a whole group of settings changed on both, like all names; labels you added are kept.
+- Settings you changed on your main computer while the others were off are kept when another one takes over, like names, instructions, labels and starred models. Where you changed the same one on both, the main computer’s stays: a label or subagent you deleted there stays deleted, and a newer text of your instructions isn’t replaced by the older one. With three or more computers the main computer’s can also hold for a whole group of settings changed on both, like all names; labels you added are kept. What isn’t taken is kept in `run/settings-not-taken.json` in Kuvo’s folder.
 - If two of your computers were each the main one for a while without hearing from each other, the next main computer keeps what was added to the Work Queue on both. Before, it could keep just one’s.
 - A computer goes on answering while a long Vault is read or saved.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
@@ -2567,6 +2606,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 - An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
+
+- Kuvo saves only what changed in its lists of conversations, worktrees, running commands and what your other computers have. Before, one change could save a whole list again, up to several MB.
+- Kuvo’s logs start again at 1 MB and keep the end of the one before. Records of past messages, removals and moves go after a while instead of staying forever.
+- What Kuvo knows of a file an agent made goes 30 days after the file does, unless you pinned it, have it in your Library or a conversation names it.
+- Any number of messages and Work Queue changes can wait for a computer that’s away. Kuvo refused more than 200.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
 - Kuvo writes much less to the disk in a long conversation: a turn saves its own Undo notes, not again those of every turn before it. Conversations you only looked at no longer leave two extra files each on the disk, and the ones there go as you next open the conversation.
@@ -2583,3 +2627,4 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A Work Queue item says the list you opened it from before its title, like “Design › Fix the sign-up form”. Press it to go back to that list with its label and filters, scrolled to where you were.
 - Keyboard shortcuts keep working after you press a button that then goes away, like Sign In on a service's page. Before, they did nothing until you clicked somewhere.
 - A long Work Queue title shows in full on the item's page in a narrow window. Before, its beginning was cut off.
+- When the power goes or Kuvo quits while an agent is getting a message, and the agent can’t say whether it has it, that message waits for you as not confirmed and what you queued behind it goes on. Before, the queue could stand still for good, and a rented computer never went to standby.

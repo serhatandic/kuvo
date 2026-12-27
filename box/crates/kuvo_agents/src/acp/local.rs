@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kuvo_os::platform::{Account, Environment, Executable, Platform, env_value, which};
+use kuvo_os::platform::{Account, Environment, Executable, Platform, env_value};
 use kuvo_store::home::Home;
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +38,7 @@ pub(super) fn program(name: &str, places: &[&str], env: &Environment) -> Option<
     if env_value(Platform::current(), env, "KUVO_TEST_PATH_ONLY") != Some(OsStr::new("1")) {
         folders.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
     }
-    which(OsStr::new(name), env, &folders)
+    crate::program_updates::whole::find(name, env, &folders)
 }
 
 /// A model as the agent last listed it.

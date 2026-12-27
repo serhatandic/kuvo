@@ -412,6 +412,12 @@ impl Input {
         self.start_state == Some(StartState::Handing)
     }
 
+    /// Handed to its agent, which can't be told to have it: with no turn under way, only the person
+    /// can settle it.
+    pub(crate) fn waits_for_person(&self) -> bool {
+        self.begins_unanswered() || self.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed)
+    }
+
     /// Whether the turn it was to begin ended before its agent was even asked (its folder gone, its
     /// account signed out of), and it stays here, where `turn` is the turn under way. (Not one the
     /// person sent again, which goes after that.)

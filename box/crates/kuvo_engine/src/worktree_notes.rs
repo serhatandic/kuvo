@@ -9,9 +9,9 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use kuvo_store::folders::Place;
+use kuvo_store::{folders::Place, work};
 
-use crate::{Engine, disk, sessions};
+use crate::{Engine, sessions};
 
 /// Git operations the session starter shares with the worktree routes.
 pub trait WorktreeGit: Send + Sync {
@@ -88,8 +88,6 @@ impl Engine {
         }
     }
 }
-
-pub(crate) const FILE: &str = "worktrees.json";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WorktreeConversation {
@@ -194,8 +192,14 @@ impl Records {
     }
 }
 
+/// The worktree records, read off the async threads.
+pub(crate) async fn kept(home: &Path) -> io::Result<Option<Value>> {
+    let run = home.join("run");
+    tokio::task::spawn_blocking(move || work::WORKTREES.read(&run)).await?.map_err(io::Error::other)
+}
+
 pub(crate) async fn read(home: &Path) -> io::Result<Records> {
-    let value = disk::read::<Value>(&home.join("box").join(FILE)).await?.unwrap_or_default();
+    let value = kept(home).await?.unwrap_or_default();
     kuvo_store::format::check_version("Worktree records", value.get("formatVersion"), 0, 1)
         .map_err(io::Error::other)?;
     let rows = |kind: &str| {

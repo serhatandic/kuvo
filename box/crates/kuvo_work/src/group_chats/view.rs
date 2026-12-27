@@ -479,6 +479,7 @@ fn part_words(group_chat: &GroupChat, recorded: &Recorded, t: &Task, away: Optio
         TaskStatus::Cancelled if t.depends_on.iter().any(|id| {
             group_chat.task(id).is_some_and(|(_, o)| o.ended() && o.status != TaskStatus::Completed)
         }) => "Not started".into(),
+        TaskStatus::Cancelled if t.stuck.as_ref().is_some_and(|s| !s.on_its_way) => "Cancelled after it began".into(),
         TaskStatus::Cancelled if t.stuck.is_some() => "Cancelled, may have begun".into(),
         TaskStatus::Cancelled => "Cancelled".into(),
     }
@@ -602,6 +603,12 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Optio
     };
     let now = facts.now;
     let view = reader.view();
+    let offline = |c: &Computer| {
+        let peer = view.roster.members.iter().find(|m| encode(&m.key) == c.key).filter(|_| view.relay_connected)?;
+        c.notice.as_ref().filter(|notice| **notice == reconnecting(&c.name))?;
+        let since = kuvo_store::time_labels::card_moment(view.away_since(&peer.key)? as u64, now, &facts.zone)?;
+        Some(format!("{} has been offline since {}", c.name, since.words))
+    };
     let members = group_chat
         .members
         .iter()
@@ -627,12 +634,14 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Optio
                 && computer.freshness == Freshness::Fresh
                 && a.status == Admission::Joined
                 && m.unavailable.is_none();
-            let gone = a.computer.as_deref().is_some_and(|computer| deleted(reader, &id, computer));
+            // (One that never began isn't anywhere either: its reason says why.)
+            let gone = a.status == Admission::Joined
+                && a.computer.as_deref().is_some_and(|computer| deleted(reader, &id, computer));
             let words = gone
                 .then(|| format!("{name} was deleted."))
                 .or_else(|| a.reason.clone())
                 .or_else(|| m.unavailable.clone())
-                .or_else(|| computer.notice.clone())
+                .or_else(|| offline(&computer).or_else(|| computer.notice.clone()))
                 .or_else(|| match a.status {
                     Admission::Starting => {
                         Some(format!("Starting {name} on {}…", computer.name))

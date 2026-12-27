@@ -149,6 +149,7 @@ git.push
 git.status
 git.words
 group_chats
+group_chats.call_off
 group_chats.created
 group_chats.files
 group_chats.from
@@ -385,6 +386,7 @@ work-queue.move
 work-queue.notes.edit
 work-queue.pages
 work-queue.preferences
+work-queue.recovery
 work-queue.steps
 work.background.items
 work.background.output

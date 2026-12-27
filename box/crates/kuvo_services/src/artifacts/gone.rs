@@ -1,5 +1,5 @@
-//! The last copy of a file that's gone, kept like something in a trash can: for 30 days from when
-//! Kuvo first saw it gone. For good where the file is pinned, was shown to the person, is in the
+//! What's known of a file that's gone, with its last copy, kept like something in a trash can: for
+//! 30 days from when Kuvo first saw it gone. For good where the file is pinned, was shown to the person, is in the
 //! Library or is named in a conversation that's still here, and as long as that can't be told.
 
 use std::{
@@ -52,7 +52,7 @@ pub async fn due(store: &ArtifactStore, library: &LibraryStore) -> Result<Vec<Du
     Ok(due)
 }
 
-/// Clears the last copies that are `due`, but for those a conversation names or may name: one
+/// Forgets the files that are `due`, but for those a conversation names or may name: one
 /// that's `away`, on another computer, can't be asked.
 pub async fn clear(store: &ArtifactStore, mut due: Vec<Due>, conversations: &dyn AttachmentSource, away: &BTreeSet<String>) -> Result<(), StoreError> {
     due.retain(|file| !file.sessions.iter().any(|session| away.contains(session)));

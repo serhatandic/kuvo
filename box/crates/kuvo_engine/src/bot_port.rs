@@ -249,7 +249,7 @@ impl BotEngine {
     }
 
     /// What a coding agents' conversation left running besides its turn, as
-    /// `run/work/background.json` keeps it; none for nothing, or where it isn't here.
+    /// `run/work/background/` keeps it; none for nothing, or where it isn't here.
     pub async fn left_running(&self, session: &str) -> Option<Value> {
         let source = self.engine.agent_sessions.get()?;
         source.left_running(session).await.ok().flatten()

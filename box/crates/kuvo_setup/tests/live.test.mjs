@@ -851,10 +851,11 @@ test("a Mac starts its setup with the authenticated helper and leaves the privat
   const setup = (await get(box)).json;
   assert.equal(setup.you.role, "primary");
   assert.equal(setup.primary.kind, "mac");
+  assert.equal(host.requests(), 1);
+  // (Its first settings are saved a moment after it answers.)
+  await box.stop();
   const link = readSetup(linkPath(box));
   for (const field of ["key", "secret", "sign", "name", "relay"]) assert.equal(link[field], undefined, field);
-  assert.equal(host.requests(), 1);
-  await box.stop();
   const projection = fs.readFileSync(linkPath(box));
   assert.equal(JSON.parse(projection).formatVersion, 2);
   // The commit survived but the Helper's selection still names the previous key.
@@ -1054,7 +1055,9 @@ test("a damaged trial mirror is rebuilt from the complete earlier file", async t
   assert.equal(repaired.prepare("SELECT confirmed FROM state").get().confirmed, 0);
   const row = repaired.prepare("SELECT json FROM shared WHERE kind='queueLabels'").get();
   repaired.close();
-  assert.deepEqual(JSON.parse(row.json), JSON.parse(full).shared.queueLabels);
+  // (Its earlier edits are in rows of their own; the last check reads them too.)
+  const { offlineEdits: _, ...current } = JSON.parse(full).shared.queueLabels, { offlineEdits: __, ...saved } = JSON.parse(row.json);
+  assert.deepEqual(saved, current);
   fs.unlinkSync(trial);
   await box.start();
   assert.deepEqual(readSetup(linkPath(box)).shared.queueLabels, JSON.parse(full).shared.queueLabels);

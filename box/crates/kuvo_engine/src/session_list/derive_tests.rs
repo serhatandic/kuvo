@@ -549,9 +549,7 @@ async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it
     // Its turn ends and a command it left running goes on: running, and not at work.
     let now = crate::disk::now();
     stand.run("ses_help", false);
-    write("run/work/background.json", json!({"bridge": {"sessions": {
-        "ses_help": {"commands": [{"id": "shl_dev", "command": "npm run dev", "started": now}]},
-    }}}));
+    write("run/work/background/bridge.ses_help.json", json!({"commands": [{"id": "shl_dev", "command": "npm run dev", "started": now}]}));
     list.refresh();
     let holding = until(&list, "the subagent only holding a command", holds((false, true), (true, true))).await;
     assert_eq!(said(&holding), fresh(&engine, "the subagent only holding a command", holds((false, true), (true, true))).await);
@@ -563,22 +561,20 @@ async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it
     assert_eq!(said(&left), fresh(&engine, "the lead not at work for its subagent's command", holds((false, true), (false, true))).await);
 
     // Nor does a command the lead left running itself (#5751).
-    write("run/work/background.json", json!({"bridge": {"sessions": {
-        "ses_lead": {"commands": [{"id": "shl_watch", "command": "sleep 600", "started": now}]},
-    }}}));
+    std::fs::remove_file(home.path().join("run/work/background/bridge.ses_help.json")).ok();
+    write("run/work/background/bridge.ses_lead.json", json!({"commands": [{"id": "shl_watch", "command": "sleep 600", "started": now}]}));
     list.refresh();
     until(&list, "the lead not at work for its own command", holds((false, false), (false, true))).await;
 
     // Its agent keeps it going in the background: at work, though its lead's turn has ended, and
     // so is its lead.
-    write("run/work/background.json", json!({"bridge": {"sessions": {
-        "ses_lead": {"subagents": [{"id": "ses_help", "since": now}]},
-    }}}));
+    std::fs::remove_file(home.path().join("run/work/background/bridge.ses_help.json")).ok();
+    write("run/work/background/bridge.ses_lead.json", json!({"subagents": [{"id": "ses_help", "since": now}]}));
     list.refresh();
     until(&list, "the subagent at work in the background", holds((true, false), (true, true))).await;
 
     // Its end was missed (its turn still said to run) once its lead's turn ended: not at work.
-    write("run/work/background.json", json!({}));
+    std::fs::remove_file(home.path().join("run/work/background/bridge.ses_lead.json")).unwrap();
     stand.run("ses_help", true);
     list.refresh();
     until(&list, "a missed end no longer at work", holds((false, true), (false, true))).await;

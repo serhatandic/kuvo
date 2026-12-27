@@ -2,7 +2,7 @@
 // Each controller is a separate process, so killing one tests OS process ownership as well as replay.
 use kuvo_agents::{
     accounts::{Account, AgentKind},
-    hold::{Controller, Directory, HoldKind, Limits, Output, Record, Start, TurnNote},
+    hold::{Controller, Directory, HoldKind, INSTRUCTIONS, Limits, Output, Record, Start, TurnNote},
     live_asks::{LiveAsks, Reply},
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption, Runtime},
@@ -22,6 +22,7 @@ use std::{
 };
 
 const ASK: &str = r#"{"id":17,"method":"fixture/approve"}"#;
+const TOLD: &str = "What the agent was told at its start";
 const REPLY: &str = r#"{"id":17,"result":{"allow":true}}"#;
 
 #[test]
@@ -94,6 +95,7 @@ fn replace_controller(root: &Path) {
     assert_eq!(after["generation"], 2);
     assert_eq!(after["child"], before["child"]);
     assert_eq!(after["holder"], before["holder"]);
+    assert_eq!(after["told"], TOLD, "the holder gives the next box what the agent was told");
     assert!(successor.0.wait().unwrap().success());
 }
 
@@ -420,11 +422,25 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: String) {
             keep_answer(&root, &mode, &mut active).await;
             return;
         }
-        active.input.prepare(0).await.unwrap();
-        assert!(matches!(
-            active.output.next().await.unwrap(),
-            Output::Prepared { prepared: true }
-        ));
+        let id = runtime.holders().records().await.unwrap().pop().unwrap().id;
+        let file = root.join(format!("run/agents/hold/{id}.json"));
+        let mut written = Vec::new();
+        for _ in 0..2 {
+            let told = json!({INSTRUCTIONS: TOLD, "claudeReconnect": true});
+            active.input.note(told.as_object().unwrap().clone()).await.unwrap();
+            active.input.prepare(0).await.unwrap();
+            assert!(matches!(
+                active.output.next().await.unwrap(),
+                Output::Prepared { prepared: true }
+            ));
+            written.push(fs::metadata(&file).unwrap().modified().unwrap());
+        }
+        // (A holder of an earlier version writes both, each time.)
+        if env::var_os("KUVO_HOLDER_TEST_BOX").is_none() {
+            let kept = fs::read_to_string(&file).unwrap();
+            assert!(kept.contains("claudeReconnect") && !kept.contains(TOLD), "{kept}");
+            assert_eq!(written[0], written[1], "the same was written again");
+        }
         announce(&active);
         std::future::pending::<()>().await;
     } else if mode.starts_with("answer-") {
@@ -561,6 +577,7 @@ fn announce(controller: &Controller) {
             "holder": controller.welcome.pid,
             "child": controller.welcome.child,
             "generation": controller.welcome.generation,
+            "told": controller.welcome.meta.get(INSTRUCTIONS),
         })
     );
 }

@@ -45,6 +45,10 @@ pub trait Host: Send + Sync {
     fn left(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
         false
     }
+    /// Whether the computer that has this part stops it once it's called off, even after it began.
+    fn calls_off(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
+        false
+    }
     /// What the person said or gave in the turn that opened or planned this chat, or what the parts
     /// of the result being written come from.
     fn wishes(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {
@@ -1807,6 +1811,8 @@ mod tests {
             s.ask("review", &reply).await;
             s.settle(if cut { CUT } else { Settlement::NoReply.into() }).await;
             assert_eq!(s.grant().needs.contains(&reply), cut);
+            let notice = s.group_chat().messages.iter().rev().find(|m| m.kind == MessageKind::Notice).unwrap().text.clone();
+            assert_eq!(notice.contains("cut off"), cut, "{notice}");
             if cut {
                 s.ask("review", &reply).await;
                 s.act("group_chat_pass", json!({})).await;

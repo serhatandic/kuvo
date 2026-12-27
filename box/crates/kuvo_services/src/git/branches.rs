@@ -14,7 +14,7 @@ pub(super) struct Tree {
 }
 
 fn recorded(home: &Path, directory: &Path) -> Result<Option<Tree>, Refusal> {
-    let kept = match super::projects::WORKTREE_RECORDS.read(&home.join("box/worktrees.json")) {
+    let kept = match super::projects::kept_worktrees(home) {
         Ok(record) => record.map(|record| record.fields).unwrap_or_default(),
         Err(error @ kuvo_store::format::Error::Unsupported { .. }) => {
             return Err(super::unsupported(error));

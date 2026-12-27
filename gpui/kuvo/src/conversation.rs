@@ -45,6 +45,8 @@ use crate::entries::{self, BotRow, Entry, Fold};
 use crate::first_jobs::FirstJobs;
 use crate::work_bars::WorkBars;
 
+pub(crate) const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
 const QUEUE_ROW_HEIGHT: gpui::Pixels = kuvo_ui::on_box::ROW;
 
 /// Flex gives this just the space left after the message, clip and actions. Never
@@ -322,6 +324,9 @@ pub struct ConversationView {
     nearest: BoxClient,
     account_sheet: Option<(Entity<SignIn>, Subscription)>,
     live: bool,
+    hide: Option<Task<()>>,
+    paused: bool,
+    _queue_task: Option<Task<()>>,
     _queue_follow: Option<Follow<Followed<Queue>>>,
     tasks: Vec<Task<()>>,
     /// Yours on its way, drawn again as the composer says it changed.
@@ -521,6 +526,9 @@ impl ConversationView {
             nearest: nearest.clone(),
             account_sheet: None,
             live,
+            hide: None,
+            paused: false,
+            _queue_task: None,
             _queue_follow: None,
             tasks: Vec::new(),
             _outgoing: outgoing,
@@ -583,49 +591,88 @@ impl ConversationView {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
             view.follow_messages(cx);
-            view.follow_project(cx);
-            // What it asks, as the box words it, now and as it changes.
-            let asks = computer.map_or_else(|| client.follow_asks(&session), |computer| nearest.follow_peer_asks(&session, computer));
-            let updates = asks.updates().clone();
-            view._asks_follow = Some(asks);
-            // What waits its turn, now and as it changes.
-            let queue = view.composer.read(cx).delivery_box().follow_queue(&session);
-            let queued = queue.updates().clone();
-            view._queue_follow = Some(queue);
-            view.tasks.push(cx.spawn(async move |this, cx| {
-                while let Ok(update) = queued.recv().await {
-                    let taken = match update {
-                        Followed::Now(queue) => this.update(cx, |this, cx| this.take_queue(queue, cx)),
-                        // What it said last stays, saying it couldn't be read now.
-                        // (Not for the coding agents' state: the line over the composer says it.)
-                        Followed::Failed(error) if about_agents(&error) => Ok(()),
-                        Followed::Failed(error) => this.update(cx, |this, cx| {
-                            this.queue_failed = Some(format!("The queue couldn’t be read: {error}"));
-                            cx.notify();
-                        }),
-                    };
-                    if taken.is_err() {
-                        break;
-                    }
-                }
-            }));
-            view._asks_task = Some(cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
-                    let taken = match update {
-                        Followed::Now(asks) => this.update(cx, |this, cx| this.take_asks(asks, cx)),
-                        Followed::Failed(error) if about_agents(&error) => Ok(()),
-                        Followed::Failed(error) => this.update(cx, |this, cx| {
-                            this.asks_failed = Some(format!("What it asks you couldn’t be read: {error}"));
-                            cx.notify();
-                        }),
-                    };
-                    if taken.is_err() {
-                        break;
-                    }
-                }
-            }));
+            view.follow_details(cx);
         }
         view
+    }
+
+    /// A quick switch of pages leaves every feed in place. Once hidden, keep
+    /// what was drawn, the list position and the reader's own revision.
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !self.live { return; }
+        if visible {
+            self.hide = None;
+            if std::mem::take(&mut self.paused) {
+                if let Some(follow) = &self.follow { follow.set_visible(true); }
+                self.bars.update(cx, |bars, cx| bars.follow_background(cx));
+                self.follow_details(cx);
+                self.asks.update(cx, |card, cx| card.set_project_visible(true, cx));
+            }
+        } else if !self.paused && self.hide.is_none() {
+            let wait = cx.background_executor().timer(HIDE_AFTER);
+            self.hide = Some(cx.spawn(async move |this, cx| {
+                wait.await;
+                this.update(cx, |this, cx| {
+                    this.paused = true;
+                    if let Some(follow) = &this.follow { follow.set_visible(false); }
+                    this.stop_details();
+                    this.composer.update(cx, |composer, cx| composer.set_shown(false, cx));
+                    this.bars.update(cx, |bars, _| bars.pause_background());
+                    this.asks.update(cx, |card, cx| card.set_project_visible(false, cx));
+                }).ok();
+            }));
+        }
+    }
+
+    fn stop_details(&mut self) {
+        self._queue_follow = None;
+        self._queue_task = None;
+        self._asks_follow = None;
+        self._asks_task = None;
+    }
+
+    fn follow_details(&mut self, cx: &mut Context<Self>) {
+        self.follow_project(cx);
+        // What it asks, as the box words it, now and as it changes.
+        let asks = self.edit_computer.as_deref().map_or_else(|| self.client.follow_asks(&self.session), |computer| self.nearest.follow_peer_asks(&self.session, computer));
+        let updates = asks.updates().clone();
+        self._asks_follow = Some(asks);
+        // What waits its turn, now and as it changes.
+        let queue = self.composer.read(cx).delivery_box().follow_queue(&self.session);
+        let queued = queue.updates().clone();
+        self._queue_follow = Some(queue);
+        self._queue_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(update) = queued.recv().await {
+                let taken = match update {
+                    Followed::Now(queue) => this.update(cx, |this, cx| this.take_queue(queue, cx)),
+                    // What it said last stays, saying it couldn't be read now.
+                    // (Not for the coding agents' state: the line over the composer says it.)
+                    Followed::Failed(error) if about_agents(&error) => Ok(()),
+                    Followed::Failed(error) => this.update(cx, |this, cx| {
+                        this.queue_failed = Some(format!("The queue couldn’t be read: {error}"));
+                        cx.notify();
+                    }),
+                };
+                if taken.is_err() {
+                    break;
+                }
+            }
+        }));
+        self._asks_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                let taken = match update {
+                    Followed::Now(asks) => this.update(cx, |this, cx| this.take_asks(asks, cx)),
+                    Followed::Failed(error) if about_agents(&error) => Ok(()),
+                    Followed::Failed(error) => this.update(cx, |this, cx| {
+                        this.asks_failed = Some(format!("What it asks you couldn’t be read: {error}"));
+                        cx.notify();
+                    }),
+                };
+                if taken.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     pub fn session(&self) -> &str {
@@ -1883,7 +1930,7 @@ impl ConversationView {
     }
 
     fn follow_project(&mut self, cx: &mut Context<Self>) {
-        if !self.live { return; }
+        if !self.live || self.paused { return; }
         let folder = self.composer.read(cx).folder_on_screen();
         if self.asks.read(cx).project_folder() != folder {
             let folder = folder.map(str::to_owned);
@@ -1926,7 +1973,6 @@ impl ConversationView {
         for (ix, entry) in self.entries.iter().enumerate() {
             if matches!(entry, Entry::Proposed { .. } | Entry::Changed { .. }) { self.list.changed(ix); }
         }
-        self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows while it does: the newest steps drawn again.
         if let Some(ix) = self.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) {
             self.list.changed(ix);
@@ -2239,9 +2285,9 @@ impl ConversationView {
     pub(crate) fn stay_as_shown(&mut self) {
         self.follow = None;
         self._follow_task = None;
-        self._queue_follow = None;
-        self._asks_follow = None;
-        self._asks_task = None;
+        self.live = false;
+        self.hide = None;
+        self.stop_details();
     }
 
     /// Where it's read up to (none: at its latest, following it), as the window keeps it to open

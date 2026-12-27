@@ -127,6 +127,10 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- **A part that was cut off asks only after long.** A computer that comes back within half an hour goes on
+  with its part of a group chat and asks nobody. After longer it asks once whether the part is still its
+  own, and the leader's computer says once that it isn't: under 400 bytes each and an answer
+  (`group_chats/peer.rs`). Nothing goes while a computer is away.
 - **The Work Queue goes as what changed, once.** The main sends each change as the parts of the item
   that changed (`patch.rs`, `steps.rs`), and only to computers that are there. Its size is that
   change's own, whatever the item's history and however long the queue, and a save that changes nothing
@@ -162,8 +166,11 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **A sign-in on another computer is told when there's news.** The app's ask is held for up to 20 seconds
   and answered once the sign-in says something else (`kuvo/sign-in/status?wait=20`); before, the app asked each
   second. A Grok Build sign-in with 20 seconds of download and 60 on its page: 34 messages from that
-  computer instead of 162, 5 reads instead of 50 (December 26). Where the app waits for the page's own return
-  (Codex), it still asks each second. A download's progress is never sent, only that there is one.
+  computer instead of 162, 5 reads instead of 50 (December 26). Where the app's
+  own computer waits for the page's return (Codex), how that goes is news it has already: it says so
+  at once itself, and the ask is held all the same. A Codex sign-in with 60 seconds on its page: 32
+  messages instead of 174, 4 reads instead of 55 (December 27). A download's progress is never sent,
+  only that there is one.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.
@@ -238,6 +245,79 @@ its in-memory send history. Unknown revisions, a peer missing its base, or an ol
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
 
+## Work Queue edits and recovery
+
+`work-queue-traffic.test.mjs` counts packed relay frames with 3,000 items, 2,000 comments
+on the edited item, two online copies and one offline. The item starts with a
+4,000-character description and offline history enabled. The first priority edit
+establishes its base snapshot. A local change sends two steps and gets one acknowledgement.
+A change on a member sends a request, a reply with the step and one step to the other
+online member. The offline computer gets nothing until it returns.
+
+| Action | Bytes before compact steps | Bytes per frame now | Total now |
+|---|---:|---:|---:|
+| Idle, read, unchanged status or repeated operation | 0 | none | 0 |
+| Status | 1,105 | 289 + 284 + 156 | 729 |
+| Description of 1,500 characters | 2,942 | 1,263 + 1,259 + 157 | 2,679 |
+| One word in it | 940 | 306 + 300 + 158 | 764 |
+| Comment of 600 characters | 26,855 | 763 + 759 + 157 | 1,679 |
+| Status requested by a member | 27,125 | 268 + 315 + 360 | 943 |
+
+Frame sizes vary slightly with packing. The status operation also changes the display
+order and completion date. All three stamps share one clock on the wire. The receiver
+computes the value checks and the offline snapshot. With ten items and no comments
+the status change went from 6,388 to 730 bytes. The old patch could send more for
+a small history because a large snapshot can push its predecessor out of the history
+window. Without offline history the earlier measurements were 645 bytes on beta 104
+and 917 with individual stamps. A turn alone sends no Work Queue messages.
+
+Starting offline history on a previously untracked item also reuses the text the
+recipient already holds. With a 4,800-character description and an existing comment,
+the first checked step fell from 5,195 to 145 JSON bytes before packing. The
+expanded step remains available to beta 104.
+
+An ordinary deletion step includes an extra 29 bytes of JSON for a 13-digit date and
+the item's short check. A peer that understands recovery includes a deletion check in
+the existing `ask` or `copyState`. The extra JSON costs 13 bytes with no deletions, or
+25 plus the decimal digits in the count. Matching checks need no further messages.
+On takeover one `copyState` per reachable holder took 180–183 bytes. An `ask` took
+163–164 bytes with no deletions and 177–179 with one. Recovering that one missing deletion
+among 2,002 items took two `copyDeletes` frames, 172–176 bytes for the shorter list's
+check and 185–188 for the missing ID and date. A positive answer adds 15 JSON bytes
+(`,"deleted":true`) to the check, step answer or final page. The ordinary copy and
+takeover pages already name their check, so binding them to it adds no bytes.
+When two branches delete different items they compare short keys (11 characters each)
+before requesting the missing pairs.
+
+When the first 185-byte answer was lost, the member kept the deletion through a
+483-byte whole copy and recomputed its own check. The retry used a 178-byte ask,
+a 174-byte prefix and a 187-byte answer. The main then sent a 209-byte removal
+step. The changed check did not trigger another copy during the receipt exchange.
+
+A restored main on beta 104 can't be told of a deletion. Its member holds the item as the main
+has it, so its check matches and the whole queue comes once. Before, the member left the item
+out, and the whole queue came again every 30 to 40 seconds and with each change. A main counts as
+able to compare deletions once it did on this connection: what it announced before can be of a
+newer release it went back from, and going by that cost a second whole queue. The member
+asks once more with its deletion check as soon as that main can compare them, also where the
+update was so quick that the connection never seemed to end. A deletion made in another setup
+counts for nothing here, so it can't cause a difference either.
+
+With 150,000 missing entries, each of `rows`, `keys` and `want` needs ten pages.
+The largest page of 16,384 entries, with a three-byte setup ID and 13-digit times,
+takes 704,552, 229,462 and 229,416 JSON bytes respectively before packing. The two
+key bounds let a receiver compare one interval without inferring anything about another.
+
+When the restored main had lost its steps, it first supplied the usual copy to
+establish a common base. Returning a title from beta 104 then took one 315–317 byte
+`copyMerge` and a 308–311 byte step. Acknowledging it cost 156 bytes. Only missing items
+and returns to a main without `work-queue.recovery` need the old whole row.
+For a missing item with 30,000 characters, delaying delivery by 12 seconds used
+one 19,798-byte page, two 162-byte checks and a 157-byte acknowledgement.
+Previously a second page went after 10 seconds. Dropping
+the page altogether caused three 162-byte checks in this run and one replacement
+page after the main answered. Nothing repeats once the main has the item.
+
 ## A new main
 
 A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,
@@ -306,3 +386,35 @@ had last (`setup-shared`, up to a few hundred KB; without passwords or the list'
 five changes to take back, that and the start of the main came to 62 messages and 110 KB, and to nothing
 after it. It's told again only as long as it says older things: after 30 seconds, 1, 2 minutes and so on
 up to 2 hours. "A main put back from a backup" in the same file holds that.
+
+## An open conversation on another computer
+
+The ordinary setup sweep doesn't include the app's own paired connection. WorkBars followed
+the whole Activity page there, even behind another page. Each row's next minute could send
+all 60 rows. With their end times staggered about a second apart, 61 clock changes sent
+1,578,512 bytes in 60.06 seconds under `session`. Two readers cost 51,500 bytes per tick.
+These are reproductions on the conformance relay. A production `session` total alone doesn't
+identify which route was open.
+
+The Rust client shares each section on the line to that computer. It draws ages locally from
+the box's times. A field change applies to the raw page independently of the ages drawn.
+After three seconds out of view the conversation releases its subscriptions, retaining its
+place and the pages it can resume. A visible window keeps following even without focus.
+Setup lists, notifications and waiting counts have their own subscriptions.
+
+| Change | Before, bytes | Now, bytes |
+| --- | ---: | ---: |
+| One title among 6 finished sessions | 2,816 | 250 |
+| One title among 60 | 25,709 | 251 |
+| A clock tick among 6 | 2,857 | 0 |
+| A clock tick among 60 | 25,750 | 0 |
+
+The two-computer scenarios in `gpui/kuvo_box/tests/two_computers/traffic.rs` count the
+paired connection in both directions. The 60-row minute keeps four agents at work on B,
+A's setup lists and usage open, and adds a second reader. The line test in
+`gpui/kuvo_box/tests/line.rs` also removes, moves, renames and adds rows among 2,000
+subagents in one 223-byte JSON update, then skips a revision and repairs only that section.
+
+In 60.60 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
+connection carried 8,760 bytes total, including probes and heartbeats. Reopening after
+a title changed cost 1,324 bytes including subscription changes.

@@ -69,12 +69,14 @@ const wakePoll = setInterval(async () => {
   finally { waking = false; }
 }, 5_000);
 
+const stopPost = atPace(12, async () => { await service.sendPost(); });
 const stopReleaseMail = atPace(config.releaseMail.perMinute, () => service.releaseMail());
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     clearInterval(minute);
     clearInterval(wakePoll);
+    stopPost();
     stopReleaseMail();
     server.close(() => {
       db.close();

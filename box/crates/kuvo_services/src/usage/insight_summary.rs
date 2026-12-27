@@ -20,16 +20,21 @@ struct Snapshot {
     at: i64,
     data: Value,
 }
-#[derive(Clone, Default, Deserialize, Serialize)]
-pub(super) struct KeptSummaries(BTreeMap<String, Snapshot>);
+/// Each in a file of its own under `folder`, by its query's key: the latest of those asked for.
+pub(super) struct KeptSummaries { folder: PathBuf, kept: BTreeMap<String, Snapshot> }
 impl KeptSummaries {
-    fn load(path: &Path) -> Self {
-        kuvo_store::files::text_of(path)
-            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
-            .unwrap_or_default()
+    const FOLDER: &str = "agents/usage/answers";
+    fn load(home: &Path) -> Self {
+        let folder = home.join(Self::FOLDER);
+        let kept = std::fs::read_dir(&folder).into_iter().flatten().flatten().filter_map(|file| {
+            let (path, text) = (file.path(), kuvo_store::files::text_of(&file.path())?);
+            Some((path.file_name()?.to_str()?.strip_suffix(".json")?.to_owned(), serde_json::from_str(&text).ok()?))
+        }).collect();
+        Self { folder, kept }
     }
+    fn file(&self, key: &str) -> PathBuf { self.folder.join(format!("{key}.json")) }
     fn previous(&self, key: &str) -> Option<Value> {
-        let found = self.0.get(key)?;
+        let found = self.kept.get(key)?;
         if found.data["data"]["state"] == "loading" {
             return None;
         }
@@ -44,33 +49,31 @@ impl KeptSummaries {
         answer["data"]["settling"] = json!(true);
         Some(answer)
     }
-    fn keep(&mut self, key: String, now: i64, answer: &Value) -> bool {
-        if let Some(old) = self.0.get_mut(&key)
+    /// What's to be written, and the files that go.
+    fn keep(&mut self, key: String, now: i64, answer: &Value) -> Option<(PathBuf, Snapshot, Vec<PathBuf>)> {
+        if let Some(old) = self.kept.get_mut(&key)
             && (old.at > now || old.data == *answer)
         {
             // (Counted again with the same result: as new as this count, but nothing to write.)
             old.at = old.at.max(now);
-            return false;
+            return None;
         }
-        self.0.insert(
-            key,
-            Snapshot {
-                at: now,
-                data: answer.clone(),
-            },
-        );
-        while self.0.len() > 24 {
+        let (file, snapshot) = (self.file(&key), Snapshot { at: now, data: answer.clone() });
+        self.kept.insert(key, snapshot.clone());
+        let mut old = Vec::new();
+        while self.kept.len() > 24 {
             let Some(oldest) = self
-                .0
+                .kept
                 .iter()
                 .min_by_key(|(_, snapshot)| snapshot.at)
                 .map(|(key, _)| key.clone())
             else {
                 break;
             };
-            self.0.remove(&oldest);
+            self.kept.remove(&oldest);
+            old.push(self.file(&oldest));
         }
-        true
+        Some((file, snapshot, old))
     }
 }
 const SUMS: &str = "COALESCE(SUM(cost),0),COALESCE(SUM(processed),0),COALESCE(SUM(cache_read),0),COALESCE(SUM(input),0)+COALESCE(SUM(cache_read),0)+COALESCE(SUM(cache_write),0),COALESCE(SUM(unpriced) FILTER(WHERE human=0),0),COALESCE(SUM(partial) FILTER(WHERE human=0),0)";
@@ -408,7 +411,7 @@ impl Service {
         }
         let mut slot = self.kept_summary.lock().expect("kept Insights summary");
         slot.get_or_insert_with(|| {
-            KeptSummaries::load(&self.home.join("agents/usage/insights-kept-rust.json"))
+            KeptSummaries::load(&self.home)
         })
         .previous(&query.kept_key)
     }
@@ -509,7 +512,7 @@ impl Service {
             Ok(db)
         };
         let mut db = if path.exists() {
-            let db = kuvo_store::sqlite::open_index(&path, std::time::Duration::from_millis(100))?;
+            let db = kuvo_store::sqlite::open_saved(&path, std::time::Duration::from_millis(100))?;
             // A first-run writer may have created the file but not published
             // the schema yet. An absent table in a versioned index is an error.
             let has_events: bool = db.query_row(
@@ -830,15 +833,15 @@ impl Service {
                 .summary_persist
                 .lock()
                 .expect("Insights snapshot writer");
-            let kept_path = self.home.join("agents/usage/insights-kept-rust.json");
-            let copy = {
+            let kept = {
                 let mut slot = self.kept_summary.lock().expect("kept Insights summary");
-                let kept = slot.get_or_insert_with(|| KeptSummaries::load(&kept_path));
-                kept.keep(kept_key, now, &answer).then(|| kept.clone())
+                slot.get_or_insert_with(|| KeptSummaries::load(&self.home)).keep(kept_key, now, &answer)
             };
-            if let Some(copy) = copy {
+            if let Some((file, snapshot, old)) = kept {
                 let write = || -> Result<()> {
-                    kuvo_store::files::write_atomic(&kept_path, &serde_json::to_vec(&copy)?)?;
+                    kuvo_store::files::create_private_dirs(&self.home.join(KeptSummaries::FOLDER))?;
+                    kuvo_store::files::write_atomic(&file, &serde_json::to_vec(&snapshot)?)?;
+                    for old in old { kuvo_store::files::remove_file_synced(&old)?; }
                     Ok(())
                 };
                 if let Err(error) = write() {

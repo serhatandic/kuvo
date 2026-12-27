@@ -190,6 +190,7 @@ pub async fn run(
     // (What needs them says to ask again until they're in.)
     kuvo_store::messages::done::old_files::start(home);
     kuvo_store::messages::done::old_receipts::start(home);
+    tokio::spawn(kuvo_store::replaced::follow(home.to_owned()));
     tokio::spawn({
         let home = home.to_owned();
         async move { kuvo_store::messages::done::keep_ending(&home).await }
@@ -545,10 +546,10 @@ pub async fn run(
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
-        // What its coding agents keep going, for the work routes and those that read the file.
+        // What its coding agents keep going, for the work routes and those that read it.
         let _published = sessions
             .background()
-            .publish(home.join("run/work/background.json"));
+            .publish(home.join("run").join(kuvo_store::background::FOLDER));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
         let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);

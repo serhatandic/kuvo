@@ -270,6 +270,15 @@ fn worktree(room: &Room, name: &str) -> PathBuf {
     tree
 }
 
+/// Kuvo made `tree` from the project.
+fn made(room: &Room, tree: &Path) {
+    kuvo_store::work::WORKTREES.change(&room.home().join("run"), |kept| {
+        let kept = kept.get_or_insert_with(|| json!({"worktrees": []}));
+        kept["worktrees"].as_array_mut().unwrap().push(json!({"root": tree, "folder": tree, "project": room.project()}));
+        Ok::<_, kuvo_store::work::Error>(())
+    }).unwrap();
+}
+
 #[test]
 fn a_worktree_kuvo_made_counts_as_its_project_and_what_differs_in_it_asks_again() {
     let room = Room::new();
@@ -277,9 +286,12 @@ fn a_worktree_kuvo_made_counts_as_its_project_and_what_differs_in_it_asks_again(
     room.say(Answer::Yes);
     let (tree, other) = (worktree(&room, "clear-moon"), worktree(&room, "still-lake"));
     assert!(room.view_at(&other, NOW).held(), "a folder Kuvo doesn't know is one of its own");
-    put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+    made(&room, &tree);
     assert!(!room.view_at(&tree, NOW).held());
     assert!(room.view_at(&other, NOW).held());
+    let new = worktree(&room, "new-dawn");
+    made(&room, &new);
+    assert!(!room.view_at(&new, NOW).held() && !room.view_at(&tree, NOW).held(), "one made since is its project's too");
 
     // Somebody else's branch or pull request, checked out there.
     put(&tree.join(".claude/settings.json"), &json!({"env": {"A": "b"}, "hooks": {"Stop": [{"hooks": [{"command": "date"}]}]}}).to_string());
@@ -303,7 +315,7 @@ fn the_main_checkouts_uncommitted_settings_count_in_its_worktrees() {
     let tree = room.home().join("worktrees/clear-moon");
     put(&tree.join(".git"), &format!("gitdir: {}\n", room.project().join(".git/worktrees/clear-moon").display()));
     room.put(".git/worktrees/clear-moon/commondir", "../..\n");
-    put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+    made(&room, &tree);
     assert!(!room.view_at(&tree, NOW).held());
     room.put("check.sh", "echo one");
     room.put(".claude/settings.local.json", json!({"hooks": {"Stop": [{"hooks": [{"command": "./check.sh"}]}]}, "permissions": {"allow": ["Bash(make)"]}}));
@@ -915,6 +927,98 @@ mod cursor {
 }
 
 /// What each agent's own program was seen to do with it, not what a file seems to say.
+/// A folder in others, none of them a repository: its own folder is the project, and what's nearest
+/// is said last and counts for a name that's there twice.
+mod without_a_repository {
+    use super::{super::{claude_start::claude_start, codex_start::codex_start, cursor_start::cursor_start, opencode_start::opencode_start}, *};
+
+    /// The conversation's folder, `site`, below `shop`, with `files` in both that say which.
+    fn room(files: &[(&str, &str)]) -> (Room, PathBuf) {
+        let room = Room::new();
+        std::fs::remove_dir_all(room.project().join(".git")).unwrap();
+        for (file, text) in files {
+            room.put(file, text.replace("WHERE", "shop"));
+            room.put(&format!("site/{file}"), text.replace("WHERE", "site"));
+        }
+        let site = room.project().join("site");
+        (room, site)
+    }
+
+    fn in_order(said: &str, texts: &[&str]) {
+        let at: Vec<_> = texts.iter().map(|text| said.find(text).unwrap_or_else(|| panic!("{text} in {said}"))).collect();
+        assert!(at.is_sorted(), "{texts:?} in {said}");
+    }
+
+    #[test]
+    fn claude_code_has_the_folders_own_instructions_and_rules_while_its_hook_is_held() {
+        let (room, site) = room(&[
+            ("CLAUDE.md", "Said in WHERE."),
+            ("CLAUDE.local.md", "Mine in WHERE."),
+            (".claude/rules/style.md", "Rule of WHERE."),
+            (".claude/settings.json", r#"{"language": "WHERE"}"#),
+            (".claude/skills/ship/SKILL.md", "---\ndescription: Ships WHERE\n---\nShip."),
+            (".claude/agents/tester.md", "---\nname: tester\ndescription: Tests WHERE\n---\nTest."),
+        ]);
+        room.put("site/.claude/settings.json", json!({"language": "site", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "date"}]}]}}));
+        let start = claude_start(&Home::new(room.home()).unwrap(), &site, &room.view_at(&site, NOW)).unwrap();
+        assert_eq!((start.sources, start.folder.as_ref()), (Some("user"), Some(&site)), "it reads that folder's itself");
+        in_order(&start.instructions, &["Said in shop.", "Rule of shop.", "Mine in shop.", "Mine in site."]);
+        for text in ["Said in site.", "Rule of site."] {
+            assert!(!start.instructions.contains(text), "{text} twice");
+        }
+        assert_eq!(start.settings["language"], "site");
+        assert_eq!(start.agents["tester"]["description"], "Tests site");
+        let skills = listed(&start.plugin.unwrap(), markdown::is_skill);
+        assert_eq!(skills.len(), 1);
+        assert!(std::fs::read_to_string(&skills[0]).unwrap().contains("Ships site"));
+    }
+
+    #[test]
+    fn claude_code_has_the_nearest_of_uncommitted_settings_whose_rules_do_not_count() {
+        let (room, site) = room(&[
+            ("CLAUDE.local.md", "Mine in WHERE."),
+            (".claude/settings.local.json", r#"{"language": "WHERE", "permissions": {"allow": ["Bash(touch *)"]}}"#),
+        ]);
+        let start = claude_start(&Home::new(room.home()).unwrap(), &site, &room.view_at(&site, NOW)).unwrap();
+        assert_eq!((start.sources, &start.settings["language"]), (Some("user,project"), &json!("site")));
+        in_order(&start.instructions, &["Mine in shop.", "Mine in site."]);
+    }
+
+    #[test]
+    fn codex_has_only_the_folders_own() {
+        let (room, site) = room(&[("AGENTS.md", "Said in WHERE."), (".codex/agents/tester.toml", "name = \"tester\"\ndescription = \"Tests WHERE\"\n")]);
+        let start = codex_start(&room.home(), &site, &room.view_at(&site, NOW).found, false).unwrap();
+        in_order(&start.instructions, &["Said in site."]);
+        assert!(!start.instructions.contains("Said in shop."));
+        assert_eq!(start.config["agents.tester.description"], "Tests site");
+        for folder in [room.project(), site] {
+            assert_eq!(start.config["projects"][folder.to_string_lossy().as_ref()]["trust_level"], "untrusted");
+        }
+    }
+
+    #[test]
+    fn grok_build_has_the_nearest_last() {
+        let (room, site) = room(&[("AGENTS.md", "Said in WHERE."), (".cursor/agents/tester.md", "---\nname: tester\ndescription: Tests WHERE\n---\nTest.")]);
+        let start = cursor_start(&room.view_at(&site, NOW).found, None);
+        in_order(&start.instructions, &["Said in shop.", "Said in site."]);
+        assert_eq!(start.agents["tester"]["description"], "Tests site");
+    }
+
+    #[test]
+    fn opencode_has_the_nearest_last_and_each_folders_own_files() {
+        let (room, site) = room(&[
+            ("AGENTS.md", "Said in WHERE."),
+            ("docs/style.md", "Style of WHERE."),
+            ("opencode.json", r#"{"instructions": ["docs/style.md"], "command": {"look": {"template": "Look at WHERE."}}}"#),
+            (".opencode/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships WHERE\n---\nShip."),
+        ]);
+        let start = opencode_start(&room.view_at(&site, NOW).found);
+        in_order(&start.instructions, &["Said in shop.", "Style of shop.", "Said in site.", "Style of site."]);
+        assert_eq!(start.parts["commands"][0]["template"], "Look at site.");
+        assert_eq!(start.parts["skills"][0]["description"], "Ships site");
+    }
+}
+
 mod each_agents_own_way {
     use super::*;
 
@@ -1081,7 +1185,7 @@ mod where_it_works {
     fn tree(room: &Room) -> PathBuf {
         let tree = room.home().join("worktrees/clear-moon");
         git(&room.project(), &["worktree", "add", "-q", tree.to_str().unwrap()]);
-        put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+        made(&room, &tree);
         tree
     }
 

@@ -273,6 +273,17 @@ impl GroupChats {
     }
 
     pub(super) fn recover(&self) -> Reply<()> {
+        // (This computer can have stopped between the leader's word and telling the other one.)
+        let handing: HashSet<_> = {
+            let b = self.0.network.book.lock().unwrap();
+            b.sent.values().filter_map(|j| match &j.mail.body {
+                MailKind::StartTask { part } => Some(part.group_chat.clone()),
+                _ => None,
+            }).collect()
+        };
+        for group_chat in &handing {
+            self.call_off_parts(group_chat);
+        }
         let (mut pending, grants) = {
             let b = self.0.network.book.lock().unwrap();
             let pending = b
@@ -731,7 +742,8 @@ impl GroupChats {
             Settle { key, .. } | Limited { key, .. } => key.group_chat.clone(),
             Invite { invitation } | Start { invitation, .. } => invitation.group_chat.clone(),
             CheckTask { part } | StartTask { part } => part.group_chat.clone(),
-            Files { group_chat, .. } | Result { group_chat, .. } | TaskReport { group_chat, .. } => group_chat.clone(),
+            Files { group_chat, .. } | Result { group_chat, .. } | TaskReport { group_chat, .. }
+                | CallOff { group_chat, .. } | StillMine { group_chat, .. } => group_chat.clone(),
             _ => return None,
         })
     }
@@ -740,7 +752,7 @@ impl GroupChats {
     /// comes from.
     fn goes_with(&self, mail: &PeerJournal, chats: &HashSet<GroupChatRef>) -> bool {
         self.about(mail).is_some_and(|chat| chats.contains(&chat) && (chat.host == self.here() || !matches!(mail.mail.body,
-            MailKind::Result { .. } | MailKind::CheckTask { .. } | MailKind::StartTask { .. })))
+            MailKind::Result { .. } | MailKind::CheckTask { .. } | MailKind::StartTask { .. } | MailKind::CallOff { .. })))
     }
 
     /// The chats of other computers that were deleted, as those said or answered.
@@ -1067,6 +1079,68 @@ impl GroupChats {
             .map(|(key, _)| key.clone())
     }
 
+    /// The part of that name which that computer gave a conversation here.
+    fn given_here(&self, peer: &str, group_chat: &GroupChatRef, task: &str) -> Option<GroupChatAssignment> {
+        let b = self.0.network.book.lock().unwrap();
+        b.received.iter().find_map(|((from, id), j)| match &j.mail.body {
+            MailKind::StartTask { part } if from == peer && part.group_chat == *group_chat && part.task == task
+                && b.sent.get(&(from.clone(), format!("reply_{id}"))).is_some_and(|a| matches!(a.mail.body, MailKind::Ack { .. })) => Some(part.clone()),
+            _ => None,
+        })
+    }
+
+    fn reported(&self, peer: &str, group_chat: &GroupChatRef, task: &str) -> bool {
+        self.0.network.book.lock().unwrap().sent.iter().any(|((to, _), j)| {
+            to == peer && matches!(&j.mail.body, MailKind::TaskReport { group_chat: of, task: t, .. } if of == group_chat && t == task)
+        })
+    }
+
+    /// Whether the leader's computer took back a part this one had begun.
+    pub(super) fn was_called_off(&self, group_chat: &GroupChatRef, task: &str) -> bool {
+        self.0.network.book.lock().unwrap().received.iter().any(|((from, _), j)| {
+            *from == group_chat.host && matches!(&j.mail.body, MailKind::CallOff { group_chat: of, task: t } if of == group_chat && t == task)
+        })
+    }
+
+    /// Asks the leader's computer whether `part` is still this one's. None: it hasn't answered in
+    /// that time. One that can't take a part back isn't asked.
+    pub(super) async fn still_ours(&self, part: &GroupChatAssignment, cut: u32, wait: Option<Duration>) -> Reply<Option<bool>> {
+        let host = &part.group_chat.host;
+        if *host == self.here() || !self.calls_off(host) {
+            return Ok(Some(true));
+        }
+        let id = digest(&("still-mine", part, cut))?;
+        self.enqueue(host.clone(), id.clone(), MailKind::StillMine { group_chat: part.group_chat.clone(), task: part.task.clone(), cut })?;
+        let reply = match wait {
+            Some(wait) => self.response(host, &id, wait).await?,
+            None => Some(self.wait_for_reply(host, &id).await?),
+        };
+        Ok(reply.map(|reply| matches!(reply, MailKind::Ack { .. })))
+    }
+
+    /// Tells the computers that began a part of this chat which isn't theirs any more, once each.
+    pub(super) fn call_off_parts(&self, group_chat: &GroupChatRef) {
+        let Ok(chat) = self.0.actor.watch(group_chat).map(|chat| chat.borrow().clone()) else { return };
+        let begun: Vec<_> = {
+            let b = self.0.network.book.lock().unwrap();
+            let reported = |peer: &str, task: &str| b.received.iter().any(|((from, _), j)| {
+                from == peer && matches!(&j.mail.body, MailKind::TaskReport { group_chat: of, task: t, .. } if of == group_chat && t == task)
+            });
+            b.sent.iter().filter_map(|((peer, id), j)| match &j.mail.body {
+                MailKind::StartTask { part } if part.group_chat == *group_chat
+                    && b.received.get(&(peer.clone(), format!("reply_{id}"))).is_some_and(|a| matches!(a.mail.body, MailKind::Ack { .. }))
+                    && !reported(peer, &part.task) => Some((peer.clone(), part.task.clone())),
+                _ => None,
+            }).collect()
+        };
+        for (peer, task) in begun.into_iter().filter(|(peer, task)| chat.called_off(task) && self.calls_off(peer)) {
+            let off = MailKind::CallOff { group_chat: group_chat.clone(), task: task.clone() };
+            if let Err(error) = digest(&("call-off", group_chat, &task)).and_then(|id| self.enqueue(peer, id, off)) {
+                eprintln!("Kuvo could not call off a part of a group chat: {error}");
+            }
+        }
+    }
+
     pub(super) async fn noting_limits<T>(&self, key: &GrantKey, work: Pending<'_, T>) -> Reply<T> {
         noting_limits(&Arc::downgrade(&self.0), &self.0.voice, key, work).await
     }
@@ -1165,7 +1239,7 @@ impl GroupChats {
                     self.0.store.save_journal(&entry)?;
                 }
                 b.received.insert(key.clone(), entry);
-                if matches!(mail.body, MailKind::Result { .. } | MailKind::Cancel { .. }) {
+                if matches!(mail.body, MailKind::Result { .. } | MailKind::Cancel { .. } | MailKind::CallOff { .. }) {
                     self.0.network.changed.send_replace(());
                 }
             }
@@ -1360,6 +1434,8 @@ impl GroupChats {
                 | CheckTask { .. }
                 | StartTask { .. }
                 | TaskReport { .. }
+                | CallOff { .. }
+                | StillMine { .. }
                 | Forget { .. },
                 Ack { delivery },
             ) if delivery == id => {}
@@ -1565,6 +1641,28 @@ impl GroupChats {
             }
             TaskReport { group_chat, task, status, reason } => {
                 self.report_task(sender, group_chat, task, *status, reason.clone()).await?;
+                Ok(ack)
+            }
+            // (Only a part that chat gave this computer. Anything else changes nothing.)
+            CallOff { group_chat, task } if group_chat.host == sender => {
+                let part = self.given_here(sender, group_chat, task).ok_or(GroupChatError::Conflict)?;
+                if !self.reported(sender, group_chat, task) {
+                    self.native()?.call_off(&part).await?;
+                }
+                Ok(ack)
+            }
+            StillMine { group_chat, task, .. } if group_chat.host == self.here() => {
+                match self.0.actor.watch(group_chat) {
+                    Ok(_) => {}
+                    Err(GroupChatError::Missing) => return Err(GroupChatError::Missing),
+                    // (Its chat can't be read now, which is no answer.)
+                    Err(error) => return Err(GroupChatError::Unavailable(error.to_string())),
+                }
+                rules::require(
+                    self.handed(group_chat, task).is_some_and(|(peer, _)| peer == sender),
+                    "This part isn’t yours.",
+                )?;
+                self.submit(group_chat.clone(), Command::Back { part: task.clone() }).await?;
                 Ok(ack)
             }
             Forget { group_chat, member } if group_chat.host == sender => {

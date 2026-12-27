@@ -67,6 +67,8 @@ pub struct Engine {
     pub(crate) submission_turns: Turns,
     pub(crate) draft_turns: Turns,
     pub(crate) decision_writer: std::sync::Arc<tokio::sync::Semaphore>,
+    /// When the last message that waits for another computer was kept: 0 until the first is.
+    pub(crate) last_waiting: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) session_writes:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
     pub(crate) file_source:
@@ -140,6 +142,7 @@ impl Engine {
             submission_turns: Turns::new(),
             draft_turns: Turns::new(),
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            last_waiting: Default::default(),
             session_writes: Default::default(),
             file_source: Default::default(),
             work_stops: std::sync::Arc::default(),

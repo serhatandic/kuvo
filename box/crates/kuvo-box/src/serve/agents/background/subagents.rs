@@ -4,7 +4,7 @@
 //! list marks each subagent's row by it too (`atWork`, #5606), so the sidebar agrees
 //! (`kuvo_store::background::subagent_at_work`):
 //!
-//! - one its agent keeps going in the background (`run/work/background.json`, held by the child's
+//! - one its agent keeps going in the background (`run/work/background/`, held by the child's
 //!   own handle, and no longer than background work counts: [`AT_WORK_LIMIT`]), or
 //! - one whose own turn runs while what started it is at work (the conversation's own turn, or a
 //!   subagent at work above it). A foreground subagent can't outlive its starter's turn, so one
@@ -223,21 +223,21 @@ impl Row {
 }
 impl Listed {
     /// `session`'s subagents, and when that list next changes by itself (a helper stops counting).
-    pub(super) fn subagents(&self, file: &Path, session: &str) -> io::Result<(panel::Status200, Option<u64>)> {
+    pub(super) fn subagents(&self, kept_in: &Path, session: &str, raw: bool) -> io::Result<(panel::Status200, Option<u64>)> {
         let list = self.sessions.catalog();
         let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
         let now = super::now();
-        let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(file), now, None);
-        Ok(worded(found.panel, found.all_done, found.due, now))
+        let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(kept_in), now, None);
+        Ok(worded(found.panel, found.all_done, found.due, if raw { 0 } else { now }))
     }
 
     /// Those of `session`'s subagents done before `before` (when it ended, and its id): the next of
     /// the list, and whether there are more after them.
-    pub(super) fn subagents_done(&self, file: &Path, session: &str, before: Option<&(u64, String)>) -> done_page::Status200 {
+    pub(super) fn subagents_done(&self, kept_in: &Path, session: &str, before: Option<&(u64, String)>) -> done_page::Status200 {
         let list = self.sessions.catalog();
         let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
         let now = super::now();
-        let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(file), now, before);
+        let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(kept_in), now, before);
         let (panel, _) = worded(found.panel, found.all_done, None, now);
         let done = panel.done.into_iter().filter_map(|row| serde_json::to_value(row).and_then(serde_json::from_value).ok()).collect();
         done_page::Status200 { done, more: found.more }
@@ -247,20 +247,19 @@ impl Listed {
 impl Listed {
     /// Whether a subagent of `session` is at work by the one rule and not waiting on you (the
     /// Subagents tab's Active, without the names it shows), and when that changes by itself.
-    pub(super) fn helping(&self, file: &Path, session: &str) -> (bool, Option<u64>) {
+    pub(super) fn helping(&self, kept_in: &Path, session: &str) -> (bool, Option<u64>) {
         let list = self.sessions.catalog();
-        let found = listed(|id| list.row(id).map(Row::from), &Models(Vec::new()), session, helpers(file), super::now(), None);
+        let found = listed(|id| list.row(id).map(Row::from), &Models(Vec::new()), session, helpers(kept_in), super::now(), None);
         (found.panel.active.iter().any(|row| !row.asking), found.due)
     }
 }
 
 /// The subagents the agents here keep going in the background, each with the session that started
 /// it: every session's, as one a subagent started is filed under that subagent.
-fn helpers(file: &Path) -> Vec<(String, String, u64)> {
-    super::kept(file)
-        .into_values()
-        .flat_map(|place| place.sessions)
-        .flat_map(|(parent, work)| work.subagents.into_iter().map(move |helper| (parent.clone(), helper.id, helper.since)))
+fn helpers(kept_in: &Path) -> Vec<(String, String, u64)> {
+    super::kept::<super::Work>(kept_in)
+        .into_iter()
+        .flat_map(|((_, parent), work)| work.subagents.into_iter().map(move |helper| (parent.clone(), helper.id, helper.since)))
         .collect()
 }
 
@@ -662,11 +661,10 @@ mod tests {
             let mut list = List::new(false, &["ses_a"]);
             list.child(agent, "ses_a", "ses_lead", false, Some("succeeded")).fact("ses_a", "subagents", json!(["ses_b"]));
             list.child(agent, "ses_b", "ses_a", true, None);
-            // (As the agents keep `run/work/background.json`: under the subagent that started it.)
+            // (As the agents keep `run/work/background/`: under the subagent that started it.)
             let folder = tempfile::tempdir().unwrap();
-            let file = folder.path().join("background.json");
-            std::fs::write(&file, json!({ "bridge": { "sessions": { "ses_a": { "subagents": [{ "id": "ses_b", "since": NOW - 100 }] } } } }).to_string()).unwrap();
-            let (read, _) = listed(|id| list.0.get(id).cloned(), &Models(Vec::new()), "ses_lead", helpers(&file), NOW);
+            std::fs::write(folder.path().join("bridge.ses_a.json"), json!({ "subagents": [{ "id": "ses_b", "since": NOW - 100 }] }).to_string()).unwrap();
+            let (read, _) = listed(|id| list.0.get(id).cloned(), &Models(Vec::new()), "ses_lead", helpers(folder.path()), NOW);
             let read = (read.active.into_iter().map(|row| row.session).collect::<Vec<_>>(), read.done.into_iter().map(|row| row.session).collect::<Vec<_>>());
             assert_eq!(read, (ids(&["ses_b"]), ids(&["ses_a"])), "{agent}");
         }

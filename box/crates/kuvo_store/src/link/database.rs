@@ -40,6 +40,11 @@ impl sqlite::Schema for Setup {
                  CREATE TABLE edit (id TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
             )
         },
+        |db| {
+            db.execute_batch(
+                "CREATE TABLE separated (kind TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
+            )
+        },
     ];
     type Tables<'a> = &'a Connection;
     fn tables(db: &Connection) -> &Connection {
@@ -52,13 +57,15 @@ type Digest32 = [u8; 32];
 type Group = BTreeMap<String, String>;
 const FIELDS: usize = 4;
 const EDITS: usize = 5;
-const COLUMNS: [(&str, &str, &str); 6] = [
+const SEPARATED: usize = 6;
+const COLUMNS: [(&str, &str, &str); 7] = [
     ("field", "name", ""),
     ("shared", "kind", "shared"),
     ("outcome", "operation", "sharedOutcomes"),
     ("leader", "term", "leadership"),
     ("choice", "id", ""),
     ("edit", "id", ""),
+    ("separated", "kind", ""),
 ];
 
 #[derive(Default, PartialEq)]
@@ -77,6 +84,7 @@ fn invalid(why: &str) -> io::Error {
 impl Rows {
     fn split(record: &Record, previous: &Self) -> Self {
         let mut rows = Self::default();
+        let mut tables = choices::Tables::new(&previous.groups[FIELDS], &previous.groups[EDITS]);
         for (key, value) in record {
             if key == "setupReplica" {
                 rows.replica = Some(value.clone());
@@ -89,12 +97,10 @@ impl Rows {
                 rows.groups[0].insert(key.clone(), "{}".into());
                 for (name, item) in map {
                     let json = if key == "shared"
-                        && name == "setupChoices"
-                        && let Some((header, fields, edits)) =
-                            choices::split(item, &previous.groups[FIELDS], &previous.groups[EDITS])
+                        && let Some(header) = tables.as_mut().and_then(|t| t.split(name, item))
                     {
-                        rows.groups[FIELDS] = fields;
-                        rows.groups[EDITS] = edits;
+                        // Only says so: no edit after the first writes it again.
+                        rows.groups[SEPARATED].insert(name.clone(), "{}".into());
                         header
                     } else {
                         item.to_string()
@@ -104,6 +110,9 @@ impl Rows {
             } else {
                 rows.groups[0].insert(key.clone(), value.to_string());
             }
+        }
+        if let Some(tables) = tables {
+            (rows.groups[FIELDS], rows.groups[EDITS]) = tables.finish();
         }
         rows
     }
@@ -131,12 +140,17 @@ impl Rows {
                     target.insert(key.clone(), serde_json::from_str(json)?);
                 }
             }
-            if self.has_choices() {
-                let header = record
+            // Schema 2 separated only the choices, and had no list of it.
+            let kinds: Vec<&str> = match self.groups[SEPARATED].is_empty() {
+                true if self.has_choices() => vec!["setupChoices"],
+                _ => self.groups[SEPARATED].keys().map(String::as_str).collect(),
+            };
+            for kind in kinds {
+                let entry = record
                     .get_mut("shared")
-                    .and_then(|map| map.get_mut("setupChoices"))
-                    .ok_or_else(|| invalid("is missing the saved choices"))?;
-                choices::join(header, &self.groups[FIELDS], &self.groups[EDITS])?;
+                    .and_then(|map| map.get_mut(kind))
+                    .ok_or_else(|| invalid("is missing a separated setting"))?;
+                choices::join(kind, entry, &self.groups[FIELDS], &self.groups[EDITS])?;
             }
             if let Some(value) = &self.replica {
                 record.insert("setupReplica".into(), value.clone());
@@ -155,10 +169,10 @@ impl Rows {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(sqlite::Error::from)?;
-        let columns = if version == 1 {
-            &COLUMNS[..FIELDS]
-        } else {
-            &COLUMNS[..]
+        let columns = match version {
+            1 => &COLUMNS[..FIELDS],
+            2 => &COLUMNS[..SEPARATED],
+            _ => &COLUMNS[..],
         };
         for (group, &(table, key, _)) in rows.groups.iter_mut().zip(columns) {
             let mut query = db
@@ -213,10 +227,12 @@ impl Rows {
         hash.update([confirmed as u8]);
         hash.update(prior.unwrap_or_default());
         hash.update(brought.unwrap_or_default());
-        // The original digest covers four groups. Include the additional
-        // groups only once the choices have actually been separated.
-        let groups = if self.has_choices() {
+        // Include extra groups only when present so the earlier revisions
+        // still verify on a read-only inspection.
+        let groups = if !self.groups[SEPARATED].is_empty() {
             &self.groups[..]
+        } else if self.has_choices() {
+            &self.groups[..SEPARATED]
         } else {
             &self.groups[..FIELDS]
         };
@@ -547,4 +563,20 @@ pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
         eprintln!("publishing the committed setup: {error}");
     }
     Ok(())
+}
+
+/// Puts a saved setup back as schema 2 kept it: only the choices are
+/// separated, and nothing lists that.
+#[cfg(test)]
+pub(super) fn as_schema_2(home: &Path) {
+    let mut saved = Saved::get(home).unwrap();
+    let separated = std::mem::take(&mut saved.rows.groups[SEPARATED]);
+    assert!(separated.keys().eq(["setupChoices"]));
+    let revision = saved.rows.revision(saved.prior, true, saved.brought);
+    let db = Connection::open(home.join(FILE)).unwrap();
+    db.execute("UPDATE state SET revision=?1", [revision])
+        .unwrap();
+    db.execute_batch("DROP TABLE separated; PRAGMA user_version=2")
+        .unwrap();
+    files::write_atomic(&home.join(RECEIPT), &revision).unwrap();
 }

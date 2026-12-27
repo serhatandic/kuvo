@@ -28,7 +28,22 @@ impl Compaction {
 
 /// Keeps that an item was here: its address, and when it was deleted.
 fn retire(store: &Store, item: &Item) -> Result<(), Error> {
-    store.put_fence(Fence::Deleted, &item.id, json!({"id":item.id,"queue":item.owner,"at":item.saved["removed"]["at"]}))
+    let setup = crate::queue::copies::files::checked_main(store)?.map(|main| main.setup);
+    store.put_fence(Fence::Deleted, &item.id, json!({"id":item.id,"queue":item.owner,"at":item.saved["removed"]["at"],"setup":setup}))
+}
+
+/// A restored main can learn of a permanent removal from another computer.
+/// Retire links to the same ID in the same transaction, just as on expiry.
+pub(in crate::queue) fn remove_deleted(store: &Store, gone: &HashSet<String>) -> Result<(), Error> {
+    let mut changes = replace::Changes::default();
+    for item in store.view()?.items(&crate::queue::saved::Place::Own).iter() {
+        if gone.contains(&item.id) {
+            changes.remove(&item.id);
+        } else if pruned(&item.saved, gone) {
+            prune(changes.row(item).as_object_mut().expect("queue item"), gone);
+        }
+    }
+    changes.save(store)
 }
 
 impl Writer {
@@ -49,16 +64,10 @@ impl Writer {
         let items = self.own_items()?;
         let gone: HashSet<String> = items.iter().filter(|item| due(item)).map(|item| item.id.clone()).collect();
         self.store.change(|| {
-            let mut changes = replace::Changes::default();
-            for item in items.iter() {
-                if gone.contains(&item.id) {
-                    retire(&self.store, item)?;
-                    changes.remove(&item.id);
-                } else if pruned(&item.saved, &gone) {
-                    prune(changes.row(item).as_object_mut().expect("queue item"), &gone);
-                }
+            for item in items.iter().filter(|item| gone.contains(&item.id)) {
+                retire(&self.store, item)?;
             }
-            changes.save(&self.store)
+            remove_deleted(&self.store, &gone)
         }).map_err(storage_refusal)?;
         drop(guard);
         let parent = self.store.root.join("files");

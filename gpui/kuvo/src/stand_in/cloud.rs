@@ -34,12 +34,31 @@ pub struct Sandbox {
     /// `grant`), merged into it; and into its row among your computers (`reach`, `title`…).
     pub said: Value,
     pub row: Value,
+    /// The sandbox its subscription is named after: itself, or the first of those bought with it.
+    pub billed_with: String,
+    /// Cancelled by itself: it stops on its renewal day while the others go on.
+    pub ends: bool,
 }
 
 impl Sandbox {
     pub fn new(name: &str, plan: &'static str, billing: &'static str, state: &'static str, renews: &'static str) -> Sandbox {
         let key = (state != "starting").then(|| format!("key_sb_{name}"));
-        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews, pending: (None, None), said: json!({}), row: json!({}) }
+        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews, pending: (None, None), said: json!({}), row: json!({}), billed_with: name.to_owned(), ends: false }
+    }
+
+    /// Bought in one checkout with `first`: one subscription bills them.
+    pub fn with(mut self, first: &str) -> Sandbox {
+        self.billed_with = first.to_owned();
+        self
+    }
+
+    /// Its subscription.
+    pub fn bill(&self) -> String {
+        format!("sub_{}", self.billed_with)
+    }
+
+    fn goes_on(&self) -> bool {
+        self.state != "ended" && !self.ends
     }
 
     /// Its box saying `said` of it, and `row` on its row among your computers.
@@ -63,11 +82,7 @@ impl Sandbox {
     fn rental(&self) -> Value {
         let (cpus, memory, disk) = size(self.plan);
         json!({ "id": self.id, "plan": self.plan, "billing": self.billing, "state": self.state, "name": self.name, "computerKey": self.key, "region": "Frankfurt",
-            "cpus": cpus, "memoryGb": memory, "diskGb": disk, "pendingPlan": self.pending.0, "pendingBilling": self.pending.1, "overCapacity": false })
-    }
-
-    fn subscription(&self) -> Value {
-        json!({ "id": format!("sub_{}", self.name), "kind": "sandbox", "status": "active", "billing": self.billing, "periodEnd": self.renews, "sandbox": self.rental() })
+            "cpus": cpus, "memoryGb": memory, "diskGb": disk, "pendingPlan": self.pending.0, "pendingBilling": self.pending.1, "overCapacity": false, "endsAt": self.ends.then_some(self.renews) })
     }
 }
 
@@ -115,8 +130,15 @@ pub struct Cloud {
     /// The ended sandboxes checkouts were for, to bring back (`resubscribe`).
     pub resubscribed: Vec<String>,
     pub released: Vec<String>,
-    /// The subscriptions cancelled, changed (to which plan), and the waitlists joined.
+    /// How a checkout stands is asked too often: answered 429, with the seconds to wait.
+    pub limited: Option<u64>,
+    /// Which plans a subscription can change to (`changes`), as the service says of each (none: a
+    /// service from before it did).
+    pub changes: Option<Value>,
+    /// The subscriptions cancelled, changed (to which plan), and the waitlists joined; and the
+    /// sandboxes cancelled by themselves.
     pub cancelled: Vec<String>,
+    pub cancelled_alone: Vec<String>,
     pub changed: Vec<(String, String)>,
     pub waitlisted: Vec<String>,
     /// The code sent, and the emails it went to; each send's key (`idempotencyKey`).
@@ -228,26 +250,45 @@ impl Cloud {
             "plans": [plan("starter", "Small", 1900, false), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
             "licence": licence });
         if !self.no_words {
-            let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&format!("sub_{}", sandbox.name))).count() as u64 } else { 0 };
+            let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&sandbox.bill())).count() as u64 } else { 0 };
             say_plans(&mut availability, rented);
         }
         availability
     }
 
+    /// The sandboxes a subscription bills.
+    fn billed<'a>(&'a self, bill: &'a str) -> impl Iterator<Item = &'a Sandbox> {
+        self.sandboxes.iter().filter(move |sandbox| sandbox.bill() == bill)
+    }
+
     fn subscriptions(&self) -> Vec<Value> {
-        let mut subscriptions: Vec<Value> = self.sandboxes.iter().filter(|sandbox| !self.cancelled.contains(&format!("sub_{}", sandbox.name))).map(Sandbox::subscription).collect();
+        let mut subscriptions: Vec<Value> = self.sandboxes.iter().filter(|sandbox| sandbox.billed_with == sandbox.name && !self.cancelled.contains(&sandbox.bill())).map(|first| {
+            let bill = first.bill();
+            let shown = self.billed(&bill).find(|sandbox| sandbox.goes_on()).unwrap_or(first);
+            let mut subscription = json!({ "id": bill, "kind": "sandbox", "status": "active", "billing": first.billing, "periodEnd": first.renews, "sandbox": shown.rental(),
+                "sandboxes": self.billed(&bill).map(Sandbox::rental).collect::<Vec<_>>() });
+            if let Some(changes) = &self.changes {
+                subscription["changes"] = changes.clone();
+            }
+            subscription
+        }).collect();
         // (What's paid for says its cost and renewal, in the box's own words.)
         let day = |of: &Value| of["periodEnd"].as_str().and_then(crate::plans::long_day);
         let availability = self.availability();
         for subscription in &mut subscriptions {
-            let (day, sandbox) = (day(subscription), &mut subscription["sandbox"]);
-            if sandbox.get("grant").is_some() || self.sandboxes.iter().any(|each| sandbox["id"] == json!(each.id) && each.said.get("grant").is_some()) {
-                continue;
-            }
-            let yearly = sandbox["billing"] == "yearly";
-            let price = availability["plans"].as_array().into_iter().flatten().find(|plan| plan["id"] == sandbox["plan"])
-                .and_then(|plan| plan[if yearly { "yearlyCents" } else { "monthlyCents" }].as_u64()).map(|cents| format!("${} a {}", cents / 100, if yearly { "year" } else { "month" }));
-            sandbox["paid"] = paid::sandbox(&Paid { price: price.as_deref(), status: "active", day: day.as_deref() }, sandbox["state"].as_str().unwrap_or_default());
+            let day = day(subscription);
+            let paid = |sandbox: &mut Value| {
+                if sandbox.get("grant").is_some() || self.sandboxes.iter().any(|each| sandbox["id"] == json!(each.id) && each.said.get("grant").is_some()) {
+                    return;
+                }
+                let status = if sandbox["endsAt"].is_string() { "scheduled_cancel" } else { "active" };
+                let yearly = sandbox["billing"] == "yearly";
+                let price = availability["plans"].as_array().into_iter().flatten().find(|plan| plan["id"] == sandbox["plan"])
+                    .and_then(|plan| plan[if yearly { "yearlyCents" } else { "monthlyCents" }].as_u64()).map(|cents| format!("${} a {}", cents / 100, if yearly { "year" } else { "month" }));
+                sandbox["paid"] = paid::sandbox(&Paid { price: price.as_deref(), status, day: day.as_deref() }, sandbox["state"].as_str().unwrap_or_default());
+            };
+            paid(&mut subscription["sandbox"]);
+            subscription["sandboxes"].as_array_mut().into_iter().flatten().for_each(paid);
         }
         if self.licence == Licence::Own {
             let status = if self.licence_due { "past_due" } else if self.cancelled.iter().any(|id| id == "sub_licence") { "scheduled_cancel" } else { "active" };
@@ -271,12 +312,14 @@ impl Cloud {
     pub fn computers(&self) -> Vec<(Option<String>, Value)> {
         self.sandboxes
             .iter()
-            .filter(|sandbox| !self.cancelled.contains(&format!("sub_{}", sandbox.name)))
+            .filter(|sandbox| !self.cancelled.contains(&sandbox.bill()))
             .map(|sandbox| {
                 let mut rental = sandbox.rental();
-                rental["subscriptionId"] = json!(format!("sub_{}", sandbox.name));
+                // (Its row says it as its status and day.)
+                rental.as_object_mut().map(|rental| rental.remove("endsAt"));
+                rental["subscriptionId"] = json!(sandbox.bill());
                 rental["renews"] = json!(sandbox.renews);
-                rental["status"] = json!("active");
+                rental["status"] = json!(if sandbox.ends { "scheduled_cancel" } else { "active" });
                 self.say_rental(sandbox, &mut rental);
                 if let (Some(rental), Some(said)) = (rental.as_object_mut(), sandbox.said.as_object()) {
                     rental.extend(said.clone());
@@ -312,7 +355,7 @@ impl Cloud {
             });
         }
         let renews = crate::plans::long_day(sandbox.renews);
-        words.extend(renews.as_ref().map(|day| format!("Renews {day}")));
+        words.extend(renews.as_ref().map(|day| if sandbox.ends { format!("Works until {day}, and isn’t renewed") } else { format!("Renews {day}") }));
         if plan["includesLicence"] == true {
             words.push("includes your work licence".into());
         }
@@ -331,12 +374,25 @@ impl Cloud {
             "failed" => rental["notice"] = json!({ "title": "It couldn’t be made", "words": "Kuvo has been told about it." }),
             _ => {}
         }
+        if sandbox.ends {
+            return;
+        }
+        let others = self.billed(&sandbox.bill()).filter(|other| other.id != sandbox.id && other.goes_on()).count();
+        let rest = match others {
+            0 => String::new(),
+            1 => " The other sandbox billed with it goes on.".to_owned(),
+            others => format!(" The {others} other sandboxes billed with it go on."),
+        };
         let computer = sandbox.row.get("name").and_then(Value::as_str).unwrap_or(&sandbox.name).to_owned();
         let (message, line) = match &renews {
-            Some(day) => (format!("It keeps working until {day}, then it and everything on it are deleted."), format!("It keeps working until {day}, then it’s deleted.")),
-            None => ("It keeps working until the end of what you paid for, then it and everything on it are deleted.".to_owned(), "It keeps working until the end of what you paid for, then it’s deleted.".to_owned()),
+            Some(day) => (format!("It keeps working until {day}, then it and everything on it are deleted.{rest}"), format!("It keeps working until {day}, then it’s deleted.")),
+            None => (format!("It keeps working until the end of what you paid for, then it and everything on it are deleted.{rest}"), "It keeps working until the end of what you paid for, then it’s deleted.".to_owned()),
         };
         rental["cancel"] = json!({ "label": "Cancel Sandbox", "title": format!("Cancel {computer}?"), "message": message, "heading": "Cancel this sandbox", "line": line });
+        // (Also the last that goes on, while one cancelled already still runs.)
+        if self.billed(&sandbox.bill()).any(|other| other.id != sandbox.id && other.state != "ended") {
+            rental["cancel"]["only"] = json!(true);
+        }
     }
 
     /// Its answer to `method route`, if it's one of the account's routes; `true`: your computers
@@ -404,6 +460,7 @@ impl Cloud {
                 ((201, json!({ "requestId": format!("lic_{}", self.holds.len()), "checkoutUrl": format!("https://checkout.example/lic_{}", self.holds.len()) })), false)
             }
             ("GET", hold) if hold.starts_with("holds/") && self.refuse_state => ((503, json!({ "reason": "account_unavailable", "message": "Kuvo Account isn’t available right now." })), false),
+            ("GET", hold) if hold.starts_with("holds/") && self.limited.is_some() => ((429, json!({ "reason": "rate_limited", "message": "Kuvo Account couldn’t complete that request. Try again.", "retryAfterSeconds": self.limited })), false),
             ("GET", hold) if hold.starts_with("holds/") => {
                 let id = hold.trim_start_matches("holds/");
                 let answer = json!({ "id": id, "state": self.checkout });
@@ -426,15 +483,31 @@ impl Cloud {
                 let id = change.trim_start_matches("subscriptions/").trim_end_matches("/change").to_owned();
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
                 // (A bigger one with no room for it, refused as the service does.)
-                if self.sold_out == Some(plan.as_str()) {
-                    return Some(((409, json!({ "reason": "sold_out", "message": "There isn’t room for a bigger plan right now. This sandbox keeps its plan, and you weren’t charged." })), false));
+                if self.sold_out == Some(plan.as_str()) && self.changes.is_none() {
+                    return Some(((409, json!({ "reason": "sold_out", "message": "There isn’t room for a bigger plan right now. The plan stays as it is, and you weren’t charged." })), false));
                 }
                 self.changed.push((id.clone(), plan));
                 let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
                 ((200, subscription), true)
             }
+            ("POST", cancel) if cancel.starts_with("subscriptions/") && cancel.contains("/sandboxes/") && cancel.ends_with("/cancel") => {
+                let (bill, id) = cancel.trim_start_matches("subscriptions/").trim_end_matches("/cancel").split_once("/sandboxes/").unwrap_or_default();
+                let Some(sandbox) = self.sandboxes.iter_mut().find(|sandbox| sandbox.id == id && sandbox.bill() == bill) else {
+                    return Some(((404, json!({ "reason": "not_found", "message": "Kuvo Account couldn’t complete that request. Try again." })), false));
+                };
+                sandbox.ends = true;
+                self.cancelled_alone.push(id.to_owned());
+                let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(bill)).unwrap_or(Value::Null);
+                if !self.billed(bill).any(Sandbox::goes_on) {
+                    self.cancelled.push(bill.to_owned());
+                }
+                ((200, subscription), true)
+            }
             ("POST", cancel) if cancel.starts_with("subscriptions/") && cancel.ends_with("/cancel") => {
                 let id = cancel.trim_start_matches("subscriptions/").trim_end_matches("/cancel").to_owned();
+                if self.billed(&id).filter(|sandbox| sandbox.state != "ended").count() > 1 {
+                    return Some(((409, json!({ "reason": "several_sandboxes", "message": "Several sandboxes are billed together. Update Kuvo to cancel one of them." })), false));
+                }
                 let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
                 self.cancelled.push(id);
                 ((200, subscription), true)

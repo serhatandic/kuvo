@@ -271,6 +271,8 @@ struct Active {
     earlier: Vec<Value>,
     /// The instructions this message carries, kept as told once the agent took it.
     instructed: Option<String>,
+    /// It asked Kuvo for something since its prompt was sent: it has the message.
+    asked: bool,
     answered: bool,
     renewed: bool,
     /// The process it was renewed from: what that one says isn't the turn's end.
@@ -318,6 +320,7 @@ impl Active {
             request: None,
             earlier: Vec::new(),
             instructed: None,
+            asked: false,
             answered: false,
             renewed: false,
             replaced: None,
@@ -1463,6 +1466,13 @@ impl Actor {
         sequence: u64,
     ) {
         let id = Asked { id, sequence };
+        // What it asks can be the first it says of a message, and the person's answer can take long:
+        // that it has the message is saved first.
+        if let Some(active) = self.active.as_mut().filter(|active| active.prompt > 0)
+            && !std::mem::replace(&mut active.asked, true)
+        {
+            let _ = active.sink.event(envelope(TurnEvent::PromptStarted)).await;
+        }
         let flavour = self.shared.flavour.clone();
         let stable = process.ask_name(sequence);
         let name = self.shared.name();
@@ -2272,7 +2282,7 @@ impl Actor {
         if let Some(instructed) = active
             .instructed
             .take()
-            .filter(|_| !failed || active.projection.heard)
+            .filter(|_| !failed || active.projection.heard || active.asked)
         {
             self.state
                 .insert("acpInstructions".into(), instructed.into());
@@ -2319,7 +2329,7 @@ impl Actor {
         } else {
             outcome
         };
-        let took_prompt = active.projection.heard || active.answered;
+        let took_prompt = active.projection.heard || active.asked || active.answered;
         events.push(TurnEvent::Finished(TurnResult {
             outcome,
             took_prompt,

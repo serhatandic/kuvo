@@ -3266,6 +3266,15 @@ impl StandIn {
         self.state().followers.values().filter(|(followed, what, _)| followed == session && *what == Followed::Suggestion).count()
     }
 
+    /// On a peer with just one open conversation, count transcript, Activity and other session
+    /// subscriptions separately. The stand-in forwards a peer's transcript to its event stream.
+    pub fn conversation_feeds(&self, session: &str) -> (usize, usize, usize) {
+        let state = self.state();
+        let activity = state.work_bars.session_followers.values().filter(|(id, _)| id == session).count();
+        let others = state.followers.values().filter(|(id, _, _)| id == session).count();
+        (state.events.len(), activity, others)
+    }
+
     /// Its desktop has no place for Kuvo's icon.
     pub fn without_tray(&self) {
         self.state().settings.tray_missing = true;

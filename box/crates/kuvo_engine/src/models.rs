@@ -642,7 +642,7 @@ async fn known_folder(engine: &Engine, list: &LocalSessions, text: &str) -> Opti
         .ok()
         .flatten()
         .unwrap_or_default();
-    let worktrees = disk::read::<Value>(&engine.home.join("box/worktrees.json"))
+    let worktrees = crate::worktree_notes::kept(&engine.home)
         .await
         .ok()
         .flatten()

@@ -446,7 +446,7 @@ type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A question before something goes ahead: its title, what it comes to, sometimes a choice of its
-/// own (a checkbox the box offers), then Cancel and the button that goes ahead — red unless
+/// own (a checkbox the box offers), then Cancel (or [`ConfirmDialog::keep`]) and the button that goes ahead — red unless
 /// [`ConfirmDialog::calm`], when what goes ahead destroys nothing. Escape cancels.
 #[derive(IntoElement)]
 pub struct ConfirmDialog {
@@ -456,6 +456,7 @@ pub struct ConfirmDialog {
     title: SharedString,
     message: Option<AnyElement>,
     choice: Option<AnyElement>,
+    keep: SharedString,
     label: SharedString,
     calm: bool,
     width: ModalWidth,
@@ -475,6 +476,7 @@ impl ConfirmDialog {
             title: title.into(),
             message: None,
             choice: None,
+            keep: "Cancel".into(),
             label: confirm.into(),
             calm: false,
             width: ModalWidth::Small,
@@ -506,6 +508,12 @@ impl ConfirmDialog {
     /// What goes ahead destroys nothing: its button is the primary one, not red.
     pub fn calm(mut self, calm: bool) -> Self {
         self.calm = calm;
+        self
+    }
+
+    /// Cancel by another name, where what goes ahead is itself a cancellation: "Keep Sandbox".
+    pub fn keep(mut self, words: impl Into<SharedString>) -> Self {
+        self.keep = words.into();
         self
     }
 
@@ -557,7 +565,7 @@ impl RenderOnce for ConfirmDialog {
             })
             .children(self.message.map(|m| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(m)))
             .children(self.choice)
-            .button(Button::new(ElementId::Name(self.cancel_id), "Cancel").on_click(move |_: &ClickEvent, window, cx| {
+            .button(Button::new(ElementId::Name(self.cancel_id), self.keep).on_click(move |_: &ClickEvent, window, cx| {
                 if let Some(cancel) = &cancel {
                     cancel(window, cx);
                 }

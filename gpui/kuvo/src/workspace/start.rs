@@ -261,6 +261,30 @@ impl Workspace {
         }
     }
 
+    /// The workspace, its page and its window all have to be visible. A
+    /// hidden window may never render again, so visibility observers call this too.
+    pub(super) fn update_content_visibility(&mut self, cx: &mut Context<Self>) {
+        let visible = self.front && self.window_visible
+            && cx.try_global::<crate::at_computer::Screen>().is_none_or(|screen| screen.visible)
+            && !self.client.gate().is_held() && self.first_run().is_none();
+        if let Some(view) = self.conversation() {
+            let on = visible && self.area == Area::Sessions && self.sessions_page().is_none();
+            view.update(cx, |view, cx| view.set_visible(on, cx));
+        }
+        if let Some(chat) = &self.bot_chat {
+            let on = visible && self.bot_chat().is_some();
+            chat.view.update(cx, |view, cx| view.set_visible(on, cx));
+        }
+        if self.content_visible != visible {
+            self.content_visible = visible;
+            self.show_composer_on_screen(cx);
+            self.panel.update(cx, |panel, cx| panel.set_visible(visible, cx));
+            if let Some((_, card)) = &self.activity {
+                card.update(cx, |card, cx| card.set_shown(visible, cx));
+            }
+        }
+    }
+
     /// Marks the composer on screen now as the one shown: a bot's conversation's in Bots, the open
     /// conversation's or the landing view's in Sessions, none elsewhere.
     pub(super) fn show_composer_on_screen(&mut self, cx: &mut Context<Self>) {
@@ -426,8 +450,14 @@ impl Workspace {
     pub(super) fn show_composer(&mut self, shown: Option<&Entity<Composer>>, cx: &mut Context<Self>) {
         let all: Vec<Entity<Composer>> = self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect();
         for composer in all {
-            let on = shown == Some(&composer);
-            composer.update(cx, |composer, cx| composer.set_shown(on, cx));
+            let on = self.content_visible && shown == Some(&composer);
+            // A retained page owns its grace period, including the suggestion
+            // and project subscriptions. Removed pages release them immediately.
+            let retained = self.conversation().into_iter().chain(self.bot_chat.as_ref().map(|chat| &chat.view))
+                .any(|view| view.read(cx).composer() == &composer);
+            if on || !retained || (self.content_visible && shown.is_some()) {
+                composer.update(cx, |composer, cx| composer.set_shown(on, cx));
+            }
         }
     }
 

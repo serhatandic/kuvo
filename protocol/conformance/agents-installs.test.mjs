@@ -92,7 +92,7 @@ async function installers(t, scripts) {
   t.after(() => box.close());
   const local = path.join(box.root, ".local/bin"), said = name => path.join(box.root, name);
   write(path.join(local, "curl"), `#!/bin/sh
-case "$2" in *claude.ai*) name=claude ;; *antigravity*) name=agy ;; *) exit 2 ;; esac
+case "$2" in *claude.ai*) name=claude ;; *antigravity*) name=agy ;; *opencode*) name=opencode ;; *) exit 2 ;; esac
 cat <<INSTALL
 echo \\$\\$ >>"$HOME/$name-runs"
 . "$HOME/$name-installer"
@@ -109,6 +109,7 @@ INSTALL
   const row = async id => (await request(listener, "GET", "kuvo/accounts/catalog?agents=1", undefined, headers, 30000)).json.agents.find(row => row.id === id);
   return {
     box, said, row,
+    request: (method, path) => request(listener, method, path, undefined, headers, 30000),
     runs: name => { try { return fs.readFileSync(said(`${name}-runs`), "utf8").trim().split("\n").map(Number); } catch { return []; } },
     install: async (id, query = "") => (await request(listener, "POST", `kuvo/agents/api/integration/${id}/install${query}`, {}, headers, 60000)).json.data,
     cancel: id => request(listener, "DELETE", `kuvo/agents/api/integration/${id}/install`, undefined, headers, 30000),
@@ -167,4 +168,172 @@ test("an install Kuvo was restarted in the middle of starts again once, and then
   write(said("claude-ends"), "");
   assert.equal((await install("claude-code")).installed, true);
   assert.equal(fs.existsSync(marker), false);
+});
+
+test("OpenCode is found where its installer puts it, on no PATH too, and a failed one's details leave out its progress", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, install, standing, row } = await installers(t, () => ({ opencode: "" }));
+  const bin = path.join(box.root, ".opencode/bin");
+  write(said("opencode-program"), `#!/bin/sh
+case "$1" in --version) echo 2.6.7 ;; serve) echo "--hostname --port" ;; api) echo "GET an operation" ;; esac
+`);
+  // As its installer loads it with a bar, and says it knows no settings of this shell's.
+  const loads = `printf '##  10%%\\r####  60%%\\r######  100%%\\n' >&2; echo "No config file found for this shell."`;
+  write(said("opencode-installer"), `${loads}; exit 1\n`);
+  const failed = await install("opencode-agent");
+  assert.equal(failed.message, "OpenCode’s installer reported an error. Try again.");
+  assert.ok(failed.details.endsWith("terminal.\n\n######  100%\n\nNo config file found for this shell."), JSON.stringify(failed.details));
+  write(said("opencode-installer"), `${loads}; mkdir -p "${bin}"; cp "$HOME/opencode-program" "${bin}/opencode"; chmod 700 "${bin}/opencode"; exit 0\n`);
+  const done = await install("opencode-agent");
+  assert.deepEqual([done.installed, done.version, done.message], [true, "2.6.7", undefined], JSON.stringify(done));
+  assert.equal(await standing("opencode-agent"), undefined);
+  assert.notEqual((await row("opencode-agent")).state, "notInstalled");
+});
+
+test("half a program an install left is not installed: offered again, and said why, after a failure, a cancel and a restart", {
+  skip: process.platform === "win32", timeout: 90000,
+}, async t => {
+  const { box, said, runs, install, standing, row, cancel, restart } = await installers(t, () => ({ agy: "" }));
+  const agy = path.join(box.root, ".local/bin/agy"), asked = said("agy-asked");
+  // Its installer copies straight to where the program goes, and ends or hangs halfway.
+  const half = `printf '#!/bin/sh\\necho asked >>"${asked}"; exit 1\\n' >"${agy}"; chmod 700 "${agy}"`;
+  const missing = async why => {
+    const now = await row("antigravity");
+    assert.deepEqual([now.state, now.actions.map(action => action.id).includes("install")], ["notInstalled", true], why);
+  };
+  write(said("agy-installer"), `${half}; echo "No space left on device" >&2; exit 1\n`);
+  let ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.reason], [false, "noRoom"], JSON.stringify(ended));
+  await missing("After a failure.");
+  ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.reason, runs("agy").length], [false, "noRoom", 2], "Try Again runs its installer again.");
+  // Known by its file: the rows never run it again.
+  const times = () => fs.readFileSync(asked, "utf8").length, before = times();
+  for (let n = 0; n < 3; n++) await missing("Asked again.");
+  assert.equal(times(), before);
+
+  // Its installer says all is well, and it isn't.
+  write(said("agy-installer"), `${half}; exit 0\n`);
+  ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.message], [false, "Antigravity didn’t pass its check after the download. Try again."]);
+
+  // Given up halfway.
+  write(said("agy-installer"), `${half}; sleep 600\n`);
+  let going = install("antigravity");
+  await until(() => runs("agy").length === 4, "It never ran.");
+  await until(async () => fs.existsSync(agy), "It never got halfway.");
+  assert.equal((await row("antigravity")).state, "notInstalled", "While it's being written.");
+  assert.equal((await cancel("antigravity")).status, 200);
+  assert.equal((await going).cancelled, true);
+  await missing("After a cancel.");
+  await restart();
+  await missing("And by the next box.");
+
+  // Cut off by a restart, twice.
+  install("antigravity").catch(() => {});
+  const noted = () => { try { return JSON.parse(fs.readFileSync(path.join(box.home, "run/agents/installs/antigravity.json"), "utf8")).installer?.pid; } catch { return undefined; } };
+  await until(() => runs("agy").length === 5 && noted(), "It never ran again.");
+  const first = noted();
+  await restart();
+  await until(() => runs("agy").length === 6, "It never went on.");
+  await until(() => { const now = noted(); return now && now !== first; }, "It was never noted.");
+  await restart();
+  await until(async () => (await standing("antigravity"))?.state === "failed", "It never said so.");
+  await missing("After a second restart.");
+  assert.equal((await standing("antigravity")).message, "Kuvo started over while Antigravity was installing. Try again.");
+
+  write(said("agy-installer"), "\n");
+  ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.version], [true, "1.0.0"], JSON.stringify(ended));
+  assert.notEqual((await row("antigravity")).state, "notInstalled");
+  assert.equal(fs.existsSync(path.join(box.home, "run/agents/installs/halves.json")), false);
+
+});
+
+test("half a program from before this version, which can't even start, is offered to be installed", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, install, row, restart } = await installers(t, () => ({ agy: "" }));
+  const agy = path.join(box.root, ".local/bin/agy");
+  const whole = fs.openSync(process.env.KUVO_BOX_BIN, "r"), half = Buffer.alloc(300_000);
+  fs.readSync(whole, half);
+  fs.closeSync(whole);
+  write(agy, half, { mode: 0o700 });
+  await restart();
+  await until(async () => (await row("antigravity")).state === "notInstalled", "It still counts.", 20000);
+  assert.ok((await row("antigravity")).actions.some(action => action.id === "install"));
+  // One that starts, and ends without a version for a reason of its own, may be someone's: it stays.
+  write(agy, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  await restart();
+  await row("antigravity");
+  await new Promise(done => setTimeout(done, 4000));
+  assert.notEqual((await row("antigravity")).state, "notInstalled");
+  // Asked for by hand it's settled: that one is none, and its installer runs.
+  assert.equal((await install("antigravity")).version, "1.0.0");
+  assert.ok(fs.existsSync(said("agy-runs")));
+});
+
+test("a program the system killed as it was looked at is there again when Kuvo starts and when someone needs it", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, row, restart, request: ask } = await installers(t, () => ({ agy: "" }));
+  const short = said("memory-is-short"), agy = path.join(box.root, ".local/bin/agy");
+  const there = async () => (await row("antigravity")).state !== "notInstalled";
+  const refresh = () => ask("GET", "kuvo/agents/api/integration?fresh=1");
+  // (One look serves the reads of a while: long but in the last, which only reads the accounts.)
+  for (const [version, needs, serves] of [["2.0.0", restart, 600000], ["2.1.0", refresh, 600000], ["2.2.0", () => {}, 500]]) {
+    box.env.KUVO_TEST_LOOKS_AGAIN_MS = String(serves);
+    // As one just updated, on a computer out of memory.
+    write(short, "");
+    write(agy, `#!/bin/sh\n[ ! -f "${short}" ] || kill -9 $$\necho ${version}\n`, { mode: 0o700 });
+    await restart();
+    await until(async () => !await there(), "It was never found wanting.", 15000);
+    await new Promise(done => setTimeout(done, 700));
+    assert.equal(await there(), false, "Still killed.");
+    fs.rmSync(short);
+    await needs();
+    await until(there, `It stayed hidden: ${version}.`, 5000);
+    await until(async () => (await row("antigravity")).metadata.version === version, "Its version was never read.");
+  }
+});
+
+test("a session finds its agent's program again that the system killed as it was looked at", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, row, restart } = await installers(t, () => ({}));
+  const short = said("memory-is-short"), codex = path.join(box.root, ".local/bin/codex"), id = "ses_memoryWasShort";
+  box.env.KUVO_TEST_LOOKS_AGAIN_MS = "600000";
+  box.seed(id);
+  box.script("Hello", [["item/completed", { item: { type: "agentMessage", id: "m1", text: "Hello yourself." } }]]);
+  write(short, "");
+  const [first, ...rest] = fs.readFileSync(codex, "utf8").split("\n");
+  write(codex, [first, `if (process.argv[2] === "--version" && require("node:fs").existsSync(${JSON.stringify(short)})) process.kill(process.pid, "SIGKILL");`, ...rest].join("\n"), { mode: 0o700 });
+  await restart();
+  await until(async () => (await row("codex-cli")).state === "notInstalled", "It was never found wanting.", 15000);
+  await new Promise(done => setTimeout(done, 700));
+  fs.rmSync(short);
+  await box.prompt(id, "Hello");
+  assert.match(JSON.stringify(await box.idles(id)), /Hello yourself/);
+  assert.notEqual((await row("codex-cli")).state, "notInstalled");
+});
+
+test("while an install ends, no row says the agent isn't there with nothing under way", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { said, runs, install, row } = await installers(t, () => ({ claude: 'while [ ! -f "$HOME/claude-ends" ]; do sleep 0.02; done' }));
+  const going = install("claude-code");
+  await until(() => runs("claude").length === 1, "It never ran.");
+  let ended = false;
+  const seen = [];
+  const reads = Array.from({ length: 12 }, async (_, n) => {
+    await new Promise(done => setTimeout(done, n * 15));
+    while (!ended) seen.push(await row("claude-code"));
+  });
+  await new Promise(done => setTimeout(done, 300));
+  write(said("claude-ends"), "");
+  assert.equal((await going).installed, true);
+  ended = true;
+  await Promise.all(reads);
+  assert.deepEqual(seen.filter(row => row.state === "notInstalled" && !row.metadata.programInstall).length, 0, `of ${seen.length}`);
 });

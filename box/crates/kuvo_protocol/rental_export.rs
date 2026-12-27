@@ -58,7 +58,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // and line, its button, the question that confirms it), its size.
             ("planLine", serde_json::json!({"object":{"title":"string","words":"string"}})),
             ("notice", serde_json::json!({"object":{"title":"string","words":"string","billingLabel?":"string"}})),
-            ("cancel", serde_json::json!({"object":{"label":"string","title":"string","message":"string","heading":"string","line":"string"}})),
+            ("cancel", serde_json::json!({"object":{"label":"string","title":"string","message":"string","heading":"string","line":"string",
+                // (Others its subscription bills go on: it's cancelled by the sandbox's own route.)
+                "only?":"bool"}})),
             ("size", serde_json::json!("string")),
         ])?;
         }
@@ -74,7 +76,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         } else {
             fields.0.to_mut()
         };
-        add_fields(subscription, &[("granted", serde_json::json!("bool")), ("paid", paid_shape())])?;
+        // (`changes`: which plans it can change to now, as only what a change adds needs room.)
+        let room = serde_json::json!({"oneOf":[{"literal":"room"},{"literal":"sold_out"},{"literal":"sales_paused"}]});
+        add_fields(subscription, &[("granted", serde_json::json!("bool")), ("paid", paid_shape()),
+            ("changes", serde_json::json!({"object":{"starter?":room,"pro?":room,"max?":room}}))])?;
         let Some(Shape::Compound(Compound::OneOf(choices))) = subscription.iter_mut().find(|f| f.name == "sandbox").and_then(|f| f.shape.owned_mut()) else { return Err(mismatch().into()) };
         let Some(Shape::Compound(Compound::Object(sandbox))) = choices.to_mut().iter_mut().filter_map(Child::owned_mut).find(|choice| matches!(choice, Shape::Compound(Compound::Object(_)))) else { return Err(mismatch().into()) };
         add(sandbox, &[
@@ -85,6 +90,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Said by the box, as on the Computers row: a granted plan's one line.)
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
             ("resumable", serde_json::json!("bool")),
+            // (Cancelled by itself while the others of its subscription go on: when it stops.)
+            ("endsAt", serde_json::json!({"oneOf":["string","null"]})),
             ("paid", paid_shape()),
         ])?;
         // Every sandbox it bills (one checkout can buy several), each said the same way.
@@ -96,9 +103,18 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
                 ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
                 ("resumable", serde_json::json!("bool")),
+                ("endsAt", serde_json::json!({"oneOf":["string","null"]})),
                 ("paid", paid_shape()),
             ])?;
         }
+    }
+    // One of the sandboxes a subscription bills, cancelled while the others go on: it answers as
+    // cancelling the subscription does.
+    {
+        let whole = "POST kuvo/account/subscriptions/:id/cancel";
+        let mut one = answers.routes.iter().find(|route| route.route == whole).cloned().ok_or("no route cancels a subscription")?;
+        one.route = "POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel".into();
+        answers.routes.push(one);
     }
     // A sandbox checkout's spot while it's paid for, as the account service says it: held with the
     // time left, over, or never kept, and whether what it's for still fits.

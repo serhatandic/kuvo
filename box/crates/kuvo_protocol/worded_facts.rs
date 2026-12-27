@@ -168,6 +168,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 for rows in ["sessions", "lastSeenSessions"] {
                     time(answer, &["activity", rows, "*"], "sinceWords", "sinceShort")?;
                 }
+                add(answer, &["activity"], "lastFinished", r#""number""#)?;
+                add(answer, &["activity"], "awayName", r#""string""#)?;
+                add(answer, &["activity"], "awaySince", r#""number""#)?;
                 add(answer, &["activity"], "awayWords", r#""string""#)?;
                 // Its sessions and its commands, each section on one line.
                 add(answer, &["activity"], "line", LINE)?;

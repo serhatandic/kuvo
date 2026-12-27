@@ -24,28 +24,32 @@ struct Body<'a> {
 
 // Borrow the exact spelling of the choices and the retained edits. A
 // separator or a change of position must not make an old edit a new piece.
-fn choice_boundaries(raw: &RawValue, bytes: &[u8], ends: &mut Vec<usize>) {
+// A field goes with its name, so each is one piece in every version.
+fn choice_boundaries(kind: &str, raw: &RawValue, bytes: &[u8], ends: &mut Vec<usize>) {
     fn object(raw: &RawValue) -> BTreeMap<String, &RawValue> {
         serde_json::from_str(raw.get()).unwrap_or_default()
     }
-    let mut separate = |part: &RawValue| {
-        let start = part.get().as_ptr() as usize - bytes.as_ptr() as usize;
-        ends.extend([start, start + part.get().len()]);
+    let start = |part: &RawValue| part.get().as_ptr() as usize - bytes.as_ptr() as usize;
+    let end = |part: &RawValue| start(part) + part.get().len();
+    let fields = |map: &RawValue, ends: &mut Vec<usize>| {
+        let fields = object(map);
+        if !fields.is_empty() {
+            ends.push(start(map) + 1);
+            ends.extend(fields.values().map(|field| end(field)));
+        }
     };
     let entry = object(raw);
-    if let Some(value) = entry.get("value") {
-        for field in object(value).values() {
-            separate(field);
-        }
+    if kind == "setupChoices"
+        && let Some(value) = entry.get("value")
+    {
+        fields(value, ends);
     }
     let Some(edits) = entry.get("offlineEdits") else {
         return;
     };
     let history = object(edits);
     if let Some(extra) = history.get("additions") {
-        for field in object(extra).values() {
-            separate(field);
-        }
+        fields(extra, ends);
     }
     for list in ["versions", "choices", "receipts"] {
         let Some(items) = history.get(list) else {
@@ -55,13 +59,11 @@ fn choice_boundaries(raw: &RawValue, bytes: &[u8], ends: &mut Vec<usize>) {
             continue;
         };
         for item in items {
-            separate(item);
+            ends.extend([start(item), end(item)]);
             if list == "versions"
-                && let Some(fields) = object(item).get("fields")
+                && let Some(map) = object(item).get("fields")
             {
-                for field in object(fields).values() {
-                    separate(field);
-                }
+                fields(map, ends);
             }
         }
     }
@@ -91,8 +93,8 @@ fn pieces(bytes: &[u8]) -> Vec<&[u8]> {
     {
         ends.push(first);
     }
-    if let Some(choices) = body.replica.get("setupChoices") {
-        choice_boundaries(choices, bytes, &mut ends);
+    for (kind, entry) in &body.replica {
+        choice_boundaries(kind, entry, bytes, &mut ends);
     }
     ends.push(bytes.len());
     ends.sort_unstable();

@@ -31,7 +31,7 @@ pub(crate) fn opencode_start(found: &Found) -> OpenCodeStart {
         if !found.above.contains(level) || found.persons.as_ref().is_some_and(|persons| level.starts_with(persons)) {
             said.extend(["AGENTS.md", "CLAUDE.md", "CONTEXT.md"].iter().map(|name| level.join(name)).find(|file| file.is_file()));
         }
-        let within = if found.levels.contains(level) { &found.levels[0] } else { level };
+        let within = if level.starts_with(&found.top) { &found.top } else { level };
         let own = level.join(".opencode");
         for file in [level.join("opencode.json"), level.join("opencode.jsonc"), own.join("opencode.json"), own.join("opencode.jsonc")] {
             let settings = text(&file).ok().flatten().and_then(|text| match is_persons {

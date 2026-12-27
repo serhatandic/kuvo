@@ -277,6 +277,7 @@ impl PreparedSetup {
             forwarded_handover: None,
             next: Some(Instant::now()),
             next_edits: Some(Instant::now()),
+            edits_told: Default::default(),
             next_digest: Instant::now(),
             directory_expected: false,
             member_documents: HashMap::new(),

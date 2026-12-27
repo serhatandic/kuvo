@@ -177,6 +177,9 @@ pub(crate) struct Outgoing {
     pub queued_edit: Option<Envelope>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub recovery: Map<String, Value>,
+    /// When it was made (Unix ms), to go in the order they were. 0: by an earlier Kuvo.
+    #[serde(default)]
+    pub at: i64,
 }
 
 /// What a main computer says of a setting, or a value of one, its Kuvo doesn't know.
@@ -241,6 +244,14 @@ pub(crate) fn rows(files: &Files) -> Result<Vec<Outgoing>, Error> {
     Ok(rows)
 }
 
+/// Those the main computer has yet to answer, in the order they were made.
+pub(crate) fn waiting(files: &Files) -> Result<Vec<Outgoing>, Error> {
+    let mut waiting = rows(files)?;
+    waiting.retain(|row| row.queued_edit.is_some());
+    waiting.sort_by_cached_key(Outgoing::turn);
+    Ok(waiting)
+}
+
 /// Only startup reports in an otherwise empty setup. The caller has checked
 /// the accepted values in the link. Unreadable files still count as work.
 pub(crate) fn bootstrap_edit(files: &Files, name: &str) -> bool {
@@ -268,6 +279,11 @@ pub(crate) fn bootstrap_edit(files: &Files, name: &str) -> bool {
 }
 
 impl Outgoing {
+    /// Its place among those that wait.
+    pub(crate) fn turn(&self) -> (i64, String) {
+        (self.at, self.receipt["operation"].as_str().unwrap_or_default().to_owned())
+    }
+
     pub fn stage(
         files: &Files,
         link: &Link,
@@ -297,14 +313,8 @@ impl Outgoing {
                 Err(Error::Conflict)
             };
         }
-        if rows(files)?
-            .into_iter()
-            .filter(|row| row.queued_edit.is_some())
-            .count()
-            >= 200
-        {
-            return Err(Error::Capacity);
-        }
+        // (After the others that wait, also where the clock was set back.)
+        let last = waiting(files)?.last().map_or(0, |row| row.at);
         let outgoing = Self {
             format_version: 1,
             setup: setup.id.clone(),
@@ -321,6 +331,7 @@ impl Outgoing {
             }),
             submitter,
             recovery: Map::new(),
+            at: kuvo_store::now_ms().max(last + 1),
         };
         outgoing.keep(files)?;
         Ok(outgoing)
@@ -956,7 +967,7 @@ pub(crate) fn apply(
         .expect("saved outcome");
     outcome.offline_edit = Some(json!({"digest": digest, "decision": result}));
     outcome.mutation_digest = None;
-    next.check_capacity(link.room())?;
+    next.fit(link.room())?;
     Ok((Some(next), result))
 }
 

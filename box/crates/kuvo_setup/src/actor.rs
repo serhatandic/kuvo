@@ -748,6 +748,8 @@ struct Owner {
     forwarded_handover: Option<Handover>,
     next: Option<Instant>,
     next_edits: Option<Instant>,
+    /// The last edit told to the main computer, by its turn (`flush_edits`).
+    edits_told: (i64, String),
     next_digest: Instant,
     // The last complete inventory from each sender. Only an exact heartbeat
     // match can replay it through the ordinary document comparison.
@@ -1103,11 +1105,11 @@ impl Owner {
             return;
         }
         if let Command::Instructions { text } = command {
-            self.instructions(text, reply).await;
+            self.instructions(text, None, reply).await;
             return;
         }
         if let Command::QueueUse { enabled } = command {
-            self.queue_use(enabled, reply).await;
+            self.queue_use(enabled, None, reply).await;
             return;
         }
         if let Command::ComputerViaMain(request, by) = command {

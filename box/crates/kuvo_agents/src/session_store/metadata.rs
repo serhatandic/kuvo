@@ -154,7 +154,9 @@ impl SessionStore {
             if current == Some(&directory) && chat != current {
                 return Ok(header);
             }
+            let elsewhere = current != Some(&directory);
             let original = header.clone();
+            place.ready(folder)?;
             let previous = super::read_agent(folder)?;
             let mut agent = previous.clone();
             let threads = super::slots(folder, &super::SessionHeader {
@@ -203,24 +205,35 @@ impl SessionStore {
                     rules.splice(place..place, adding);
                 }
             }
-            // (Its undo notes go first: with an agent's new conversation they'd be of another one.)
-            let gone = place.change(folder, |undo| undo.clear())?;
-            super::undo_rows::Old::remove(&mut agent);
-            files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?)?;
-            if let Err(error) = files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header.clone()))?) {
-                // Best effort rollback on an ordinary failed header write; after
+            // (Undo's notes are of the files where it was: they go once it's in the new place, also if
+            // Kuvo stops in between.)
+            if elsewhere {
+                agent.insert(super::undo_rows::MOVING.into(), directory.into());
+            }
+            let moved = files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?).and_then(|()| {
+                #[cfg(test)]
+                super::undo_rows::tests::meanwhile(folder, "before its new place is saved");
+                files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header.clone()))?)
+            });
+            if let Err(error) = moved {
+                // Best effort rollback on an ordinary failed write; after
                 // a power cut the cleared native state is still safe in the old folder.
                 // Atomic writes can report a directory-sync failure *after*
                 // the rename. Never restore old native state over a possibly
                 // published new location.
                 if read_header(folder, &session).is_ok_and(|saved|
                     saved.is_some_and(|saved| saved.into_fields() == original))
+                    && super::read_agent(folder).is_ok_and(|saved| saved != previous)
                     && let Err(rollback) = files::write_atomic(&agent_path, &serde_json::to_vec(&previous)?)
-                        .and_then(|()| place.change(folder, |undo| undo.put_back(&gone)))
                 {
                     eprintln!("Couldn't restore the session's native state after a failed move: {rollback}");
                 }
                 return Err(error);
+            }
+            #[cfg(test)]
+            super::undo_rows::tests::meanwhile(folder, "before its notes go");
+            if let Err(error) = place.end_move(folder) {
+                eprintln!("Couldn't remove a moved session's older Undo notes: {error}. They go as it's next changed.");
             }
             Ok(header)
         }).await
