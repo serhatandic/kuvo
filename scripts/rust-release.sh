@@ -253,7 +253,9 @@ release() {
     [ -d "$bridge" ] || die "no bridge folder at $bridge."
     bridge=$(cd "$bridge" && pwd -P)
     clean_checkout || die "this checkout has changes not committed: a release is built from one commit."
-    commit=$(git rev-parse HEAD)
+    # (release.sh going on with a release it started names the commit that's from: only its own scripts changed since.)
+    head=$(git rev-parse HEAD)
+    commit=${RELEASE_COMMIT:-$head}
     dest="$OUT/$version"
     [ ! -e "$dest" ] || die "$dest is there already: a staged release is never replaced."
     bridge_says=$(check_bridge "$bridge" "$version")
@@ -291,7 +293,7 @@ release() {
             KUVO_HEAVY_PRIORITY="$priority" GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 \
             ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter \
                 -p kuvo_keeper --bin kuvo-keeper --target "$1" --target "$2"
-        if [ "$(git rev-parse HEAD)" != "$commit" ] || ! clean_checkout; then
+        if [ "$(git rev-parse HEAD)" != "$head" ] || ! clean_checkout; then
             die "the checkout changed while it built: nothing staged."
         fi
 
