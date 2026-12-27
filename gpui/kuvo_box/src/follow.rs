@@ -473,6 +473,31 @@ impl BoxClient {
         self.follow_conversation_on(session, None, timing)
     }
 
+    /// On the owning computer, only for a command marked outputDeferred.
+    /// The line applies every change even if the view skips a frame.
+    pub fn follow_step_output(&self, session: &str, row: &str, call: &str) -> Follow<Followed<(String, bool)>> {
+        use crate::paths::query_value;
+        let route = format!("kuvo/agents/api/event?session={}&step={}&call={}",
+            query_value(session), query_value(row), query_value(call));
+        let line = self.line();
+        let last = Mutex::new(String::new());
+        on_line(move |latest| line.watch(route, move |said| match said {
+            Said::Data(event) if event["type"] == "output" => {
+                let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+                match kuvo_wire::page::output::apply(&last, &event["data"]) {
+                    Some(text) => {
+                        *last = text.clone();
+                        latest.put(Followed::Now((text, event["data"]["done"] == true)));
+                    }
+                    None => latest.put(Followed::Failed(Error::Unreadable)),
+                }
+            }
+            Said::Data(event) if event["type"] == "output.unavailable" => latest.put(Followed::Failed(Error::Unreadable)),
+            Said::Refused(refusal) => latest.put(Followed::Failed(Error::Refused(refusal))),
+            _ => {}
+        }))
+    }
+
     /// Carry the computer from the start or sidebar row through the nearest box's open.
     pub fn follow_conversation_on(&self, session: &str, computer: Option<&str>, timing: Timing) -> Follow<ConversationUpdate> {
         let computer = computer.map(str::to_owned);
@@ -642,7 +667,7 @@ impl Shown {
 const READ: usize = 100;
 
 fn earlier_page(client: &BoxClient, location: &messages::Location, place: Where, session: &str, cursor: &str) -> crate::Result<(Vec<Message>, Option<String>)> {
-    let page: Page = client.get(&location.message_route(session, messages::earlier_route(place, session, cursor, READ)))?;
+    let page: Page = client.get(&client.page_route(location.message_route(session, messages::earlier_route(place, session, cursor, READ))))?;
     let earlier = page.earlier(READ);
     Ok((page.data, earlier))
 }
@@ -1183,7 +1208,7 @@ fn watch_conversation(client: &BoxClient, location: &messages::Location, session
     let (theirs, told) = (shown.clone(), latest.clone());
     let elsewhere = matches!(location, messages::Location::Peer { .. });
     let events = format!("{}?session={}&changes=append", place.events_route(), crate::paths::query_value(session));
-    client.line().watch(location.read_route(session, events, "events?changes=append"), move |said| {
+    client.line().watch(client.page_route(location.read_route(session, events, "events?changes=append")), move |said| {
         let again = match said {
             Said::Data(event) => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

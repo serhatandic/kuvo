@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Reading a conversation on another computer uses less data. A command sends its output while you have its step open and stops when you close it.
+
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.
 
 - A busy main computer remembers which Work Queue edits it refused until the requests expire or Kuvo restarts. A late copy of a request gets the same answer.

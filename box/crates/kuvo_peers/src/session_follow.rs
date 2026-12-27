@@ -302,6 +302,9 @@ pub(crate) async fn own_conversation(
                             .append_pair("session", session).append_pair("changes", "append").finish();
                         route.push('?');
                         route.push_str(&scope);
+                        if query_value(query, "outputs").as_deref() == Some("folded") {
+                            route.push_str("&outputs=folded");
+                        }
                     }
                     scoped_events(read(route).await, session)
                 }

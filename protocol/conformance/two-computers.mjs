@@ -28,6 +28,7 @@ import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { claudeEnvironment, seedSession, streams, result, toolResult, stopPids } from "./claude.mjs";
 import { standInCodex, seedCodexSession } from "./codex.mjs";
+import { seedLongConversation } from "./long-conversation.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { openCodeEnv, openCodeProgram, opencodePid } from "./opencode-model.mjs";
 import { fileURLToPath } from "node:url";
@@ -227,6 +228,12 @@ try {
           running[on] = computers[on].start();
           await running[on].ready();
         }
+      } else if (call === "agents.archive") {
+        assert.equal(running[on], null);
+        const { home, agents } = computers[on];
+        const [session, bot, others = 0] = args;
+        for (let i = 0; i < others; i++) agents.seed(`ses_previous${i}`, { title: `Earlier conversation ${i}` });
+        result = seedLongConversation(home, session, { bot, rows: 100_000, bytes: 240_000_000 }).bytes;
       } else if (object === "artifacts") {
         assert.ok(typeof artifacts[method] === "function", `There's no ${call}.`);
         result = artifacts[method](computers[on].home, ...args);

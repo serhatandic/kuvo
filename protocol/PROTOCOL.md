@@ -1360,6 +1360,28 @@ JSON, including quotes for a string. A missing part or failed check asks for the
 keeping the displayed content until it arrives. An ordinary whole turn still ends with a page
 read for the final outcome and marks. Nothing about how a page is stored or verified changes.
 
+A reader that can load one command separately adds `outputs=folded` to its open, message
+pages and single-conversation `changes=append` subscription. The nearest computer passes the
+option through. A folded shell step keeps its command, label and outcome. Its
+`state.metadata.outputDeferred: true` takes the place of printed words, including text in
+the final result. Further output alone leaves that row unchanged. Older owners ignore the
+option. Readers ask separately only for steps that actually have the marker.
+
+While the step is expanded the reader watches
+`kuvo/agents/api/event?session=<session>&step=<message>&call=<tool>` on the owner.
+The owner checks the same visibility as a page and sends `output` events at most once per
+250 ms. Each event carries either `data.text` for a first or replacement tail, or
+`data.{from,at,check,delta}`. Keep the UTF-8 bytes from `from` inclusive to `at` exclusive
+of the previous tail, check that string as above, then append `delta`. If the check fails,
+discard the change. Reopening starts with a complete tail. `done: true` marks the last
+update. `output.unavailable` means the step could not be read. Closing the step, hiding
+the conversation or receiving the last answer releases the subscription.
+
+A message page reads at most 500 rows per batch. A folded page allows 100 × 4 KiB of
+row JSON, a legacy page 100 × (30,000 + 4,096) bytes. A single row always fits on its
+own. A jump has a budget for each direction. Follow the returned cursor even for a short
+page.
+
 In a bot's own chat the box decides once what each turn is, for its pages, its notices, its
 list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
 they didn't start, only what is for them is on a page: words the bot marked for them, a question, a

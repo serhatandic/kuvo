@@ -337,6 +337,7 @@ pub struct Transcript {
     entries: Rc<Vec<Entry>>,
     read: Load<()>,
     open: HashSet<Fold>,
+    outputs: crate::conversation::command_output::Outputs,
     scroll: gpui::ScrollHandle,
     selection: SelectionState,
     on_screen: bool,
@@ -346,7 +347,7 @@ pub struct Transcript {
 
 impl Transcript {
     pub fn new(client: BoxClient, live: bool, session: String, _cx: &mut Context<Self>) -> Transcript {
-        Transcript { client, live, session, entries: Rc::default(), read: Load::Loading, open: HashSet::new(), scroll: gpui::ScrollHandle::new(), selection: SelectionState::new(), on_screen: false, _follow: None, _task: None }
+        Transcript { client, live, session, entries: Rc::default(), read: Load::Loading, open: HashSet::new(), outputs: Default::default(), scroll: gpui::ScrollHandle::new(), selection: SelectionState::new(), on_screen: false, _follow: None, _task: None }
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -358,6 +359,7 @@ impl Transcript {
             return;
         }
         self.on_screen = on_screen;
+        self.follow_outputs(cx);
         if let Some(follow) = &self._follow {
             follow.set_visible(on_screen);
             return;
@@ -377,7 +379,7 @@ impl Transcript {
             }
             return;
         }
-        let follow = self.client.follow_conversation(&self.session, Timing::default());
+        let follow = self.client.clone().folded_commands().follow_conversation(&self.session, Timing::default());
         let updates = follow.updates().clone();
         self._follow = Some(follow);
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -394,6 +396,7 @@ impl Transcript {
             ConversationUpdate::Conversation(conversation) => {
                 let (entries, _) = entries::entries(conversation);
                 self.entries = Rc::new(entries);
+                self.follow_outputs(cx);
                 self.read = Load::Ready(());
                 self.scroll.scroll_to_bottom();
             }
@@ -404,6 +407,20 @@ impl Transcript {
         cx.notify();
     }
 
+    fn follow_outputs(&mut self, cx: &mut Context<Self>) {
+        let entries = Rc::make_mut(&mut self.entries);
+        if !self.on_screen || !self.live {
+            self.outputs.clear(entries);
+            return;
+        }
+        let start = entries.len().saturating_sub(ROWS_MOST);
+        self.outputs.show(&self.client, &self.session, &self.open, &mut entries[start..], cx,
+            |view, key, text| {
+                let entries = Rc::make_mut(&mut view.entries);
+                view.outputs.update(entries, key, text);
+            });
+    }
+
     fn row(&self, ix: usize, view: &Entity<Transcript>, cx: &App) -> AnyElement {
         let Some(entry) = self.entries.get(ix) else { return div().into_any_element() };
         let weak = view.downgrade();
@@ -412,6 +429,7 @@ impl Transcript {
                 if !this.open.remove(&fold) {
                     this.open.insert(fold);
                 }
+                this.follow_outputs(cx);
                 cx.notify();
             })
             .ok();

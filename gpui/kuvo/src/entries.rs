@@ -332,6 +332,31 @@ impl Entry {
         self.line().filter(|(turn, _)| open.contains(&Fold::Turn((*turn).to_owned())))
     }
 
+    /// Both the turn and the individual step use the same output for
+    /// selection and drawing. Leave the transcript revision untouched.
+    pub(crate) fn draw_output(&mut self, fold: &Fold, call: &str, text: Option<&str>) {
+        let Fold::Step(row, n) = fold else { return };
+        let slot = match self {
+            Entry::Count(count) => count.did.items.iter_mut().find(|d| d.step.id == *row && d.n == *n).map(|d| &mut d.step),
+            Entry::Working(live) => live.did.items.iter_mut().find(|d| d.step.id == *row && d.n == *n).map(|d| &mut d.step),
+            Entry::Steps { items, .. } => items.iter_mut().find(|(step, at)| step.id == *row && at == n).map(|(step, _)| step),
+            _ => None,
+        };
+        if let Some(step) = slot
+            && let Content::Tool { id, state, failure, .. } = &mut Rc::make_mut(step).content[*n]
+            && id == call && state["metadata"]["outputDeferred"] == true
+        {
+            if let Some(text) = text {
+                state["metadata"]["output"] = text.into();
+            } else if let Some(metadata) = state["metadata"].as_object_mut() {
+                metadata.remove("output");
+            }
+            if let Some(failure) = failure {
+                failure.error = text.unwrap_or(&failure.line).to_owned();
+            }
+        }
+    }
+
     /// Whether `fold` is in this row, which is drawn again as it opens or closes.
     pub fn holds(&self, fold: &Fold) -> bool {
         match (self, fold) {
@@ -2457,7 +2482,8 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             let fold = Fold::Step(step.id.clone(), n);
             // (What it brought back for itself shows once it's opened, and so does why it failed.)
-            let opens = shown.is_some() || error.is_some() || not_done.is_none() && pictures::has_own(name, state);
+            let opens = matches!(name.as_str(), "shell" | "bash") && state["metadata"]["outputDeferred"] == true
+                || shown.is_some() || error.is_some() || not_done.is_none() && pictures::has_own(name, state);
             let opened = opens && open.contains(&fold);
             // A file it read or changed opens in its own tab in the side panel, by its name.
             let file = looks.file_actions.preview_file.clone().and_then(|preview| step_file(name, state).map(|path| (path, preview)));
@@ -3207,6 +3233,12 @@ fn tool_error(state: &Value) -> Option<String> {
 /// note. A file read, or a step that's still running, shows nothing more.
 pub fn details(name: &str, state: &Value) -> Option<Details> {
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");
+    if state["metadata"]["outputDeferred"] == true && let Some(text) = state["metadata"]["output"].as_str() {
+        return Some(Details::Output {
+            command: state.pointer("/input/command").and_then(Value::as_str).map(|s| s.trim().to_owned()),
+            text: text.to_owned(),
+        });
+    }
     if matches!(status, "running" | "streaming" | "pending") {
         // (A command shows what it's printed so far.)
         return live_output(name, state).map(|text| Details::Output {

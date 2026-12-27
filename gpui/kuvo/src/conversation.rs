@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+pub(crate) mod command_output;
 mod edit_sent;
 mod find;
 mod queue_removal;
@@ -264,6 +265,7 @@ pub struct ConversationView {
     asked_earlier: Rc<RefCell<Option<String>>>,
     /// Thinking blocks and tool steps opened, outputs shown whole, and message lines opened.
     open: HashSet<Fold>,
+    outputs: command_output::Outputs,
     /// The questions of its sessions still waiting on it, opened for them until they're answered
     /// ([`ConversationView::keep_asks_open`]).
     waiting_asks: Rc<HashSet<Fold>>,
@@ -486,6 +488,7 @@ impl ConversationView {
             settled: None,
             asked_earlier: Rc::default(),
             open: HashSet::new(),
+            outputs: command_output::Outputs::default(),
             waiting_asks: Rc::default(),
             stood: Vec::new(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
@@ -611,8 +614,11 @@ impl ConversationView {
                 if let Some(follow) = &self.follow { follow.set_visible(true); }
                 self.bars.update(cx, |bars, cx| bars.follow_background(cx));
                 self.follow_details(cx);
+            } else {
+                self.follow_outputs(cx);
             }
         } else if !self.paused && self.hide.is_none() {
+            self.outputs.clear(&mut self.entries);
             let wait = cx.background_executor().timer(HIDE_AFTER);
             self.hide = Some(cx.spawn(async move |this, cx| {
                 wait.await;
@@ -628,6 +634,7 @@ impl ConversationView {
     }
 
     fn stop_details(&mut self) {
+        self.outputs.clear(&mut self.entries);
         self._queue_follow = None;
         self._queue_task = None;
         self._asks_follow = None;
@@ -635,6 +642,7 @@ impl ConversationView {
     }
 
     fn follow_details(&mut self, cx: &mut Context<Self>) {
+        self.follow_outputs(cx);
         self.follow_project(cx);
         // What it asks, as the box words it, now and as it changes.
         let asks = self.edit_computer.as_deref().map_or_else(|| self.client.follow_asks(&self.session), |computer| self.nearest.follow_peer_asks(&self.session, computer));
@@ -2082,7 +2090,7 @@ impl ConversationView {
     }
 
     fn follow_messages(&mut self, cx: &mut Context<Self>) {
-        let follow = self.nearest.follow_conversation_on(&self.session, self.edit_computer.as_deref(), Timing::default());
+        let follow = self.nearest.clone().folded_commands().follow_conversation_on(&self.session, self.edit_computer.as_deref(), Timing::default());
         self.take_from(follow.updates().clone(), cx);
         self.follow = Some(Rc::new(follow));
     }
@@ -2284,6 +2292,7 @@ impl ConversationView {
         self.edit_sent_read(cx);
         self.keep_asks_open(cx);
         self.note_printing();
+        self.follow_outputs(cx);
         self.note_sent(cx);
         self.find_pictures();
         self.read_pictures(cx);
@@ -2953,6 +2962,7 @@ impl ConversationView {
                 _ => true,
             });
         }
+        self.follow_outputs(cx);
         self.fold_changed(&fold);
         // (A step opened shows what it brought back for itself.)
         self.find_pictures();
@@ -2980,6 +2990,7 @@ impl ConversationView {
         }
         self.fold_changed(&fold);
         self.open.insert(fold);
+        self.follow_outputs(cx);
         self.find_pictures();
         self.read_pictures(cx);
         cx.notify();

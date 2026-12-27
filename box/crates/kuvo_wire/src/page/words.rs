@@ -318,10 +318,7 @@ pub fn restore_tool(next: &mut Value, shown: &Value, data: &Value) -> Option<()>
     }
     if let Some(append) = data.get("output") {
         let previous = shown["metadata"]["output"].as_str()?;
-        let at = usize::try_from(append["at"].as_u64()?).ok()?;
-        let prefix = previous.get(..at)?;
-        checked(&Value::String(prefix.to_owned()), &append["check"]).then_some(())?;
-        let output = prefix.to_owned() + append["delta"].as_str()?;
+        let output = super::output::apply(previous, append)?;
         if append["result"] == true {
             next.get_mut("content")?.get_mut(0)?.as_object_mut()?.insert("text".into(), output.into());
         } else {

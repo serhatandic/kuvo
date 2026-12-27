@@ -540,3 +540,34 @@ pairs triggered full copies before the change and none did afterwards.
 The last row is in `setup-choices.test.mjs`. It compares the pair with a
 single edit on the same connection, checks both choices and the untouched
 list in the member's signed copy, then drops a change and reconnects.
+
+## Command output in a conversation
+
+The sender's `session` counter includes every answer on the paired app connection.
+The ordinary conversation on a different computer follows its nearest resident
+(`sessionFollow`). Activity has its own subscription. A total for the paired connection
+cannot by itself identify the listener. A model picker on beta 104 could hear every
+conversation. Beta 105 limits that subscription to model events. In a separate replay
+with only that listener and Activity on the remote app, 97,027,086 bytes became 3,013
+in a minute. The Activity clock measurements above are independent, too.
+
+In `two_computers/traffic.rs`, a scripted command adds one 15-byte line every 20 ms
+to an already full 30,000-character tail. The paired client watches the conversation
+and Activity. The bot already has 100,000 messages totalling about 240 MB. These are
+the owner's bytes for 3,000 updates, from the start of printing through completion.
+The relay column includes other mail. The two topic columns measure the line before
+transport framing.
+
+| Owner and reader | Seconds | Relay bytes | Conversation bytes | Activity bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Beta 104 owner | 60.37 | 97,078,383 | 96,943,348 | 909 |
+| Beta 105 owner | 60.20 | 97,069,032 | 96,935,621 | 405 |
+| Both understand folded commands | 60.42 | 7,128 | 2,287 | 405 |
+
+The old append was valid only while the whole prefix still matched. After 29,681 bytes
+five more cost 431 bytes direct. After 30,000 they cost 30,350 direct or 18,028 through
+the nearest computer. It only takes one busy command to reach that point, even in a
+new conversation. With `outputs=folded`, a command sends its label, the first indication
+that there's output and its end. Opening it reads one tail (32,115 bytes with 2,000 escaped
+line ends). Another 100 lines took 3,327 bytes in nine updates over two seconds. The
+test checks the resulting words, the cadence, closure and reopening after completion.

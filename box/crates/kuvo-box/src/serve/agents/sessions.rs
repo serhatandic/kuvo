@@ -1443,7 +1443,8 @@ pub(crate) fn register(
                 return find(&engine, &id, words, &query).await;
             }
             let first_page = query.after.is_none() && query.around.is_none();
-            let pages = Pages { sessions: &sessions, engine: &engine, id: &id };
+            let pages = Pages { sessions: &sessions, engine: &engine, id: &id,
+                folded: super::rows::output::requested(&call.request.path) };
             let (data, after, later) = match &query.around {
                 Some(message) => pages.around(message, query.limit).await?,
                 None => {
@@ -1508,6 +1509,7 @@ async fn find(engine: &kuvo_engine::Engine, id: &str, words: &str, query: &Trans
 
 /// A conversation's rows, a page at a time, as clients are shown them.
 struct Pages<'a> {
+    folded: bool,
     sessions: &'a SessionStore,
     engine: &'a kuvo_engine::Engine,
     id: &'a str,
@@ -1517,7 +1519,10 @@ impl Pages<'_> {
     /// The rows after row `after` in `order`, and the last one read, where there's more. (A bot's
     /// page holds what's for the person: read on past its quiet work, so there is something on it.)
     async fn read(&self, mut after: Option<String>, limit: u32, order: MessageOrder) -> Result<(Vec<Value>, Option<String>), Refusal> {
-        let (mut data, mut read) = (Vec::new(), 0);
+        let (mut data, mut read) = (Vec::<Value>::new(), 0);
+        // A screen of 100 folded steps. An older reader also needs room for
+        // the text of each result. Always let one indivisible row through.
+        let mut room = if self.folded { 100 * 4096 } else { 100 * (30_000 + 4096) };
         loop {
             let mut page = self
                 .sessions
@@ -1538,7 +1543,21 @@ impl Pages<'_> {
             let rows = page.messages.len();
             let shown = self.engine.shown_page(self.id, page.messages).await;
             let whole = shown.len() == rows;
-            data.extend(shown);
+            for mut row in shown {
+                if self.folded {
+                    for part in row.get_mut("content").and_then(Value::as_array_mut).into_iter().flatten() {
+                        super::rows::output::fold(part);
+                    }
+                }
+                let size = row.to_string().len() + 1;
+                if (size > room || data.len() >= limit as usize)
+                    && let Some(last) = data.last().and_then(|row| row["id"].as_str()).map(str::to_owned)
+                {
+                    return Ok((data, Some(last)));
+                }
+                room = room.saturating_sub(size);
+                data.push(row);
+            }
             if whole || after.is_none() || data.len() >= limit as usize || read >= READ_ON {
                 return Ok((data, after));
             }
@@ -1626,7 +1645,8 @@ impl TranscriptQuery {
         let limit = get("limit")
             .and_then(|limit| limit.trim().parse::<u32>().ok())
             .filter(|limit| *limit != 0)
-            .unwrap_or(100);
+            .unwrap_or(100)
+            .min(500); // Same upper bound as sessions/:session/open.
         Self {
             after,
             limit,

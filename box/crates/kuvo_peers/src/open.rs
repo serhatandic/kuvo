@@ -44,7 +44,10 @@ pub(crate) async fn open(
         .filter(|limit| *limit > 0)
         .unwrap_or(PAGE)
         .min(MOST);
-    let newest = format!("limit={limit}&order=desc");
+    let mut newest = format!("limit={limit}&order=desc");
+    if query_value(query, "outputs").as_deref() == Some("folded") {
+        newest.push_str("&outputs=folded");
+    }
     let location = {
         let computer = query_value(query, "computer");
         match crate::routes::location(reader, session, false, computer.as_deref()).await {
