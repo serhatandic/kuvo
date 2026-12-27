@@ -106,7 +106,8 @@ export async function undoDoubledLicences(deps: Deps): Promise<void> {
       subscriptionId: id,
       payments: refund_payments,
       tries: refund_tries,
-      used: () => false,
+      // (A period that was over before the second came was paid for once.)
+      used: (payment) => payment.periodEnd !== null && payment.periodEnd <= created_at,
       tooSoon: deps.clock.now() - created_at < DAY,
       savePayments: (chosen) => { deps.db.run("UPDATE doubled_licences SET refund_payments = ?2 WHERE subscription_id = ?1", id, chosen); },
       begun: () => post(deps, `kuvo-licence-twice-${id}`, licencePaidTwiceMail(email)),

@@ -134,6 +134,24 @@ for (const cancelled of ["first", "second"] as const) {
   });
 }
 
+it("the first was set to cancel before the second was paid: it's still paid twice, and only the period both cover goes back", async () => {
+  const email = "ended@example.com";
+  const token = await signIn(email);
+  const [month, year] = [await open(token, "monthly"), await open(token, "yearly")];
+  const first = await pay(month.json.checkoutUrl);
+  clock.at = creem().sub(first).periodEnd;
+  await deliver(creem().renew(first));
+  await deliver(creem().setStatus(first, "scheduled_cancel"));
+  clock.advance(DAY);
+  const second = await pay(year.json.checkoutUrl);
+  await minuteJob();
+  assert.deepEqual([creem().sub(first).status, creem().sub(second).status], ["canceled", "active"]);
+  const paid = (id: string) => [...creem().payments.values()].filter((p) => p.subscription === id).map((p) => p.status);
+  assert.deepEqual([paid(first), paid(second)], [["paid", "refunded"], ["paid"]]);
+  matches((await call("GET", "/v1/licence", { token })).json, { active: true, subscriptionId: second });
+  assert.equal(paidTwice(email).length, 1);
+});
+
 it("Creem never lists one's payment: neither is ended on a guess, and the owner hears once a day", async () => {
   const token = await signIn("unlisted@example.com");
   const [year, month] = [await open(token, "yearly"), await open(token, "monthly")];
