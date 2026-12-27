@@ -332,3 +332,31 @@ for (const reason of ["late renewal", "resubscription"]) it(`a ${reason} cannot 
   assert.equal(r.machine.state, "ready");
   assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 1);
 });
+
+it("a failed machine marked for release cannot join even across a restart", async () => {
+  await setCapacity(1);
+  const token = await signIn("join@example.com");
+  const { sandboxId } = await buy(token,"starter");
+  const path = "/v1/rentals/" + sandboxId;
+  const setupId = "owner";
+  const send = (name: string, body: object) => call("POST", path + "/" + name, {token,body});
+  await send("bind",{setupId});
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const {computerKey} = (await call("GET",path,{token})).json;
+  assert.equal((await send("bind",{setupId, computerKey, invitation:"invite"})).status,200);
+  const [machine] = boat().machines.values();
+  machine.state = "error";
+  boat().holdDeletes = true;
+  await minuteJob();
+  assert.ok(boat().calls.some(c => c.method === "DELETE"));
+  await restart();
+  assert.notEqual((await send("joined",{setupId,computerKey})).status,200);
+  boat().holdDeletes = false;
+  clock.advance(2 * MINUTE);
+  await minuteJob();
+  await minuteJob();
+  assert.equal(boat().machines.has(machine.id),false);
+  assert.equal((await call("GET",path,{token})).json.joined,false);
+  assert.equal(boat().machines.size,1);
+});

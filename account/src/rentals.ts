@@ -709,12 +709,17 @@ export class Rentals {
     // be waiting for its owner to join it and must keep its disk.
     const staleClaim = row.guest_key === null && row.joined_at === null && row.create_body !== null &&
       (!row.create_started || (row.claim_until !== null && row.claim_until <= now));
-    const failed = info.state === "error" || staleClaim;
+    const failed = info.state === "error" || staleClaim || row.phase === "deleting";
     if (failed || info.state === "gone") {
       if (row.joined_at === null) {
         // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
         // few times in a row at most.
-        if (failed) await provider.release(row.machine_id!, "failed_init");
+        if (failed && info.state !== "gone") {
+          // Revoke the invitation, guest and claim together BEFORE deletion.
+          // Even a restart or a late ready response cannot let this machine join.
+          this.update(id, "phase='deleting', guest_key=NULL, invitation=NULL, invitation_until=NULL, claim_hash=NULL, claim_until=0");
+          await provider.release(row.machine_id!, "failed_init");
+        }
         const inRow = (this.failedMakes.get(id) ?? 0) + 1;
         this.failedMakes.set(id, inRow);
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);

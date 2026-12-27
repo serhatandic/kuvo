@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A sandbox that failed to start can no longer join your setup while it’s being removed.
+
 - If the first payment list is empty after a sandbox fails to start, Kuvo keeps checking for a charge to refund.
 
 - Export Data waits for a newly stopped sandbox’s file list and refuses a link to an older copy.
