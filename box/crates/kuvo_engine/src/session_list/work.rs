@@ -35,7 +35,7 @@ pub(super) fn listed_work(session: &Session) -> Option<Value> {
     if bot.is_none() && !(parent && !hidden) {
         return None;
     }
-    let data = &session.extra;
+    let data = &session.header;
     let model = &data.get("model").cloned().unwrap_or_default();
     let mut row = json!({ "idle": session.time.idle, "outcome": data.get("outcome") });
     if let (Some(id), Some(provider)) = (text(model.get("id")), text(model.get("providerID"))) {
