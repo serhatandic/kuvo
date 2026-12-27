@@ -128,14 +128,14 @@ fn the_editor_picked_is_kept_and_names_files_open_button(cx: &mut TestAppContext
     // A file of this Mac's computer opens in it, from Files.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-alt-f");
+    cx.simulate_keystrokes("secondary-alt-f");
     cx.run_until_parked();
     let root = kuvo::stand_in::git::website();
     click(cx, &format!("tree-{root}/README.md"));
     assert!(shown(cx, "file-open-in"));
     let named = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file().unwrap().read(cx).editor().map(|editor| editor.name.clone()));
-    // (TextEdit is on every Mac.)
-    assert_eq!(named.as_deref(), Some("TextEdit"));
+    // TextEdit is on every Mac. Elsewhere the saved choice is unavailable and Open uses the default.
+    assert_eq!(named.as_deref(), cfg!(target_os = "macos").then_some("TextEdit"));
     // Back to each file's own app: the button opens with it.
     cx.update(|_, cx| yours::change(yours::Change::Editor(None), cx));
     cx.run_until_parked();
@@ -166,7 +166,7 @@ fn another_computers_file_has_no_open_button(cx: &mut TestAppContext) {
         workspace.open_read_at_once("ses_signup", window, cx);
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-alt-f");
+    cx.simulate_keystrokes("secondary-alt-f");
     cx.run_until_parked();
     let root = kuvo::stand_in::git::website();
     click(cx, &format!("tree-{root}/README.md"));
@@ -197,10 +197,20 @@ fn each_kind_of_notification_is_on_or_off_and_kept(cx: &mut TestAppContext) {
     assert!(!shown(cx, "row-notify-system"));
     settings(&workspace, cx).update(cx, |view, cx| view.set_notifications_refused(true, cx));
     cx.run_until_parked();
-    let (system, first) = (bounds(cx, "row-notify-system").expect("why nothing notifies"), bounds(cx, "row-notify-finished").unwrap());
-    assert!(system.bottom() < first.top());
-    click(cx, "row-notify-system-allow");
-    assert!(cx.opened_url().is_some_and(|url| url.starts_with("x-apple.systempreferences:com.apple.Notifications-Settings.extension")));
+    // Linux desktops have no shared settings URL. Windows and macOS each have their own.
+    #[cfg(target_os = "linux")]
+    assert!(!shown(cx, "row-notify-system"));
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let (system, first) = (bounds(cx, "row-notify-system").expect("why nothing notifies"), bounds(cx, "row-notify-finished").unwrap());
+        assert!(system.bottom() < first.top());
+        click(cx, "row-notify-system-allow");
+        let url = cx.opened_url().unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(url.starts_with("x-apple.systempreferences:com.apple.Notifications-Settings.extension"));
+        #[cfg(windows)]
+        assert_eq!(url, "ms-settings:notifications");
+    }
     settings(&workspace, cx).update(cx, |view, cx| view.set_notifications_refused(false, cx));
     cx.run_until_parked();
     assert!(!shown(cx, "row-notify-system"));
@@ -217,7 +227,7 @@ fn the_theme_picked_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext
     assert!(cx.update(|_, cx| kuvo_ui::ActiveTheme::theme(cx).appearance.is_dark()));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::Dark));
     // ⌘⇧L is kept too.
-    cx.simulate_keystrokes("cmd-shift-l");
+    cx.simulate_keystrokes("secondary-shift-l");
     cx.run_until_parked();
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::Light));
     // A Mac in dark mode still opens in your pick.
@@ -301,7 +311,7 @@ fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx
     let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!((&kept["appearance"]["theme"], &kept["appearance"]["lightTheme"], &kept["appearance"]["darkTheme"]), (&json!("dark"), &json!("paper"), &json!("dusk")));
     // ⌘⇧L turns it light, in Paper, not Kuvo Light.
-    cx.simulate_keystrokes("cmd-shift-l");
+    cx.simulate_keystrokes("secondary-shift-l");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "paper");
     // The next run opens in what was kept: as `main.rs` opens, your settings read before any
@@ -313,7 +323,7 @@ fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx
         Theme::init(yours::appearance(Appearance::Dark, cx), cx);
     });
     assert_eq!(theme_id(cx), "paper");
-    cx.simulate_keystrokes("cmd-shift-l");
+    cx.simulate_keystrokes("secondary-shift-l");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "dusk");
 }
@@ -1634,7 +1644,7 @@ fn a_side_panel_first_opens_on_the_tab_last_open_anywhere(cx: &mut TestAppContex
         workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
         cx.run_until_parked();
         if !workspace.read_with(cx, |workspace, _| workspace.is_panel_open()) {
-            cx.simulate_keystrokes("cmd-alt-0");
+            cx.simulate_keystrokes("secondary-alt-0");
             cx.run_until_parked();
         }
         workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()))
@@ -1715,13 +1725,15 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert_eq!(groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), cards.map(|id| title(id).unwrap().0));
     let query = |id: &str| title(id).unwrap().1.to_lowercase();
     let picker = &groups[3].rows;
-    let run = picker.iter().find(|row| row.keys == Keys::Range("⌘1".into(), "⌘9".into())).expect("numbered picker");
+    let (command, pin) = if cfg!(target_os = "macos") { ("⌘", "⌘") } else { ("⌃", "⌥") };
+    let numbers = |modifier| Keys::Range(format!("{modifier}1"), format!("{modifier}9"));
+    let run = picker.iter().find(|row| row.keys == numbers(command)).expect("numbered picker");
     assert!(picker.iter().any(|row| row.keys == Keys::Pair("↑".into(), "↓".into())
         && row.matches(&query("model_picker::Previous")) && row.matches(&query("model_picker::Next"))), "{picker:?}");
     assert!(picker.iter().all(|row| row.place.is_none()), "{picker:?}");
     // What's pinned: one row for its nine keys, and those that move one only on a face.
     let places = &groups[1].rows;
-    assert!(places.iter().any(|row| row.matches(&query("area::OpenPin")) && row.keys == Keys::Range("⌘1".into(), "⌘9".into())), "{places:?}");
+    assert!(places.iter().any(|row| row.matches(&query("area::OpenPin")) && row.keys == numbers(pin)), "{places:?}");
     assert!(places.iter().any(|row| row.matches(&query("pins::MoveEarlier")) && row.keys == Keys::One("⌥←".into()) && row.place.is_some()), "{places:?}");
     let writing = &groups[2].rows;
     assert!(writing.iter().any(|row| row.matches(&query("composer::ListPick"))
@@ -1744,8 +1756,8 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert_eq!(found[0].title, groups[3].title);
     assert_eq!(found[0].rows.as_slice(), std::slice::from_ref(run));
     let sidebar = groups[0].rows.iter().find(|row| row.matches(&query("kuvo::ToggleSidebar"))).unwrap();
-    assert!(shortcuts.iter().any(|row| row.title == sidebar.title && row.keys == "⌘B"));
-    assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.contains(sidebar)));
+    assert!(shortcuts.iter().any(|row| row.title == sidebar.title && row.keys == format!("{command}B")));
+    assert!(kuvo::settings::keyboard::groups(&shortcuts, &format!("{command}b")).iter().any(|group| group.rows.contains(sidebar)));
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
     // Help › Keyboard Shortcuts: over the window, a card for each group, its search ready to type in.

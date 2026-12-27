@@ -275,7 +275,7 @@ fn the_sidebar_brought_back_stays_back_after_a_restart(cx: &mut TestAppContext) 
         });
         cx.run_until_parked();
         assert!(!workspace(&home, cx).read_with(cx, |workspace, _| workspace.sidebar_shown()));
-        cx.simulate_keystrokes("cmd-b");
+        cx.simulate_keystrokes("secondary-b");
         cx.run_until_parked();
         assert!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.sidebar_shown()));
     }
@@ -546,7 +546,7 @@ fn the_side_panel_opens_again_as_it_was(cx: &mut TestAppContext) {
         let (home, cx) = open(cx, &path);
         workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-alt-0");
+        cx.simulate_keystrokes("secondary-alt-0");
         cx.run_until_parked();
         assert!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.is_panel_open()));
     }

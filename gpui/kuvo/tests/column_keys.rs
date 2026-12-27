@@ -133,7 +133,7 @@ fn a_row_the_keyboard_has_left_takes_no_keys(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     title_bar(&workspace, cx);
-    press(cx, "cmd-backspace");
+    press(cx, "secondary-backspace");
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_dark/archive").is_empty(), "not the row left behind");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_signup/archive").len(), 1, "the conversation open");
 
@@ -150,11 +150,11 @@ fn the_session_keys_work_on_a_row_beside_another_place(cx: &mut TestAppContext) 
     let (workspace, cx) = open(cx, stand_in.clone(), 1500.);
     click(cx, "column-queue");
     walk_to(&workspace, cx, "session-project:ses_dark");
-    press(cx, "cmd-r");
+    press(cx, "secondary-r");
     assert!(shown(cx, "rename-popover"), "at its row");
     press(cx, "escape");
     walk_to(&workspace, cx, "session-project:ses_dark");
-    press(cx, "cmd-backspace");
+    press(cx, "secondary-backspace");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_dark/archive").len(), 1);
     assert_eq!(area(&workspace, cx), Area::Queue);
 }
@@ -249,7 +249,7 @@ fn narrowing_the_window_in_settings_keeps_its_pages(cx: &mut TestAppContext) {
 fn tab_stays_in_what_is_open(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW), 900.);
     workspace.update_in(cx, |workspace, window, cx| window.focus(&workspace.focus_handle(cx), cx));
-    press(cx, "cmd-k");
+    press(cx, "secondary-k");
     cx.simulate_input("sign");
     cx.run_until_parked();
     assert!(shown(cx, "search-sessions/ses_signup"), "found");
@@ -272,7 +272,7 @@ fn tab_stays_in_what_is_open(cx: &mut TestAppContext) {
     assert_eq!(walked(&workspace, cx).as_deref(), Some("session-project:ses_dark"));
 
     // A name being changed: round its buttons, and back into it.
-    press(cx, "cmd-r");
+    press(cx, "secondary-r");
     let field = cx.update(|window, cx| window.focused(cx));
     press(cx, "tab");
     assert_ne!(cx.update(|window, cx| window.focused(cx)), field);
@@ -312,7 +312,7 @@ fn a_press_elsewhere_in_the_list_leaves_the_row(cx: &mut TestAppContext) {
     walk_to(&workspace, cx, "session-project:ses_dark");
     click(cx, "header-Chats");
     assert_eq!(walked(&workspace, cx), None);
-    press(cx, "cmd-backspace");
+    press(cx, "secondary-backspace");
     for session in ["ses_dark", "ses_signup"] {
         assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/{session}/archive")).is_empty(), "{session}");
     }

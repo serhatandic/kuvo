@@ -258,7 +258,7 @@ fn a_sent_message_is_edited_in_place_while_it_waits_for_the_next_step(cx: &mut T
 fn editing_another_message_while_one_is_open_asks_to_save_or_discard_it_first(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx, view, composer) = in_place(cx);
     cx.simulate_input("Then write the changelog line");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let second = stand_in.queue_of(SESSION).last().and_then(|item| item["id"].as_str().map(str::to_owned)).unwrap();
     follow(&view, &workspace, cx);

@@ -76,7 +76,7 @@ fn refused_then_made(cx: &mut VisualTestContext, new: &str, row: &str, b: &Path)
     cx.simulate_keystrokes("enter");
     until(cx, "why it's refused", |cx| bounds(cx, &format!("{row}-problem")).is_some());
     assert_eq!(std::fs::read_to_string(b.join("taken/notes.txt")).unwrap(), "kept");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("garden");
     cx.simulate_keystrokes("enter");
     until(cx, "the new folder open", |cx| bounds(cx, row).is_none());

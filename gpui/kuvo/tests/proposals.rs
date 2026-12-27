@@ -75,7 +75,7 @@ impl Desk<'_> {
 
     fn write(&mut self, key: &str, words: &str) {
         self.click(&format!("proposal-{key}"));
-        self.cx.simulate_keystrokes("cmd-a");
+        self.cx.simulate_keystrokes("secondary-a");
         self.cx.simulate_input(words);
         self.cx.run_until_parked();
     }
@@ -269,7 +269,7 @@ fn a_new_bot_shows_the_start_of_its_job_and_all_of_it_on_one_press(cx: &mut Test
 
     // The job itself is a way in: it opens to be written in, and only that goes with the yes.
     desk.click("proposal-job");
-    desk.cx.simulate_keystrokes("cmd-a");
+    desk.cx.simulate_keystrokes("secondary-a");
     desk.cx.simulate_input("Read the storefront only.");
     desk.cx.run_until_parked();
     desk.click("proposal-accept");

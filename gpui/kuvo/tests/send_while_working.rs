@@ -89,7 +89,7 @@ fn with_send_with_cmd_return_return_adds_a_line_and_cmd_return_sends(cx: &mut Te
     assert!(sent(&stand_in, "ses_signup").is_empty(), "Return added a line");
     let written = composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned());
     assert_eq!(written, "First line\nsecond line");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in, "ses_signup"), vec![("First line\nsecond line".into(), "steer".into())]);
     // Back to Return.
@@ -116,7 +116,7 @@ fn while_it_works_return_steers_and_cmd_return_queues_for_after_the_run(cx: &mut
     cx.run_until_parked();
     // ⌘Return: for after this run, in the queue over the composer, at once (#809).
     cx.simulate_input("Then write the changelog line");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in, "ses_signup"), vec![("Also keep the email field's focus".into(), "steer".into()), ("Then write the changelog line".into(), "queue".into())]);
     let queued = stand_in.queue_of("ses_signup").last().cloned().expect("queued");
@@ -148,7 +148,7 @@ fn an_agent_that_takes_nothing_while_it_works_is_queued_for(cx: &mut TestAppCont
         let running = &item.actions.as_ref().expect("what's offered on it").running;
         (running.go.as_ref().map(|go| go.id.clone()), running.menu.iter().any(|action| action.id == "steer"))
     }).collect::<Vec<_>>());
-    for (words, keys) in [("Run the tests", "enter"), ("Then commit", "cmd-enter"), ("And push", "enter")] {
+    for (words, keys) in [("Run the tests", "enter"), ("Then commit", "secondary-enter"), ("And push", "enter")] {
         cx.simulate_input(words);
         cx.run_until_parked();
         // The same two ways, whether or not something waits already.
@@ -184,7 +184,7 @@ fn with_nothing_running_or_waiting_cmd_return_goes_at_once(cx: &mut TestAppConte
     let (workspace, cx) = open(cx, stand_in.clone());
     open_session(&workspace, "ses_recipes", cx);
     cx.simulate_input("Something with lentils?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     // Asked for after the run; its box, with nothing to wait for, sends it at once.
     assert_eq!(sent(&stand_in, "ses_recipes"), vec![("Something with lentils?".into(), "queue".into())]);
@@ -247,7 +247,7 @@ fn a_queue_a_stop_holds_says_so_and_resumes(cx: &mut TestAppContext) {
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("And the docs");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in, "ses_signup"), vec![("And the docs".into(), "queue".into())]);
 }
@@ -380,7 +380,7 @@ fn the_boxs_queue_stays_visible_when_its_inbox_cannot_be_read(cx: &mut TestAppCo
     let (view, _) = open_session(&workspace, "ses_signup", cx);
     let words = "Please read this at the next step";
     cx.simulate_input(words);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let sent = stand_in.queue_of("ses_signup").into_iter().find(|item| item["words"] == words).unwrap();
     let id = sent["id"].as_str().unwrap();
@@ -473,7 +473,7 @@ fn a_queued_message_still_on_its_way_keeps_its_actions(cx: &mut TestAppContext) 
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_view, _) = open_session(&workspace, "ses_signup", cx);
     cx.simulate_input("Then write the changelog line");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let queued = stand_in.queue_of("ses_signup").last().cloned().expect("queued");
     let id = queued["id"].as_str().unwrap().to_owned();
@@ -505,7 +505,7 @@ fn editing_a_queued_message_brings_back_its_picture_and_files_to_keep_remove_or_
     std::fs::write(&more, "more").unwrap();
     composer.update(cx, |composer, cx| composer.attach([picture.clone(), notes.clone()], cx));
     cx.simulate_input("[Image 1] What's wrong here?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let queued = stand_in.queue_of("ses_signup").last().cloned().expect("queued");
     let id = queued["id"].as_str().unwrap().to_owned();
@@ -527,7 +527,7 @@ fn editing_a_queued_message_brings_back_its_picture_and_files_to_keep_remove_or_
     });
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let sends = stand_in.seen_at("POST", "kuvo/sessions/ses_signup/send");
     assert_eq!(sends.len(), 1, "edited in place");

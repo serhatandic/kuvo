@@ -4,7 +4,6 @@
 
 use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 use kuvo::area::Area;
-use kuvo::launch::HERE;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -442,7 +441,7 @@ fn a_pinned_place_opened_from_another_area_is_the_only_step_back(cx: &mut TestAp
     cx.simulate_keystrokes(&format!("{places}-2"));
     cx.run_until_parked();
     assert_eq!(selected(&workspace, cx).as_deref(), Some("bot:bot_docs"));
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Queue);
 }
@@ -490,7 +489,7 @@ fn work_replies_and_questions_never_move_a_row_and_each_names_its_computer(cx: &
     let stand_in = with_pins(&["bot_inbox"]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let before = rows(cx);
-    for (bot, computer) in [("bot_mira", HERE), ("bot_wren", "lab"), ("bot_scout", "studio-mini")] {
+    for (bot, computer) in [("bot_mira", "This Mac"), ("bot_wren", "lab"), ("bot_scout", "studio-mini")] {
         assert!(shown(cx, &format!("bot-computer-{bot}-{computer}")), "{bot}");
     }
     stand_in.set_bot_now("bot_docs", json!({ "working": 2, "asking": 0, "state": "working", "since": NOW }));
@@ -508,5 +507,5 @@ fn two_pinned_with_one_name_say_their_computers(cx: &mut TestAppContext) {
     let stand_in = with_pins(&["bot_mira", "bot_wren"]);
     stand_in.change_bots(|bots| bots.elsewhere.iter_mut().find(|bot| bot["id"] == "bot_wren").unwrap()["name"] = json!("Mira"));
     let (_, cx) = open(cx, stand_in);
-    assert!(shown(cx, &format!("pin-bot_mira-beside-{HERE}")) && shown(cx, "pin-bot_wren-beside-lab"));
+    assert!(shown(cx, "pin-bot_mira-beside-This Mac") && shown(cx, "pin-bot_wren-beside-lab"));
 }

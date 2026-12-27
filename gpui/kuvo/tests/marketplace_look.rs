@@ -61,7 +61,7 @@ fn paste(cx: &mut VisualTestContext, look: &str) {
     let text = looks::typed(&format!("market-look-{look}")).expect("a look");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
     click(cx, "market-search");
-    cx.simulate_keystrokes("cmd-a cmd-v");
+    cx.simulate_keystrokes("secondary-a secondary-v");
     cx.run_until_parked();
 }
 

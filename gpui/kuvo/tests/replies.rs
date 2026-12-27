@@ -257,7 +257,7 @@ fn an_item_named_in_formatted_words_leaves_them_formatted(cx: &mut TestAppContex
     // Copied across messages it keeps its formatting round the items.
     view.update_in(cx, |view, window, cx| assert!(view.select_text("What's", "done", window, cx)));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
     for formatted in [
         "**Bot page #231** and **#232 leads**, *ends on #233* and ~~#234~~.",

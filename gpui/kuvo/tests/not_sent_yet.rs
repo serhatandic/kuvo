@@ -138,7 +138,7 @@ fn written_while_its_computer_is_away_it_says_not_sent_yet_until_it_goes(cx: &mu
     };
 
     cx.simulate_input("Written while it's away");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     stand_in.delivery_round();
     read_queue(cx);

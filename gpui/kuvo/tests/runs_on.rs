@@ -72,7 +72,7 @@ fn a_new_session_runs_on_the_computer_picked_and_starts_on_its_box(cx: &mut Test
     assert!(shown(cx, "runs-on-chip") && shown(cx, "model-chip"));
     assert_eq!(runs_on(&workspace, cx), None);
     click(cx, "runs-on-chip");
-    assert!(shown(cx, "menu-item-This Mac") && shown(cx, "menu-item-devbox"));
+    assert!(shown(cx, &format!("menu-item-{}", kuvo::launch::HERE)) && shown(cx, "menu-item-devbox"));
     click(cx, "menu-item-devbox");
     assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"));
     // What it can start on is devbox's to say: read there.

@@ -231,7 +231,7 @@ fn a_narrow_window_hides_the_column_and_its_button_brings_it_out(cx: &mut TestAp
     click(cx, "column-queue");
     assert!(bounds(cx, "area-sidebar").is_some());
     click(cx, "session-project-ses_signup");
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     click(cx, "leave-settings");
     assert!(bounds(cx, "area-sidebar").is_some(), "Settings only borrowed it");
@@ -239,7 +239,7 @@ fn a_narrow_window_hides_the_column_and_its_button_brings_it_out(cx: &mut TestAp
     assert!(bounds(cx, "area-sidebar").is_none());
 
     // Settings' own list is in it: away, it's out with them, and away again with them.
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     assert!(bounds(cx, "setting-general").is_some());
     click(cx, "leave-settings");
@@ -439,7 +439,7 @@ fn back_and_forward_go_where_the_window_has_been(cx: &mut TestAppContext) {
     click(cx, "column-settings");
     let settings = title(&workspace, cx);
 
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     assert_eq!((area(&workspace, cx), title(&workspace, cx).as_deref()), (Area::Queue, Some("Work Queue")));
     click(cx, "back");
     assert_eq!((area(&workspace, cx), opened(&workspace, cx).as_deref()), (Area::Sessions, Some("ses_dark")));
@@ -449,7 +449,7 @@ fn back_and_forward_go_where_the_window_has_been(cx: &mut TestAppContext) {
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "ok");
     click(cx, "back");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_signup"));
-    cx.simulate_keystrokes("cmd-] cmd-] cmd-]");
+    cx.simulate_keystrokes("secondary-] secondary-] secondary-]");
     assert_eq!((area(&workspace, cx), title(&workspace, cx).as_deref()), (Area::Settings, settings.as_deref()));
     assert!(!workspace.read_with(cx, |workspace, _| workspace.can_go_forward()));
 
@@ -824,10 +824,10 @@ fn title_bar_button_and_command_b_hide_and_show_the_column(cx: &mut TestAppConte
     assert!(bounds(cx, "computer-switcher").is_none(), "the title bar has no computer picker");
     click(cx, "toggle-sidebar");
     assert!(bounds(cx, "area-sidebar").is_none());
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_some());
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_none());
     click(cx, "toggle-sidebar");
@@ -984,10 +984,10 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     click(cx, "bot-avatar-bot:bot_mira");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Mira"));
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_none());
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     cx.run_until_parked();
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     drag_sidebar(cx, 152.);
@@ -1118,7 +1118,7 @@ fn the_search_stays_when_the_sidebar_is_folded(cx: &mut TestAppContext) {
     drag_sidebar(cx, -210.);
     click(cx, "open-search");
     cx.simulate_input("Mira");
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     assert!(bounds(cx, "area-sidebar").is_none());
     assert!(bounds(cx, "search-bots/bot:bot_mira").is_some(), "it's the window's, not the sidebar's");
     cx.simulate_keystrokes("escape");
@@ -1140,9 +1140,9 @@ fn the_keyboard_goes_back_to_the_message_as_the_search_closes_also_with_the_side
         window.focus(&field, cx);
     });
     cx.simulate_input("How did ");
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes("secondary-k");
     assert!(bounds(cx, "search").is_some());
-    cx.simulate_keystrokes("cmd-b escape");
+    cx.simulate_keystrokes("secondary-b escape");
     assert!(bounds(cx, "area-sidebar").is_none() && bounds(cx, "search").is_none());
     cx.simulate_input("it go?");
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "How did it go?");
@@ -1177,9 +1177,9 @@ fn the_keyboard_opens_the_search_with_the_strip_hidden(cx: &mut TestAppContext) 
     click(cx, "open-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     assert!(bounds(cx, "area-sidebar").is_none());
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes("secondary-k");
     cx.simulate_input("Mira");
     assert!(bounds(cx, "search").is_some());
     assert!(bounds(cx, "search-bots/bot:bot_mira").is_some());
@@ -1239,7 +1239,7 @@ fn compact_sidebar_has_the_same_local_and_remote_reply_on_hover(cx: &mut TestApp
     cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
     for (row, title, words) in [
-        ("bot:bot_release", format!("Release Captain · {}", kuvo::launch::HERE), "All checks passed."),
+        ("bot:bot_release", "Release Captain · This Mac".to_owned(), "All checks passed."),
         ("elsewhere:bot_wren", "Wren · lab".to_owned(), "The backup finished."),
     ] {
         let avatar = bounds(cx, &format!("bot-avatar-{row}")).unwrap();
@@ -1347,7 +1347,7 @@ fn feedback_from_help_waits_for_ten_characters_then_sends(cx: &mut TestAppContex
     click(cx, "feedback-send");
     assert!(bounds(cx, "feedback-form").is_some());
     cx.simulate_input("123456789");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     assert!(bounds(cx, "feedback-form").is_some());
     assert!(feedback_sends(&stand).is_empty());
     cx.simulate_input("0");
@@ -1447,7 +1447,7 @@ fn feedback_offline_keeps_the_draft_and_retries_only_on_request(cx: &mut TestApp
     assert_eq!(attempts[0], attempts[1]);
     click(cx, "feedback-done");
     open_feedback(cx);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(feedback_sends(&stand).len(), 2);
 }
@@ -1460,11 +1460,11 @@ fn feedback_checks_the_reply_address_before_it_sends(cx: &mut TestAppContext) {
     cx.simulate_input("Share this idea");
     cx.simulate_keystrokes("tab");
     cx.simulate_input("sam");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert!(feedback_sends(&stand).is_empty());
     cx.simulate_input("@example.test");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(feedback_sends(&stand), [serde_json::json!({
         "message":"Share this idea", "replyEmail":"sam@example.test", "environment":{"version":"0.8.0", "os":"macOS"}

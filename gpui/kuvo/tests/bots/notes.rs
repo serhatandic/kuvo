@@ -23,7 +23,7 @@ fn memory<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<Workspa
 
 fn write(cx: &mut VisualTestContext, words: &str) {
     click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input(words);
     cx.run_until_parked();
 }
@@ -102,7 +102,7 @@ fn a_saved_note_keeps_the_header_it_was_never_shown(cx: &mut TestAppContext) {
     assert!((bounds(cx, "bot-memory-field").unwrap().left() + px(13.) - read.left()).abs() <= px(1.));
     write(cx, "On Mondays.");
     click(cx, "bot-memory-summary");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("The day we ship");
     click(cx, "bot-memory-save");
     assert!(!shown(cx, "bot-memory-field") && shown(cx, &text(SHIP)));
@@ -112,7 +112,7 @@ fn a_saved_note_keeps_the_header_it_was_never_shown(cx: &mut TestAppContext) {
     assert!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").is_empty());
     // It can be edited again from what was saved.
     edit(cx, SHIP, "On Tuesdays.");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert!(stand_in.bot_note("bot_mira", SHIP).unwrap().ends_with("---\n\nOn Tuesdays."));
 }
@@ -567,7 +567,7 @@ fn many_notes_are_looked_through_with_their_texts(cx: &mut TestAppContext) {
     let (workspace, page, cx) = memory(cx, &stand_in);
     let asked = stand_in.seen().len();
     assert!(shown(cx, "bot-memory-find"));
-    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_keystrokes("secondary-f");
     cx.simulate_input("FERENC");
     cx.run_until_parked();
     // Only that one, by its text, and nobody was asked.

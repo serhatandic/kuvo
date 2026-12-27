@@ -70,7 +70,7 @@ fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
 
 fn paste_files(paths: &[std::path::PathBuf], cx: &mut VisualTestContext) {
     cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths.iter().cloned().collect()))] });
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
 }
 
@@ -450,7 +450,7 @@ fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
     assert!(shown(cx, "model-chip-effort-High"), "a known level is said");
     click(cx, "model-chip");
     assert!(!shown(cx, "model-picker"), "the model isn't picked here");
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.run_until_parked();
     assert!(!shown(cx, "model-picker"), "nor with its key");
 }
