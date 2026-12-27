@@ -109,6 +109,7 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/account/rentals/:id/export", None),
     ("GET kuvo/account/rentals/:id/export/file", None),
     ("POST kuvo/account/rentals/:id/export/saved", None),
+    ("POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel", None),
     ("DELETE kuvo/account/rentals/:id/export", None),
     ("POST kuvo/sessions/:id/stop", Some(504)),
     ("POST kuvo/sessions/:id/queue/hold", Some(504)),

@@ -475,10 +475,10 @@ impl ComputersView {
     /// to cancel). The box offers it where it can be.
     fn cancels(&self, computer: &Computer) -> Option<HeadAction> {
         let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
-        let (subscription, cancel) = (sandbox.subscription_id.clone()?, sandbox.cancel.clone()?);
+        let cancel = sandbox.cancel.clone().filter(|_| sandbox.subscription_id.is_some())?;
         let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None };
-        let cancelling = self.busy.contains_key(&(subscription.clone(), What::CancelSandbox.row()));
-        let act = (!cancelling).then_some(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None });
+        let cancelling = self.busy.contains_key(&(sandbox.id.clone(), What::CancelSandbox.row()));
+        let act = (!cancelling).then_some(Manage { what: What::CancelSandbox, key: sandbox.id.clone(), confirm: Some(confirm), does: None });
         Some(HeadAction { id: What::CancelSandbox.row(), label: format!("{}…", cancel.label), why: None, removes: true, act })
     }
 
@@ -1056,8 +1056,8 @@ impl ComputersView {
         Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live })
     }
 
-    /// A rented sandbox's plan: its price and renewal, and Change Plan; a granted one, its one
-    /// plain line in their place; an ended one, none (its banner says it).
+    /// A rented sandbox's plan: its price and renewal, and Change Plan while it goes on; a granted
+    /// one, its one plain line in their place; an ended one, none (its banner says it).
     fn plan_item(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
         if sandbox.banner.is_some() {
@@ -1067,7 +1067,7 @@ impl ComputersView {
             return Some(Item::Plan { title: grant.title.clone(), words: grant.words.clone(), change: None });
         }
         let line = sandbox.plan_line.as_ref()?;
-        Some(Item::Plan { title: line.title.clone(), words: line.words.clone(), change: sandbox.subscription_id.clone().filter(|_| !sandbox.getting_ready()) })
+        Some(Item::Plan { title: line.title.clone(), words: line.words.clone(), change: sandbox.subscription_id.clone().filter(|_| sandbox.cancel.is_some() && !sandbox.getting_ready()) })
     }
 
     /// Does what a Manage button offers: asked first where the box says to, then done by the box;
@@ -1096,7 +1096,16 @@ impl ComputersView {
         }
         let (words, work): (&str, Work) = match act.what {
             What::Rename | What::Remove => return,
-            What::CancelSandbox => ("Cancelling…", Box::new(move |client| client.cancel_subscription(&act.key).map(drop))),
+            // (One of several billed together: only it ends.)
+            What::CancelSandbox => {
+                let sandbox = self.computers.ready().into_iter().flatten().filter_map(|computer| computer.sandbox.as_ref()).find(|sandbox| sandbox.id == act.key);
+                let Some((subscription, only)) = sandbox.and_then(|sandbox| Some((sandbox.subscription_id.clone()?, sandbox.cancel.as_ref()?.only))) else {
+                    // (The list changed or couldn't be read since it was asked about.)
+                    self.problem = Some((self.shown.clone(), "Your sandboxes changed or couldn’t be read, so nothing was cancelled just now. Look at this one again in a moment.".into()));
+                    return self.rebuild(cx);
+                };
+                ("Cancelling…", Box::new(move |client| if only { client.cancel_sandbox(&subscription, &act.key) } else { client.cancel_subscription(&subscription) }.map(drop)))
+            }
             What::Billing => {
                 let portal = self.portal.clone();
                 ("Opening…", Box::new(move |client: &BoxClient| {

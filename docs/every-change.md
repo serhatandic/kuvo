@@ -64,6 +64,17 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Plans no longer marks prices as launch prices.
 - Computers from Kuvo has its own button at the foot of the sidebar, beside your plans’ rings.
 - Moving a sandbox to a bigger plan needs room for it. When there’s none, Kuvo says so before anything is charged. You can always move to a smaller plan.
+- When you’ve bought several sandboxes together, you can cancel just one: it works until the end of what you paid for, and the others go on and renew without it. Before, cancelling one ended all of them. An older version of Kuvo cancels none of them, and says it couldn’t.
+- Changing the plan of sandboxes you bought together names every one that changes and what they cost together.
+- A cancelled sandbox says until when it works, not that it renews.
+- Moving a sandbox to a bigger plan needs only the room it adds, so Plans offers it even when a new sandbox of that size is sold out.
+- If you cancel a sandbox right after paying, you still get it for the time you paid for.
+- You can’t pay for the work licence twice by opening two checkouts: Kuvo gives you the open one again. If both get paid anyway, the second is cancelled and refunded, and you get an email about it.
+- A work licence you turned back on in the billing portal stops renewing when you buy or change to another plan that includes it, as Plans says before you pay.
+- If changing a plan is cut off halfway, the plan and price you had stay as they were, including a smaller plan waiting for the renewal.
+- Kuvo keeps checking your payment when it’s asked to slow down, instead of saying it can’t confirm it.
+- Plans says “You’re on the list” only for the size you asked for last, the one Kuvo keeps.
+- When your main computer was a sandbox whose plan ended, Kuvo asks you to open it on another computer, not on a Mac.
 - While you pay for a sandbox it’s reserved for five minutes: Kuvo shows the time left, and what you can do when it ends. Cancel or quit, and the spot is free again. Others on your network never stop you from buying.
 - If Kuvo can’t check your payment for a moment, it says so and keeps trying.
 - The work licence can be on sale while sandboxes aren’t. Plans then shows it first, and you can still ask for an email when sandboxes are back.

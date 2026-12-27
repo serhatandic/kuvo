@@ -90,7 +90,8 @@ pub(super) fn say_paid(subscription: &mut serde_json::Value, availability: Optio
     }
     let text = |field: &str| subscription[field].as_str().unwrap_or_default().to_owned();
     let (status, billing, is_licence) = (text("status"), text("billing"), subscription["kind"] == "licence");
-    let day = text("periodEnd").parse::<jiff::Timestamp>().ok().map(|at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%-d %B %Y").to_string());
+    let long_day = |iso: &str| iso.parse::<jiff::Timestamp>().ok().map(|at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%-d %B %Y").to_string());
+    let day = long_day(&text("periodEnd"));
     let costs = |offer: &serde_json::Value| {
         let (field, per) = if billing == "yearly" { ("yearlyCents", "a year") } else { ("monthlyCents", "a month") };
         Some(format!("{} {per}", money(offer[field].as_u64()?, offer["currency"].as_str().unwrap_or_default())))
@@ -101,8 +102,11 @@ pub(super) fn say_paid(subscription: &mut serde_json::Value, availability: Optio
         return;
     }
     let say = |sandbox: &mut serde_json::Value| {
+        // (Cancelled by itself: it isn't renewed, whatever the others' subscription says.)
+        let ends = sandbox["endsAt"].as_str().and_then(long_day);
+        let (status, day) = if ends.is_some() { ("scheduled_cancel", ends.as_deref()) } else { (status.as_str(), day.as_deref()) };
         let price = availability.and_then(|known| costs(known["plans"].as_array()?.iter().find(|plan| plan["id"] == sandbox["plan"])?));
-        sandbox["paid"] = paid::sandbox(&Paid { price: price.as_deref(), status: &status, day: day.as_deref() }, sandbox["state"].as_str().unwrap_or_default());
+        sandbox["paid"] = paid::sandbox(&Paid { price: price.as_deref(), status, day }, sandbox["state"].as_str().unwrap_or_default());
     };
     if let Some(sandbox) = subscription.get_mut("sandbox").filter(|sandbox| sandbox.is_object()) {
         say(sandbox);
@@ -200,8 +204,25 @@ pub(super) fn grant(plan_name: Option<&str>) -> Grant {
     Grant { title: format!("{} · Complimentary grant", sandbox_title(plan_name)), words: GRANTED.into() }
 }
 
+fn status(rental: &Rental) -> Option<String> {
+    serde_json::to_value(&rental.status).ok().and_then(|status| status.as_str().map(str::to_owned))
+}
+
+pub(super) fn runs(rental: &Rental) -> bool {
+    rental.state != State::Ended
+}
+
+/// Whether it's renewed: not ended, and not cancelled.
+pub(super) fn goes_on(rental: &Rental) -> bool {
+    runs(rental) && !matches!(status(rental).as_deref(), Some("scheduled_cancel" | "canceled"))
+}
+
+/// The other sandboxes a rental's subscription bills that haven't ended, and those of them renewed.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Others { pub running: usize, pub going_on: usize }
+
 /// Fills in what a client draws of `rental`.
-pub(super) fn say(rental: &mut Rental, said: &Said) {
+pub(super) fn say(rental: &mut Rental, others: Others, said: &Said) {
     let key = match &rental.computer_key { Some(kuvo_protocol::json::Nullable::Value(key)) => Some(key.clone()), _ => None };
     if rental.name.is_none() {
         rental.name = (said.given)(&rental.id);
@@ -213,8 +234,8 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
     rental.line = None;
     rental.banner = None;
     rental.export = None;
-    say_plan(rental, &name, said);
-    let status = serde_json::to_value(&rental.status).ok().and_then(|status| status.as_str().map(str::to_owned));
+    say_plan(rental, &name, others, said);
+    let status = status(rental);
     if rental.state == State::Ended {
         let Some(until) = rental.export_until.as_ref().and_then(|until| match until {
             kuvo_protocol::json::Nullable::Value(until) => until.parse::<jiff::Timestamp>().ok(),
@@ -284,7 +305,7 @@ fn say_held_as_main(rental: &mut Rental, name: &str, until: jiff::Timestamp, sai
         deletes_at: erases.unwrap_or(until).to_string(),
         file_name: String::new(),
         export_label: None,
-        export_note: Some(format!("Open Kuvo on your Mac so it takes over as your main computer.{then}")),
+        export_note: Some(format!("Open Kuvo on another of your computers so it takes over as your main computer.{then}")),
         resubscribe_label: None,
         billing_label: None,
         heading: Some("Still your main computer".into()),
@@ -295,7 +316,7 @@ fn say_held_as_main(rental: &mut Rental, name: &str, until: jiff::Timestamp, sai
 /// and whether the licence comes with it; what needs doing about it; cancelling it (`name`: the
 /// computer's name); its size. A granted plan says its grant instead and an ended one its banner,
 /// so neither gets these.
-fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
+fn say_plan(rental: &mut Rental, name: &str, others: Others, said: &Said) {
     let raw = serde_json::to_value(&*rental).unwrap_or_default();
     let text = |field: &str| raw[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
     rental.size = size(raw["cpus"].as_u64(), raw["memoryGb"].as_u64(), raw["diskGb"].as_u64());
@@ -315,7 +336,9 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
         None => plan_name,
     };
     let mut words: Vec<String> = Vec::new();
-    let (pending_plan, pending_billing) = (text("pendingPlan"), text("pendingBilling"));
+    // (Cancelled, it runs to the end of what's paid: nothing changes or renews any more.)
+    let stops = text("status").as_deref() == Some("scheduled_cancel");
+    let (pending_plan, pending_billing) = if stops { (None, None) } else { (text("pendingPlan"), text("pendingBilling")) };
     if pending_plan.is_some() || pending_billing.is_some() {
         let to = (said.plan_name)(pending_plan.as_deref().unwrap_or(&plan)).map(|size| format!(" to {size}")).unwrap_or_default();
         words.push(match pending_billing {
@@ -327,7 +350,14 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     // A grant's subscription reads canceled too, and is still cancelled from its page.)
     let ended = text("state").as_deref() == Some("failed") && !granted && text("status").as_deref() == Some("canceled");
     let renews = text("renews").filter(|_| !ended).and_then(|iso| day(&iso));
-    words.extend(renews.as_ref().map(|day| format!("Renews {day}")));
+    words.extend(match &renews {
+        Some(day) if stops => Some(format!("Works until {day}, and isn’t renewed")),
+        Some(day) => Some(format!("Renews {day}")),
+        None => stops.then(|| "It isn’t renewed".into()),
+    });
+    if stops && let Some(grant) = rental.grant.as_mut() {
+        grant.words = renews.as_ref().map_or_else(|| "It isn’t renewed.".into(), |day| format!("Works until {day}, and isn’t renewed."));
+    }
     if (said.includes_licence)(&plan) {
         words.push("includes your work licence".into());
     }
@@ -345,14 +375,22 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     }
     // (A grant has nothing to pay.)
     .filter(|notice| !granted || notice.billing_label.is_none());
-    if text("subscriptionId").is_some() && !ended {
+    if text("subscriptionId").is_some() && !ended && !stops {
+        // (Bought in one checkout: those keep running and are still billed.)
+        let rest = match others.going_on {
+            0 => String::new(),
+            1 => " The other sandbox billed with it goes on.".into(),
+            others => format!(" The {others} other sandboxes billed with it go on."),
+        };
         rental.cancel = Some(Cancel {
             label: "Cancel Sandbox".into(),
             title: format!("Cancel {name}?"),
             message: match &renews {
-                Some(day) => format!("It keeps working until {day}, then it and everything on it are deleted."),
-                None => "It keeps working until the end of what you paid for, then it and everything on it are deleted.".into(),
+                Some(day) => format!("It keeps working until {day}, then it and everything on it are deleted.{rest}"),
+                None => format!("It keeps working until the end of what you paid for, then it and everything on it are deleted.{rest}"),
             },
+            // (The service refuses to guess which one is meant, also while one cancelled already still runs.)
+            only: (others.running > 0).then_some(true),
             heading: "Cancel this sandbox".into(),
             line: match &renews {
                 Some(day) => format!("It keeps working until {day}, then it’s deleted."),
@@ -397,7 +435,7 @@ mod tests {
             "pendingPlan":"max","pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_1",
             "renews":"2026-12-28T00:00:00Z","status":"active","cpus":4,"memoryGb":8,"diskGb":80
         })).expect("a rental");
-        say(&mut ready, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        say(&mut ready, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         let line = ready.plan_line.as_ref().expect("its plan");
         assert_eq!(line.title, "Medium sandbox · $49/mo");
         assert_eq!(line.words, "Changes to Large at renewal · Renews 28 December 2026 · includes your work licence");
@@ -411,17 +449,17 @@ mod tests {
             "id":"sbx_2","plan":"pro","billing":"monthly","state":"paused","computerKey":null,
             "pendingPlan":null,"pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_2","renews":null,"status":"past_due"
         })).expect("a rental");
-        say(&mut paused, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        say(&mut paused, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         assert_eq!(paused.notice.as_ref().and_then(|notice| notice.billing_label.as_deref()), Some("Open Billing"));
 
         let mut granted = rental("ready", None);
-        say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        say(&mut granted, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         assert!(granted.plan_line.is_none(), "a grant says its own line");
         assert_eq!(granted.cancel.as_ref().map(|cancel| cancel.label.as_str()), Some("Cancel Sandbox"), "a grant is cancelled as a paid plan is");
 
         // One that couldn't be made says so, and that Kuvo knows, granted or paid.
         let mut failed = rental("failed", None);
-        say(&mut failed, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        say(&mut failed, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         let notice = failed.notice.as_ref().expect("a failed rental says so");
         assert_eq!((notice.title.as_str(), notice.words.as_str(), notice.billing_label.as_deref()), ("It couldn’t be made", "Kuvo has been told about it.", None));
 
@@ -431,10 +469,38 @@ mod tests {
             "pendingPlan":null,"pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_3",
             "renews":"2026-12-28T00:00:00Z","status":"canceled"
         })).expect("a rental");
-        say(&mut refunded, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        say(&mut refunded, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         assert_eq!(refunded.notice.as_ref().map(|notice| notice.words.as_str()), Some("Kuvo has been told about it, and your payment was refunded."));
         assert!(refunded.cancel.is_none(), "nothing left to cancel");
         assert!(!refunded.plan_line.as_ref().expect("its plan").words.contains("Renews"), "it renews no more");
+    }
+
+    /// Cancelled, a sandbox says until when it works, never that it renews or changes, and offers no
+    /// second Cancel. One of several says the others go on, and is cancelled by its own route.
+    #[test]
+    fn a_cancelled_plan_says_when_it_stops_and_one_of_several_leaves_the_others() {
+        let listed = |_: &str| Some("Builder".to_owned());
+        let rented = |status: &str| serde_json::from_value::<Rental>(serde_json::json!({
+            "id":"sbx_1","plan":"pro","billing":"monthly","state":"ready","computerKey":"key-1",
+            "pendingPlan":"max","pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_1",
+            "renews":"2026-12-28T00:00:00Z","status":status
+        })).expect("a rental");
+        let now = said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true);
+        for (running, going_on, rest) in [(0, 0, None), (1, 0, None), (1, 1, Some("The other sandbox billed with it goes on.")), (3, 2, Some("The 2 other sandboxes billed with it go on."))] {
+            let mut one = rented("active");
+            say(&mut one, Others { running, going_on }, &now);
+            let cancel = one.cancel.expect("cancelled from its page");
+            assert_eq!(cancel.message, ["It keeps working until 28 December 2026, then it and everything on it are deleted."].into_iter().chain(rest).collect::<Vec<_>>().join(" "));
+            assert_eq!(cancel.only, (running > 0).then_some(true));
+        }
+        let mut stopping = rented("scheduled_cancel");
+        say(&mut stopping, Others { running: 1, going_on: 1 }, &now);
+        assert_eq!(stopping.plan_line.as_ref().map(|line| line.words.as_str()), Some("Works until 28 December 2026, and isn’t renewed · includes your work licence"));
+        assert!(stopping.cancel.is_none() && !goes_on(&stopping) && goes_on(&rented("active")));
+        let mut granted = rented("scheduled_cancel");
+        granted.granted = Some(true);
+        say(&mut granted, Others::default(), &now);
+        assert_eq!(granted.grant.map(|grant| grant.words).as_deref(), Some("Works until 28 December 2026, and isn’t renewed."));
     }
 
     #[test]
@@ -486,7 +552,7 @@ mod tests {
         let listed = |_: &str| Some("Sandbox".to_owned());
         let can = |_: &str| true;
         let mut ended = rental("ended", Some("2026-12-20T09:00:00Z"));
-        say(&mut ended, &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
+        say(&mut ended, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Ended · 12 days to export", Tone::Quiet)));
         assert_eq!(ended.line.as_ref().and_then(|line| line.short.as_deref()), Some("12 days to export"));
         let banner = ended.banner.as_ref().expect("a banner");
@@ -496,21 +562,21 @@ mod tests {
         assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (Some("Export Data"), Some("Resubscribe"), None));
         let mut unpaid = rental("ended", Some("2026-12-20T09:00:00Z"));
         unpaid.status = serde_json::from_value(serde_json::json!("past_due")).expect("a status");
-        say(&mut unpaid, &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
+        say(&mut unpaid, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
         let banner = unpaid.banner.as_ref().expect("a banner");
         assert_eq!((banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (None, Some("Update Payment")), "paying it brings it back: no Resubscribe while it's unpaid");
         // The service says whether it can come back, whatever's on sale: a grant's comes back on
         // it while sales are paused; one it says can't, doesn't.
         let mut granted = rental("ended", Some("2026-12-20T09:00:00Z"));
         granted.resumable = Some(true);
-        say(&mut granted, &said("2026-12-08T10:00:00Z", true, false, &listed, &can));
+        say(&mut granted, Others::default(), &said("2026-12-08T10:00:00Z", true, false, &listed, &can));
         assert_eq!(granted.banner.as_ref().and_then(|banner| banner.resubscribe_label.as_deref()), Some("Resubscribe"));
         granted.resumable = Some(false);
-        say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
+        say(&mut granted, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
         assert_eq!(granted.banner.as_ref().and_then(|banner| banner.resubscribe_label.as_deref()), None);
-        say(&mut ended, &said("2026-12-18T10:00:00Z", true, true, &listed, &can));
+        say(&mut ended, Others::default(), &said("2026-12-18T10:00:00Z", true, true, &listed, &can));
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Ended · 2 days to export", Tone::Quiet)), "quiet before its last day");
-        say(&mut ended, &said("2026-12-19T10:00:00Z", false, false, &listed, &can));
+        say(&mut ended, Others::default(), &said("2026-12-19T10:00:00Z", false, false, &listed, &can));
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Deletes in 1 day", Tone::Urgent)));
         let banner = ended.banner.as_ref().expect("a banner");
         assert_eq!(banner.heading.as_deref(), Some("Deletes in 1 day"), "its last day under its name");
@@ -526,19 +592,19 @@ mod tests {
         let can = |_: &str| true;
         let mut held = rental("ended", Some("2026-12-20T09:00:00Z"));
         held.status = serde_json::from_value(serde_json::json!("canceled")).expect("a status");
-        say(&mut held, &said("2026-12-21T10:00:00Z", true, true, &listed, &can));
+        say(&mut held, Others::default(), &said("2026-12-21T10:00:00Z", true, true, &listed, &can));
         assert_eq!(held.line.as_ref().map(|line| line.tone), Some(Tone::Urgent));
         let banner = held.banner.as_ref().expect("a banner");
         assert!(!banner.title.contains("20 December") && !banner.export_note.as_deref().unwrap_or_default().contains("December"), "no past day");
         assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (None, None, None));
-        assert!(banner.export_note.as_deref().is_some_and(|note| note.contains("Mac")), "how to hand main back");
+        assert!(banner.export_note.as_deref().is_some_and(|note| note.contains("another of your computers")), "how to hand main back");
         // A service that says when it's deleted anyway: that day, while it's still ahead.
         let mut held: Rental = serde_json::from_value({
             let mut raw = serde_json::to_value(&held).expect("a rental");
             raw["erasesAt"] = serde_json::json!("2026-12-27T09:00:00Z");
             raw
         }).expect("a rental");
-        say(&mut held, &said("2026-12-21T10:00:00Z", true, true, &listed, &can));
+        say(&mut held, Others::default(), &said("2026-12-21T10:00:00Z", true, true, &listed, &can));
         let banner = held.banner.as_ref().expect("a banner");
         assert!(banner.export_note.as_deref().is_some_and(|note| note.contains("27 December 2026")));
         assert_eq!(banner.deletes_at, "2026-12-27T09:00:00Z");
@@ -552,7 +618,7 @@ mod tests {
         let mut ended = rental("ended", Some("2026-12-20T09:00:00Z"));
         let mut now = said("2026-12-19T10:00:00Z", true, true, &listed, &can);
         now.export = &exporting;
-        say(&mut ended, &now);
+        say(&mut ended, Others::default(), &now);
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Exporting… 33%", Tone::Urgent)));
         assert_eq!(ended.banner.as_ref().map(|banner| banner.title.as_str()), Some("Plan ended — Sandbox deletes on 20 December 2026 (1 day left)"));
         assert_eq!(ended.banner.as_ref().and_then(|banner| banner.heading.as_deref()), None, "its export is said in its banner");
@@ -561,7 +627,7 @@ mod tests {
     #[test]
     fn a_granted_plan_says_so_instead_of_billing() {
         let mut granted = rental("ready", None);
-        say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &|_| None, &|_| true));
+        say(&mut granted, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &|_| None, &|_| true));
         let grant = granted.grant.expect("a grant");
         assert_eq!((grant.title.as_str(), grant.words.as_str()), ("Medium sandbox · Complimentary grant", GRANTED));
         assert!(granted.banner.is_none());
@@ -586,6 +652,12 @@ mod tests {
         say_paid(&mut rented, Some(&known));
         assert_eq!(rented["sandbox"]["paid"]["words"], "$49 a month, renews 14 January 2027.");
         assert_eq!((&rented["sandboxes"][0]["paid"], &rented["sandboxes"][1]["paid"]["warning"]), (&rented["sandbox"]["paid"], &json!(true)));
+        // One cancelled by itself says its own end; the others, that they renew.
+        let mut one_ends = rented.clone();
+        one_ends["sandboxes"][0]["endsAt"] = json!("2027-01-14T12:00:00Z");
+        one_ends["sandboxes"][1]["state"] = json!("ready");
+        say_paid(&mut one_ends, Some(&known));
+        assert_eq!((&one_ends["sandboxes"][0]["paid"]["words"], &one_ends["sandboxes"][1]["paid"]["words"]), (&json!("Works until 14 January 2027, and isn’t renewed."), &json!("Renews 14 January 2027.")));
         let mut granted = json!({ "kind": "sandbox", "granted": true, "status": "active", "sandbox": { "plan": "pro", "state": "ready" } });
         say_paid(&mut granted, Some(&known));
         assert!(granted["sandbox"]["paid"].is_null());

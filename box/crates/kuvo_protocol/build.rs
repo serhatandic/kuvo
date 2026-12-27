@@ -61,7 +61,7 @@ struct Answers {
     routes: Vec<Route>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Route {
     route: String,
     feature: String,

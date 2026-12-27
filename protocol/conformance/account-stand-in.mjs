@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 // Mirrors the account service contract, plus the provisioning and checkout-status fields
 // agreed for the app. Payment and provisioning are advanced explicitly by the scenario.
 export async function accountStandIn(t, rental = undefined) {
-  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0, extra = false, newerPlan = false;
+  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0, extra = false, newerPlan = false, tooOften = false;
   const missing = new Set();
   // A newer service: every object it answers with carries a field the box doesn't know, and
   // perhaps lacks one the box requires.
@@ -50,6 +50,8 @@ export async function accountStandIn(t, rental = undefined) {
       const hold = holds.get(req.url.split("/").at(-1));
       if (!hold) return reply(404,{error:"not_found"});
       if (req.method === "DELETE") { hold.state="cancelled"; return reply(204); }
+      // (As in front of the service: when to ask again is only a header.)
+      if (tooOften) { res.setHeader("Retry-After", "60"); return reply(429,{error:"rate_limited"}); }
       return reply(200,hold);
     }
     if (route === "GET /v1/subscriptions") { reads++; return unavailable ? reply(503,{error:"payments_unavailable"}) : reply(200,{subscriptions}); }
@@ -58,7 +60,7 @@ export async function accountStandIn(t, rental = undefined) {
       return reply(200,{active:!!sub,via:sub ? (sub.kind==="sandbox"?"plan":"subscription") : null,subscriptionId:sub?.id??null});
     }
     if (req.url.startsWith("/v1/subscriptions/")) {
-      const [id, action] = req.url.split("/").slice(3);
+      const [id, action, one] = req.url.split("/").slice(3);
       const sub = subscriptions.find(s=>s.id===id);
       if (!sub) return reply(404,{error:"not_found"});
       if (action==="change") {
@@ -73,7 +75,16 @@ export async function accountStandIn(t, rental = undefined) {
           sub.sandbox.pendingBilling = body.billing;
         }
       }
-      if (action==="cancel") sub.status="scheduled_cancel";
+      const going = sub.sandboxes?.filter(s=>!s.endsAt) ?? [];
+      if (action==="cancel") {
+        if (sub.sandboxes?.length > 1) return reply(409,{error:"several_sandboxes"});
+        sub.status="scheduled_cancel";
+      }
+      if (action==="sandboxes") {
+        if (going.length < 2) sub.status="scheduled_cancel";
+        else going.find(s=>s.id===one).endsAt=sub.periodEnd;
+        sub.sandbox = sub.sandboxes.find(s=>!s.endsAt);
+      }
       return reply(200,sub);
     }
     if (route === "POST /v1/waitlist") { waiting=true; return reply(202,{joined:true}); }
@@ -88,7 +99,8 @@ export async function accountStandIn(t, rental = undefined) {
     pay(id) {
       const hold = holds.get(id); assert.ok(hold); hold.state="paid";
       const sandbox = hold.plan ? {id:rental?.id ?? "sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
-      subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox});
+      const sandboxes = hold.count ? Array.from({length:hold.count},(_, i)=>({...sandbox,id:"sandbox-"+(i+1),name:"runner-"+(i+1),state:"ready",computerKey:null,endsAt:null})) : undefined;
+      subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox:sandboxes?.[0]??sandbox,sandboxes,...(sandboxes && {changes:{starter:"room",pro:"room",max:"sold_out"}})});
       if (sandbox && ["pro","max"].includes(sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
     },
     ready(computerKey){Object.assign(subscriptions.find(s=>s.sandbox).sandbox,{state:"ready",computerKey});},
@@ -106,6 +118,7 @@ export async function accountStandIn(t, rental = undefined) {
     soldOut(){soldOut=true;},
     pauseSales(value){paused=value;},
     unavailable(value){unavailable=value;},
+    tooOften(value){tooOften=value;},
     extraFields(value){extra=value;},
     omit(field, value){if (value) missing.add(field); else missing.delete(field);},
     get reads(){return reads;},
