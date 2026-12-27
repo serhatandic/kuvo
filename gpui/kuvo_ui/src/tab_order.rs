@@ -40,6 +40,12 @@ fn within(window: &Window, cx: &App) -> Option<FocusHandle> {
         .find_map(|layer| layer.focus.upgrade().filter(|focus| layer.covers || focus.contains_focused(window, cx)))
 }
 
+/// Something pressed that has a place of its own (`track_focus`), as a stop for Tab: what's tracked
+/// goes by its own word on that, whatever its element says.
+pub fn stop(place: &FocusHandle) -> FocusHandle {
+    place.clone().tab_index(0).tab_stop(true)
+}
+
 /// Tab or Shift-Tab moves the keyboard on. Whether it was one of them.
 pub fn moves_focus(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let keys = event.keystroke.modifiers;

@@ -87,6 +87,11 @@ pub struct Engine {
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::ProjectPlaces>>>,
     /// Sessions held as the box starts, until `project_places` is attached.
     pub(crate) project_held_early: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Conversations no agent can run yet ([`Engine::wait_for_model`]), each with what's said under
+    /// what waits there.
+    pub(crate) awaits_model: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>>,
+    /// Those that have one since, while something from then still waits.
+    pub(crate) awaited_model: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
 }
@@ -149,6 +154,8 @@ impl Engine {
             queue_items: std::sync::Arc::default(),
             project_places: std::sync::Arc::default(),
             project_held_early: std::sync::Arc::default(),
+            awaits_model: std::sync::Arc::default(),
+            awaited_model: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
             queues: crate::queue::QueueStore::open(&home),

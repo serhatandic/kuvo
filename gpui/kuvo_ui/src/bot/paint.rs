@@ -90,33 +90,44 @@ struct Eye {
     side: f32,
     /// The thinnest a shut eye gets, so it reads as a lid line, not nothing.
     min: f32,
+    /// How much of a shutting eye flattens and bends instead of being cut by its lids: on a large
+    /// face the cut's corners show.
+    flat: f32,
 }
 
-const COLUMNS: usize = 36;
+const COLUMNS: usize = 72;
 
 impl Eye {
     /// The eye's outline about its centre: along the top lid, back along the bottom one. Each
     /// column is cut by a straight upper lid (slanted per state) and a curved lower lid, and a
     /// shutting eye closes along its own lids.
     fn outline(&self) -> Vec<(f32, f32)> {
-        let h = self.h * self.open.max(1.);
         let shut = (1. - self.open).clamp(0., 1.);
+        let flat = shut * self.flat;
+        let lids = shut - flat;
+        let whole = self.h * self.open.max(1.);
+        let h = lerp(whole, self.min.min(whole), flat);
         let columns: Vec<(f32, f32, f32)> = (0..=COLUMNS)
             .map(|i| {
-                let u = -1. + 2. * i as f32 / COLUMNS as f32;
-                let half = h / 2. * (1. - u.abs().powf(self.q)).max(0.).powf(1. / self.q);
-                let meet = h * (0.1 + 0.3 * self.curve * (1. - u * u));
-                let top_lid = lerp(-h / 2., meet, shut) + self.slant * 0.34 * h * (self.side * u);
-                let bottom_lid = lerp(h / 2. - self.squint * h * (0.64 - 0.3 * u * u), meet, shut);
+                // (Closer together at the ends, where the outline turns.)
+                let u = -(PI * i as f32 / COLUMNS as f32).cos();
+                let round = (1. - u.abs().powf(self.q)).max(0.).powf(1. / self.q);
+                let (half, open_half) = (h / 2. * round, whole / 2. * round);
+                let thin = self.min * (1. - u * u).max(0.).powf(0.35);
+                let meet = whole * (0.1 + 0.3 * self.curve * (1. - u * u));
+                let shut_at = meet.clamp(-open_half.max(thin), open_half.max(thin));
+                let top_lid = lerp(-h / 2., meet, lids) + self.slant * 0.34 * h * (self.side * u);
+                let bottom_lid = lerp(h / 2. - self.squint * h * (0.64 - 0.3 * u * u), meet, lids);
                 let mut top = (-half).max(top_lid);
                 let mut bottom = half.min(bottom_lid);
-                let thin = self.min * (1. - u * u).max(0.).powf(0.35);
                 if bottom - top < thin {
-                    let mid = if shut > 0.5 { meet.clamp(-half.max(thin), half.max(thin)) } else { (top + bottom) / 2. };
+                    // (From where its lids are to where they meet as less is left between them.)
+                    let left = ((bottom - top) / thin).clamp(0., 1.);
+                    let mid = if lids > 0.5 { lerp(shut_at, (top + bottom) / 2., left) } else { (top + bottom) / 2. };
                     top = mid - thin / 2.;
                     bottom = mid + thin / 2.;
                 }
-                (u * self.w / 2., top, bottom)
+                (u * self.w / 2., top + shut_at * flat, bottom + shut_at * flat)
             })
             .collect();
         let mut points: Vec<(f32, f32)> = columns.iter().map(|&(x, t, _)| (x, t)).collect();
@@ -310,6 +321,7 @@ pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: 
         let eye = Eye {
             w: 0.283 * scale * depth / base.cos(), h: 0.568 * scale, q: 2.45,
             open: pose.open[i], squint: pose.squint, slant: pose.slant, curve: pose.curve, side, min,
+            flat: ((size - 160.) / 240.).clamp(0., 1.),
         };
         let mut points = eye.outline();
         for (x, y) in &mut points {

@@ -94,6 +94,11 @@ impl Listed {
         self.status.as_deref() == Some("deprecated")
     }
 
+    /// One a conversation is offered on.
+    fn chats(&self) -> bool {
+        !self.retiring() && self.hidden != Some(true) && self.kind.as_str().is_none_or(|kind| kind == "chat")
+    }
+
     fn free(&self) -> bool {
         if self.identity.provider != "opencode" {
             return false;
@@ -406,6 +411,27 @@ impl Catalog {
                 })
         });
         rows
+    }
+
+    fn free(&self) -> Vec<(String, String)> {
+        self.offered()
+            .into_iter()
+            .filter(|model| model.free() && model.chats())
+            .map(|model| (model.identity.id.clone(), model.name().to_owned()))
+            .collect()
+    }
+
+    /// The model to start on from a plan or key of the person's own: OpenCode's own choice where
+    /// that is one, never a model it gives away.
+    fn own(&self) -> Option<ModelRef> {
+        let signed_in = |provider: &str| self.account(provider).is_some_and(|account| !account.connections.is_empty());
+        let own = |model: &&Listed| {
+            let provider = model.identity.provider.as_str();
+            model.chats() && !model.free() && (provider != "opencode" || signed_in(provider))
+        };
+        let chosen = self.fallback.iter().flatten().find_map(|model| self.runnable(model));
+        let model = chosen.filter(own).or_else(|| self.offered().into_iter().find(own))?;
+        Some(ModelRef { variant: None, ..model.identity.clone() })
     }
 
     fn runnable(&self, model: &ModelRef) -> Option<&Listed> {
@@ -750,6 +776,15 @@ impl Engine {
         let lease = self.opencode(Demand::Start).await?;
         let catalog = self.catalogs.ask(self, &lease).await?;
         Some(EngineModels::of(self, &catalog).await)
+    }
+
+    /// OpenCode's own models a conversation can use for free, as it lists them now: each by its ID,
+    /// with its name. It's started where it isn't running, and one at work in a project says what
+    /// it last heard. None where it couldn't be asked.
+    pub async fn ask_free_models(&self) -> Option<Vec<(String, String)>> {
+        let lease = self.opencode(Demand::Start).await?;
+        let catalog = self.catalogs.get(self, &lease, "", true).await?;
+        Some(catalog.free())
     }
 
     /// A successful credentials change must be visible to the next picker, even before
@@ -1345,14 +1380,15 @@ pub(crate) async fn starting_here_with(
         .and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
     // (It thinks as it did.)
     let thinking = chosen.thinking.as_deref().filter(|_| last.is_none());
-    let wanted = configured.or(last).or_else(|| preferred_agent(agents.as_ref()?, &chosen));
+    let mut wanted = configured.or(last).or_else(|| preferred_agent(agents.as_ref()?, &chosen));
     // Chief can exist before sign-in. A transient engine default must not
-    // become a permanent bot preference while accounts are still arriving.
-    // The first actual turn can still take the ordinary conversation fallback.
+    // become a permanent bot preference while accounts are still arriving:
+    // only a plan or key of the person's own does, once every agent has said its models.
     if !matches!(purpose, StartFor::Conversation)
         && wanted.is_none() && chosen.agent.as_deref() != Some(kuvo_store::new_sessions::OPENCODE)
     {
-        return None;
+        let own = agents.as_ref().filter(|agents| agents.listing().is_empty() && !agents.opencode_removed()).and(catalog.as_deref()).and_then(Catalog::own);
+        wanted = Some(own?);
     }
     let starting = settle_starting(
         catalog.as_deref(),

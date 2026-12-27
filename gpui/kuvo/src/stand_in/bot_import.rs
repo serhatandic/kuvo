@@ -163,19 +163,6 @@ pub fn sample_bots() -> Vec<Sample> {
     ]
 }
 
-/// First-run bots: all 5 are new (Docs Keeper isn't in Kuvo yet on first run).
-pub fn first_run_bots() -> Vec<Sample> {
-    let mut bots = sample_bots();
-    let docs_items = vec![ready(0, "persona", "SOUL.md"), ready(1, "memory", "MEMORY.md"), ready(2, "skill", "docs-check")];
-    bots[2] = sample(
-        "open-claw",
-        new_bot("open-claw-docs", "Docs Keeper", look("violet", "gem"), docs_items, &["Persona", "8 memories", "2 skills"], None),
-        "Last active 3h ago",
-        &[],
-    );
-    bots
-}
-
 /// Month-later scenario (draft 08a): Herald has +2 memories, the other 4 are up to date.
 pub fn month_later_bots(all_up_to_date: bool) -> Vec<Sample> {
     let mut bots = sample_bots();

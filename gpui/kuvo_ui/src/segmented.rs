@@ -244,9 +244,13 @@ impl RenderOnce for Segmented {
                 // would leave the window's shortcuts with nowhere to go.)
                 let focusable = segment.on_click.is_some() && !off;
                 let on_click = segment.on_click.filter(|_| !off && !chosen);
+                let named = segment.label.clone().or_else(|| segment.tooltip.clone());
                 div()
                     .id(ElementId::Name(id))
                     .debug_selector(move || selector.to_string())
+                    .role(gpui::Role::RadioButton)
+                    .aria_toggled(chosen.into())
+                    .when_some(named, |d, name| d.aria_label(name))
                     .h(height)
                     .when(segment.label.is_some(), |d| d.px(padding))
                     .when(segment.label.is_none(), |d| d.w(height + px(4.)))

@@ -18,9 +18,10 @@ use gpui::{
 use kuvo_box::{BoxClient, Error};
 use kuvo_box::accounts::{Attempt, BrowserReturn, Choice, FormField, FormOption, Method, Side, Status, Ways, said};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, PickerItem, PickerList, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
     small::Switch,
+    tab_order,
     theme::space,
 };
 use serde_json::{Map, Value};
@@ -65,6 +66,9 @@ const OPTIONS_SHOWN: usize = 5;
 struct Field {
     spec: FormField,
     given: Given,
+    /// The keyboard's place where its options are rows to press, and which of them it's at.
+    place: FocusHandle,
+    at: usize,
 }
 
 /// What it's answered with.
@@ -121,8 +125,8 @@ pub struct SignIn {
     fields: Vec<Field>,
     misses: u32,
     wants_focus: bool,
-    /// Drawn in place, under its account's row (the first run), rather than as a sheet: no card
-    /// or title of its own.
+    /// Drawn in place, in the card beside its plan (the first minutes), rather than as a sheet: no
+    /// card or title of its own.
     in_place: bool,
     /// What holds it in place, beside other accounts' sign-ins: it takes the keyboard from this,
     /// never from a field another one has in use.
@@ -144,6 +148,11 @@ pub struct SignIn {
 
 impl EventEmitter<Closed> for SignIn {}
 
+/// Escape in one that's drawn in place: what holds it knows what goes with it.
+pub struct PutAway;
+
+impl EventEmitter<PutAway> for SignIn {}
+
 /// An account the sheet signs in to, and its ways.
 #[derive(Clone)]
 struct Origin {
@@ -163,13 +172,13 @@ impl SignIn {
         // Return sends what's in a field; Escape closes the sheet, as anywhere in it.
         cx.subscribe(&key, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.connect_key(cx),
-            TextFieldEvent::Cancel => this.close(cx),
+            TextFieldEvent::Cancel => this.escape(cx),
             TextFieldEvent::Changed => {}
         })
         .detach();
         cx.subscribe(&code, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.send_code(cx),
-            TextFieldEvent::Cancel => this.close(cx),
+            TextFieldEvent::Cancel => this.escape(cx),
             TextFieldEvent::Changed => {}
         })
         .detach();
@@ -180,7 +189,7 @@ impl SignIn {
                     this.choose_account(first, cx);
                 }
             }
-            TextFieldEvent::Cancel => this.close(cx),
+            TextFieldEvent::Cancel => this.escape(cx),
             TextFieldEvent::Changed => cx.notify(),
         })
         .detach();
@@ -265,6 +274,11 @@ impl SignIn {
             if !self.pasting && self.browser_return.is_none()
             && attempt.user_code.is_none() && status.as_ref().is_none_or(|status| status.user_code.is_none())
             && is_page(&attempt.url))
+    }
+
+    /// Whether it ends on something to paste here, its field open.
+    pub(crate) fn pastes(&self) -> bool {
+        self.pasting
     }
 
     pub fn step(&self) -> &Step {
@@ -379,13 +393,13 @@ impl SignIn {
                     // Return goes on, as its button does; Escape closes, as anywhere in it.
                     cx.subscribe(&text, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
                         TextFieldEvent::Submit(_) => this.submit_form(cx),
-                        TextFieldEvent::Cancel => this.close(cx),
+                        TextFieldEvent::Cancel => this.escape(cx),
                         TextFieldEvent::Changed => cx.notify(),
                     })
                     .detach();
                     Given::Typed(text)
                 };
-                Field { spec: spec.clone(), given }
+                Field { spec: spec.clone(), given, place: cx.focus_handle(), at: 0 }
             })
             .collect();
         if self.fields.iter().any(|field| !field.spec.drawable()) {
@@ -435,6 +449,29 @@ impl SignIn {
         }
         self.wants_focus |= matches!(self.step, Step::Form(_)) && self.asked(cx).0.iter().any(|ix| !before.contains(ix));
         cx.notify();
+    }
+
+    /// In place, a form that asks for one of a few: a press on one is the answer.
+    fn one_to_press(&self, cx: &gpui::App) -> Option<usize> {
+        let asked = self.asked(cx).0;
+        let [only] = asked[..] else { return None };
+        (matches!(self.step, Step::Form(_)) && self.in_rows(&self.fields[only].spec)).then_some(only)
+    }
+
+    /// Whether a field's options are rows to press.
+    fn in_rows(&self, spec: &FormField) -> bool {
+        self.in_place && !spec.is_switch() && (1..=OPTIONS_SHOWN).contains(&spec.options.len())
+    }
+
+    /// A press on one of a field's rows: it goes on by itself where nothing else is asked then.
+    fn press_option(&mut self, field: usize, option: usize, cx: &mut Context<Self>) {
+        self.pick_option(field, option, cx);
+        if let Some(field) = self.fields.get_mut(field) {
+            field.at = option;
+        }
+        if self.one_to_press(cx) == Some(field) {
+            self.submit_form(cx);
+        }
     }
 
     /// Return in one of the form's fields.
@@ -760,6 +797,16 @@ impl SignIn {
         }
     }
 
+    /// Shown again where it's drawn in place: the keyboard goes to what it asks for.
+    pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.wants_focus = true;
+        cx.notify();
+    }
+
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.in_place { cx.emit(PutAway) } else { self.close(cx) }
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.closed.store(true, Ordering::SeqCst);
         self.cancel_attempt(cx);
@@ -804,7 +851,8 @@ impl Render for SignIn {
                     // The first still to type in, else the first.
                     let typed: Vec<_> = self.asked(cx).0.into_iter().filter_map(|ix| self.fields[ix].text()).collect();
                     let first = typed.iter().find(|text| text.read(cx).text().is_empty()).or(typed.first());
-                    let focus = first.map_or_else(|| self.focus.clone(), |text| text.focus_handle(cx));
+                    let rows = self.one_to_press(cx).map(|ix| self.fields[ix].place.clone());
+                    let focus = first.map(|text| text.focus_handle(cx)).or(rows).unwrap_or_else(|| self.focus.clone());
                     window.focus(&focus, cx);
                 }
                 Step::Waiting { .. } if self.pasting => window.focus(&self.code.focus_handle(cx), cx),
@@ -818,8 +866,8 @@ impl Render for SignIn {
         let body: Vec<AnyElement> = match self.step.clone() {
             Step::Loading => vec![working("Getting the ways to sign in…", cx)],
             Step::Choose => self.choose(&mut foot, cx),
-            Step::Form(method) => self.form(method, &mut foot, cx),
-            Step::Key(method) => self.key_step(method, &mut foot, cx),
+            Step::Form(method) => self.form(method, &mut foot, window, cx),
+            Step::Key(method) => self.key_step(method, &mut foot, window, cx),
             Step::Working(words) => vec![working(&words, cx)],
             Step::Waiting { attempt, status } => self.waiting(&attempt, status.as_ref(), cx),
             Step::Done => {
@@ -838,16 +886,13 @@ impl Render for SignIn {
             .debug_selector(|| "sign-in".into())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+                // (In place it goes on to what holds it.)
+                if event.keystroke.key == "escape" && !this.in_place {
                     this.close(cx);
-                    // (In place, Escape gives up the sign-in alone, not the step it's in.)
-                    if this.in_place {
-                        cx.stop_propagation();
-                    }
                 }
             }));
         if self.in_place {
-            // (In first run its host has the way out, except once it failed.)
+            // (Its host has the way out, except once it failed.)
             let close = (matches!(self.step, Step::Failed(_)) && foot.back.is_none()).then(|| self.close_button(cx));
             let buttons: Vec<Button> = foot.back.into_iter().chain(close).chain(foot.ahead).collect();
             let buttons = (!buttons.is_empty()).then(|| div().flex().justify_end().gap(space::S2).pt(space::S1).children(buttons));
@@ -962,7 +1007,7 @@ impl SignIn {
                         |mark| mark.size(px(16.)).into_any_element(),
                     )
                 };
-                kuvo_ui::PickerItem::new(SharedString::from(format!("sign-in-choice-{ix}")), choice.name.clone())
+                PickerItem::new(SharedString::from(format!("sign-in-choice-{ix}")), choice.name.clone())
                     .leading(mark)
                     .line(choice.line.clone())
                     .trailing(kuvo_ui::OpensMark::new())
@@ -971,19 +1016,19 @@ impl SignIn {
             .collect();
         let more = found.len().saturating_sub(CHOICES_SHOWN);
         vec![
-            kuvo_ui::PickerList::new("sign-in-choices")
+            PickerList::new("sign-in-choices")
                 .inline()
                 // (Every one shown has room: past them, typing finds the rest.)
                 .max_height(px(CHOICES_SHOWN as f32 * 44.))
                 .search(kuvo_ui::SearchField::new("sign-in-search", &self.search))
                 .items(items)
                 .empty("Nothing found.")
-                .when(more > 0, |d| d.footer(quiet(&format!("{more} more. Type to find them."), cx)))
+                .when(more > 0, |d| d.footer(quiet(&found_by_typing(more), cx)))
                 .into_any_element(),
         ]
     }
 
-    fn fields(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn fields(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         self.asked(cx)
             .0
@@ -994,6 +1039,7 @@ impl SignIn {
                 let selector = format!("sign-in-field-{}", field.spec.key);
                 let control: AnyElement = match &field.given {
                     Given::Typed(text) => text.clone().into_any_element(),
+                    Given::Picked(picked) if self.in_rows(&field.spec) => self.rows_to_press(ix, *picked, window, cx),
                     Given::Picked(picked) => self.options(ix, *picked, cx),
                     Given::Switched(on) => Switch::new(SharedString::from(format!("sign-in-field-{ix}")), *on)
                         .on_change({
@@ -1021,6 +1067,49 @@ impl SignIn {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// A field's few options in place: rows to press, the keyboard's there with the arrows. Which was
+    /// picked is only said where more is asked than that.
+    fn rows_to_press(&self, field: usize, picked: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let Field { spec, place, at, .. } = &self.fields[field];
+        let id = format!("sign-in-field-{}", spec.key);
+        let open = self.one_to_press(cx) == Some(field);
+        let rows = spec.options.iter().enumerate().map(|(ix, option)| {
+            let row = PickerItem::new(format!("{id}-{ix}"), option.name())
+                .checked(!open && ix == picked)
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.fields[field].at = ix;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.press_option(field, ix, cx)));
+            match &option.description {
+                Some(words) => row.line(words.clone()),
+                None => row,
+            }
+        });
+        let count = spec.options.len();
+        div()
+            .id(SharedString::from(format!("{id}-rows")))
+            .track_focus(&tab_order::stop(place))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let Some(field_now) = this.fields.get_mut(field).filter(|_| !event.keystroke.modifiers.modified()) else { return };
+                match event.keystroke.key.as_str() {
+                    "up" => field_now.at = (field_now.at + count - 1) % count,
+                    "down" => field_now.at = (field_now.at + 1) % count,
+                    "enter" | "space" => {
+                        let at = field_now.at;
+                        this.press_option(field, at, cx);
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(PickerList::new(format!("{id}-options")).inline().spoken(spec.name()).highlighted((open || place.is_focused(window)).then_some(*at)).items(rows))
+            .into_any_element()
     }
 
     /// A field's options: a few with their words, all in sight; more in a menu.
@@ -1064,17 +1153,20 @@ impl SignIn {
         .into_any_element()
     }
 
-    fn form(&mut self, method: Method, foot: &mut Foot, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let out = self.fields(cx);
+    fn form(&mut self, method: Method, foot: &mut Foot, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let out = self.fields(window, cx);
         let answered = self.answered(cx);
         let several = self.goes_back();
         let picked = method.clone();
         foot.back = several.then(|| self.back_button(cx));
+        if self.one_to_press(cx).is_some() {
+            return out;
+        }
         foot.ahead = Some(Button::new("sign-in-continue", "Continue").primary().disabled(!answered).on_click(cx.listener(move |this, _, _, cx| this.go(picked.clone(), cx))));
         out
     }
 
-    fn key_step(&mut self, method: Method, foot: &mut Foot, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn key_step(&mut self, method: Method, foot: &mut Foot, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let mut out = vec![
             div()
@@ -1085,7 +1177,7 @@ impl SignIn {
                 .child(div().debug_selector(|| "sign-in-key".into()).child(self.key.clone()))
                 .into_any_element(),
         ];
-        out.extend(self.fields(cx));
+        out.extend(self.fields(window, cx));
         let several = self.goes_back();
         let waits = self.adding.is_some() || self.key.read(cx).text().trim().is_empty() || !self.answered(cx);
         foot.back = several.then(|| self.back_button(cx));
@@ -1207,9 +1299,14 @@ impl SignIn {
             return None;
         }
         let url = attempt.url.clone();
-        Some(Button::new("sign-in-open", "Reopen page").size(ButtonSize::Small).away()
+        Some(Button::new("sign-in-open", "Reopen Page").size(ButtonSize::Small).away()
             .on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx)))
     }
+}
+
+/// Under a list that's cut short.
+pub(crate) fn found_by_typing(more: usize) -> String {
+    format!("{more} more. Type to find {}.", if more == 1 { "it" } else { "them" })
 }
 
 fn words(text: &str, cx: &Context<SignIn>) -> AnyElement {

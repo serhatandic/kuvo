@@ -1,9 +1,8 @@
-//! What macOS allows the program this Mac's agents run under, where it needs you: a step of
-//! setting up (the first run, and after a move from an earlier Kuvo Code), listing each permission
-//! with its own Open System Settings. Pressed, that program asks macOS for it, so the list it's
-//! switched on in has it, and System Settings opens there; the row waits, and says Allowed by
-//! itself. Nothing is brought up over the main window: Settings › This Mac shows how each stands
-//! afterwards ([`HeadsUp::opened`]).
+//! What macOS allows the program this Mac's agents run under, where it needs you: once this Mac has
+//! joined your other computers, each permission with its own Open System Settings. Pressed, that
+//! program asks macOS for it, so the list it's switched on in has it, and System Settings opens
+//! there; the row waits, and says Allowed by itself. Nothing is brought up over the main window:
+//! Settings › This Mac shows how each stands afterwards ([`HeadsUp::opened`]).
 //!
 //! Every fact and name is the box's (`kuvo/box/permissions`): each permission's name and lines, the
 //! address of its list in System Settings, the program's name, whether to ask about it (`asks`), and
@@ -12,10 +11,14 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px};
 use kuvo_box::BoxClient;
 use kuvo_box::permissions::{Missing, Permission, Permissions};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small, theme::space};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Card, Icon, IconName, IconSize, StyledType, TypeSize, small, theme::space};
+
+/// How tall a permission is at least, and the room at its sides.
+const ROW: Pixels = px(66.);
+const SIDE: Pixels = px(18.);
 
 /// How often the box is asked while a permission is waited for (macOS says nothing when Screen
 /// Recording changes), and after how many it's given up on (ten minutes).
@@ -278,11 +281,6 @@ impl HeadsUp {
             (None, _) => (permission.unknown_line.clone(), c.text_muted),
             (Some(_), _) => (permission.line.clone(), c.text_muted),
         };
-        let icon = match permission.id.as_str() {
-            "screenRecording" => IconName::Computer,
-            "fullDiskAccess" => IconName::Folder,
-            _ => IconName::Pointer,
-        };
         let missing = permission.missing.clone().or(by_hand.map(|_| Missing { line: String::new(), link: "Show in Finder".into() }));
         let missing = missing.filter(|_| waits).zip(self.facts.as_ref().and_then(|facts| facts.bundle.clone()));
         let missing = missing.map(|(missing, bundle)| {
@@ -310,7 +308,7 @@ impl HeadsUp {
         let id = permission.id.clone();
         let open = |title: &'static str, cx: &mut Context<Self>| {
             let id = id.clone();
-            Button::new(SharedString::from(format!("permission-{id}-open")), title).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&id, cx)))
+            Button::new(SharedString::from(format!("permission-{id}-open")), title).size(ButtonSize::Medium).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&id, cx)))
         };
         let standing = |what: &'static str| {
             let selector = format!("permission-{}-{what}", permission.id);
@@ -333,37 +331,27 @@ impl HeadsUp {
         let selector = format!("permission-{}", permission.id);
         div()
             .debug_selector(move || selector)
+            .min_h(ROW)
+            .px(SIDE)
+            .py(space::S2)
             .flex()
             .items_center()
             .gap(space::S3)
-            .px(space::S4)
-            .py(space::S3)
-            .child(crate::first_run::icon_tile(icon, cx))
             // (Its line wraps: what to do in System Settings is read whole.)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).truncate().child(permission.name.clone()))
-                    .child(div().text_ui(TypeSize::Caption).text_color(color).child(detail))
+                    .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).truncate().child(permission.name.clone()))
+                    .child(div().text_ui(TypeSize::Small).text_color(color).child(detail))
                     .children(missing),
             )
             .child(end)
             .into_any_element()
     }
-
-    /// The step's heading words: its title, and the line under it.
-    pub fn heading(&self) -> (String, String) {
-        let program = self.program();
-        // (Only ever this Mac's own: System Settings opens on no other.)
-        let place = "this Mac";
-        (format!("Let {program} work on {place}"), format!("Agents on {place} run as {program}. Only you can allow these, in System Settings. You can change them later in Settings › This Mac."))
-    }
 }
 
-/// The step's body: each permission's row, and what went wrong, where something did.
+/// Each permission's row, and what went wrong, where something did.
 impl gpui::Render for HeadsUp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list: Vec<Permission> = self.list().to_vec();
@@ -374,7 +362,7 @@ impl gpui::Render for HeadsUp {
             .flex_col()
             .flex_none()
             .gap(space::S3)
-            .child(crate::first_run::list(rows, cx))
+            .child(Card::new().raised().flush_with_inset(SIDE).children(rows))
             .children(self.problem.clone().map(|why| div().px(space::S1).child(kuvo_ui::Notice::said("permission-problem", kuvo_ui::Tone::Error, why))))
     }
 }

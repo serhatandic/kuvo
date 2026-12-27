@@ -8,6 +8,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Changing several settings in a row uses less data between computers. Each computer gets the changes since its last confirmed copy.
+- The first minutes with Kuvo are new. It opens close to Chief, who moves back and shows in an example what he does, while Kuvo sets itself up behind it. Then come your plans, and the app closes around him with three things to do first. Answer the example or press Skip whenever you like: nobody waits for it to end.
+- If setting up Kuvo takes long or fails, the first screen says why and what you can do. Close Kuvo halfway, and it goes on where you were.
+- The plans you can sign in to are there at once, each once, with what it runs in: ChatGPT in Codex, Claude in Claude Code, Grok in Grok Build, Google AI in Antigravity, and GitHub Copilot, GitLab Duo, OpenCode Go, OpenCode Zen and Poe in OpenCode, also before OpenCode is installed. Plans that come with a key are under them.
+- You can go on while an agent is still being installed or waits for your sign-in: a quiet line over Work Queue says so, and a click on it brings the plans back.
+- Chief starts with three things from your own projects on this computer: changes you haven’t committed, a branch that may be ready to merge, or where you left off. Click one and it goes to Chief, who has your agent look without changing anything. To find them Kuvo only reads, and sends nothing. Where it finds fewer, you can choose or drop a folder, clone a repository or start something new.
+- No plan yet? Use a Free Model lets Chief start with one that doesn’t learn from what you send. If every free model may learn from it right now, Chief says so and asks first.
+- Setting up no longer asks for macOS permissions: macOS asks when an agent needs one. After joining your other computers you can allow them at once, or later.
+- Coming from Kuvo Code 0.7.2, the first screen says which step the move is at, and then what came along. If it stops, you can try again, start fresh or download what it needs there.
+- The first minutes work with the keyboard and VoiceOver, with larger text, in a small window and without motion if you’ve turned that off. In the rest of Kuvo, VoiceOver now reads out buttons, text fields and choices by name.
+- Chief’s list of first steps is gone.
+- A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
+
 - When a computer’s disk is full, Kuvo goes on answering there, says what it couldn’t save, and works again once there’s room, without a restart. Before, parts of it could stop until it was started again. A full disk no longer closes the app either, where what it says goes into a file.
 - The Files panel refreshes when a bot’s computer connects or restarts. Following a link back to a conversation brings back suggestions and checks the project’s current questions.
 - Watching commands on another computer uses less data. Kuvo gets each label without downloading the conversation again and skips extra updates that Activity already receives.

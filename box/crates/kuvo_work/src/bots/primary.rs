@@ -2,9 +2,10 @@
 //! The originating computer alone has the intent; the receipt survives the bot itself.
 use std::{io, path::Path};
 
+use kuvo_agents::accounts::AgentKind;
 use serde_json::{Value, json};
 
-use super::{Bots, here::{self, BotHere}, job::{Job, trimmed}};
+use super::{Bots, free_model, here::{self, BotHere}, job::{Job, trimmed}};
 
 pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 /// What Chief is for, in the line under its name. It's Kuvo's, and never part of its job.
@@ -167,6 +168,9 @@ impl Bots {
             let primary = super::make::Primary { id, setup: setup_id, ready };
             if let Err((_, reason)) = self.make_new(given, None, super::make::MadeAs::Primary(primary)).await {
                 return Err(io::Error::other(reason)); // the intent survives to try again
+            }
+            if let Some(bot) = BotHere::read(&self.inner.bots, id).filter(|bot| model_of(bot).is_none()) {
+                self.inner.engine.wait_for_model(&bot.session, None);
             }
         }
         self.seal_primary(id)?;
@@ -337,12 +341,13 @@ impl Bots {
                         }
                     }
                 }
-                bots.give_primary_its_model().await;
+                let lapses = bots.give_primary_its_model().await.map(|at| std::time::Duration::from_millis(at.saturating_sub(kuvo_store::now_ms_u64())));
                 let retry = crate::wakes::folder::names(&bots.inner.bots).iter().any(|id|
                     is_primary(id) && BotHere::read(&bots.inner.bots, id).is_some_and(|bot|
                         !onboarding_active(&bot) && bot.described.get("jobPending") == Some(&Value::Bool(true))));
                 tokio::select! {
                     _ = tokio::time::sleep(std::time::Duration::from_secs(2)), if retry => {},
+                    _ = tokio::time::sleep(lapses.unwrap_or_default()), if lapses.is_some() => {},
                     result = peers.changed() => if result.is_err() { break; },
                     result = changes.changed() => if result.is_err() { break; },
                     result = sessions.changed() => if !result { break; },
@@ -353,40 +358,101 @@ impl Bots {
 
     /// Chief made with no model of its own (no agent signed in as it was made) gets this
     /// computer's usual one as soon as there is one (an agent signed in), before its first
-    /// answer: its settings never show none, and its effort can be set.
-    async fn give_primary_its_model(&self) {
+    /// answer: its settings never show none, and its effort can be set. Until then what's sent to
+    /// him waits, saying for what; until when that holds with nothing else changing (ms). On a
+    /// model given away for want of an agent, he goes on with the agent's.
+    async fn give_primary_its_model(&self) -> Option<u64> {
+        let mut lapses = None;
+        let chief = self.chief_here().map(|chief| chief.id);
         for id in crate::wakes::folder::names(&self.inner.bots).iter().filter(|id| is_primary(id)) {
-            let Some(bot) = BotHere::read(&self.inner.bots, id).filter(|bot| {
-                !bot.moving() && !bot.described.get("model").is_some_and(|model| super::make::bot_model(model).is_some())
-            }) else {
-                continue;
-            };
-            let Some(model) = self.inner.engine.work_engine().welcome_model(&bot.session).await
-                .as_ref().and_then(super::make::bot_model)
-            else {
-                continue;
-            };
-            let given = here::change_description(&bot.folder, |record| {
-                Ok(record.map(|mut fields| {
-                    // (One picked meanwhile is kept.)
-                    if !fields.get("model").is_some_and(|kept| super::make::bot_model(kept).is_some()) {
-                        fields.insert("model".into(), model.clone());
-                    }
-                    fields
-                }))
-            }, true);
-            match given {
-                Ok(()) => {
-                    // (Its conversation is switched to it, as a change of model in its settings does.)
-                    let kept = BotHere::read(&self.inner.bots, id).and_then(|bot| bot.described.get("model").and_then(super::make::bot_model));
-                    if let (Some(engine), Some(kept)) = (self.inner.engine.bot_engine(), kept) {
-                        engine.select_model(&bot.session, &kept).await;
-                    }
-                    self.changed();
+            let Some(bot) = BotHere::read(&self.inner.bots, id).filter(|bot| !bot.moving()) else { continue };
+            let mut has = model_of(&bot).is_some();
+            let stand_in = free_model::stand_in(&bot).filter(|_| self.inner.peers.view().local.agent_signed_in == Some(true));
+            if (!has || stand_in.is_some())
+                && let Some(model) = self.inner.engine.work_engine().welcome_model(&bot.session, stand_in.as_ref()).await
+                    .as_ref().and_then(super::make::bot_model)
+            {
+                self.inner.free_model.end();
+                // (One picked meanwhile is kept.)
+                let over = |now: Option<&Value>| now.is_none_or(|now| stand_in.as_ref().is_some_and(|free| now["id"] == free["id"] && now["providerID"] == free["providerID"]));
+                match self.put_primary_on(&bot, &model, None, over).await {
+                    Ok(()) => has = true,
+                    Err(error) => eprintln!("Kuvo could not give Chief its model: {error}"),
                 }
-                Err(error) => eprintln!("Kuvo could not give Chief its model: {error}"),
+            }
+            if has {
+                if self.inner.engine.waits_for_model(&bot.session) && !self.go_on(&bot).await {
+                    lapses = Some(kuvo_store::now_ms_u64() + 1000);
+                }
+            } else if chief.as_ref() != Some(&bot.id) {
+                // (No guide says anything around one that isn't the setup's any more.)
+                self.let_go(&bot.session);
+            } else {
+                let (comes, until) = self.comes(&self.inner.peers.view().local);
+                self.inner.engine.wait_for_model(&bot.session, comes.map(|(_, words)| words));
+                lapses = until;
             }
         }
+        lapses
+    }
+
+    /// `bot` put on `model`, in its settings and in its conversation, if it may take the place
+    /// (`over`) of the one its settings have as it's written. `free`: what's kept of one that's
+    /// given away.
+    pub(super) async fn put_primary_on(&self, bot: &BotHere, model: &Value, free: Option<Value>, over: impl FnOnce(Option<&Value>) -> bool) -> io::Result<()> {
+        here::change_description(&bot.folder, |record| {
+            Ok(record.map(|mut fields| {
+                if over(fields.get("model").filter(|model| super::make::bot_model(model).is_some())) {
+                    fields.insert("model".into(), model.clone());
+                    Self::note_free(&mut fields, free);
+                }
+                fields
+            }))
+        }, true)?;
+        self.go_on(bot).await;
+        self.forget_model_names();
+        self.changed();
+        Ok(())
+    }
+
+    /// `bot`'s conversation switched to the model its settings have, as a change of it there does,
+    /// and what waited for one sent. Not before it's switched, which this says: this computer's
+    /// usual model would read it.
+    async fn go_on(&self, bot: &BotHere) -> bool {
+        let kept = BotHere::read(&self.inner.bots, &bot.id).as_ref().and_then(model_of);
+        if let (Some(engine), Some(kept)) = (self.inner.engine.bot_engine(), kept)
+            && !engine.select_model(&bot.session, &kept).await
+        {
+            return false;
+        }
+        self.let_go(&bot.session);
+        true
+    }
+
+    /// What was sent to Chief while he had no model to answer with goes now, in order.
+    fn let_go(&self, session: &str) {
+        let engine = self.inner.engine.clone();
+        if !engine.has_model(session) {
+            return;
+        }
+        let session = session.to_owned();
+        tokio::spawn(async move {
+            // (His agent may still be starting.)
+            let mut again = std::time::Duration::from_secs(1);
+            while !engine.waits_for_model(&session) && !matches!(engine.release(&session).await, Ok(true)) {
+                tokio::time::sleep(again).await;
+                again = (again * 2).min(std::time::Duration::from_secs(60));
+            }
+        });
+    }
+
+    /// The setup's own Chief, where he lives here.
+    pub(super) fn chief_here(&self) -> Option<BotHere> {
+        let setup = self.inner.setup.setup_id()?;
+        crate::wakes::folder::names(&self.inner.bots).iter()
+            .filter(|id| is_primary(id))
+            .filter_map(|id| BotHere::read(&self.inner.bots, id))
+            .find(|bot| bot.field("primarySetup") == Some(setup.as_str()) && !bot.moving())
     }
 
     fn update_primary_checklists(&self) -> Vec<String> {
@@ -480,124 +546,110 @@ impl Bots {
 
     /// What a client draws around Chief's conversation (`primaryGuide`), and until when what it
     /// says may change with nothing else changing (ms). `key`: the computer Chief lives on (none:
-    /// this one); `name`: what it's called now; `onboarding`: its getting-started part still on;
-    /// `checklist`: its checklist not put away.
-    pub(super) fn primary_guide(&self, id: &str, name: &str, key: Option<&str>, onboarding: bool, checklist: bool) -> (Value, Option<i64>) {
+    /// this one). Nothing of a sign-in while this computer's aren't read yet.
+    pub(super) fn primary_guide(&self, id: &str, key: Option<&str>) -> (Value, Option<i64>) {
         let view = self.inner.peers.view();
-        let now = self.inner.peers.now();
         let mut guide = serde_json::Map::new();
-        if !view.agent_signed_in_on(key, now) {
-            let mut said = sign_in(name);
-            // (Chief on another computer: it's that computer's Accounts a sign-in goes to.)
-            if let Some(key) = key {
+        if let Some(key) = key {
+            let now = self.inner.peers.now();
+            let session = view.bots_told(now).iter().find_map(|told| Some(told.activity?.get(id)?.session.clone()));
+            if view.needs_sign_in_on(key, session.as_deref(), now) {
+                // (It's that computer's Accounts a sign-in goes to.)
+                let mut said = sign_in();
                 said["computer"] = json!(key);
+                guide.insert("signIn".into(), said);
             }
-            guide.insert("signIn".into(), said);
+            return (Value::Object(guide), None);
         }
-        if onboarding {
-            guide.insert("starters".into(), json!(STARTERS));
-        }
-        let mut turn = None;
-        if checklist {
-            // Chief here: its checklist as the sweep keeps it; one not written yet, or Chief
-            // elsewhere, as the setup's lists say now.
-            let kept: Option<Value> = key.is_none().then(|| {
-                kuvo_store::files::read_json(&self.inner.bots.join(id).join(CHECKLIST)).ok().flatten()
-            }).flatten().filter(|state: &Value| state["formatVersion"] == 1);
-            let state = kept.unwrap_or_else(|| {
-                let mut state = self.checklist_state(&crate::wakes::folder::names(&self.inner.bots), &Value::Null);
-                // (As the sweep keeps it: a Chief here made already past its getting-started
-                // steps has the needed ones done from the moment it's listed.)
-                let made_ready = key.is_none() && BotHere::read(&self.inner.bots, id)
-                    .is_some_and(|bot| bot.described.get("onboardingDone") == Some(&Value::Bool(true)));
-                if made_ready {
-                    state["agentSignedIn"] = json!(true);
-                    state["firstSessionRun"] = json!(true);
+        let Some(chief) = BotHere::read(&self.inner.bots, id) else { return (Value::Object(guide), None) };
+        let model = model_of(&chief);
+        if view.local.agent_signed_in == Some(false) {
+            // (One of OpenCode's he was put on since may need no account either, and says itself
+            // where it can't run, as any bot's does.)
+            let on_opencode = model.as_ref().and_then(|model| kuvo_peers::lists::coding_agent(model["providerID"].as_str()?)) == Some(AgentKind::OpenCode.provider());
+            match free_model::said_of(&chief) {
+                Some(given) => {
+                    guide.insert("free".into(), given);
                 }
-                state
-            });
-            // (A sign-in under way is this computer's to know: Chief's, where it lives here.)
-            let signing_in = key.is_none().then(|| self.inner.signing_in.get()?.until(kuvo_store::now_ms_u64())).flatten();
-            turn = signing_in.map(|until| until.min(i64::MAX as u64) as i64);
-            let (running, finished) = view.first_session_now(now);
-            let going = Going { signing_in: signing_in.is_some(), session_running: running, session_finished: finished };
-            guide.insert("checklist".into(), checklist_said(&state, going));
+                None if on_opencode => {}
+                None => {
+                    guide.insert("signIn".into(), sign_in());
+                    guide.insert("free".into(), self.inner.free_model.said());
+                }
+            }
         }
-        (Value::Object(guide), turn)
+        if model.is_some() {
+            return (Value::Object(guide), None);
+        }
+        let (comes, until) = self.comes(&view.local);
+        if let Some((name, words)) = comes {
+            guide.insert("comes".into(), json!({ "words": words, "name": name }));
+        }
+        (Value::Object(guide), until.map(|until| until.min(i64::MAX as u64) as i64))
+    }
+
+    /// Who'll answer what's sent to Chief before he has a model, while it's on its way, with the
+    /// words for it; and until when that holds with nothing else changing (ms). It's the agent
+    /// being signed in to, else the free model asked for, else an agent being installed, else one
+    /// that's signed in and about to say its models.
+    fn comes(&self, here: &kuvo_peers::lists::Local) -> (Option<(String, String)>, Option<u64>) {
+        let signing_in = self.inner.signing_in.get().and_then(|signing_in| signing_in.last(kuvo_store::now_ms_u64()));
+        let name = self.coming(signing_in.as_ref().map(|(account, _)| account.as_str()), here);
+        let said = name.map(|name| { let words = format!("Goes to {name} as soon as it’s ready"); (name, words) });
+        (said, signing_in.map(|(_, until)| until))
+    }
+
+    fn coming(&self, signing_in: Option<&str>, here: &kuvo_peers::lists::Local) -> Option<String> {
+        let rows = here.accounts.as_ref().map(|accounts| accounts.rows.as_slice()).unwrap_or_default();
+        let row = |is: &dyn Fn(&Value) -> bool| rows.iter().find(|row| is(row));
+        let name = |row: &Value| {
+            let known = row["id"].as_str().and_then(kuvo_protocol::welcome::agent_of);
+            known.or(row["name"].as_str()).unwrap_or("your agent").to_owned()
+        };
+        let signing_in = signing_in.map(|account| match row(&|row| row["id"] == account) {
+            Some(row) => name(row),
+            None => name(&json!({ "id": account })),
+        });
+        signing_in
+            .or_else(|| self.inner.free_model.coming().then(|| "a free model".to_owned()))
+            .or_else(|| row(&|row| row["metadata"]["programInstall"]["state"] == "installing").map(name))
+            .or_else(|| row(&|row| row["state"] == "signedIn").filter(|_| here.agent_signed_in == Some(true)).map(name))
     }
 }
 
-/// What a new user can ask Chief first, once it can answer.
-const STARTERS: [&str; 3] = ["Open a project", "What can Kuvo do?", "Make a bot that runs on a schedule"];
+fn model_of(bot: &BotHere) -> Option<Value> {
+    bot.described.get("model").and_then(super::make::bot_model)
+}
 
-/// The coding agents Chief's conversation offers to sign in to in its composer's place, before
-/// any is: each the same way, by its Settings › Accounts row; the rest are under "More agents…".
+/// The conversations here of a Chief with no model yet: as the box starts, what waited for one goes
+/// on waiting.
+pub fn without_model(home: &Path) -> Vec<String> {
+    let bots = home.join("bots");
+    crate::wakes::folder::names(&bots).iter()
+        .filter(|id| is_primary(id))
+        .filter_map(|id| BotHere::read(&bots, id))
+        .filter(|bot| model_of(bot).is_none())
+        .map(|bot| bot.session)
+        .collect()
+}
+
+/// The coding agents Chief's conversation offers to sign in to before any is, each by its
+/// Settings › Accounts row; the rest are under "More agents…".
 const SIGN_IN_AGENTS: [(&str, &str); 2] = [("claude-code", "Claude Code"), ("codex-cli", "Codex")];
 
-fn sign_in(name: &str) -> Value {
+fn sign_in() -> Value {
     json!({
-        "words": format!("Sign in to a coding agent to start talking to {name}"),
+        "words": "I need one agent to start.",
         "agents": SIGN_IN_AGENTS.iter().map(|(account, name)| json!({"account": account, "name": name})).collect::<Vec<_>>(),
         "more": "More agents…"
     })
-}
-
-/// The getting-started checklist's steps, in the order they're done: those the setup needs first,
-/// then those it can do without (a computer added, another bot), which never hold it open.
-/// Each opens where it's done: `accounts`, `session`, `computer` or `bot`.
-const STEPS: [(&str, &str, bool, &str); 4] = [
-    ("agentSignedIn", "Connect a coding agent", false, "accounts"),
-    ("firstSessionRun", "Run your first session", false, "session"),
-    ("computerAdded", "Add another computer", true, "computer"),
-    ("firstBotMade", "Make another bot", true, "bot"),
-];
-
-/// What's under way now, beside what the kept checklist says is done.
-#[derive(Clone, Copy, Debug, Default)]
-struct Going {
-    /// A sign-in started and not ended (its page open).
-    signing_in: bool,
-    /// A normal session running now, and one that has finished a run.
-    session_running: bool,
-    session_finished: bool,
-}
-
-/// The checklist as a client draws it: each step `toDo`, `underWay` or `done`; its title "Ready to
-/// go" once the steps the setup needs are done (the rest stay), and `complete` once all are.
-fn checklist_said(state: &Value, going: Going) -> Value {
-    let items: Vec<Value> = STEPS.iter().map(|(step, title, optional, opens)| {
-        let seen = state[*step] == true;
-        let said = match *step {
-            "agentSignedIn" if !seen && going.signing_in => "underWay",
-            // (Running and none finished yet: the first is under way; a step seen done at its
-            // start is done once one has finished, or none runs now.)
-            "firstSessionRun" if going.session_running && !going.session_finished => "underWay",
-            "firstSessionRun" if going.session_finished => "done",
-            _ if seen => "done",
-            _ => "toDo",
-        };
-        json!({"id": step, "title": title, "state": said, "optional": optional, "opens": opens})
-    }).collect();
-    let all = items.iter().all(|item| item["state"] == "done");
-    let needed = items.iter().filter(|item| item["optional"] != true).all(|item| item["state"] == "done");
-    let mut said = json!({
-        "title": if all { "Setup complete" } else if needed { "Ready to go" } else { "Get started with Kuvo" },
-        "items": items,
-    });
-    if needed {
-        said["ready"] = json!(true);
-    }
-    if all {
-        said["complete"] = json!(true);
-    }
-    said
 }
 
 /// Whether the setup steps Chief shows around are done: an agent signed in and a session run. A
 /// computer added and a bot made are kept as seen, never waited on: one computer and Chief are a
 /// whole setup.
 fn setup_finished(state: &Value) -> bool {
-    STEPS.iter().filter(|(_, _, optional, _)| !optional).all(|(step, ..)| state[*step] == true)
+    state["agentSignedIn"] == true && state["firstSessionRun"] == true
 }
 
 fn write_checklist(path: &Path, state: &Value) -> io::Result<()> {
@@ -610,63 +662,9 @@ mod tests {
 
     #[test]
     fn one_computer_and_chief_finish_the_setup() {
-        let state = json!({
-            "formatVersion": 1,
-            "computerAdded": false,
-            "agentSignedIn": true,
-            "firstSessionRun": true,
-            "firstBotMade": false
-        });
-        assert!(setup_finished(&state));
-        // The checklist a client draws says the same: the steps it can do without stay, and it's
-        // ready, not complete.
-        let said = checklist_said(&state, Going::default());
-        assert_eq!(said["title"], "Ready to go");
-        assert_eq!((said["ready"].clone(), said.get("complete")), (json!(true), None));
-        assert_eq!(states(&said), [("agentSignedIn", "done"), ("firstSessionRun", "done"), ("computerAdded", "toDo"), ("firstBotMade", "toDo")]);
-        assert!(!setup_finished(&json!({"agentSignedIn": true, "firstSessionRun": false})));
-        assert!(!setup_finished(&json!({"agentSignedIn": false, "firstSessionRun": true})));
-    }
-
-    fn states(said: &Value) -> Vec<(&str, &str)> {
-        said["items"].as_array().unwrap().iter()
-            .map(|item| (item["id"].as_str().unwrap(), item["state"].as_str().unwrap())).collect()
-    }
-
-    #[test]
-    fn each_step_is_under_way_while_its_sign_in_or_first_session_is() {
-        let nothing = json!({"formatVersion": 1, "computerAdded": false, "agentSignedIn": false, "firstSessionRun": false, "firstBotMade": false});
-        let said = checklist_said(&nothing, Going::default());
-        assert_eq!(said["title"], "Get started with Kuvo");
-        assert!(said.get("ready").is_none());
-        assert_eq!(states(&said), [("agentSignedIn", "toDo"), ("firstSessionRun", "toDo"), ("computerAdded", "toDo"), ("firstBotMade", "toDo")]);
-        // A sign-in's page open: under way until it's seen signed in.
-        let said = checklist_said(&nothing, Going { signing_in: true, ..Going::default() });
-        assert_eq!(states(&said)[0], ("agentSignedIn", "underWay"));
-        let signed_in = json!({"agentSignedIn": true, "firstSessionRun": false});
-        assert_eq!(states(&checklist_said(&signed_in, Going { signing_in: true, ..Going::default() }))[0], ("agentSignedIn", "done"));
-        // The first session running (the sweep keeps it seen from its start): under way until one
-        // has finished; once one has, done, another running or not.
-        let started = json!({"agentSignedIn": true, "firstSessionRun": true});
-        let running = Going { session_running: true, ..Going::default() };
-        assert_eq!(states(&checklist_said(&started, running))[1], ("firstSessionRun", "underWay"));
-        assert_eq!(checklist_said(&started, running)["title"], "Get started with Kuvo");
-        let again = Going { session_running: true, session_finished: true, ..Going::default() };
-        assert_eq!(states(&checklist_said(&started, again))[1], ("firstSessionRun", "done"));
-        // (Seen started, none running now and none to say it finished, as an older computer
-        // says it once its reply is read: done.)
-        assert_eq!(states(&checklist_said(&started, Going::default()))[1], ("firstSessionRun", "done"));
-        // Everything done: complete.
-        let all = json!({"agentSignedIn": true, "firstSessionRun": true, "computerAdded": true, "firstBotMade": true});
-        let said = checklist_said(&all, Going::default());
-        assert_eq!((said["title"].as_str(), said["complete"].clone()), (Some("Setup complete"), json!(true)));
-    }
-
-    #[test]
-    fn the_sign_in_names_chief_as_it_is_called_now() {
-        let said = sign_in("Boss");
-        assert_eq!(said["words"], "Sign in to a coding agent to start talking to Boss");
-        assert_eq!(said["agents"], json!([{"account": "claude-code", "name": "Claude Code"}, {"account": "codex-cli", "name": "Codex"}]));
+        let state = |signed_in: bool, run: bool| json!({"formatVersion": 1, "computerAdded": false, "agentSignedIn": signed_in, "firstSessionRun": run, "firstBotMade": false});
+        assert!(setup_finished(&state(true, true)));
+        assert!(!setup_finished(&state(true, false)) && !setup_finished(&state(false, true)));
     }
 
     #[test]

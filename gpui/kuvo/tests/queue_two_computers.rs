@@ -92,9 +92,9 @@ fn app_on_a<'a>(cx: &'a mut TestAppContext, two: &TwoComputers) -> (Entity<Works
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(900.)));
-    // (The fresh boxes haven't been had: the app as it is once its first run is done.)
+    // (Nobody has had the first minutes on these fresh boxes: the app as it is once they're over.)
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.skip_first_run(cx);
+        workspace.drop_opening(cx);
         workspace.show_area(Area::Queue, window, cx);
     });
     (workspace, cx)

@@ -27,6 +27,7 @@ pub mod bots;
 pub mod browser;
 pub mod cloud;
 mod contract;
+pub mod first_jobs;
 pub mod first_run;
 pub mod permissions;
 pub mod proposals;
@@ -778,43 +779,40 @@ impl StandIn {
         StandIn { inner: Arc::new(Inner { state: Mutex::new(State { at: 1, next: 1, areas, queue: queue::Queue::none(), ..State::default() }), replies, gate: Default::default() }) }
     }
 
-    /// A box whose first run hasn't been had (`welcomed: false`), standing as `scenario` says: a
-    /// new computer with nothing on it, or the sample box with its sessions and your computers.
+    /// A box whose first minutes weren't had (`welcomed: false`), standing as `scenario` says: a
+    /// computer that's new to Kuvo, or the sample box with its sessions and your computers.
     pub fn first_run(replies: Replies, now: f64, scenario: first_run::Scenario) -> StandIn {
         use first_run::Scenario;
-        let stand_in = if scenario == Scenario::Nothing { Self::empty(replies) } else { Self::at(replies, now) };
+        let stand_in = if matches!(scenario, Scenario::Crowded | Scenario::Running) { Self::at(replies, now) } else { Self::empty(replies) };
         {
             let mut state = stand_in.state();
             state.made = Some(now);
             state.settings.finishes = replies == Replies::Live;
             state.first_run.welcomed = false;
             state.first_run.free = true;
+            state.settings.more_plans();
             match scenario {
                 Scenario::Nothing => {
                     state.first_run.only_free = true;
                     state.first_run.no_folders = true;
+                    state.first_run.jobs = Some(0);
                     state.settings.nothing_installed();
                 }
                 Scenario::Crowded => {}
                 Scenario::Running => state.settings.all_well(),
                 Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
                 Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent"], &[]),
-                Scenario::FourReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor"], &[]),
-                Scenario::EightReady => {
-                    state.settings.more_coding_agents(&[("qwen-code", "Qwen Code"), ("amp-cli", "Amp")]);
-                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent", "qwen-code", "amp-cli"], &[]);
-                }
             }
         }
         stand_in
     }
 
-    /// Whether its first run's been had, as it says now.
+    /// Whether its first minutes were had, as it says now.
     pub fn welcomed(&self) -> bool {
         self.state().first_run.welcomed
     }
 
-    /// Changes what it says for a first run.
+    /// Changes what it says for them.
     pub fn set_first_run(&self, change: impl FnOnce(&mut first_run::FirstRun)) {
         change(&mut self.state().first_run);
     }
@@ -1951,12 +1949,21 @@ impl StandIn {
         self.state().bots.primary_coming = true;
     }
 
-    /// Chief as the box keeps it, changed (a sign-in, a step done); those following hear it.
+    /// Chief as the box keeps it, changed (a sign-in, a free model); those following hear it. What
+    /// waited for something to answer him goes, in order, as soon as something does.
     pub fn set_chief(&self, change: impl FnOnce(&mut bots::Primary)) {
         let mut state = self.state();
         if let Some(primary) = state.bots.primary.as_mut() {
             change(primary);
         }
+        if state.chief_waits(bots::CHIEF).is_none() {
+            let now = now_ms();
+            for item in state.queues.remove(bots::CHIEF).unwrap_or_default() {
+                let message = user(item["id"].as_str().unwrap_or_default(), now, item["words"].as_str().unwrap_or_default());
+                state.messages.entry(bots::CHIEF.into()).or_default().push(message);
+            }
+        }
+        state.told(bots::CHIEF, Followed::Queue);
         state.sync_bots();
     }
 
@@ -4285,6 +4292,7 @@ impl State {
     }
 
     fn sync_bots(&mut self) {
+        let chiefs = self.bots.chief_gets_a_model();
         // Those following the bots hear them as they are now.
         if let Some((200, list)) = self.bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], &self.marketplace, 0.) {
             let line = list.to_string();
@@ -4300,20 +4308,33 @@ impl State {
         for (session, name, folder, bot) in theirs {
             if !self.sessions.contains_key(&session) {
                 self.sessions.insert(session.clone(), json!({ "kind": "bot", "directory": folder, "title": name, "created": now, "updated": now, "bot": bot }));
-                self.models.insert(session.clone(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+                // (Chief's is told below, once he has one.)
+                if session != bots::CHIEF {
+                    self.models.insert(session.clone(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+                }
                 self.messages.insert(session.clone(), bots::conversation(&session, now).unwrap_or_default());
                 changed = true;
             }
+        }
+        if let Some(model) = chiefs {
+            self.models.insert(bots::CHIEF.into(), model);
         }
         if changed {
             self.list_changed();
         }
     }
 
+    /// What's said under what's sent to Chief while nothing answers him; none for any other
+    /// conversation, and once something does.
+    fn chief_waits(&self, session: &str) -> Option<Option<String>> {
+        self.bots.primary.as_ref().filter(|_| session == bots::CHIEF)?.waits()
+    }
+
     /// `session`'s queue, as a box says it: what waits (the draft Edit puts back is the stand-in's
     /// own), why, and what it says of those that haven't left.
     fn queue_said(&self, session: &str) -> Value {
         let steers = !self.reads_at_the_end.contains(session);
+        let waits = self.chief_waits(session);
         let items: Vec<Value> = self.queues.get(session).into_iter().flatten().map(|item| {
             let mut item = item.clone();
             if let Some(item) = item.as_object_mut() {
@@ -4327,6 +4348,9 @@ impl State {
                 let shown = item["shownIn"].clone();
                 waiting::item(&mut item, steers);
                 if !shown.is_null() { item["shownIn"] = shown; }
+            }
+            if let Some(line) = &waits {
+                waiting::for_a_model(&mut item, line.as_deref());
             }
             item
         }).collect();
@@ -4893,7 +4917,7 @@ fn agents_models() -> Vec<(Value, Vec<&'static str>)> {
 }
 
 fn model_name(model: &Value) -> Option<String> {
-    models().into_iter().chain(agents_models()).chain(first_run::free_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]).and_then(|(each, _)| each["name"].as_str().map(str::to_owned))
+    models().into_iter().chain([bots::chiefs_model()]).chain(agents_models()).chain(first_run::free_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]).and_then(|(each, _)| each["name"].as_str().map(str::to_owned))
 }
 
 impl StandIn {
@@ -5027,22 +5051,11 @@ impl StandIn {
             {
                 return answer(status, value);
             }
-            // Whether a first run has anything to ask, as a box decides it (`kuvo/setup/ready`).
-            if !state.older && (method, route) == ("GET", "kuvo/setup/ready") {
-                if state.first_run.ready_fails {
-                    return answer(503, json!({ "message": "Kuvo on this computer isn’t answering." }));
-                }
-                let runs = !state.first_run.only_free && !state.nothing_runs;
-                let needing = state.settings.needs_you();
-                let ready = state.first_run.ready_says.unwrap_or(runs && needing.as_ref().is_some_and(Vec::is_empty));
-                let pending: &[&str] = if needing.is_none() { &["agents"] } else { &[] };
-                let mut said = json!({ "ready": ready, "runs": runs, "needsYou": needing.unwrap_or_default(), "pending": pending });
-                // The welcome's coding agents, as a box words them (#5629).
-                let welcome = state.settings.welcome_agents();
-                if let Some(welcome) = welcome.map(|(agents, engine_ready)| first_run::welcome(&agents, engine_ready)).filter(|welcome| welcome["agents"].as_array().is_some_and(|rows| !rows.is_empty())) {
-                    said["welcome"] = welcome;
-                }
-                return answer(200, said);
+            // What to do first, for the agents signed in now and those on their way.
+            if !state.older && (method, route) == ("GET", "kuvo/first-jobs") {
+                let Some(found) = state.first_run.jobs else { return answer(503, json!({ "message": "Kuvo on this computer isn’t answering." })) };
+                let agents = state.settings.coding_agents().unwrap_or_default();
+                return answer(200, first_jobs::answer(found, &agents, &state.settings.agents_coming(), made));
             }
             // (A folder its git lists is git's to answer, with its files; the home's are these.)
             let gits = route == "kuvo/folders" && query(path, "path").map(decoded).is_some_and(|folder| state.git.as_ref().is_some_and(|git| git.folders.contains_key(&folder)));
@@ -5931,7 +5944,8 @@ impl StandIn {
                     let listed: Vec<Value> = first_run::free_models().into_iter().map(|model| with("engine", model)).collect();
                     return answer(200, json!({ "models": listed, "known": { "engine": true, "agents": true }, "starting": first_run::free_start(), "scoped": defaults }));
                 }
-                let mut listed: Vec<Value> = models().into_iter().map(|model| with("engine", model)).collect();
+                let chiefs = state.bots.primary.as_ref().filter(|chief| chief.signed_in).map(|_| bots::chiefs_model());
+                let mut listed: Vec<Value> = chiefs.into_iter().chain(models()).map(|model| with("engine", model)).collect();
                 if state.first_run.free {
                     listed.extend(first_run::free_models().into_iter().map(|model| with("engine", model)));
                 }
@@ -6490,8 +6504,9 @@ impl StandIn {
                 // For after the run, while one runs (or a Stop holds the queue): it waits in the queue.
                 // (Steered in while it runs, on a box that says so, it waits for the agent's next step.)
                 let steered = body["delivery"] == json!("steer") && state.running.contains(&session);
-                if (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
-                    let on = if state.paused.contains(&session) { "box" } else { "engine" };
+                let waits = state.chief_waits(&session).is_some();
+                if waits || (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
+                    let on = if waits || state.paused.contains(&session) { "box" } else { "engine" };
                     let delivery = if steered { "steer" } else { "queue" };
                     let files: Vec<Value> = body["files"].as_array().into_iter().flatten().filter_map(|file| file["name"].as_str().map(|name| json!(name))).collect();
                     if let Some(sent) = body["files"].as_array().filter(|sent| !sent.is_empty()) {

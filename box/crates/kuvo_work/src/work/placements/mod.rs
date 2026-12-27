@@ -385,7 +385,7 @@ impl Placements {
                 let mut wait = RELEASE_AGAIN;
                 loop {
                     wake.borrow_and_update();
-                    if places.holds(&session) || matches!(engine.project_ready(&session).await, Ok(true)) {
+                    if places.holds(&session) || matches!(engine.release(&session).await, Ok(true)) {
                         // A new release during the drain must get a turn before we retire.
                         let Ok(mut workers) = places.releasing.lock() else { return };
                         if wake.has_changed().unwrap_or(false) { continue; }
