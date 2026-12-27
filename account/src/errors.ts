@@ -38,6 +38,7 @@ const STATUS = {
   several_sandboxes: 409,
   rental_not_stopped: 409,
   export_update_required: 426,
+  export_key_missing: 422,
   export_not_holder: 403,
   same_plan: 409,
   no_billing_account: 409,

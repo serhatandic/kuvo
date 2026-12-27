@@ -6,6 +6,10 @@
 export const LEGACY_EXPORT_FORMAT = "chunks-v1";
 export const EXPORT_FORMAT = "chunks-v2";
 
+export class MissingExportKey extends Error {
+  constructor() { super("Missing snapshot opening information"); }
+}
+
 export interface ExportChunk {
   size: number;
   /** Lowercase hex SHA-256 of the chunk's bytes. */
@@ -21,12 +25,14 @@ export interface ExportEntry {
   size: number;
   chunks: ExportChunk[];
   /** In-memory only, returned to the purchasing setup on the export route alone. */
+  sourceId?: string;
   seal?: { snapshotId: string; key: string };
 }
 
 export interface ExportManifest {
   format: typeof EXPORT_FORMAT | typeof LEGACY_EXPORT_FORMAT;
   layout?: "tar-zstd";
+  inventory?: { snapshotId: string; url: string };
   entries: ExportEntry[];
 }
 
@@ -82,16 +88,25 @@ export function checkExportManifest(given: unknown): ExportManifest {
     if (total > EXPORT_LIMITS.bytes) throw new InvalidExport("size");
     const file: ExportEntry = { name: entry.name, size, chunks: checked };
     if (manifest.layout && entry.name !== `generation-${String(index).padStart(6, "0")}.tar.zst`) throw new InvalidExport("generation");
+    if (manifest.layout) {
+      if (typeof entry.sourceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(entry.sourceId) || snapshots.has(entry.sourceId)) throw new MissingExportKey();
+      snapshots.add(entry.sourceId);
+      file.sourceId = entry.sourceId;
+    }
     if (entry.seal !== undefined) {
       const { snapshotId, key } = entry.seal ?? {};
-      if (!manifest.layout || typeof snapshotId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(snapshotId) || snapshots.has(snapshotId) ||
+      if (!manifest.layout || snapshotId !== entry.sourceId ||
           typeof key !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, "base64").toString("base64") !== key ||
-          checked.some(chunk => chunk.size <= 39)) throw new InvalidExport("seal");
-      snapshots.add(snapshotId);
+          checked.some(chunk => chunk.size <= 39)) throw new MissingExportKey();
       file.seal = { snapshotId, key };
     }
     return file;
   });
-  if (snapshots.size && snapshots.size !== entries.length) throw new InvalidExport("incomplete seals");
-  return { format: manifest.format, ...(manifest.layout ? { layout: manifest.layout } : {}), entries };
+  if (entries.some(entry => entry.seal) && entries.some(entry => !entry.seal)) throw new MissingExportKey();
+  if (manifest.layout) {
+    const id = manifest.inventory?.snapshotId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new InvalidExport("inventory");
+    return { format: manifest.format, layout: manifest.layout, inventory: { snapshotId: id, url: link(manifest.inventory?.url) }, entries };
+  }
+  return { format: manifest.format, entries };
 }

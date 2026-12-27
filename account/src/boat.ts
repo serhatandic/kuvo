@@ -6,7 +6,7 @@
 // (providers.ts) here, and nowhere else.
 import type { Db } from "./db.ts";
 import type { PlanId } from "./plans.ts";
-import { EXPORT_FORMAT, EXPORT_LIMITS, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
+import { EXPORT_FORMAT, EXPORT_LIMITS, MissingExportKey, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import {
   ProviderError, type MachineState, type ProviderAdapter, type KeyAlarm, type ProviderAlarm, type ProviderCapabilities,
   type ProviderErrorCode, type ProviderMachine, type ProvisionRequest, type ReleaseReason, type SandboxProvider,
@@ -241,8 +241,7 @@ export class BoatClient {
    * The latest completed snapshot as the export's files: one `generation-NNNNNN.tar.zst` per
    * generation, base first, each its chunks in order (boat: "for each snapshot in ascending
    * generation, concat its chunks by chunkIndex and pipe through zstd -d | tar -x"). The whole chain
-   * must be there, every chunk with its size and digest, or nothing is exported. boat's inventory
-   * (a listing of the final snapshot's files) is left out: it comes with no size or digest to check.
+   * must be there. The current inventory determines which files still exist in the final home.
    */
   async exportManifest(id: string): Promise<ExportManifest> {
     const snapshot = (await this.request("GET", `${this.path(id)}/snapshots/latest`)).snapshot;
@@ -263,30 +262,36 @@ export class BoatClient {
     };
     if (!Number.isSafeInteger(manifest.generation) || manifest.generation < 0 || manifest.generation >= EXPORT_LIMITS.entries ||
         !Array.isArray(manifest.chunks) || !manifest.chunks.length || manifest.chunks.length > EXPORT_LIMITS.chunks) throw new Error("Invalid snapshot chain");
-    const generations: { snapshotId: string; chunks: { index: number; chunk: ExportManifest["entries"][number]["chunks"][number] }[] }[] = [];
+    const generations: { snapshotId: string; sourceId: string; chunks: { index: number; chunk: ExportManifest["entries"][number]["chunks"][number] }[] }[] = [];
     for (const chunk of manifest.chunks) {
       if (!Number.isSafeInteger(chunk.generation) || chunk.generation < 0 || chunk.generation > manifest.generation ||
           !Number.isSafeInteger(chunk.chunkIndex) || chunk.chunkIndex < 0 || !Number.isSafeInteger(chunk.sizeBytes) || chunk.sizeBytes < 1 ||
           typeof chunk.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(chunk.sha256) || typeof chunk.snapshotId !== "string") throw new Error("Invalid snapshot chunk");
-      const generation = generations[chunk.generation] ??= { snapshotId: chunk.snapshotId, chunks: [] };
+      // The image's inherited layers keep their original storage identity.
+      // The clone's snapshotId identifies the chain, not the key or frame AAD.
+      const sourceId = typeof chunk.r2Key === "string" && /(?:^|\/)chains\/[^/]+\/snapshots\/([A-Za-z0-9_-]{1,128})\/[^/]+\/chunks\/[^/]+$/.exec(chunk.r2Key)?.[1];
+      if (!sourceId) throw new MissingExportKey();
+      const generation = generations[chunk.generation] ??= { snapshotId: chunk.snapshotId, sourceId, chunks: [] };
+      if (generation.sourceId !== sourceId) throw new MissingExportKey();
       if (generation.snapshotId !== chunk.snapshotId) throw new Error("Invalid snapshot chain");
       generation.chunks.push({ index: chunk.chunkIndex, chunk: { size: chunk.sizeBytes, sha256: chunk.sha256, url: url(chunk.signedUrl) } });
     }
     // The newest generation is the snapshot asked for: a chain ending anywhere else isn't this disk.
     if (generations[manifest.generation]?.snapshotId !== snapshot.id) throw new Error("Boat snapshot mismatch");
     const keys = manifest.snapshotDeks;
-    if (keys !== undefined && (!keys || typeof keys !== "object" || Array.isArray(keys))) throw new Error("Invalid snapshot seals");
+    if (keys !== undefined && (!keys || typeof keys !== "object" || Array.isArray(keys))) throw new MissingExportKey();
     const entries = Array.from({ length: manifest.generation + 1 }, (_, number) => {
       // Every generation from the base, each with its chunks 0, 1, 2… once: a gap is a broken chain.
       const chunks = generations[number]?.chunks.sort((a, b) => a.index - b.index);
       if (!chunks || chunks.some(({ index }, at) => index !== at)) throw new Error("Invalid snapshot chain");
       const size = chunks.reduce((sum, { chunk }) => sum + chunk.size, 0);
-      const snapshotId = generations[number]!.snapshotId;
-      if (keys && !Object.hasOwn(keys, snapshotId)) throw new Error("Missing snapshot seal");
+      const sourceId = generations[number]!.sourceId;
+      if (keys && !Object.hasOwn(keys, sourceId)) throw new MissingExportKey();
       return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk),
-        ...(keys ? { seal: { snapshotId, key: keys[snapshotId] } } : {}) };
+        sourceId, ...(keys ? { seal: { snapshotId: sourceId, key: keys[sourceId] } } : {}) };
     });
-    return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", entries });
+    const inventory = { snapshotId: snapshot.id, url: url(manifest.inventory?.signedUrl) };
+    return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", inventory, entries });
   }
   /** An account read, with the account key only. */
   private account(path: string): Promise<any> { return this.request("GET", path, undefined, {}, "account"); }

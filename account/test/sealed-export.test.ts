@@ -31,8 +31,11 @@ it("only the purchasing setup gets a sealed export and old boxes receive an expl
   const current = await get("chunks-v2");
   assert.equal(current.status, 200);
   assert.equal(current.headers.get("cache-control"), "no-store");
+  assert.ok(current.json.inventory?.url.startsWith(boat().base + "/export-inventory?"));
+  assert.ok(current.json.inventory.snapshotId === current.json.entries.at(-1).seal.snapshotId);
   const entries = current.json.entries;
   assert.equal(entries.length, 7);
+  assert.ok(entries[0].seal.snapshotId === "image-0" && entries[2].seal.snapshotId === "image-2");
   assert.equal(new Set(entries.map((e: any) => e.seal?.snapshotId)).size, 7);
   for (const entry of entries) {
     assert.ok(typeof entry.seal?.key === "string" && Buffer.from(entry.seal.key, "base64").length === 32);
@@ -42,6 +45,11 @@ it("only the purchasing setup gets a sealed export and old boxes receive an expl
   boat().exportMissingKey = true;
   const incomplete = await get("chunks-v2");
   assert.ok(incomplete.status >= 400 && !incomplete.json?.entries);
+  assert.ok(incomplete.json.error === "export_key_missing");
+  boat().exportMissingKey = false;
+  boat().exportUnknownPath = true;
+  assert.ok((await get("chunks-v2")).json.error === "export_key_missing");
+  boat().exportUnknownPath = false;
   boat().exportSealed = false;
   assert.equal((await get("chunks-v1")).status, 200);
   const plain = await get("chunks-v2");

@@ -77,6 +77,9 @@ export class FakeBoat {
   /** The stand-in, like storage, keeps a frame unchanged for a refresh of its signed URL. */
   exportSealed = false;
   exportMissingKey = false;
+  exportUnknownPath = false;
+  exportInventory: Record<string, number> = {};
+  #inventory = Buffer.alloc(0);
   exportLayers: Buffer[] = [];
   #keys = new Map<string, Buffer>();
   #frames = new Map<string, Buffer>();
@@ -177,6 +180,10 @@ export class FakeBoat {
   limits = sample("limits.200");
   private server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
+    if (url.pathname === "/export-inventory") {
+      assert.equal(req.headers.authorization, undefined);
+      return res.writeHead(200, {"content-length": this.#inventory.length}).end(this.#inventory);
+    }
     if (url.pathname.startsWith("/export-chunks/")) {
       assert.equal(req.headers.authorization, undefined, "no provider bearer goes to object storage");
       if (url.searchParams.get("sig") !== "fixture") return res.writeHead(403).end();
@@ -311,24 +318,33 @@ export class FakeBoat {
       if (!this.machines.has(sandboxId)) return fail(404, "not_found");
       const last = (this.exportLayers.length || this.exportGenerations) - 1;
       const snapshotDeks: Record<string, string> = {};
+      const files: Record<string, object> = {};
       // Newest first, chunks independently sealed. No secret is read from a fixture file.
       const chunks = Array.from({ length: last + 1 }, (_, g) => g).filter(g => !(this.exportMissingBase && !g)).reverse()
         .flatMap(generation => {
           const snapshotId = generation === last && !this.exportStaleNewest ? id! : `${id}-${generation}`;
+          // A clone of the image has new snapshot IDs, but its stored base objects
+          // still use their original identities, both for encryption and inventory.
+          const source = generation < Math.min(3, last) ? "image-" + generation : snapshotId;
+          for (const [path, from] of Object.entries(this.exportInventory)) {
+            if (from === generation) files[path] = { kind: "file", size: 5, mode: 384, uid: 1000, gid: 1000, mtime: 1, snapshotId: source };
+          }
           const layer = this.exportLayers[generation] ?? this.exportBytes;
           const half = Math.floor(layer.length / 2);
           return [layer.subarray(0,half), layer.subarray(half)].map((part, chunkIndex) => {
-            const bytes = this.exportSealed ? this.#seal(snapshotId, chunkIndex, part) : part;
-            if (this.exportSealed && !(this.exportMissingKey && !generation)) snapshotDeks[snapshotId] = this.#keys.get(snapshotId)!.toString("base64");
-            const name = this.exportSealed ? snapshotId + "/" + chunkIndex : String(chunkIndex);
-            return { snapshotId, generation, chunkIndex, r2Key: "chunks/" + name, sizeBytes: bytes.length,
+            const bytes = this.exportSealed ? this.#seal(source, chunkIndex, part) : part;
+            if (this.exportSealed && !(this.exportMissingKey && !generation)) snapshotDeks[source] = this.#keys.get(source)!.toString("base64");
+            const name = this.exportSealed || this.exportLayers.length ? source + "/" + chunkIndex : String(chunkIndex);
+            if (!this.exportSealed && this.exportLayers.length) this.#frames.set(name, part);
+            return { snapshotId, generation, chunkIndex, r2Key: this.exportUnknownPath ? "unknown" : `disks/chains/chain/snapshots/${source}/data/chunks/${chunkIndex}`, sizeBytes: bytes.length,
               sha256: this.exportNullDigest ? null : this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
               signedUrl: `${this.exportChunkOrigins[chunkIndex] ?? this.base}/export-chunks/${name}?sig=fixture` };
           });
         });
+      this.#inventory = zstdCompressSync(Buffer.from(JSON.stringify({files})));
       return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, kind: last ? "incremental" : "base", chunks,
         snapshotDeks: this.exportSealed ? snapshotDeks : undefined,
-        inventory: { r2Key: "chains/x/inventory-0.json.zst", signedUrl: `${this.base}/export-inventory?sig=fixture` } });
+        inventory: { r2Key: "chains/x/inventory-0.json.zst", signedUrl: `${this.exportChunkOrigins[0] ?? this.base}/export-inventory?sig=fixture` } });
     }
     if (resource !== "sandboxes") return fail(404, "not_found");
     const machine = this.machines.get(id!);

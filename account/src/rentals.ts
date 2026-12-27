@@ -9,7 +9,7 @@ import { checkFailureRun, pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
 import { post } from "./outbox.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
-import { EXPORT_FORMAT, LEGACY_EXPORT_FORMAT, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
+import { EXPORT_FORMAT, LEGACY_EXPORT_FORMAT, MissingExportKey, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
 import type { Signedin } from "./sessions.ts";
 
@@ -348,7 +348,12 @@ export class Rentals {
     const provider = this.provider(row);
     if (!provider.capabilities.export || !provider.exportManifest) throw new ApiError("subscription_ended");
     if ((await provider.inspect(row.machine_id)).state !== "stopped") throw new ApiError("rental_not_stopped");
-    const manifest = checkExportManifest(await provider.exportManifest(row.machine_id));
+    let manifest: ExportManifest;
+    try { manifest = checkExportManifest(await provider.exportManifest(row.machine_id)); }
+    catch (error) {
+      if (error instanceof MissingExportKey) throw new ApiError("export_key_missing");
+      throw error;
+    }
     const current = this.own(who, id);
     if (!eligible(current) || current.machine_id !== row.machine_id) throw new ApiError("subscription_ended");
     if (manifest.entries.some(entry => entry.seal)) {
@@ -358,7 +363,8 @@ export class Rentals {
       if (!this.deps.db.get(`SELECT 1 FROM sessions WHERE id=? AND account_id=? AND setup_id=?
           AND holder IS NOT NULL AND revoked_at IS NULL`, who.sessionId, who.accountId, current.setup_id)) throw new ApiError("export_not_holder");
     }
-    return format === LEGACY_EXPORT_FORMAT ? { format, entries: manifest.entries } : { ...manifest, format };
+    if (format === LEGACY_EXPORT_FORMAT) return { format, entries: manifest.entries.map(({name, size, chunks}) => ({name, size, chunks})) };
+    return { ...manifest, format };
   }
   /**
    * `handover`: asked by one of the owner's computers that can't take main back from this rental,

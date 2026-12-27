@@ -919,7 +919,9 @@ bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a s
 https link. The service checks every provider's manifest whole before passing it on
 (`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
 files, 8192 chunks and 1 TiB) and never fetches the bytes. The format must be named.
-For `layout: "tar-zstd"`, entries are consecutive snapshot layers. Sizes and digests cover the
+For `layout: "tar-zstd"`, entries are consecutive snapshot layers. `inventory` names the latest
+snapshot and the signed URL of its final file list. A layer's `sourceId` comes from the original
+storage path, which a cloned image keeps even if its snapshot ID changes. Sizes and digests cover the
 downloaded bytes. When sealed, each entry carries `seal: {snapshotId, key}` for that layer only.
 Only the owning setup's signed-in computer session receives this response. Never log, store or
 forward it. Missing or inconsistent seals fail the whole export. Legacy `chunks-v1` still works
