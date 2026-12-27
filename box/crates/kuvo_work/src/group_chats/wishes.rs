@@ -89,6 +89,11 @@ impl GroupChats {
         self.advertises(computer, MANAGE_FEATURE)
     }
 
+    /// Whether that computer stops a part that began there once it's called off.
+    pub(super) fn calls_off(&self, computer: &str) -> bool {
+        self.advertises(computer, CALL_OFF_FEATURE)
+    }
+
     fn advertises(&self, computer: &str, feature: &str) -> bool {
         computer == self.here()
             || {

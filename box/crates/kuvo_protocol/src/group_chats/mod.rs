@@ -102,6 +102,9 @@ pub const CREATED_FEATURE: &str = "group_chats.created";
 
 /// Renames and deletes a group chat, and takes a deleted one out of its members' conversations.
 pub const MANAGE_FEATURE: &str = "group_chats.manage";
+/// Stops a part that had begun once the leader calls it off, and asks whether one that was cut off
+/// long ago is still its own before it goes on. A part is only given on from a computer that does.
+pub const CALL_OFF_FEATURE: &str = "group_chats.call_off";
 /// Opens a group chat at its last page (`newest=1`) and gives the page before a message (`before`).
 pub const NEWEST_FEATURE: &str = "group_chats.newest";
 

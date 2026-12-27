@@ -326,6 +326,18 @@ pub enum MailKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    // The leader took back a part that had begun there. Only to one with CALL_OFF_FEATURE.
+    CallOff {
+        group_chat: GroupChatRef,
+        task: String,
+    },
+    // Whether a part cut off there long ago is still that computer's: acknowledged, or refused.
+    // `cut` tells one time from the next. Only to one with CALL_OFF_FEATURE.
+    StillMine {
+        group_chat: GroupChatRef,
+        task: String,
+        cut: u32,
+    },
     Ack {
         delivery: String,
     },

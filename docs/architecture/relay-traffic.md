@@ -127,6 +127,10 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- **A part that was cut off asks only after long.** A computer that comes back within half an hour goes on
+  with its part of a group chat and asks nobody. After longer it asks once whether the part is still its
+  own, and the leader's computer says once that it isn't: under 400 bytes each and an answer
+  (`group_chats/peer.rs`). Nothing goes while a computer is away.
 - **The Work Queue goes as what changed, once.** The main sends each change as the parts of the item
   that changed (`patch.rs`, `steps.rs`), and only to computers that are there. Its size is that
   change's own, whatever the item's history and however long the queue, and a save that changes nothing
