@@ -28,6 +28,7 @@ use tokio::sync::{Notify, mpsc};
 const INITIAL: &str = "e84dbe6c-64ec-4fbf-aafa-b1ec9db07891";
 const CLEARED: &str = "ee376aaf-ec88-40f9-bb24-f292f6e6ad0d";
 const SESSION: &str = "ses_claude_holder";
+const GATHER: Duration = Duration::from_secs(8);
 
 #[test]
 fn claude_reconnects_with_the_same_pids_and_answers_an_open_ask_once() {
@@ -193,10 +194,13 @@ fn run_private_case(test: &str, case: Option<&str>) {
         .env("KUVO_TEST_VAULT_STORE", "1")
         .env(
             "KUVO_TEST_ROUTINE_GATHER_MS",
-            if test == "run_claude_gathered_background" {
-                "8000"
+            if matches!(
+                test,
+                "run_claude_gathered_background" | "run_claude_native_after_merge"
+            ) {
+                GATHER.as_millis().to_string()
             } else {
-                "200"
+                "200".into()
             },
         )
         .env("KUVO_SANDBOX", "off")
@@ -1173,19 +1177,31 @@ async fn native_after_merge_scenario(root: PathBuf) {
     ask("msg_merge00000001", "wait for a check that joins a message").await;
     ended(&mut events, &mut seen).await;
     fs::write(root.join("end-check"), "go").unwrap();
-    // Its result is in the line, left for the next message.
+    // The verdict and the deferred notice each have a gathering window. Advance
+    // only the first, once its timer is armed. The short fixture clock could
+    // otherwise send the notice on its own while the question was being saved.
     loop {
-        let line = store.line(SESSION).await.unwrap().unwrap();
-        if line.iter().any(|input| {
-            input
-                .metadata
-                .as_ref()
-                .is_some_and(|m| m["kuvo"]["routineDeferred"] == true)
-        }) {
-            assert_eq!(line.len(), 1);
+        let event = events.recv().await.unwrap();
+        let admitted = matches!(&event, InboxEvent::Enqueued { session, input }
+            if session == SESSION && input.metadata.as_ref().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true));
+        seen.push(event);
+        if admitted {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut changes = store.line_changes();
+    tokio::time::pause();
+    tokio::time::advance(GATHER).await;
+    tokio::time::resume();
+    loop {
+        let line = store.line(SESSION).await.unwrap().unwrap();
+        let [notice] = line.as_slice() else {
+            panic!("the notice must still be waiting for the question");
+        };
+        if notice.metadata.as_ref().is_some_and(|m| m["kuvo"]["routineDeferred"] == true) {
+            break;
+        }
+        changes.changed().await.unwrap();
     }
 
     ask("msg_merge00000002", QUESTION).await;

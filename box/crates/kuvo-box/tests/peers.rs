@@ -7066,6 +7066,15 @@ fn check_after(before: &str, at: [u64; 2], id: &str, now: &Value) -> String {
 /// change can require a writer turn. Exercise the actual member subscriber.
 #[tokio::test]
 async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
+    member_missing_a_step(false).await;
+}
+
+#[tokio::test]
+async fn a_step_before_the_main_announces_its_queue_catches_up_on_the_announcement_alone() {
+    member_missing_a_step(true).await;
+}
+
+async fn member_missing_a_step(steps_first: bool) {
     let _turn = beside_others().await;
     async fn send(main: &Relay, queue: Value) {
         for frame in kuvo_peers::work_queue_mails(queue, system_clock()).unwrap() {
@@ -7074,11 +7083,14 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
     }
     async fn said(main: &mut Relay, name: &str) -> Value {
         loop {
-            if let Event::Mail { envelope, .. } = main.events.recv().await.unwrap()
-                && let Some(said) = envelope.0.get("workQueue").and_then(|queue| queue.get(name))
-            {
+            let Event::Mail { envelope, .. } = main.events.recv().await.unwrap() else { continue };
+            let Some(queue) = envelope.0.get("workQueue") else { continue };
+            assert!(queue.get("copyAsk").is_none(), "asked for an older copy: {queue}");
+            if let Some(said) = queue.get(name) {
+                if name == "ask" { assert_eq!(queue["deleted"], "", "{queue}"); }
                 return said.clone();
             }
+            assert!(queue.get("ask").is_none(), "unexpected ask while waiting for {name}: {queue}");
         }
     }
     time::timeout(HUNG, async {
@@ -7109,19 +7121,38 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
         // The check goes with the activity too, and one that's here isn't answered.
         let check = json!({"at":system_clock(),"activity":{"same":12},"workQueue":{"check":at}});
         main.sender.mail(host(2), Envelope(check.as_object().unwrap().clone())).await.unwrap();
-        send(&main, json!({"copyState":{"setup":setup,"term":2}})).await;
-        loop {
-            let Event::Mail { envelope, .. } = main.events.recv().await.unwrap() else { continue };
-            let Some(queue) = envelope.0.get("workQueue") else { continue };
-            assert!(queue.get("ask").is_none(), "{queue}");
-            let Some(has) = queue.get("copyHas") else { continue };
-            assert_eq!(has, &json!({"setup":setup,"term":2,"has":{"term":1,"seq":7},"check":at}));
-            break;
-        }
         rows[0]["title"] = "Received".into();
         rows[0]["owner"] = "usr_you".into();
         let next = check_after(at, [1, 8], &ids[0], &rows[0]);
-        let beyond = json!({"items":[[ids[0], {"title":"Later"}]],"check":"BBBBBBBBBBB"});
+        let missed = json!({"items":[[ids[0], {"title":"Received"}]],"check":next});
+        rows[0]["title"] = "Later".into();
+        let last = check_after(&next, [1, 9], &ids[0], &rows[0]);
+        let beyond = json!({"items":[[ids[0], {"title":"Later"}]],"check":last});
+        if steps_first {
+            send(&main, json!({"steps":[beyond]})).await;
+        }
+        // A reply on this same exchange proves the member has processed all the preceding
+        // mail, including the gap when it came first. It still holds only step seven.
+        send(&main, json!({"copyState":{"setup":setup,"term":2}})).await;
+        assert_eq!(said(&mut main, "copyHas").await, json!({"setup":setup,"term":2,"has":{"term":1,"seq":7},"check":at}));
+
+        let now = system_clock();
+        let announce = json!({"at":now,"agents":{"at":now,"list":[],"features":[
+            kuvo_peers::WORK_QUEUE_MAIN, kuvo_peers::WORK_QUEUE_STEPS, kuvo_peers::WORK_QUEUE_RECOVERY
+        ]}});
+        main.sender.mail(host(2), Envelope(announce.as_object().unwrap().clone())).await.unwrap();
+        assert_eq!(said(&mut main, "ask").await, at, "the first ask on this connection");
+        if steps_first {
+            // No other check, change or heartbeat. Answer just that first ask.
+            send(&main, json!({"steps":[missed,beyond],"from":at,"deleted":true,"hold":true})).await;
+            assert_eq!(said(&mut main, "held").await, last.as_str());
+            assert_eq!(copy_mark(&home)["seq"], 9);
+            assert_eq!(copy_mark(&home)["check"], last.as_str());
+            assert_eq!(queue::item(&home, queue::COPY, &ids[0]).unwrap()["title"], "Later");
+            return;
+        }
+        // Settle the connection ask before testing the one prompted by the missing step.
+        send(&main, json!({"check":at,"deleted":true})).await;
         send(&main, json!({"steps":[beyond]})).await;
         assert_eq!(said(&mut main, "ask").await, at, "it lacks one before it, and asks once");
         let from = fs::metadata(&log).unwrap().len() as usize;
@@ -7133,7 +7164,7 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
         }
         let idle = held_by(&log, from);
         let from = fs::metadata(&log).unwrap().len() as usize;
-        send(&main, json!({"steps":[{"items":[[ids[0], {"title":"Received"}]],"check":next}],"from":at,"hold":true})).await;
+        send(&main, json!({"steps":[missed],"from":at,"deleted":true,"hold":true})).await;
         assert_eq!(said(&mut main, "held").await, next.as_str());
         assert_eq!(copy_mark(&home)["seq"], 8);
         assert_eq!(copy_mark(&home)["check"], next.as_str());
