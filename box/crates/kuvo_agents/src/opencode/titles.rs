@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::server::{Event, Kind, Server};
-use crate::{feed::Feed, session_store::{SessionStore, titles::{accepts_agent_title, set_title}}};
+use crate::{feed::Feed, session_store::{SessionStore, titles::accepts_agent_title}};
 
 /// Where OpenCode's titles go: the conversations, and the agents' feed that says so.
 pub(super) struct Titles {
@@ -94,17 +94,7 @@ impl Titles {
             return Ok(());
         };
         let title = title.to_owned();
-        let named = title.clone();
-        let (send, took) = std::sync::mpsc::channel();
-        self.store
-            .change_header(&session, move |header| {
-                if accepts_agent_title(header) {
-                    set_title(header, named);
-                    let _ = send.send(());
-                }
-            })
-            .await?;
-        if took.try_recv().is_ok()
+        if self.store.finish_title(&session, title.clone()).await?
             && let Some(feed) = self.feed.get()
         {
             feed.emit_from(

@@ -13,6 +13,7 @@ pub(crate) mod projection;
 mod results;
 mod tasks;
 mod thread;
+mod title;
 pub(crate) use thread::is_uuid;
 mod tools;
 mod wire;
@@ -478,6 +479,27 @@ impl Claude {
 }
 
 impl Agent for Claude {
+    fn conversation_title<'a>(&'a self, store: &'a crate::session_store::SessionStore,
+        session: &'a str, provider: &'a str, directory: &'a std::path::Path) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let home = self.program.config_home(directory)?;
+            let state = store.saved_state(session, provider).await.ok()??;
+            let native = state.get("claudeSession")?.as_str()?.to_owned();
+            let directory = directory.to_owned();
+            // The CLI starts its title alongside the first answer. It may append it after
+            // sending the result, without a stream notification. Give that write one chance.
+            let read = || {
+                let (home, directory, native) = (home.clone(), directory.clone(), native.clone());
+                tokio::task::spawn_blocking(move || title::read(&home, &directory, &native))
+            };
+            if let Some(title) = read().await.ok()? {
+                return Some(title);
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            read().await.ok()?
+        })
+    }
+
     fn conversation_files(
         &self,
         directory: &std::path::Path,

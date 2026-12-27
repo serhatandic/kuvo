@@ -342,6 +342,8 @@ Reading a conversation opens its database for writing, though it changes nothing
 last to close it folds SQLite's log into it and removes the log, which one that only reads can't. The
 database keeps the time of its last message.
 
+The optional `firstMessageTitleHash` in an agent's `session.json` matches the title only while it is provisional. `firstMessageTitleFile: true` lets the first words replace a file name. `titleRequest` is `sent` before a disposable title call or `retry` after a transient first failure. A final title clears the marks. Older readers ignore the two new fields and still recognize the hash. A changed name with a stale hash is final.
+
 ### A conversation's transcript during a turn
 
 When a waiting message divides an answer, each continuation carries

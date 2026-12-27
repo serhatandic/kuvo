@@ -192,6 +192,12 @@ pub trait Agent: Adoption {
         true
     }
 
+    /// A title already written by the agent, without starting a process or making a request.
+    fn conversation_title<'a>(&'a self, _store: &'a crate::session_store::SessionStore,
+        _session: &'a str, _provider: &'a str, _directory: &'a Path) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
     /// A tool-free answer outside any saved conversation, at the model's level (`variant`) where
     /// one is given. Dropping the call stops it.
     fn can_generate(&self) -> bool {

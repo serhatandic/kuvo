@@ -243,7 +243,7 @@ impl Projection {
                     cx.flavour.name()
                 );
             }
-            Update::UserChunk(_) | Update::ConfigOptions(_) | Update::Ignored => {}
+            Update::UserChunk(_) | Update::ConfigOptions(_) | Update::Title(_) | Update::Ignored => {}
         }
         events
     }

@@ -942,3 +942,22 @@ test("Antigravity's record children and parent finish once through a resident re
     }finally{await control(["off"]);}
   }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
 });
+
+test("a session info update names the conversation, ignoring previews of the prompt", async () => {
+  const id = "ses_agyTitle";
+  const prompt = "Why did this build stop?";
+  await withAgy({}, async acp => {
+    const sent = await request(acp.listener, "POST", `kuvo/sessions/${id}/send`,
+      { id: "msg_buildTitle", words: prompt, delivery: "steer" }, headers);
+    assert.equal(sent.status, 200, sent.text);
+    await acp.idles(id);
+    assert.equal(acp.saved(id).title, "Missing compiler module");
+    assert.equal(acp.saved(id).firstMessageTitleHash, undefined);
+    assert.equal(acp.sent("session/list").length, 0);
+  }, acp => {
+    acp.seed(id, provider, { title: "" });
+    const title = title => ({ update: { sessionUpdate: "session_info_update", title } });
+    acp.script(prompt, [title("New session"), title(prompt), words("The compiler couldn't find the module."),
+      title("Missing compiler module"), title("Why did this…")]);
+  });
+});
