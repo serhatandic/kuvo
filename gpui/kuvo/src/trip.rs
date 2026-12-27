@@ -1,0 +1,237 @@
+//! A project's session going to another of your computers and home again, said in one card over its
+//! message box: what's asked before it leaves, how far it is, and how it ended. The computers decide
+//! and word it (`kuvo/moves`); what's under way is [`MovesView`]'s, so the card stays as the
+//! conversation is read from the computer it went to.
+
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, ClickEvent, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use kuvo_box::BoxClient;
+use kuvo_box::moves::{Beside, Moving, Target};
+use kuvo_box::project_place::{Home, Landing};
+use kuvo_ui::small::{Checkbox, spinner};
+use kuvo_ui::theme::space;
+use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconName, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
+
+use crate::moves::{Asking, MovesView, Notice as Ended};
+use crate::project_place::ProjectPlace;
+
+/// Where a checkbox's words start: its box, then the room before them.
+const UNDER_LABEL: gpui::Pixels = px(24.);
+
+/// How much of a command is said.
+const COMMAND: usize = 48;
+
+/// What a conversation knows of its trips.
+pub(crate) struct Shown<'a> {
+    pub moves: &'a Entity<MovesView>,
+    pub place: &'a Entity<ProjectPlace>,
+    pub target: &'a Target,
+    /// The computer the conversation is on: what's asked of its trip is asked there.
+    pub client: &'a BoxClient,
+    pub show_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+impl Shown<'_> {
+    /// The one card there's to say, the most pressing first: a question, what went wrong, what's
+    /// under way, then what came home, what waits to, and that it arrived.
+    pub(crate) fn card(&self, cx: &App) -> Option<AnyElement> {
+        let (view, target) = (self.moves.read(cx), self.target);
+        let ended = view.trip_notice(target);
+        let place = self.place.read(cx);
+        let notice = if let Some(asking) = view.asking(target) {
+            question(self.moves, target, asking, cx)
+        } else if let Some(ended) = ended.filter(|ended| !matches!(ended, Ended::Done { .. })) {
+            ending(self.moves, target, ended, view.is_retrying())
+        } else if let Some(moving) = view.trip_under_way(target) {
+            under_way(self.moves, target, moving, view.is_canceling(target), self.client, cx)
+        } else if let Some(landing) = place.landing().filter(|landing| !landing.quiet) {
+            self.landed(landing, place.acting(), cx)
+        } else if let Some(home) = place.project().and_then(|project| project.home.as_ref()).filter(|home| home.state == "changed") {
+            self.waits_away(home, view.is_coming(target))
+        } else {
+            ending(self.moves, target, ended?, false)
+        };
+        Some(div().pb(space::S2).child(notice).into_any_element())
+    }
+
+    /// What came home, once it's been written on: a quiet line, its Undo still there.
+    pub(crate) fn line(&self, cx: &App) -> Option<Said> {
+        let place = self.place.read(cx);
+        let landing = place.landing().filter(|landing| landing.quiet)?;
+        Some(Said::new("landing", tone(&landing.state), landing.words.clone()).trailing(self.actions(landing, place.acting(), true)))
+    }
+
+    /// What changed there, and the one way to have it here.
+    fn waits_away(&self, home: &Home, coming: bool) -> Notice {
+        let words = home.words.clone().unwrap_or_else(|| format!("Its changes aren’t on {} yet", home.name));
+        let (moves, target, client, to) = (self.moves.clone(), self.target.clone(), self.client.clone(), home.clone());
+        Notice::inline("trip-home", Tone::Info, words).callout().wraps().detail_opt(home.why.clone().filter(|_| !home.can)).trailing(
+            Button::new("trip-bring-home", "Bring Home").primary().size(ButtonSize::Small).loading(coming).disabled(coming || !home.can).on_click(move |_, window, cx| {
+                moves.update(cx, |moves, cx| moves.bring_home(&target, &to, client.clone(), window, cx));
+            }),
+        )
+    }
+
+    /// The files at home: on their way into the folder, there, or taken out again.
+    fn landed(&self, landing: &Landing, acting: Option<&str>, cx: &App) -> Notice {
+        let (title, detail) = match &landing.title {
+            Some(title) => (title.clone(), Some(landing.words.clone())),
+            None => (landing.words.clone(), None),
+        };
+        let detail = [detail, landing.why.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let mut notice = Notice::inline(SharedString::from(format!("landing-{}", landing.state)), tone(&landing.state), title).callout().wraps().detail(detail);
+        if matches!(landing.state.as_str(), "landing" | "combining") {
+            notice = notice.leading(spinner("landing-spinner", IconSize::Nav, cx.theme().colors.text_muted));
+        }
+        notice.trailing(self.actions(landing, acting, false))
+    }
+
+    fn actions(&self, landing: &Landing, acting: Option<&str>, quiet: bool) -> AnyElement {
+        let mut all: Vec<Button> = landing.actions.iter().map(|action| {
+            let (place, client, id) = (self.place.clone(), self.client.clone(), action.id.clone());
+            let button = Button::new(SharedString::from(format!("landing-{}", action.id)), action.label.clone()).size(ButtonSize::Small).loading(acting == Some(action.id.as_str())).disabled(acting.is_some());
+            // (What needs the person is the thing to press; a way back is there if it's wanted.)
+            let button = if action.id == "retry" { button.outlined() } else { button.ghost() };
+            button.on_click(move |_, _, cx| place.update(cx, |place, cx| place.act_on_landing(&id, client.clone(), cx)))
+        }).collect();
+        if let Some(show) = self.show_changes.clone().filter(|_| !quiet && landing.state == "landed" && landing.files > 0) {
+            all.push(Button::new("landing-review", "Review Changes").outlined().size(ButtonSize::Small).on_click(move |_, window, cx| show(window, cx)));
+        }
+        buttons(all)
+    }
+}
+
+fn tone(state: &str) -> Tone {
+    match state {
+        "landed" => Tone::Success,
+        "waits" => Tone::Warning,
+        _ => Tone::Info,
+    }
+}
+
+/// Before it leaves: what stops, and what else could go.
+fn question(moves: &Entity<MovesView>, target: &Target, asking: &Asking, cx: &App) -> Notice {
+    let (place, project) = (asking.place(), asking.project());
+    let (title, label) = match &place.confirm {
+        Some(confirm) => (confirm.title.clone(), confirm.label.clone()),
+        None => (format!("Take this session to {}?", place.name), "Take Along".to_owned()),
+    };
+    let working: Vec<&Beside> = project.sessions.iter().filter(|other| other.working).collect();
+    let mut boxes = div().flex().flex_col().gap(space::S2).pt(space::S0_5);
+    if !working.is_empty() {
+        let (moves, target) = (moves.clone(), target.clone());
+        let check = Checkbox::new("trip-others", asking.others).label(others(working.len(), place.home)).on_change(move |on, _, cx| {
+            moves.update(cx, |moves, cx| moves.tick(&target, |asking| asking.others = on, cx));
+        });
+        let names = working.iter().map(|other| other.title.as_str()).collect::<Vec<_>>().join(", ");
+        boxes = boxes.child(div().flex().flex_col().gap(px(1.)).child(check).child(
+            div().pl(UNDER_LABEL).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(names),
+        ));
+    }
+    if let Some(env) = &project.env {
+        let (moves, target) = (moves.clone(), target.clone());
+        boxes = boxes.child(Checkbox::new("trip-env", asking.env).label(format!("Also copy {}", env_files(&env.files))).on_change(move |on, _, cx| {
+            moves.update(cx, |moves, cx| moves.tick(&target, |asking| asking.env = on, cx));
+        }));
+    }
+    let stops = stops(&asking.stops().collect::<Vec<_>>());
+    let detail = [project.words.clone(), stops].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let answer = |goes: bool| {
+        let (moves, target) = (moves.clone(), target.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| moves.update(cx, |moves, cx| moves.answer(&target, goes, cx))
+    };
+    let mut notice = Notice::inline("trip-ask", Tone::Info, title).icon(IconName::Computer).callout().wraps().detail(detail);
+    if !working.is_empty() || project.env.is_some() {
+        notice = notice.below(boxes);
+    }
+    notice.trailing(buttons([
+        Button::new("trip-no", "Cancel").ghost().size(ButtonSize::Small).on_click(answer(false)),
+        Button::new("trip-go", label).primary().size(ButtonSize::Small).on_click(answer(true)),
+    ]))
+}
+
+fn under_way(moves: &Entity<MovesView>, target: &Target, moving: Option<&Moving>, canceling: bool, client: &BoxClient, cx: &App) -> Notice {
+    let words = moving.and_then(|moving| moving.progress.clone());
+    // (Its computer says what to do meanwhile; until it has, only that it's starting.)
+    let title = moving.and_then(|moving| moving.title.clone());
+    let (title, detail) = match title {
+        Some(title) => (title, words),
+        None => (words.unwrap_or_else(|| "Getting ready…".into()), None),
+    };
+    let mut notice = Notice::inline("trip-going", Tone::Info, title).callout().wraps().leading(spinner("trip-spinner", IconSize::Nav, cx.theme().colors.text_muted)).detail_opt(detail);
+    if let Some(fraction) = moving.and_then(Moving::fraction) {
+        notice = notice.below(div().pt(px(2.)).child(Meter::new(fraction).thin()));
+    }
+    if moving.is_some_and(Moving::can_cancel) {
+        let (moves, target, client) = (moves.clone(), target.clone(), client.clone());
+        notice = notice.trailing(Button::new("trip-cancel", "Cancel").ghost().size(ButtonSize::Small).loading(canceling).disabled(canceling).on_click(move |_, _, cx| {
+            moves.update(cx, |moves, cx| moves.cancel(&target, client.clone(), cx));
+        }));
+    }
+    notice
+}
+
+fn ending(moves: &Entity<MovesView>, target: &Target, ended: &Ended, retrying: bool) -> Notice {
+    let (moves, target) = (moves.clone(), target.clone());
+    match ended {
+        Ended::Done { title, message, note, .. } => {
+            let (title, message) = match title {
+                Some(title) => (title, Some(message)),
+                None => (message, None),
+            };
+            let detail = [message, note.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
+            Notice::inline("trip-there", Tone::Success, title.clone()).callout().wraps().detail(detail)
+        }
+        Ended::Tracking { message, .. } => Notice::inline("trip-unknown", Tone::Warning, "Couldn’t check how far it is").callout().wraps().detail(*message).trailing(
+            Button::new("trip-dismiss", "Dismiss").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| moves.update(cx, |moves, cx| moves.dismiss_trip(&target, cx))),
+        ),
+        Ended::Failed { title, message, .. } => Notice::inline("trip-failed", Tone::Warning, title.clone().unwrap_or_else(|| "The session is still here".into())).callout().wraps().detail(message.clone()).trailing(
+            Button::new("trip-again", "Try Again").outlined().size(ButtonSize::Small).loading(retrying).disabled(retrying).on_click(move |_, window, cx| {
+                moves.update(cx, |moves, cx| moves.retry_trip(&target, window, cx));
+            }),
+        ),
+    }
+}
+
+fn buttons(all: impl IntoIterator<Item = Button>) -> AnyElement {
+    div().flex().flex_none().items_center().gap(space::S1).children(all).into_any_element()
+}
+
+fn others(count: usize, home: bool) -> SharedString {
+    let verb = if home { "Bring" } else { "Take" };
+    match (count, home) {
+        (1, true) => "Bring the other one home too".into(),
+        (1, false) => "Take the other one along too".into(),
+        _ => format!("{verb} the other {count} {} too", if home { "home" } else { "along" }).into(),
+    }
+}
+
+/// `.env`, `.env and .env.local`, `.env and 3 more files`.
+fn env_files(files: &[String]) -> String {
+    match files {
+        [] => ".env files".into(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, rest @ ..] => format!("{one} and {} more files", rest.len()),
+    }
+}
+
+/// A command short enough to be read in a line.
+fn short(command: &str) -> String {
+    let line = command.lines().next().unwrap_or_default();
+    match line.char_indices().nth(COMMAND) {
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+        None => line.to_owned(),
+    }
+}
+
+/// `“npm run dev” stops.`, `“npm run dev” and 2 more commands stop.`
+fn stops(commands: &[&str]) -> Option<String> {
+    match commands {
+        [] => None,
+        [one] => Some(format!("“{}” stops.", short(one))),
+        [one, two] => Some(format!("“{}” and “{}” stop.", short(one), short(two))),
+        [one, rest @ ..] => Some(format!("“{}” and {} more commands stop.", short(one), rest.len())),
+    }
+}

@@ -1,4 +1,5 @@
-//! Move to Computer routes. The source computer makes the decision and reports the result.
+//! Move to Computer routes. The source computer makes the decision and reports the result. A
+//! project's session goes the same way, with its files ([`PROJECTS`]): a trip there, and home again.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -7,9 +8,12 @@ use crate::{
     BoxClient, Result,
     accounts::Confirm,
     follow::{Follow, Followed, follow_lines},
-    paths::query_value,
+    paths::{query_value, segment},
     transport::Request,
 };
+
+/// The feature of a computer whose projects' sessions can go to another one and come home.
+pub const PROJECTS: &str = "moves.projects";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +51,52 @@ impl Target {
 #[derive(Debug, Deserialize)]
 pub struct Places {
     pub places: Vec<Place>,
+    /// Only for a session in a project: what goes along, and what's to be asked first.
+    pub project: Option<Leaving>,
+}
+
+/// What a project's session leaves with, as its computer says it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Leaving {
+    pub name: String,
+    /// What happens to the work under way, in the computer's words.
+    pub words: Option<String>,
+    /// The others in the same folder, those at work first.
+    #[serde(default)]
+    pub sessions: Vec<Beside>,
+    /// What runs now and stops as they leave.
+    #[serde(default)]
+    pub stops: Vec<Stop>,
+    /// Its files Git doesn't keep, only while it was never answered for this project.
+    pub env: Option<EnvFiles>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Beside {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub working: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Stop {
+    pub session: String,
+    pub command: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct EnvFiles {
+    pub files: Vec<String>,
+}
+
+/// What a project's session takes along, as the person chose it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Along {
+    /// The other sessions going with it.
+    pub with: Vec<String>,
+    /// The answer about its `.env` files, only where it was asked.
+    pub env: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -56,6 +106,9 @@ pub struct Place {
     pub ok: bool,
     pub why: Option<String>,
     pub confirm: Option<Confirm>,
+    /// Where the session's project belongs: going there brings it home.
+    #[serde(default)]
+    pub home: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -71,10 +124,27 @@ pub struct Moving {
     pub size: Option<u64>,
     #[serde(default)]
     pub waiting: bool,
+    /// The trip of a project's session, shared by those that go together (none: a chat's or a
+    /// bot's move).
+    pub trip: Option<String>,
+    /// Where the trip stands: `copying`, `step`, `sending`, `starting`, then coming home `landing`
+    /// and `combining`, and `done`.
+    pub phase: Option<String>,
+    /// What to do until it's there, in the computer's words ("Keep this Mac open").
+    pub title: Option<String>,
+    pub percent: Option<f32>,
 }
 
 impl Moving {
+    /// Whether it can still be called off: not once it starts on the other computer.
+    pub fn can_cancel(&self) -> bool {
+        matches!(self.phase.as_deref(), Some("copying" | "step" | "sending"))
+    }
+
     pub fn fraction(&self) -> Option<f32> {
+        if let Some(percent) = self.percent {
+            return (!self.waiting).then_some((percent / 100.).clamp(0., 1.));
+        }
         let (sent, size) = (self.sent?, self.size?);
         (self.stage == "copying" && !self.waiting && size > 0)
             .then(|| sent.min(size) as f32 / size as f32)
@@ -120,10 +190,13 @@ pub enum Receipt {
     Done {
         #[serde(rename = "move")]
         moved: Moving,
+        /// What to know first, over the message ("You can close your laptop").
+        title: Option<String>,
         message: String,
         note: Option<String>,
     },
     Failed {
+        title: Option<String>,
         message: String,
     },
 }
@@ -137,13 +210,22 @@ impl BoxClient {
         ))
     }
 
-    pub fn begin_move(&self, target: &Target, to: &str) -> Result<Accepted> {
-        self.value(&Request::post(
-            "kuvo/moves",
-            json!({
-                "kind": target.kind, "id": target.id, "to": to, "receipt": true,
-            }),
-        ))
+    /// Starts the move; `along` for a session in a project, which takes its files too.
+    pub fn begin_move(&self, target: &Target, to: &str, along: Option<&Along>) -> Result<Accepted> {
+        let mut body = json!({ "kind": target.kind, "id": target.id, "to": to, "receipt": true });
+        if let Some(along) = along {
+            body["project"] = true.into();
+            body["with"] = json!(along.with);
+            if let Some(env) = along.env {
+                body["env"] = env.into();
+            }
+        }
+        self.value(&Request::post("kuvo/moves", body))
+    }
+
+    /// Calls a trip off: its sessions go on where they were. Refused once they're starting there.
+    pub fn cancel_move(&self, id: &str) -> Result<()> {
+        self.done(&Request::post(format!("kuvo/moves/{}/cancel", segment(id)), json!({})))
     }
 
     pub fn move_receipt(&self, id: &str) -> Result<Receipt> {
@@ -200,11 +282,28 @@ mod tests {
         );
         assert!(
             matches!(read(json!({"state":"done","move":moving,"message":"Moved to Lab.","note":"Uses the account on Lab."})),
-            Receipt::Done { moved, message, note: Some(note) } if moved.to == "lab" && message == "Moved to Lab." && note == "Uses the account on Lab.")
+            Receipt::Done { moved, message, note: Some(note), .. } if moved.to == "lab" && message == "Moved to Lab." && note == "Uses the account on Lab.")
         );
         assert!(
             matches!(read(json!({"state":"failed","message":"Lab couldn’t take it."})),
-            Receipt::Failed { message } if message == "Lab couldn’t take it.")
+            Receipt::Failed { message, .. } if message == "Lab couldn’t take it.")
         );
+    }
+
+    #[test]
+    fn a_projects_trip_reads_what_goes_along_and_how_far_it_is() {
+        let places: Places = serde_json::from_value(json!({
+            "places": [{"key":"sb","name":"Sandbox","ok":true,"home":true,"confirm":{"title":"Take this session to Sandbox?","message":"All of it.","label":"Take Along"}}],
+            "project": {"name":"Website","words":"It finishes its step.","sessions":[{"id":"ses_b","title":"Dark mode","working":true}],
+                "stops":[{"session":"ses_a","command":"npm run dev"}],"env":{"files":[".env"]}},
+        })).unwrap();
+        assert!(places.places[0].home);
+        let project = places.project.unwrap();
+        assert!(project.sessions[0].working && project.stops[0].command == "npm run dev");
+        assert_eq!(project.env.unwrap().files, [".env"]);
+        let moving: Moving = serde_json::from_value(json!({"id":"mov_1","kind":"chat","thing":"ses_a","to":"sb","place":"Sandbox","stage":"copying",
+            "trip":"trp_1","phase":"copying","title":"Keep this Mac open","percent":45,"progress":"Website is going to Sandbox… 45%"})).unwrap();
+        assert_eq!(moving.fraction(), Some(0.45));
+        assert!(moving.can_cancel() && moving.trip.as_deref() == Some("trp_1"));
     }
 }

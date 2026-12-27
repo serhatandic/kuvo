@@ -35,6 +35,7 @@ mod shown;
 pub mod pulls;
 pub mod git;
 pub mod moves;
+mod trips;
 pub mod insights;
 mod group_chats;
 pub mod landing;
@@ -164,6 +165,8 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// Projects' sessions can go to its other computers (`trips`).
+    trips: Option<trips::Trips>,
     /// It's from before worktrees were put away (Storage has other rows).
     before_room: bool,
     /// What its search answers beside its own sessions.
@@ -5012,7 +5015,7 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if let Some((status, value)) = moves::answer(&mut state, request) {
+        if let Some((status, value)) = trips::answer(&mut state, request).or_else(|| moves::answer(&mut state, request)) {
             return answer(status, value);
         }
         if (method, route) == ("GET", "kuvo/computers/stale") {
@@ -5644,6 +5647,7 @@ impl StandIn {
                 features.push(kuvo_box::search::NAMES);
                 features.push(kuvo_box::vault::REQUEST_KEY);
                 features.push(kuvo_box::vault::REQUEST_SAVE);
+                if state.trips.is_some() { features.push(kuvo_box::moves::PROJECTS); }
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.push(kuvo_box::plan_caps::FEATURE);
@@ -6758,6 +6762,9 @@ impl StandIn {
                 };
                 if let Some(project) = state.placed.get(*session) {
                     said["project"] = project.clone();
+                }
+                if let Some(landing) = state.trips.as_ref().and_then(|trips| trips.landing(session)) {
+                    said["landing"] = landing.clone();
                 }
                 answer(200, said)
             }
