@@ -160,6 +160,11 @@ fn states() -> impl IntoElement {
         .child(tile_at(tile("plan-stopped", "claude", "Claude", "Couldn’t be downloaded").stopped(true).does("Try Again", |_, _, _| {})))
         .child(tile_at(tile("plan-stopping", "cursor", "Grok", "Installing Grok Build…").busy(None)))
         .child(tile_at(tile("plan-unknown", "copilot", "GitHub Copilot", "Runs in OpenCode")))
+        .child(tile_at_waiting())
+}
+
+fn tile_at_waiting() -> Div {
+    div().w(px(265.)).h(px(TILE)).child(PlanTile::waiting("plan-waiting"))
 }
 
 fn chips(cx: &Context<Gallery>) -> impl IntoElement {
