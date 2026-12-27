@@ -249,15 +249,17 @@ pub(super) async fn merge(folder: &Path, branch: &str, now: u64, limit: Duration
         .then(|| Merge { branch: plain(branch, MOST_WORDS), into: plain(into, MOST_WORDS), ahead, commits })
 }
 
-/// What's changed in a project since its last commit, its new files among it.
-pub(super) async fn changes(folder: &Path, limit: Duration) -> Option<Changes> {
+/// What's changed in a project since its last commit, its new files among it. git-lfs puts a whole
+/// copy of a changed file in the repository to compare it: it goes `aside` instead.
+pub(super) async fn changes(folder: &Path, limit: Duration, aside: &Path) -> Option<Changes> {
+    let copies = format!("lfs.storage={}", aside.to_str()?);
     // (A submodule with work of its own in it isn't a change of this one's.)
-    let status = ["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=all"];
+    let status = ["-c", &copies, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=all"];
     let status = git(folder, &status, limit).await?;
     let (changed, new) = listed(&status);
     let (counted, new) = tokio::join!(
         async {
-            let asked = ["diff", "--numstat", "-z", "--find-renames", "--ignore-submodules=all", "HEAD", "--"];
+            let asked = ["-c", &copies, "diff", "--numstat", "-z", "--find-renames", "--ignore-submodules=all", "HEAD", "--"];
             if changed.is_empty() { None } else { git(folder, &asked, limit).await }
         },
         new_files(folder, new, limit),

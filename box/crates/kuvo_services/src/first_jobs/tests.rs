@@ -40,7 +40,7 @@ impl Made {
         // (Not `.tmp…`: nothing in a hidden folder is yours.)
         let scratch = tempfile::Builder::new().prefix("first-jobs").tempdir().unwrap();
         let root = real(scratch.path()).unwrap();
-        fs::create_dir_all(root.join("sam").join("kuvo")).unwrap();
+        fs::create_dir_all(root.join("sam").join("kuvo").join("tmp")).unwrap();
         fs::create_dir(root.join("temporary")).unwrap();
         Self { _scratch: Some(scratch), ..Self::of(&root, platform) }
     }
@@ -79,13 +79,25 @@ impl Made {
     }
 
     async fn ask_within(&self, limits: Limits, agents: &[Agent]) -> Value {
-        let before = as_it_is(&self.home);
+        let before = self.as_it_is();
         let answer = self.finder(limits).answer(async { agents.to_vec() }, "This Mac").await;
-        let after = as_it_is(&self.home);
-        let changed: Vec<_> = before.iter().filter(|(file, is)| after.get(*file) != Some(is)).chain(after.iter().filter(|(file, _)| !before.contains_key(*file))).map(|(file, _)| file).collect();
-        assert!(changed.is_empty(), "changed by asking: {changed:?}");
+        self.is_still(&before);
         serde_json::from_value::<kuvo_protocol::routes::get_kuvo_first_jobs::Status200>(answer.clone()).unwrap();
         answer
+    }
+
+    /// The home folder as it is. (In its own folder for temporary files, Kuvo may put some, not
+    /// leave any.)
+    fn as_it_is(&self) -> BTreeMap<PathBuf, (SystemTime, Vec<u8>)> {
+        let mut all = as_it_is(&self.home);
+        all.remove(&self.computer.box_home.join("tmp"));
+        all
+    }
+
+    fn is_still(&self, before: &BTreeMap<PathBuf, (SystemTime, Vec<u8>)>) {
+        let after = self.as_it_is();
+        let changed: Vec<_> = before.iter().filter(|(file, is)| after.get(*file) != Some(is)).chain(after.iter().filter(|(file, _)| !before.contains_key(*file))).map(|(file, _)| file).collect();
+        assert!(changed.is_empty(), "changed by asking: {changed:?}");
     }
 
     /// A repository with one commit, made `ago` (ms).
@@ -290,7 +302,7 @@ async fn changes_are_told_file_by_file() {
     app.write("new/ignored/log.txt", numbered(0..99));
     app.write("new/one.txt", "a\nb\nc");
     app.write("new/two.bin", [b"\0".as_slice(), &[b'\n'; 99]].concat());
-    app.write("new/long.log", "a\n".repeat(128 * 1024));
+    app.write("new/long.text", "a\n".repeat(128 * 1024));
     for file in 0..=100 {
         app.write(&format!("filled/{file}"), numbered(0..9));
     }
@@ -508,9 +520,44 @@ async fn a_folder_the_system_asks_about_is_told_by_its_agents_alone() {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// git-lfs keeps a whole copy of a changed file to compare it, in the repository unless it's told
+/// where else.
+#[cfg(unix)]
 #[tokio::test]
-#[ignore = "run by a_folder_the_system_asks_about_is_told_by_its_agents_alone"]
+async fn a_file_git_lfs_has_leaves_no_copy_in_its_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let made = Made::new(Platform::Mac);
+    let site = made.repository("Projects/site", 9 * DAY);
+    site.write(".gitattributes", "*.psd filter=lfs\n");
+    site.write("cover.psd", "As it was\n");
+    site.commit("A cover", 8 * DAY);
+    site.write("cover.psd", "Different\n");
+    let root = made.home.parent().unwrap();
+    let programs = root.join("programs");
+    fs::create_dir(&programs).unwrap();
+    let lfs = programs.join("git-lfs");
+    fs::write(&lfs, format!("#!/bin/sh\necho \"$1\" >>{:?}\ncopies=$(git config lfs.storage) || copies=$(git rev-parse --absolute-git-dir)/lfs\nmkdir -p \"$copies/objects\"\ntee \"$copies/objects/$$\" | cksum\n", root.join("ran"))).unwrap();
+    fs::set_permissions(&lfs, fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = root.join("gitconfig");
+    fs::write(&settings, "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n").unwrap();
+
+    let before = made.as_it_is();
+    let path = std::env::join_paths(std::iter::once(programs).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let ran = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "first_jobs::tests::asked_in_a_process_of_its_own", "--ignored"])
+        .envs([("FIRST_JOBS_TEST_ROOT", root.as_os_str()), ("GIT_CONFIG_GLOBAL", settings.as_os_str()), ("PATH", &path)])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}: {}", ran.status, String::from_utf8_lossy(&ran.stderr));
+    made.is_still(&before);
+    assert!(fs::read_to_string(root.join("ran")).unwrap().lines().all(|did| did == "clean"), "it compared them");
+    let answer: Value = serde_json::from_slice(&fs::read(root.join("answer.json")).unwrap()).unwrap();
+    assert_eq!((about(&answer)[0], &job(&answer, "changes")["fact"]), (("changes", "site"), &json!("1 file changed, not committed")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by the tests that need one"]
 async fn asked_in_a_process_of_its_own() {
     let Some(root) = std::env::var_os("FIRST_JOBS_TEST_ROOT").map(PathBuf::from) else { return };
     let made = Made::of(&root, Platform::Mac);
@@ -647,6 +694,22 @@ async fn what_was_found_stands_for_a_minute() {
     assert_eq!((ask(&[]).await, searches()), (said("2 files changed, not committed", None), 2));
 }
 
+/// With no time to look anywhere, nothing found isn't told as nothing there, nor does it stand.
+#[tokio::test]
+async fn a_search_that_ran_out_of_time_says_so() {
+    let made = Made::here();
+    let (cut, whole) = (made.finder(Limits { finding: Duration::ZERO, ..PATIENT }), made.finder(PATIENT));
+    let line = async |finder: &FirstJobs| finder.answer(async { both().to_vec() }, "This Mac").await["line"].as_str().unwrap().to_owned();
+    for searches in 1..=2 {
+        assert_eq!(line(&cut).await, "I couldn’t look everywhere on this Mac in time. Where’s your code?");
+        assert_eq!(made.searches.load(Ordering::SeqCst), searches);
+    }
+    for _ in 0..2 {
+        assert_eq!(line(&whole).await, "I didn’t find a project on this Mac yet. Where’s your code?");
+        assert_eq!(made.searches.load(Ordering::SeqCst), 3);
+    }
+}
+
 /// Git waits for one repository's index for good: its own time is up, or the whole answer's.
 #[cfg(unix)]
 #[tokio::test]
@@ -668,7 +731,7 @@ async fn a_slow_or_broken_repository_holds_nothing_up() {
         made.kuvo(&repository.0, AgentKind::Claude, ago);
     }
     let (soon, agents) = (Duration::from_secs(3), both());
-    let asked = futures_util::future::join(made.ask_within(Limits { git: soon, ..PATIENT }, &agents), made.ask_within(Limits { whole: soon, ..PATIENT }, &agents));
+    let asked = async { (made.ask_within(Limits { git: soon, ..PATIENT }, &agents).await, made.ask_within(Limits { whole: soon, ..PATIENT }, &agents).await) };
     let (git, whole) = tokio::time::timeout(PATIENT.whole / 2, asked).await.expect("neither waits for the other's limit");
     assert_eq!(about(&git), [("changes", "web"), ("left", "broken"), ("left", "slow")]);
     assert_eq!(whole, git);

@@ -24,6 +24,7 @@ use kuvo_engine::{LocalSessions, SessionCatalog};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
+use crate::git::safe;
 use facts::{Changes, Left, Merge};
 use projects::{Computer, Project, Sources, Worked, each_once};
 pub use words::Agent;
@@ -66,7 +67,14 @@ struct Finder {
     kept: Mutex<Option<Kept>>,
 }
 
-type Search = Shared<BoxFuture<'static, Arc<Vec<Job>>>>;
+type Search = Shared<BoxFuture<'static, Arc<Found>>>;
+
+/// What a search found, and whether it got to look at `all` it meant to.
+#[derive(Default)]
+struct Found {
+    jobs: Vec<Job>,
+    all: bool,
+}
 
 /// A search, under way or done, and when it began (ms).
 struct Kept {
@@ -132,12 +140,14 @@ impl FirstJobs {
     }
 
     /// What was found less than a minute ago or is being looked for now, else what a new search
-    /// finds. A search goes on where whoever asked for it is gone.
+    /// finds. A search goes on where whoever asked for it is gone; one that ran out of time with
+    /// nothing found says nothing about the next.
     fn found(&self) -> Search {
         let now = (self.0.clock)().timestamp().as_millisecond();
         let mut kept = locked(&self.0.kept);
         if let Some(kept) = &*kept
             && (0..STANDS).contains(&(now - kept.began))
+            && !kept.search.peek().is_some_and(|found| found.jobs.is_empty() && !found.all)
         {
             return kept.search.clone();
         }
@@ -149,12 +159,12 @@ impl FirstJobs {
 }
 
 impl Finder {
-    async fn search(self: Arc<Self>, now: u64) -> Vec<Job> {
+    async fn search(self: Arc<Self>, now: u64) -> Found {
         let began = Instant::now();
         let (finding, whole) = (began + self.limits.finding, began + self.limits.whole);
         let computer = self.computer.clone();
         let Some(sources) = by(finding, move || Some(Arc::new(Sources::of(computer, finding.into_std())))).await else {
-            return Vec::new();
+            return Found::default();
         };
         // (Each on its own, so a disk that doesn't answer takes no other's with it.)
         let from = |read: fn(&Sources) -> Vec<Project>| {
@@ -167,21 +177,36 @@ impl Finder {
             let worked = (self.worked)(began + self.limits.finding / 2).await;
             by(finding, move || there.kuvo(worked)).await
         };
-        let (kuvo, claude, codex, repositories) = tokio::join!(
+        // (Where running git would have macOS ask to install it, the projects' own files say it all.)
+        let has_git = by(finding, || !safe::asks_to_install());
+        let temporary = self.computer.box_home.join("tmp");
+        let aside = by(finding, move || {
+            std::fs::create_dir_all(&temporary).ok()?;
+            tempfile::Builder::new().prefix("first-jobs-").tempdir_in(temporary).ok()
+        });
+        let (kuvo, claude, codex, repositories, has_git, aside) = tokio::join!(
             kuvo,
             from(Sources::claude),
             from(Sources::codex),
             from(Sources::repositories),
+            has_git,
+            aside,
         );
+        // (What was cut short ended then.)
+        let found_all = Instant::now() < finding;
         let projects = each_once(kuvo.into_iter().chain(claude).chain(codex).chain(repositories));
-        let read = Instant::now() + self.limits.git;
+        let looking = Instant::now();
+        let read = looking + self.limits.git;
         let seen = Mutex::new(by(read, move || by_their_files(projects, read)).await);
         // (Each thing is noted as it's known, so what is by the end counts.)
-        let count = locked(&seen).len();
-        let looks = futures_util::stream::iter(0..count).for_each_concurrent(AT_ONCE, |at| look(&seen, at, now, self.limits.git));
+        let count = if has_git { locked(&seen).len() } else { 0 };
+        let put = aside.as_ref().map(tempfile::TempDir::path);
+        let looks = futures_util::stream::iter(0..count).for_each_concurrent(AT_ONCE, |at| look(&seen, at, now, self.limits.git, put));
         let _ = timeout_at(whole, looks).await;
+        let all = found_all && looking.elapsed() < self.limits.git.min(self.limits.whole);
+        by(whole, move || drop(aside)).await;
         let mut seen = seen.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
-        picked(&seen, now).into_iter().filter_map(|(kind, at)| seen[at].job(kind, &sources)).collect()
+        Found { jobs: picked(&seen, now).into_iter().filter_map(|(kind, at)| seen[at].job(kind, &sources)).collect(), all }
     }
 }
 
@@ -224,8 +249,8 @@ fn by_their_files(projects: Vec<Project>, until: Instant) -> Vec<Seen> {
     seen.take(LOOKED_AT).collect()
 }
 
-/// What git says of one of them, the quick part first.
-async fn look(seen: &Mutex<Vec<Seen>>, at: usize, now: u64, limit: Duration) {
+/// What git says of one of them, the quick part first. `aside`: where what git runs may put things.
+async fn look(seen: &Mutex<Vec<Seen>>, at: usize, now: u64, limit: Duration, aside: Option<&Path>) {
     let folder = {
         let project = &locked(seen)[at].project;
         project.git.is_some().then(|| project.folder.clone())
@@ -236,7 +261,8 @@ async fn look(seen: &Mutex<Vec<Seen>>, at: usize, now: u64, limit: Duration) {
         let merge = facts::merge(&folder, &branch, now, limit).await;
         locked(seen)[at].merge = merge;
     }
-    let changes = facts::changes(&folder, limit).await;
+    let Some(aside) = aside else { return };
+    let changes = facts::changes(&folder, limit, aside).await;
     locked(seen)[at].changes = changes;
 }
 

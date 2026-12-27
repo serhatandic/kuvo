@@ -7,7 +7,7 @@ use kuvo_protocol::settings_pages::in_words;
 use serde_json::{Value, json};
 
 use super::{
-    Job, OFFERED, Says,
+    Found, Job, OFFERED, Says,
     facts::{File, Left, Line, plain},
 };
 
@@ -37,23 +37,25 @@ fn picked(last: Option<AgentKind>, agents: &[Agent]) -> Option<&Agent> {
 
 /// The whole answer: what was found, then other ways to begin up to three. `computer`: this one,
 /// as whoever asks calls it.
-pub(super) fn answer(found: &[Job], agents: &[Agent], computer: &str, now: &Zoned) -> Value {
+pub(super) fn answer(found: &Found, agents: &[Agent], computer: &str, now: &Zoned) -> Value {
     let computer = in_words(computer);
-    let mut cards: Vec<Value> = found.iter().map(|job| card(job, picked(job.agent, agents), now)).collect();
-    let line = match found.len() {
+    let mut cards: Vec<Value> = found.jobs.iter().map(|job| card(job, picked(job.agent, agents), now)).collect();
+    let line = match cards.len() {
+        0 if !found.all => format!("I couldn’t look everywhere on {computer} in time. Where’s your code?"),
         0 => format!("I didn’t find a project on {computer} yet. Where’s your code?"),
         OFFERED if picked(None, agents).is_some() => format!("From your projects on {computer}. These only read, nothing is changed."),
         OFFERED => format!("From your projects on {computer}. Pick one, and I’ll ask which agent should do it."),
         _ => format!("From your projects on {computer}. Nothing is changed until you say so."),
     };
-    let others: &[&str] = match cards.len() {
+    let count = cards.len();
+    let others: &[&str] = match count {
         0 => &["folder", "clone", "new"],
         1 => &["folder", "new"],
         2 => &["folder"],
         _ => &[],
     };
     cards.extend(others.iter().map(|kind| other(kind, &computer)));
-    json!({ "line": line, "found": found.len(), "jobs": cards })
+    json!({ "line": line, "found": count, "jobs": cards })
 }
 
 fn card(job: &Job, agent: Option<&Agent>, now: &Zoned) -> Value {
