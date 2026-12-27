@@ -78,7 +78,7 @@ fn yours(key: String, m: &Message) -> UserMessage {
         id: key,
         time: Time { created: m.at.as_f64().unwrap_or_default(), completed: None },
         text: m.text.clone(),
-        files: vec![],
+        files: Default::default(),
         metadata: None,
         read_parts: None,
         can_edit: false,

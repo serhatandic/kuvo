@@ -157,7 +157,7 @@ pub struct UserMessage {
     pub text: String,
     /// Files sent with it, as the engine keeps them.
     #[serde(default)]
-    pub files: Vec<Value>,
+    pub files: std::sync::Arc<[Value]>,
     #[serde(default)]
     pub metadata: Option<Value>,
     /// The parts its box read of it, for one from before that keeps none (`kuvo/messages/parts`).

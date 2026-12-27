@@ -88,7 +88,7 @@ impl Looks<'static> {
 /// Then what it is, and how large, for drawing it. Off the UI thread.
 pub fn read(client: &BoxClient, source: &Source) -> Read {
     let bytes = match source {
-        Source::Inline(data) => match pictures::inline_bytes(data) {
+        Source::Inline(data) => match data.encoded().and_then(pictures::inline_bytes) {
             Some(bytes) => bytes,
             None => return failed(false),
         },
@@ -105,7 +105,8 @@ pub fn read(client: &BoxClient, source: &Source) -> Read {
         },
         Source::File(uri) => return read_file_changed(client, uri, PICTURE_MOST, None).expect("the first read always has a result"),
     };
-    shown(bytes)
+    let tile = matches!(source, Source::Inline(data) if matches!(**data, pictures::Inline::Attached { .. }));
+    shown_for(bytes, tile)
 }
 
 /// A picture on its owning computer, read again while a file tab is showing it. Return nothing
@@ -138,6 +139,10 @@ pub fn same_place(a: &Source, b: &Source) -> bool {
 
 /// Bytes as a picture to draw, by what they are (whatever the name says).
 pub fn shown(bytes: Vec<u8>) -> Read {
+    shown_for(bytes, false)
+}
+
+fn shown_for(bytes: Vec<u8>, tile: bool) -> Read {
     let Some(format) = format_of(&bytes) else { return failed(false) };
     let size = if format == ImageFormat::Svg {
         Some((512, 512))
@@ -146,7 +151,16 @@ pub fn shown(bytes: Vec<u8>) -> Read {
     };
     match size {
         Some((width, height)) if width > 0 && height > 0 => {
-            let thumb = thumbnail(format, &bytes, width, height, THUMB_SIDE).map(Arc::new);
+            // A small original already doubles as the viewer's decoded image. Keep
+            // that instant open. Where we already make a preview, match its use.
+            let side = if tile && width.max(height) > THUMB_SIDE {
+                // Cover the tile at 3x even for a tall or wide crop.
+                let scale = (crate::composer::tiles::TILE / width as f32).max(crate::composer::tiles::PREVIEW / height as f32);
+                ((width.max(height) as f32 * scale * 3.).ceil() as u32).min(THUMB_SIDE)
+            } else {
+                THUMB_SIDE
+            };
+            let thumb = thumbnail(format, &bytes, width, height, side).map(Arc::new);
             let image = Arc::new(Image::from_bytes(format, bytes));
             Read::Shown { thumb: thumb.unwrap_or_else(|| image.clone()), image, width, height }
         }

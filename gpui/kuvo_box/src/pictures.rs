@@ -6,6 +6,8 @@
 //! stay in its step. Their bytes come with the message (`data:`), or from the conversation's
 //! computer (`kuvo/file`), never by a path on this one.
 
+use std::sync::Arc;
+
 use base64::Engine as _;
 use serde_json::Value;
 
@@ -33,12 +35,36 @@ pub struct Picture {
 pub enum Source {
     /// In the message itself: a `data:` address, or its base64 alone (shared, not copied: a photo's
     /// is megabytes).
-    Inline(std::sync::Arc<str>),
+    Inline(Arc<Inline>),
     /// A file on the conversation's computer: its `file://` address.
     File(String),
     /// A file on this computer, sent from here: a message of yours on its way (or whose copy
     /// came without it), drawn from what you sent until its box's copy has it.
     Local(std::path::PathBuf),
+}
+
+/// Keep an attachment with its message instead of copying its base64 into a
+/// second data URL. Other pictures, such as a URL in Markdown, carry it here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Inline {
+    Address(String),
+    Attached { files: Arc<[Value]>, index: usize },
+}
+
+impl Inline {
+    pub fn encoded(&self) -> Option<&str> {
+        match self {
+            Self::Address(url) => Some(url),
+            Self::Attached { files, index } => {
+                let file = files.get(*index)?;
+                embedded(file).or_else(|| part_of(file).uri)
+            }
+        }
+    }
+}
+
+fn embedded(file: &Value) -> Option<&str> {
+    file.get("data")?.as_str().filter(|data| !data.is_empty())
 }
 
 /// The pictures among the files a message of yours sent from here (`files`, in the order sent),
@@ -127,11 +153,12 @@ pub fn of_user(user: &UserMessage) -> Vec<Picture> {
         if !part.is_picture {
             continue;
         }
-        let source = match (text(file, "data"), part.uri) {
-            (Some(data), _) => Source::Inline(if part.mime.is_empty() { data.into() } else { format!("data:{};base64,{data}", part.mime).into() }),
-            (None, Some(uri)) if uri.starts_with("data:") => Source::Inline(uri.into()),
-            (None, Some(uri)) if uri.starts_with("file://") => Source::File(uri.to_owned()),
-            _ => continue,
+        let source = if embedded(file).is_some() || part.uri.is_some_and(|uri| uri.starts_with("data:")) {
+            Source::Inline(Arc::new(Inline::Attached { files: user.files.clone(), index: n }))
+        } else if let Some(uri) = part.uri.filter(|uri| uri.starts_with("file://")) {
+            Source::File(uri.to_owned())
+        } else {
+            continue;
         };
         pictures.push(Picture { id: format!("{}#{n}", user.id), source, name: part.name, caption: None });
     }
@@ -174,7 +201,7 @@ pub fn of_step(step: &str, name: &str, state: &Value) -> Vec<Picture> {
 /// a path from nowhere), which isn't read.
 pub fn of_address(id: String, url: &str, alt: &str) -> Option<Picture> {
     let source = if url.starts_with("data:image/") {
-        Source::Inline(url.into())
+        Source::Inline(Arc::new(Inline::Address(url.to_owned())))
     } else if url.starts_with("file:///") {
         Source::File(url.to_owned())
     } else if url.starts_with('/') {
@@ -216,7 +243,7 @@ fn outputs(step: &str, state: &Value, caption: Option<String>) -> Vec<Picture> {
             if !mime.starts_with("image/") {
                 return None;
             }
-            let source = if uri.starts_with("data:") { Source::Inline(uri.into()) } else if uri.starts_with("file://") { Source::File(uri) } else { return None };
+            let source = if uri.starts_with("data:") { Source::Inline(Arc::new(Inline::Address(uri))) } else if uri.starts_with("file://") { Source::File(uri) } else { return None };
             Some(Picture { id: format!("{step}-{n}"), source, name: text(part, "name").or_else(|| text(part, "filename")), caption: caption.clone() })
         })
         .collect()
@@ -299,7 +326,27 @@ mod tests {
         let pictures = of_user(&message);
         assert_eq!(pictures.iter().map(|picture| picture.id.as_str()).collect::<Vec<_>>(), ["msg_1#0", "msg_1#2"]);
         assert_eq!(pictures[0].source, Source::File("file:///Users/sam/shot%201.png".into()));
-        assert_eq!(pictures[1].source, Source::Inline("data:image/jpeg;base64,AAAA".into()));
+        let Source::Inline(data) = &pictures[1].source else { panic!("inline") };
+        assert_eq!(data.encoded(), Some("AAAA"));
+    }
+
+    #[test]
+    fn sent_picture_sources_share_the_messages_encoded_bytes() {
+        let body = "AQID".repeat(65536);
+        let message = user(json!([
+            {"mime":"image/jpeg","data":body},
+            {"mime":"image/png","url":format!("data:image/png;base64,{body}")}
+        ]), "Look");
+        let pictures = of_user(&message);
+        for (n, field) in ["data", "url"].into_iter().enumerate() {
+            let Source::Inline(data) = &pictures[n].source else { panic!("inline file") };
+            let text = data.encoded().unwrap();
+            let encoded = text.split_once(',').map_or(text, |(_, body)| body);
+            let original = message.files[n][field].as_str().unwrap();
+            let original = original.split_once(',').map_or(original, |(_, body)| body);
+            assert_eq!(encoded.as_ptr(), original.as_ptr());
+            assert_eq!(inline_bytes(text).unwrap().len(), 3 * 65536);
+        }
     }
 
     #[test]

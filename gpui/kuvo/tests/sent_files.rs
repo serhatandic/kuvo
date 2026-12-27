@@ -353,3 +353,24 @@ fn names_alike_stay_where_written_while_its_on_its_way(cx: &mut TestAppContext) 
     }
     assert!(name_chip(cx, ix, "todo").is_none(), "typed brackets stay as typed");
 }
+
+#[gpui::test]
+fn a_large_sent_photo_uses_a_tile_sized_preview_and_opens_whole(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (view, cx) = open(cx, stand);
+    let before = cx.update(|_, cx| kuvo_ui::Pictures::held(cx));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(1920, 1200).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+    let mut chat = kuvo_box::Conversation::new("ses_recipes", kuvo_box::Where::Agents);
+    let row = json!({"type":"user", "id":"large", "time":{"created": NOW}, "text":"This screen",
+        "files":[{"mime":"image/png","name":"screen.png","data":data}]});
+    chat.catch_up(vec![serde_json::from_value(row).unwrap()], None, &[], Some(false));
+    view.update(cx, |view, cx| view.take(kuvo_box::ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    let extra = cx.update(|_, cx| kuvo_ui::Pictures::held(cx)) - before;
+    assert!((1..=300 * 200 * 4).contains(&extra), "one small tile kept {extra} decoded bytes");
+    view.update_in(cx, |view, window, cx| view.open_picture("large#0", window, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| kuvo_ui::Pictures::held(cx)) >= 1920 * 1200 * 4);
+}
