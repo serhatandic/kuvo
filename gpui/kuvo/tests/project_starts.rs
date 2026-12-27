@@ -341,7 +341,28 @@ fn opening_a_conversation_follows_only_its_folder_and_leaving_releases_it(cx: &m
     until(cx, &card, |cx| cx.debug_bounds("project-off").is_some());
     assert_eq!(mac.seen_at("GET", "kuvo/project-starts/events").len(), 1);
     assert!(mac.seen_at("GET", "kuvo/project-starts/saved/events").is_empty());
+    let previous = card.read_with(cx, |card, _| card.place().shown().unwrap().to_owned());
+    cx.executor().advance_clock(kuvo::ask_card::QUIET);
+    let allow = cx.debug_bounds("project-allow").unwrap().center();
+    cx.simulate_mouse_down(allow, gpui::MouseButton::Left, Modifiers::default());
     workspace.update_in(cx, |w, window, cx| w.show_setting("yours/permissions", window, cx));
     cx.run_until_parked();
+    assert!(cx.debug_bounds("project-allow").is_none());
+    cx.simulate_mouse_up(allow, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(mac.seen_at("POST", ROUTE).is_empty());
+
+    // A quick switch keeps the feed. Once paused, even the retained view
+    // must give up the question until it hears the folder's current choices.
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
     assert!(!card.read_with(cx, |card, _| card.is_asking()));
+    let mut replacement = project("changed");
+    replacement["folder"] = "/Users/sam/Projects/website".into();
+    mac.project_starts(replacement, None);
+    workspace.update_in(cx, |w, window, cx| w.open_session("ses_signup", window, cx));
+    until(cx, &card, |cx| cx.debug_bounds("project-allow").is_some());
+    assert_ne!(card.read_with(cx, |card, _| card.place().shown().unwrap().to_owned()), previous);
+    assert_eq!(mac.seen_at("GET", "kuvo/project-starts/events").len(), 2);
+    assert!(mac.seen_at("POST", ROUTE).is_empty());
 }

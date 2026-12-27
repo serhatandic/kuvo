@@ -574,7 +574,6 @@ impl ConversationView {
                 if let Some(follow) = &self.follow { follow.set_visible(true); }
                 self.bars.update(cx, |bars, cx| bars.follow_background(cx));
                 self.follow_details(cx);
-                self.asks.update(cx, |card, cx| card.set_project_visible(true, cx));
             }
         } else if !self.paused && self.hide.is_none() {
             let wait = cx.background_executor().timer(HIDE_AFTER);
@@ -586,7 +585,6 @@ impl ConversationView {
                     this.stop_details();
                     this.composer.update(cx, |composer, cx| composer.set_shown(false, cx));
                     this.bars.update(cx, |bars, _| bars.pause_background());
-                    this.asks.update(cx, |card, cx| card.set_project_visible(false, cx));
                 }).ok();
             }));
         }
@@ -1862,8 +1860,9 @@ impl ConversationView {
     }
 
     fn follow_project(&mut self, cx: &mut Context<Self>) {
-        if !self.live || self.paused { return; }
-        let folder = self.composer.read(cx).folder_on_screen();
+        if !self.live { return; }
+        // Losing the folder releases both the watch and the question it supplied.
+        let folder = self.composer.read(cx).folder_on_screen().filter(|_| !self.paused);
         if self.asks.read(cx).project_folder() != folder {
             let folder = folder.map(str::to_owned);
             self.asks.update(cx, |card, cx| card.follow_project(folder, false, cx));

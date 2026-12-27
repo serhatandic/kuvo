@@ -119,6 +119,8 @@ struct State {
     name: Option<String>,
     /// The boxes of your other computers it reaches, by key.
     peers: HashMap<String, StandIn>,
+    /// A retained client sees the same connection until the peer is replaced, as with Boxes.
+    transport: std::sync::Weak<StandIn>,
     /// Your other computers asleep on standby, by key: reached once its box wakes one (as it does
     /// when asked what a session can start in there, `kuvo/projects/startable`).
     asleep: HashMap<String, StandIn>,
@@ -6930,7 +6932,14 @@ impl Transport for StandIn {
     }
 
     fn peer(&self, key: &str) -> Option<Arc<dyn Transport>> {
-        self.state().peers.get(key).map(|peer| Arc::new(peer.clone()) as Arc<dyn Transport>)
+        let peer = self.peer_box(key)?;
+        let mut state = peer.state();
+        if let Some(transport) = state.transport.upgrade() {
+            return Some(transport);
+        }
+        let transport = Arc::new(peer.clone());
+        state.transport = Arc::downgrade(&transport);
+        Some(transport)
     }
 
     /// A terminal's socket, as its engine opens one: what its shell printed so far first.
