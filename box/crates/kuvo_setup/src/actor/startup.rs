@@ -241,6 +241,7 @@ impl PreparedSetup {
             legacy: None,
             peers: None,
             heard: Default::default(),
+            files_first: Default::default(),
             restarts: Default::default(),
         };
         let actor = Owner {

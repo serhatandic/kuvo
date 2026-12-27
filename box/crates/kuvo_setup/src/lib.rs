@@ -146,6 +146,7 @@ pub use actor::{
     PrimaryBot, PrimaryDecision, QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup, VaultCatalogChanges, VaultSetup,
 };
 pub use actor::analytics::{AnalyticsChanged, Here as AnalyticsHere, SetupAnalytics, Shared as SharedAnalytics};
+pub use actor::removal::files_first::{FilesOfItems, Leaving};
 pub use discovery::locate;
 pub use installer::carried::JoinedWork;
 pub use model::{Receipt, SharedKind};

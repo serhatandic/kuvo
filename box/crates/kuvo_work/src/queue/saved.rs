@@ -5,7 +5,7 @@
 //! that made it, and the main's count of it go to disk together, and only then into the view.
 
 use super::{
-    copies::{older, files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
+    copies::{older, reconcile, files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
     items::has_deleted_receipt,
     store::{self, Error, Item, Items, Store},
 };
@@ -687,7 +687,14 @@ impl Store {
     /// (beta 104) is what that main has: without a row of its, the copy would never be at its check,
     /// and the whole queue would come again for each change and each minute.
     pub(super) fn adopt_copy(&self, mut mark: Mark, put: Vec<Row>, gone: Vec<String>, withholds: bool) -> Result<bool, Error> {
+        let removed = removed_files(&self.view()?.items(&Place::Copy), &put);
         self.change(|| {
+            let store = self.clone();
+            self.once_saved(move || for (id, removed, kept) in removed {
+                if let Err(error) = super::attachments::remove(&store, &id, &removed, &kept) {
+                    eprintln!("Work Queue: could not reclaim attachments removed on another computer: {error}");
+                }
+            });
             let exact = self.adopt_rows(Place::Copy, put, gone, withholds.then_some(Some(mark.setup.as_str())))?;
             if !exact { mark.check.clear(); }
             self.put_state(state::COPY, &mark)?;
@@ -903,6 +910,23 @@ impl Store {
     }
 }
 
+/// The files that these rows say were taken off their items, of the items as they were: each with the
+/// files that stay. (One that a row only lacks may still be wanted.)
+fn removed_files(before: &Items, rows: &[Row]) -> Vec<(String, Vec<Value>, Vec<Value>)> {
+    let with: HashMap<&str, &Row> = rows.iter()
+        .filter(|row| reconcile::files_taken(&row.item))
+        .filter_map(|row| Some((row.id()?, row)))
+        .collect();
+    if with.is_empty() {
+        return Vec::new();
+    }
+    before.iter().filter_map(|item| {
+        let row = with.get(item.id.as_str())?;
+        let removed: Vec<_> = item.files.iter().filter(|file| reconcile::file_taken(&row.item, file)).cloned().collect();
+        (!removed.is_empty()).then(|| (item.id.clone(), removed, super::store::array(row.item.get("files")).to_vec()))
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,6 +950,29 @@ mod tests {
         store.open().unwrap();
         assert!(!store.left_in_files());
         assert!(titles(&store).is_empty());
+    }
+
+    /// A row that says a file was taken off its item takes it off this disk. One that only lacks a file doesn't.
+    #[test]
+    fn only_files_said_to_be_taken_off_go_with_a_copys_change() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        let file = |name: &str| json!({"name":name,"size":4,"sha256":kuvo_wire::keys::encode(&<sha2::Sha256 as sha2::Digest>::digest(name)),"type":"text/plain","at":1});
+        let files = [file("gone"), file("lost"), file("kept")];
+        let mut item = row("one");
+        item.item["files"] = json!(files);
+        let id = item.id().unwrap().to_owned();
+        for file in &files {
+            super::super::attachments::keep(&store, &id, file, file["name"].as_str().unwrap().as_bytes()).unwrap();
+        }
+        let mark = || Mark { setup: "lab".into(), ..Default::default() };
+        store.adopt_copy(mark(), vec![item.clone()], vec![], true).unwrap();
+        item.item["files"] = json!([files[2]]);
+        item.item["revisions"] = json!({format!("f:{}", reconcile::file_id(&files[0])): [2, "main"]});
+        store.adopt_copy(mark(), vec![item], vec![], true).unwrap();
+        let here: Vec<_> = files.iter().map(|file| super::super::attachments::called(&store, &id, file).is_some()).collect();
+        assert_eq!(here, [false, true, true]);
     }
 
     fn removed_database(home: &Path) -> Store {

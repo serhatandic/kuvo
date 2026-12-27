@@ -356,6 +356,11 @@ impl View {
             .unwrap_or_default()
     }
 
+    /// Whether the list of computers shows it as away.
+    pub fn listed_away(&self, key: &ComputerKey, now: crate::reach::Millis) -> bool {
+        crate::routes::peer_reach(self, key, now).0 == kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemReach::Away
+    }
+
     /// Whether the relay says a computer isn't there now.
     pub fn away(&self, key: &ComputerKey) -> bool {
         self.reach.away_since(&encode(key)).is_some()

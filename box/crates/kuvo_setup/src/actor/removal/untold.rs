@@ -162,7 +162,7 @@ impl Owner {
         let own = self.own()?.public.clone();
         for (key, removed) in untold.computers.into_iter().filter(|(key, _)| *key != own) {
             let known = here && self.link.shared_outcomes.contains_key(&removed.operation);
-            let request = removed.request(position.epoch, known || refused, crate::lease::wall());
+            let request = removed.request(position.epoch, known || refused, crate::lease::wall()).decided_before();
             if here {
                 let answer = self.unlink_computer(key, request, Submitter::Computer).await?;
                 if answer.status >= 300 {

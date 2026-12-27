@@ -5,6 +5,7 @@
 
 use super::{
     assignees::Assignees,
+    bringing::{self, Bringing, Missed, Wanted},
     attachments::{self, ReadError},
     github::Seen,
     mentions,
@@ -39,6 +40,7 @@ pub struct Reads {
     pub(super) peers: Reader,
     pub(super) setup: SetupHandle,
     pub(super) transport: Handle,
+    pub(super) bringing: Bringing,
 }
 
 impl Reads {
@@ -56,7 +58,7 @@ impl Reads {
         if self.serves_ownership(&read) {
             return self.restore_labels.answer_peer(read).await;
         }
-        let Kind::File { name } = read.kind else {
+        let Kind::File { name, piece } = read.kind else {
             return Answer { status: 404, value: json!({"message":"There is no such read."}) };
         };
         if read.area.is_some() {
@@ -64,6 +66,11 @@ impl Reads {
         }
         let here = self.clone();
         match blocking(move || {
+            // (By what the file is, however far this computer's copy of the item is.)
+            if let Some(piece) = piece {
+                return Ok(bringing::answer(&here.bringing, &read.item, &name, &piece)
+                    .unwrap_or_else(|_| Answer { status: 404, value: json!({"message":"There's no such file.","piece":true}) }));
+            }
             let all = here.store.items()?;
             let Some(item) = here.refs.parse(&read.item).and_then(|reference| here.refs.find(&all, &reference)) else {
                 return Ok(Answer { status: 404, value: json!({"message":"There's no such item."}) });
@@ -230,11 +237,11 @@ impl Reads {
             let all = here.store.items()?;
             Ok(here.refs.find(&all, &named).map(|item| {
                 let local = attachments::read(&here.store, item, &requested, attachments::staging::MOST_FILE);
-                (item.id.clone(), attachments::entry(item, &requested).cloned(), local)
+                (attachments::entry(item, &requested).map(|entry| Wanted::of(item, entry)), local)
             }))
         })
         .await?;
-        let Some((id, Some(entry), local)) = found else {
+        let Some((Some(wanted), local)) = found else {
             return Err(missing());
         };
         match local {
@@ -247,13 +254,13 @@ impl Reads {
         if !allow_remote || name.is_empty() || name.encode_utf16().count() > 300 {
             return Err(missing());
         }
-        self.bring(id, name, entry).await
+        self.bring(name, wanted).await
     }
 
     /// A file that isn't here, from another computer: the main, or one that was the main as it was
     /// attached. Each is asked in turn until one has it, only as someone opens it. The main keeps
     /// what it got, as it does the files attached there.
-    async fn bring(&self, id: String, name: String, entry: Value) -> Result<attachments::Download, Refusal> {
+    async fn bring(&self, name: String, wanted: Wanted) -> Result<attachments::Download, Refusal> {
         let main = self.main();
         let view = self.peers.view();
         let mut computers: Vec<_> = main.as_ref().map(|(key, _)| *key).into_iter().collect();
@@ -268,8 +275,18 @@ impl Reads {
             }
         }
         let mut refused = None;
+        let media_type = wanted.entry["type"].as_str().unwrap_or("application/octet-stream").to_owned();
         for key in computers {
-            let read = Read { area: None, item: id.clone(), kind: Kind::File { name: name.clone() }, body: None };
+            if main.is_none() {
+                match self.bringing.open(key, &wanted).await {
+                    Ok(bytes) => return Ok(attachments::Download { media_type, bytes }),
+                    Err(Missed::Absent | Missed::Unknown | Missed::Unsaved(_)) => {}
+                    Err(Missed::Unreachable) => away.push(key),
+                    Err(Missed::Refused(answer)) => refused = refused.or(Some((key, answer))),
+                }
+                continue;
+            }
+            let read = Read { area: None, item: wanted.item.clone(), kind: Kind::File { name: name.clone(), piece: None }, body: None };
             let Ok(answer) = self.transport.request(key, read).await else {
                 away.push(key);
                 continue;
@@ -277,17 +294,7 @@ impl Reads {
             if answer.status == 200 {
                 let bytes = answer.value["data"].as_str().and_then(|data| STANDARD.decode(data).ok());
                 // (One on an earlier version sends what has the name, whatever file that is.)
-                let Some(bytes) = bytes.filter(|bytes| attachments::is_file(&entry, bytes)) else { continue };
-                if main.is_none() {
-                    let (store, item, entry, kept) = (self.store.clone(), id, entry.clone(), bytes.clone());
-                    let _ = blocking(move || {
-                        if let Err(error) = attachments::keep(&store, &item, &entry, &kept) {
-                            eprintln!("Work Queue: an attachment from another computer couldn't be kept: {error}");
-                        }
-                        Ok(())
-                    }).await;
-                }
-                let media_type = entry["type"].as_str().unwrap_or("application/octet-stream").to_owned();
+                let Some(bytes) = bytes.filter(|bytes| attachments::is_file(&wanted.entry, bytes)) else { continue };
                 return Ok(attachments::Download { media_type, bytes });
             }
             if answer.status != 404 && refused.is_none() {

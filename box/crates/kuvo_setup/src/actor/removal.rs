@@ -30,6 +30,7 @@ use crate::{
     },
     object, random, wipe,
 };
+pub(crate) mod files_first;
 pub(super) mod left;
 mod records;
 pub(super) mod untold;
@@ -110,6 +111,9 @@ pub(crate) struct Unlink {
         skip_serializing_if = "Option::is_none"
     )]
     resolve: Option<ResolveWipe>,
+    /// It was asked for before, and waited for files (`files_first`): no person hears the answer.
+    #[serde(skip)]
+    waited: bool,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -347,6 +351,9 @@ impl Owner {
         if setup.role != Role::Primary {
             return Ok(answer(409, "Only the main computer can remove a computer."));
         }
+        if request.of_another(&setup.position.id) {
+            return Ok(answer(404, "That isn’t one of your computers."));
+        }
         if request.prepares_wipe() {
             return Ok(answer(409, "Wipe preparation is unavailable."));
         }
@@ -413,6 +420,9 @@ impl Owner {
             return Ok(answer(404, "That isn't one of your computers."));
         };
         self.can_write()?;
+        if let Some(answer) = self.files_first(&key, &request).await? {
+            return Ok(answer);
+        }
         if roster
             .extra
             .get("wipePreparations")

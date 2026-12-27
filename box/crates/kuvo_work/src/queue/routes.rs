@@ -173,7 +173,10 @@ fn register_routes(
         super::acts::Acts::new(store.clone(), owners.clone(), relay.clone()),
     );
     restore_labels.register(registry);
+    let bringing = super::bringing::Bringing::new(store.clone(), setup.clone(), peers.clone(), memory.clone());
+    setup.attach_files_of_items(Arc::new(bringing.clone()));
     let reads = Reads {
+        bringing,
         restore_labels,
         github,
         store: store.clone(),

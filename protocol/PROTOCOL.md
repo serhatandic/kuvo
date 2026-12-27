@@ -605,6 +605,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
 - **Handover** (`setup.handover`). Any member forwards it to the main. The main asks the target, by
   peer mail, to confirm the same setup and epoch. If the target can't confirm, the old main stays.
   To unlink the main while members remain, hand over first.
+- **Files of Work Queue items before a removal.** The main takes a computer out once it has the files
+  only that one has. Until then the removal answers `state: "handing-over"`, as for the main itself,
+  and is finished by the main alone. What can't be brought is a 409 with `files` (how many) whose
+  `message` says so and on which items: asked again within half an hour, or with those `files` in the
+  request (`removal.away.files` lists them for a computer that's away), it's removed without them. If
+  they turn out not to come after the answer, the next request gets that 409. `setup` in a request:
+  only while the computer is in that setup. A file goes in
+  parts: a read of `action: "file"` with `piece` (`from`, `size`, `sha256?`, `named?`) answers at most
+  256 KB as `data` with the same `from`; an earlier version answers without `from`, with the whole
+  file of that name, up to 4 MB, and its 404 has no `piece`: it may still have it by another name.
 - **Main only** (`setup.mainOnly`). Only the main adds computers and pairs devices; members forward
   those requests to it. Renames and removals can go to any member.
 - **Conflicts.** A member refuses a lower epoch of its setup. If another enroller offers the same
