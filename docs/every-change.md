@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A bot’s face now sits beside its first line. The time appears under the message with Copy and Quote. The buttons no longer overlap message bubbles.
 - Long names now fit inside buttons. Point at a shortened browser tab title to see it in full. Tabs without a preview show the address and the site’s saved icon when available.
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Long conversations use less memory while you read them and while a reply streams in.

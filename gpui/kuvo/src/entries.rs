@@ -29,7 +29,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageHead, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
     bot::Look, bot_message_inset,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
@@ -1062,10 +1062,6 @@ pub fn render(
     cx: &App,
 ) -> AnyElement {
     let bot = around.bot;
-    let actions = actions.map(|actions| {
-        let shown = actions.shown;
-        (actions_row(&actions.of, matches!(entry, Entry::Message(_)), &actions, cx), shown)
-    });
     let body: AnyElement = match entry {
         Entry::Earlier | Entry::Later => own,
         Entry::Outgoing { words, pasted, files, failed, waits, held, editing, delivery_line, at_end, .. } => {
@@ -1160,26 +1156,30 @@ pub fn render(
             over_line(live.turn.as_deref().unwrap_or_default(), did, working(live, open, toggle, around), looks)
         }
     };
-    let nothing = bot.is_some_and(|row| row.said || wordless(entry));
     let gap = match entry {
-        _ if nothing => px(0.),
-        Entry::Group { .. } if around.bot.is_some_and(|row| row.listed) => px(0.),
-        Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. } => PARAGRAPHS,
+        _ if bot.is_some_and(|row| row.said || wordless(entry)) => px(0.),
+        Entry::Group { .. } if bot.is_some_and(|row| row.listed) => px(0.),
+        _ if bot.is_some_and(|row| row.next == Next::Message) => space::S6,
+        _ if bot.is_some_and(|row| row.next == Next::Its) => PARAGRAPHS,
+        Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. } if bot.is_none() => PARAGRAPHS,
+        // While a session is at work its last words have no buttons yet. Finishing the
+        // reply must not move those words or the step count that replaces the working line.
+        Entry::Words { .. } if bot.is_none() && actions.is_none() && looks.list.is_some() && copies(entry) => MessageActions::height(),
         Entry::Changed { joined: true, .. } => space::S2,
         _ => space::S5,
     };
-    match bot {
-        Some(row) => {
-            let gap = match row.next {
-                _ if nothing => px(0.),
-                Next::Message => space::S6,
-                Next::Its => PARAGRAPHS,
-                Next::Other => if matches!(entry, Entry::Words { .. } | Entry::Steps { .. }) { space::S5 } else { gap },
-            };
-            frame_for_bot(ix, entry, body, gap, actions, row, around, looks)
-        }
-        None => framed(ix, entry.key(), body, gap, actions),
-    }
+    let key = entry.key();
+    let (body, inset) = if let Some(row) = bot.filter(|row| row.inset) {
+        let inset = bot_message_inset();
+        let body = div().relative().w_full().min_w_0().pl(inset)
+            .when(row.first, |d| d.child(MessageFace::new(around.worker.clone()).beside(key)))
+            .child(body);
+        (body.into_any_element(), inset)
+    } else {
+        (body, px(0.))
+    };
+    let footer = actions.map(|actions| actions_row(key, matches!(entry, Entry::Message(_)), inset, actions, looks.reach.clone(), cx));
+    framed(ix, key, body, gap, footer)
 }
 
 /// A message as a conversation draws it, its text selectable in `selection` under row `key` (as
@@ -1222,84 +1222,35 @@ pub fn message_body(
     }
 }
 
-/// Row `ix` of a conversation, `key`: centred in a readable column and spaced from the next
-/// (`last`: the run under way, at the end, with more room under it).
+/// Row `ix` of a conversation, centred in a readable column.
 pub fn frame(ix: usize, key: &str, body: AnyElement, last: bool) -> AnyElement {
-    frame_with(ix, key, body, last, None)
+    framed(ix, key, body, if last { space::S8 } else { space::S5 }, None)
 }
 
-/// [`frame`], with `actions` (a message's time, Copy and Quote) under it, in the gap to the next
-/// row: shown while the pointer is over the row (or, `true`, over another row of its reply), and
-/// taking no room, so nothing moves.
-pub fn frame_with(ix: usize, key: &str, body: AnyElement, last: bool, actions: Option<(AnyElement, bool)>) -> AnyElement {
-    framed(ix, key, body, if last { space::S8 } else { space::S5 }, actions)
-}
-
-/// [`frame_with`], for `entry` of a bot's own chat: its face and its time where a message starts,
-/// and what it says in line under the time.
-#[allow(clippy::too_many_arguments)]
-pub fn frame_for_bot(ix: usize, entry: &Entry, body: AnyElement, gap: gpui::Pixels, actions: Option<(AnyElement, bool)>, row: BotRow, around: &Around, looks: &Looks) -> AnyElement {
-    let key = entry.key();
-    if !row.inset {
-        return framed(ix, key, body, gap, actions);
-    }
-    let head = row.began.map(|time| {
-        let said = crate::time::said_at(time, around.now);
-        // (Words have their line's own room over them.)
-        let room = if matches!(entry, Entry::Words { parts, .. } if !parts.is_empty()) { px(0.) } else { space::S1 };
-        div().pb(room).child(MessageHead::new(key, around.worker.clone(), said))
-    });
-    let actions = actions.map(|(actions, shown)| {
-        let shows = MessageActions::new(SharedString::from(format!("actions-{key}")), format!("row-{key}"), shown, actions).on_reach(looks.reach.clone());
-        // (A button has a little room around its mark, which is what lines up with the words.)
-        div().absolute().left(bot_message_inset() - space::S1).right_0().bottom(-ACTIONS).h(ACTIONS).child(shows)
-    });
-    let body = div().relative().w_full().min_w_0().children(head).child(div().w_full().min_w_0().pl(bot_message_inset()).child(body)).children(actions);
-    framed(ix, key, body.into_any_element(), gap, None)
-}
-
-fn framed(ix: usize, key: &str, body: AnyElement, gap: gpui::Pixels, actions: Option<(AnyElement, bool)>) -> AnyElement {
+/// The footer supplies the space between messages, even while its controls are hidden.
+pub(crate) fn framed(ix: usize, key: &str, body: AnyElement, gap: gpui::Pixels, footer: Option<AnyElement>) -> AnyElement {
     let selector = format!("entry-{key}");
-    let group = SharedString::from(format!("row-{key}"));
     div()
         .debug_selector(move || selector)
-        .group(group.clone())
+        .group(SharedString::from(format!("row-{key}")))
         .w_full()
         .flex()
         .justify_center()
         .px(space::S6)
-        .pb(gap)
+        .when(footer.is_none(), |d| d.pb(gap))
         .when(ix == 0, |d| d.pt(space::S6))
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .max_w(px(COLUMN))
-                .min_w_0()
-                .child(body)
-                .children(actions.map(|(actions, shown)| {
-                    let row = div().absolute().left_0().right_0().bottom(-ACTIONS).h(ACTIONS);
-                    if shown { row.child(actions) } else { row.invisible().group_hover(group, |s| s.visible()).child(actions) }
-                })),
-        )
+        .child(div().w_full().max_w(px(COLUMN)).min_w_0().child(body).children(footer))
         .into_any_element()
 }
-
-/// The height of a message's actions row: the gap under a row, which it fills without growing.
-const ACTIONS: gpui::Pixels = space::S5;
 
 /// What a message's row can do under the pointer: its time, Copy and Quote, and Edit on one of
 /// yours its box can take again.
 #[derive(Clone)]
 pub struct Actions {
-    /// The row whose words they're of.
-    pub of: String,
-    /// When the message was written (ms since 1970); none where it says so itself.
-    pub time: Option<f64>,
-    /// Shown now, the pointer being on another row of its reply.
+    /// The message's time, including its day on older messages.
+    pub time: String,
+    /// Kept in view for the last answer and while pointing at another part of this reply.
     pub shown: bool,
-    /// Now, for saying its day.
-    pub now: f64,
     /// Copy was just used on it.
     pub copied: bool,
     /// Copies its text, as Markdown (none on one of yours with only files: nothing to copy).
@@ -1348,22 +1299,31 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
 }
 
 /// Where a row stands in a bot's own chat. Everything it wrote apart is a message there, with its
-/// face and its time over it, and Copy and Quote under its words. A picture or a file it showed
+/// face beside it and its time, Copy and Quote under it. A picture or a file it showed
 /// goes with the words it was shown with; a card, a change and how its turn ended go with the
 /// message before them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BotRow {
     /// It's in the bot's column, beside its face; not what you wrote.
     pub inset: bool,
-    /// Where a message starts: when it was written.
-    pub began: Option<f64>,
+    /// The face goes beside the first visible part of a message.
+    pub first: bool,
     pub next: Next,
     /// A group chat's line, with another right under it.
     pub listed: bool,
     /// Its turn's end, which the message has said more of already (why its agent stopped).
     pub said: bool,
-    /// The words of its message, which its actions are of and under; none while they're written.
+    /// The last visible row of this message, including any pictures or cards.
     pub end: Option<usize>,
+    /// Only on that last row.
+    pub footer: Option<BotFooter>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BotFooter {
+    pub time: f64,
+    /// The row to copy or quote, if the message has finished words.
+    pub words: Option<usize>,
 }
 
 /// What comes under a row of a bot's.
@@ -1424,14 +1384,17 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
                 _ => true,
             });
             if !goes_on {
-                stands[ix].began = Some(shown_at(&rows[ix]));
+                stands[ix].first = true;
                 starts.push(ix);
             }
         }
         for message in seen.chunk_by(|_, ix| !starts.contains(ix)) {
             let words = message.iter().copied().rfind(|&ix| copies(&rows[ix])).filter(|&ix| !(running && turn.last() == Some(&ix) && being_written(&rows[ix])));
+            let end = message[message.len() - 1];
+            let time = shown_at(&rows[message[0]]);
+            stands[end].footer = Some(BotFooter { time, words });
             for &ix in message {
-                stands[ix].end = words;
+                stands[ix].end = Some(end);
             }
         }
     };
@@ -1482,7 +1445,7 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
     let mut under: Option<usize> = None;
     for ix in (0..rows.len()).rev().filter(|&ix| shows(ix)) {
         if stands[ix].said { continue; }
-        if stands[ix].inset && under.is_some_and(|under| stands[under].began.is_some()) {
+        if stands[ix].inset && under.is_some_and(|under| stands[under].first) {
             stands[ix].next = Next::Message;
         }
         under = Some(ix);
@@ -1553,31 +1516,31 @@ pub fn files_only(entry: &Entry) -> Option<f64> {
     }
 }
 
-/// A message's actions: its time (the day too, in its tooltip, when it isn't today), then Copy and
-/// Quote (and Edit, on one of yours it's offered on), at the row's end under yours and at its start
-/// under the agent's.
-pub(crate) fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElement {
+/// The controls sit against the outside edge, the time toward the middle of the chat.
+pub(crate) fn actions_row(key: &str, yours: bool, inset: gpui::Pixels, actions: Actions, reach: Option<kuvo_ui::chat_list::OnReach>, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let id = |what: &str| SharedString::from(format!("{what}-{key}"));
-    let (copy, quote, edit) = (actions.copy.clone(), actions.quote.clone(), actions.edit.clone());
-    let time = actions.time.map(|time| {
-        let clock = crate::time::clock(time);
-        let when = crate::time::when(time, actions.now);
-        div().id(id("message-time")).debug_selector({ let selector = format!("message-time-{key}"); move || selector }).px(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(clock.clone()).when(when != clock, |d| {
-        let when = SharedString::from(when.clone());
-        d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(when.clone()).build(cx))
-        })
-    });
-    div()
+    let Actions { time, shown, copied, copy, quote, edit } = actions;
+    let time_only = copy.is_none() && quote.is_none() && edit.is_none();
+    let mut time = Some(div()
+        .id(id("message-time"))
+        .debug_selector({ let selector = format!("message-time-{key}"); move || selector })
+        .role(Role::Label)
+        .aria_label(time.clone())
+        .when(time_only, |d| d.tab_index(0))
+        .min_w_0().truncate().px(space::S1)
+        .text_ui(TypeSize::Caption).text_color(c.text_faint).tabular()
+        .child(time));
+    let row = div()
         .debug_selector({ let selector = format!("message-actions-{key}"); move || selector })
         .size_full()
         .flex()
         .items_center()
         .gap(space::S0_5)
         .when(yours, |d| d.justify_end())
-        .children(time)
+        .children(if yours { time.take() } else { None })
         .children(copy.map(|copy| {
-            Button::icon_only(id("message-copy"), if actions.copied { IconName::Check } else { IconName::Copy }, if actions.copied { "Copied" } else { "Copy" })
+            Button::icon_only(id("message-copy"), if copied { IconName::Check } else { IconName::Copy }, if copied { "Copied" } else { "Copy" })
                 .ghost()
                 .size(ButtonSize::Small)
                 .icon_size(IconSize::Nav)
@@ -1587,6 +1550,11 @@ pub(crate) fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -
         .children(edit.map(|edit| {
             Button::icon_only(id("message-edit"), IconName::Pencil, "Edit").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| edit(window, cx))
         }))
+        .children(time)
+        .into_any_element();
+    // Align the mark inside the button with the start of the words.
+    div().w_full().pl((inset - space::S1).max(px(0.)))
+        .child(MessageActions::new(id("actions"), id("row"), shown, row).on_reach(reach))
         .into_any_element()
 }
 
@@ -3709,10 +3677,9 @@ mod tests {
 
     /// In a bot's chat, the rows a message of its starts at, and where each message's actions are.
     fn faces(rows: &[Entry], stands: &[BotRow]) -> (Vec<String>, Vec<String>) {
-        let faces = rows.iter().zip(stands).filter(|(_, row)| row.began.is_some()).map(|(entry, _)| entry.key().to_owned()).collect();
-        let mut ends: Vec<usize> = stands.iter().filter_map(|row| row.end).collect();
-        ends.dedup();
-        (faces, ends.into_iter().map(|ix| rows[ix].key().to_owned()).collect())
+        let faces = rows.iter().zip(stands).filter(|(_, row)| row.first).map(|(entry, _)| entry.key().to_owned()).collect();
+        let ends = stands.iter().filter_map(|row| row.footer?.words);
+        (faces, ends.map(|ix| rows[ix].key().to_owned()).collect())
     }
 
     // Everything a bot wrote apart starts a message, also while it works; a turn that says nothing
@@ -3763,14 +3730,15 @@ mod tests {
         let (rows, _) = bot_entries(conversation(messages, true, None));
         assert_eq!(keys(&rows), ["m1", "a", "a#1", "b", "c", "d", "e", "f", "working"]);
         let stands = bot_rows(&rows, |_| true, |_| false);
-        assert_eq!(stands.iter().map(|row| row.began).collect::<Vec<_>>(), [None, Some(1_000.), None, Some(2_000.), None, Some(10_000.), Some(100_000.), Some(200_000.), None]);
-        assert_eq!(stands.iter().map(|row| row.end).collect::<Vec<_>>(), [None, Some(1), Some(1), Some(4), Some(4), None, Some(6), None, None]);
+        assert_eq!(stands.iter().map(|row| row.footer.map(|footer| footer.time)).collect::<Vec<_>>(), [None, None, Some(1_000.), None, Some(2_000.), Some(10_000.), Some(100_000.), Some(200_000.), None]);
+        assert_eq!(stands.iter().map(|row| row.end).collect::<Vec<_>>(), [None, Some(2), Some(2), Some(4), Some(4), Some(5), Some(6), Some(7), None]);
+        assert_eq!(stands.iter().filter_map(|row| row.footer.map(|footer| footer.words)).collect::<Vec<_>>(), [Some(1), Some(4), None, Some(6), None]);
         assert_eq!((stands[2].next, stands[3].next, stands[5].next), (Next::Message, Next::Its, Next::Message));
         assert_eq!(stands[7].next, Next::Other, "the line of what it's doing isn't one");
 
         let (rows, _) = bot_entries(conversation(json!([step("b", 2_000., json!([picture("p2")])), step("c", 61_000., json!([says("In dark.")]))]), false, None));
         let stands = bot_rows(&rows, |_| true, |_| false);
-        assert_eq!((stands[0].began, stands[0].next, stands[0].end, stands[1].began), (Some(2_000.), Next::Its, Some(1), None));
+        assert_eq!((stands[0].first, stands[0].next, stands[0].end, stands[1].first), (true, Next::Its, Some(1), false));
 
         // One that took long to make is from when it was there, whatever ran since, and one much
         // later is a message of its own.
@@ -3781,7 +3749,7 @@ mod tests {
         let messages = json!([step("a", 1_000., json!([says("Drawing it.")])), ran("r1", 1_500.), slow, ran("r2", 310_000.), step("c", 320_000., json!([made("p3")])), ran("r3", 330_000.), step("d", 500_000., json!([made("p4")])), step("e", 501_000., json!([says("Three of them.")]))]);
         let (rows, _) = bot_entries(conversation(messages, false, None));
         let shown = |ix: usize| matches!(&rows[ix], Entry::Steps { items, .. } if items.iter().any(|(step, n)| shows_you(&step.content[*n])));
-        let began: Vec<_> = rows.iter().zip(bot_rows(&rows, shown, |_| false)).filter_map(|(row, stands)| Some((row.key(), stands.began?))).collect();
+        let began: Vec<_> = rows.iter().zip(bot_rows(&rows, shown, |_| false)).filter_map(|(row, stands)| stands.first.then(|| (row.key(), shown_at(row)))).collect();
         assert_eq!(began, [("a", 1_000.), ("r1", 300_000.), ("d", 500_000.)]);
     }
 
