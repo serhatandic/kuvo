@@ -40,19 +40,24 @@ enum Stage {
 /// Where the free model asked for is, until Chief has it. A box that starts over has none asked
 /// for: what it was installing goes on, and it's a press away again.
 #[derive(Default)]
-pub(super) struct State(Mutex<Option<(Stage, CancellationToken)>>);
+pub(super) struct State {
+    now: Mutex<Option<(Stage, CancellationToken)>>,
+    /// Held while OpenCode's install stops for one given up: another asked for waits, or it would
+    /// join that install and end with it.
+    stopping: tokio::sync::Mutex<()>,
+}
 
 impl State {
     fn begin(&self) -> CancellationToken {
         self.end();
         let wanted = CancellationToken::new();
-        *self.0.lock().expect("free model") = Some((Stage::Installing, wanted.clone()));
+        *self.now.lock().expect("free model") = Some((Stage::Installing, wanted.clone()));
         wanted
     }
 
     /// Where it is now (none: over), for as long as it's this one that's `wanted`.
     fn at(&self, wanted: &CancellationToken, stage: Option<Stage>) -> bool {
-        let mut now = self.0.lock().expect("free model");
+        let mut now = self.now.lock().expect("free model");
         if wanted.is_cancelled() {
             return false;
         }
@@ -62,18 +67,18 @@ impl State {
 
     /// Not wanted any more. Whether it was.
     pub(super) fn end(&self) -> bool {
-        let ended = self.0.lock().expect("free model").take();
+        let ended = self.now.lock().expect("free model").take();
         ended.inspect(|(_, wanted)| wanted.cancel()).is_some()
     }
 
     pub(super) fn coming(&self) -> bool {
-        matches!(*self.0.lock().expect("free model"), Some((Stage::Installing | Stage::Asking, _)))
+        matches!(*self.now.lock().expect("free model"), Some((Stage::Installing | Stage::Asking, _)))
     }
 
     /// What Chief's guide says of it (`free`): its `state`, its words, what can be done, and what's
     /// being done now.
     pub(super) fn said(&self) -> Value {
-        let now = self.0.lock().expect("free model").as_ref().map(|(stage, _)| stage.clone());
+        let now = self.now.lock().expect("free model").as_ref().map(|(stage, _)| stage.clone());
         let coming = |now: &str| json!({
             "state": "coming", "now": now,
             "words": "Free models need no account. I’ll start on one that doesn’t learn from what you send.",
@@ -177,6 +182,7 @@ impl Bots {
     /// Not wanted any more: OpenCode's install stops too, unless something else waits for it.
     pub(super) async fn drop_free_model(&self, keep_install: bool, dispatcher: Dispatcher) {
         let stops = self.inner.free_model.coming() && !keep_install;
+        let _stopping = if stops { Some(self.inner.free_model.stopping.lock().await) } else { None };
         if self.inner.free_model.end() {
             self.changed();
         }
@@ -192,6 +198,7 @@ impl Bots {
                 self.changed();
             }
         };
+        drop(self.inner.free_model.stopping.lock().await);
         match install(dispatcher).await {
             Installed::There => at(Some(Stage::Asking)),
             Installed::Cancelled => return at(None),

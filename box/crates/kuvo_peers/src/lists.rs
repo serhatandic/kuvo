@@ -950,15 +950,15 @@ impl View {
         })).collect()
     }
 
-    /// The same fact for one computer, by its key (`None`: this one): whether a bot that lives
-    /// there has a coding agent to answer with.
-    pub fn agent_signed_in_on(&self, computer: Option<&str>, now: Millis) -> bool {
-        self.all_origins(now, &self.local_lists)
-            .filter(|(_, origin)| match computer {
-                None => origin.here,
-                Some(key) => origin.computer.id == key,
-            })
-            .any(|(lists, _)| signed_in(lists))
+    /// Whether the bot whose conversation on the computer `key` is `session` has nothing to answer
+    /// with: that computer says no coding agent is signed in there, and the conversation isn't on a
+    /// model of OpenCode's, which may need none. Never while that computer hasn't said.
+    pub fn needs_sign_in_on(&self, key: &str, session: Option<&str>, now: Millis) -> bool {
+        let opencode = Some(kuvo_agents::accounts::AgentKind::OpenCode.provider());
+        self.all_origins(now, &self.local_lists).filter(|(_, origin)| origin.computer.id == key).any(|(lists, _)| {
+            let on_opencode = || lists.sessions.iter().any(|row| Some(row.id.as_str()) == session && row.agent.as_deref() == opencode);
+            lists.agent_signed_in == Some(false) && !on_opencode()
+        })
     }
 
     /// Has a normal session run on an accepted computer? Older peers still provide the

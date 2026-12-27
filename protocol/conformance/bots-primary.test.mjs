@@ -280,16 +280,17 @@ test("Chief starts on a free model without an account, and goes on with an agent
   };
   assert.deepEqual((await guide(ask, said => said.free.state !== "offered", "It isn't on its way.")).free, coming);
   await until(() => runs() === 1, "OpenCode's installer never ran.");
-  assert.equal((await ask("DELETE", "kuvo/free-model", undefined, headers)).status, 200);
+  const dropped = ask("DELETE", "kuvo/free-model", undefined, headers);
   assert.deepEqual((await guide(ask, said => said.free.state === "offered", "It's still wanted.")).free, { state: "offered", label: "Use a Free Model" });
-  const row = async () => (await ask("GET", "kuvo/agents/api/integration", undefined, headers)).json.data.find(row => row.id === "opencode-agent");
-  await until(async () => (await row()).metadata.programInstall === undefined, "OpenCode is still being installed.");
 
-  // Asked for again, with only one free that may learn: Chief isn't on it unasked.
+  // Asked for again at once (the first may still be stopping), with only one free that may learn:
+  // Chief isn't on it unasked.
   free("big-pickle", "Big Pickle");
   await want();
   const comes = { words: "Goes to a free model as soon as it’s ready", name: "a free model" };
   assert.deepEqual((await guide(ask, said => said.comes, "Nothing is said to be on its way.")).comes, comes);
+  assert.equal((await dropped).status, 200);
+  await until(() => runs() === 2, "OpenCode's installer didn't run again.");
   const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_first", words: "What’s in this folder?", delivery: "steer" }, headers);
   assert.equal(sent.status, 200, sent.text);
   const line = async (wanted, why) => {
@@ -319,6 +320,17 @@ test("Chief starts on a free model without an account, and goes on with an agent
   assert.match(heard()[0].text, /What’s in this folder\?$/);
   assert.deepEqual((await primary(ask)).model, { providerID: "opencode", id: "big-pickle" });
   assert.equal(runs(), 2);
+
+  // Put on another of them by the person: he works with that, and nothing is asked of them.
+  const put = async id => {
+    const said = await ask("PATCH", `kuvo/bots/${bot.id}`, { model: { providerID: "opencode", id } }, headers);
+    assert.equal(said.status, 200, said.text);
+  };
+  free("hy4-flash-free", "Hy4 Flash Free");
+  await put("hy4-flash-free");
+  assert.deepEqual(await guide(ask, said => !said.free, "He's still said to be on the one before."), {});
+  await put("big-pickle");
+  assert.deepEqual(await guide(ask, said => said.free, "He's back on it, and doesn't say so."), given);
 
   // Signed in to an agent since: Chief goes on with that one.
   a.agents.signIn();
@@ -831,6 +843,9 @@ test("joining a second computer shares the existing welcome bot and advances its
   await until(() => readJSON(checklist).computerAdded && readJSON(checklist).agentSignedIn, "Setup facts did not reach the guide.");
   assert.equal(readJSON(checklist).firstSessionRun, false);
   assert.equal(readJSON(checklist).firstBotMade, false);
+  // Nobody is signed in where Chief is: it's said here too, with where that is.
+  const asked = await guide(member, said => said.signIn, "Nothing asks for an agent on Chief's computer.");
+  assert.equal(asked.signIn.computer, listed.elsewhere[0].box);
   // The sign-in fact updates on the merged list, including a false delta.
   b.agents.signOut();
   await until(() => !readJSON(checklist).agentSignedIn, "A signed-out computer's old sign-in stayed.", 30000, 100);

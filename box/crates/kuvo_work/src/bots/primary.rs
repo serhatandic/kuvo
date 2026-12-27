@@ -2,6 +2,7 @@
 //! The originating computer alone has the intent; the receipt survives the bot itself.
 use std::{io, path::Path};
 
+use kuvo_agents::accounts::AgentKind;
 use serde_json::{Value, json};
 
 use super::{Bots, free_model, here::{self, BotHere}, job::{Job, trimmed}};
@@ -362,6 +363,7 @@ impl Bots {
     /// model given away for want of an agent, he goes on with the agent's.
     async fn give_primary_its_model(&self) -> Option<u64> {
         let mut lapses = None;
+        let chief = self.chief_here().map(|chief| chief.id);
         for id in crate::wakes::folder::names(&self.inner.bots).iter().filter(|id| is_primary(id)) {
             let Some(bot) = BotHere::read(&self.inner.bots, id).filter(|bot| !bot.moving()) else { continue };
             let mut has = model_of(&bot).is_some();
@@ -379,6 +381,11 @@ impl Bots {
                 }
             }
             if has {
+                if self.inner.engine.waits_for_model(&bot.session) && !self.go_on(&bot).await {
+                    lapses = Some(kuvo_store::now_ms_u64() + 1000);
+                }
+            } else if chief.as_ref() != Some(&bot.id) {
+                // (No guide says anything around one that isn't the setup's any more.)
                 self.let_go(&bot.session);
             } else {
                 let (comes, until) = self.comes(&self.inner.peers.view().local);
@@ -402,15 +409,24 @@ impl Bots {
                 fields
             }))
         }, true)?;
-        // (Its conversation is switched to it, as a change of model in its settings does.)
-        let kept = BotHere::read(&self.inner.bots, &bot.id).as_ref().and_then(model_of);
-        if let (Some(engine), Some(kept)) = (self.inner.engine.bot_engine(), kept) {
-            engine.select_model(&bot.session, &kept).await;
-        }
+        self.go_on(bot).await;
         self.forget_model_names();
         self.changed();
-        self.let_go(&bot.session);
         Ok(())
+    }
+
+    /// `bot`'s conversation switched to the model its settings have, as a change of it there does,
+    /// and what waited for one sent. Not before it's switched, which this says: this computer's
+    /// usual model would read it.
+    async fn go_on(&self, bot: &BotHere) -> bool {
+        let kept = BotHere::read(&self.inner.bots, &bot.id).as_ref().and_then(model_of);
+        if let (Some(engine), Some(kept)) = (self.inner.engine.bot_engine(), kept)
+            && !engine.select_model(&bot.session, &kept).await
+        {
+            return false;
+        }
+        self.let_go(&bot.session);
+        true
     }
 
     /// What was sent to Chief while he had no model to answer with goes now, in order.
@@ -535,7 +551,9 @@ impl Bots {
         let view = self.inner.peers.view();
         let mut guide = serde_json::Map::new();
         if let Some(key) = key {
-            if !view.agent_signed_in_on(Some(key), self.inner.peers.now()) {
+            let now = self.inner.peers.now();
+            let session = view.bots_told(now).iter().find_map(|told| Some(told.activity?.get(id)?.session.clone()));
+            if view.needs_sign_in_on(key, session.as_deref(), now) {
                 // (It's that computer's Accounts a sign-in goes to.)
                 let mut said = sign_in();
                 said["computer"] = json!(key);
@@ -544,14 +562,23 @@ impl Bots {
             return (Value::Object(guide), None);
         }
         let Some(chief) = BotHere::read(&self.inner.bots, id) else { return (Value::Object(guide), None) };
-        let given = free_model::said_of(&chief);
+        let model = model_of(&chief);
         if view.local.agent_signed_in == Some(false) {
-            if given.is_none() {
-                guide.insert("signIn".into(), sign_in());
+            // (One of OpenCode's he was put on since may need no account either, and says itself
+            // where it can't run, as any bot's does.)
+            let on_opencode = model.as_ref().and_then(|model| kuvo_peers::lists::coding_agent(model["providerID"].as_str()?)) == Some(AgentKind::OpenCode.provider());
+            match free_model::said_of(&chief) {
+                Some(given) => {
+                    guide.insert("free".into(), given);
+                }
+                None if on_opencode => {}
+                None => {
+                    guide.insert("signIn".into(), sign_in());
+                    guide.insert("free".into(), self.inner.free_model.said());
+                }
             }
-            guide.insert("free".into(), given.unwrap_or_else(|| self.inner.free_model.said()));
         }
-        if model_of(&chief).is_some() {
+        if model.is_some() {
             return (Value::Object(guide), None);
         }
         let (comes, until) = self.comes(&view.local);

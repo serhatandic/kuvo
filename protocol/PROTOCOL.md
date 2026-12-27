@@ -2234,13 +2234,15 @@ What a client must know that the routes don't say.
   still getting started, absence means unknown or no primary. Dismiss with
   `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
   `primaryGuide` (optional; absent from an older box: draw nothing extra) says what to draw
-  around Chief's conversation. `signIn` while Chief's computer has no coding agent signed in, on
-  the computer `computer` names where Chief lives elsewhere (then nothing else is said). `comes`
+  around Chief's conversation. `signIn` while Chief's computer says no coding agent is signed in
+  there and he isn't on a model of OpenCode's, on the computer `computer` names where Chief lives
+  elsewhere (then nothing else is said). `comes`
   while he has no model and something that will answer is on its way: what's sent to him waits for
   it, so the composer stays, with `words` in it; `name` is what comes, for a sentence. Without
   `comes`, draw `signIn` in the composer's place.
 - **Chief on a free model** (feature `free.model`), for who isn't signed in to an agent. `free` in
-  `primaryGuide`, only while nobody is and Chief is on this computer, says where that is: `offered`
+  `primaryGuide`, only while nobody is, Chief is on this computer and nobody put him on another of
+  OpenCode's models, says where that is: `offered`
   (nobody asked), `coming` (`now` says what's being done), `failed`, `learns` (every free model may
   learn from what it's sent: ask first), `none`, and `given` once he's on one. `words` is Chief's
   own sentence and `label` the button's, which is `POST kuvo/free-model`, with `learns: true` where
