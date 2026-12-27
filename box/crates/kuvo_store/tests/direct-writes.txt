@@ -121,10 +121,10 @@ kuvo_store/src/settings_store/start_over.rs 1
 kuvo_store/src/sqlite.rs 2
 kuvo_store/src/sqlite/progress.rs 4
 kuvo_store/src/subagents.rs 2
+kuvo_store/src/test_cuts.rs 2
 kuvo_store/src/tidy.rs 1
 kuvo_store/src/vault_list.rs 1
 kuvo_store/src/wakes/from_betas.rs 1
-kuvo_store/src/work.rs 1
 kuvo_telemetry/src/store.rs 1
 kuvo_work/src/bots/import/mod.rs 4
 kuvo_work/src/bots/import/read.rs 2

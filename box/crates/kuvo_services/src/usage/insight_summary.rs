@@ -512,7 +512,7 @@ impl Service {
             Ok(db)
         };
         let mut db = if path.exists() {
-            let db = kuvo_store::sqlite::open_index(&path, std::time::Duration::from_millis(100))?;
+            let db = kuvo_store::sqlite::open_saved(&path, std::time::Duration::from_millis(100))?;
             // A first-run writer may have created the file but not published
             // the schema yet. An absent table in a versioned index is an error.
             let has_events: bool = db.query_row(
