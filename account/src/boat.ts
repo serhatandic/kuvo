@@ -250,7 +250,9 @@ export class BoatClient {
     if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download") throw new Error("Boat snapshot mismatch");
     const url = (given: unknown) => {
       if (typeof given !== "string" || given.length > 4096) throw new Error("Invalid snapshot URL");
-      const parsed = new URL(given);
+      // URL's exception carries its complete input, including a signed query.
+      let parsed: URL;
+      try { parsed = new URL(given); } catch { throw new Error("Invalid snapshot URL"); }
       const standIn = !this.config.live && parsed.protocol === "http:" && parsed.origin === this.config.base.origin && parsed.hostname === "127.0.0.1";
       if (parsed.username || parsed.password || parsed.hash || !(parsed.protocol === "https:" || standIn)) throw new Error("Unexpected snapshot storage origin");
       if (!this.config.exportHosts.some(rule => matchesExportHost(parsed.hostname, rule))) {

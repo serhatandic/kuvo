@@ -184,6 +184,12 @@ describe("snapshot download hosts", () => {
     }
   });
 
+  it("keeps malformed signed links out of exceptions", async () => {
+    boat.exportChunkOrigins = ["malformed-link-marker"];
+    const error = await client(pattern).exportManifest(id).then(() => null, error => error);
+    assert.ok(error instanceof Error && !("input" in error) && !error.message.includes("malformed-link-marker"));
+  });
+
   it("requires a bucket prefix and a fixed domain for a shard pattern", () => {
     for (const hosts of [`*.${storage}`, `.${storage}`, `ascii*.*.${storage}`, "ascii-snapshots-par*"]) {
       assert.match(parseBoat({ ...LIVE, BOAT_EXPORT_HOSTS: hosts }).problem ?? "", /BOAT_EXPORT_HOSTS/, hosts);
