@@ -308,7 +308,9 @@ test("a vault goes back and forth with the release before while an update is on 
   await during(undefined, async ({ change }) => { await change("Confirmed", "Still here"); });
 });
 
-test("the other implementation opens and changes the resident's wrapped vault", {
+// The beta 49 bridge predates the confirmed setup database. It can hand a vault
+// to this version. The supported rollback during a trial is covered above.
+test("the resident opens and changes the bridge release's wrapped vault", {
   skip: !process.env.KUVO_VAULT_OTHER_BIN,
 }, async t => {
   const { computer } = await bench(t);
@@ -316,11 +318,20 @@ test("the other implementation opens and changes the resident's wrapped vault", 
   assert.equal(other.typescript, true, "KUVO_VAULT_OTHER_BIN is an older release's kuvo-link.js.");
   const box = await computer("Vault");
   const secret = value();
-  const { proc, key, item } = await create(box, secret);
-  await proc.stop();
+  const bridge = box.start(other);
+  const earlier = box.connect(await bridge.ready());
+  const added = await earlier("POST", vault + "/items", {
+    kind: "login", name: "Example login", sites: ["example.test"], username: "tester", values: { password: secret },
+  }, header);
+  assert.equal(added.status, 200);
+  const { key, item } = added.json;
+  assert.equal(Buffer.from(key, "base64url").length, 32);
+  await bridge.stop();
+  checkNoPlaintext(box.home, [secret, key]);
 
-  const replaced = box.start(other);
-  const ask = box.connect(await replaced.ready());
+  const current = box.start();
+  const ask = box.connect(await current.ready());
+  assert.equal((await ask("GET", vault, undefined, header)).json.state.locked, true);
   assert.equal((await ask("POST", vault + "/unlock", { key })).status, 200);
   const listed = await ask("GET", vault, undefined, header);
   assert.equal(listed.status, 200);
@@ -330,14 +341,17 @@ test("the other implementation opens and changes the resident's wrapped vault", 
   const replacement = value();
   assert.equal((await ask("PATCH", itemPath, { values: { password: replacement } }, header)).status, 200);
   checkNoPlaintext(box.home, [secret, replacement, key]);
-  assert.ok([secret, replacement, key].every(value => !replaced.log().includes(value)), "migration log hides secret material");
-  await replaced.stop();
+  assert.ok([secret, replacement, key].every(value => !current.log().includes(value) && !bridge.log().includes(value)), "migration log hides secret material");
+  await current.stop();
 
   const restarted = box.start();
-  const original = box.connect(await restarted.ready());
-  assert.equal((await original("POST", vault + "/unlock", { key })).status, 200);
-  assert.deepEqual((await original("POST", itemPath + "/same", { values: { password: replacement } }, header)).json, { same: true });
-  assert.equal((await original("GET", vault, undefined, header)).json.state.tampered, undefined);
+  const again = box.connect(await restarted.ready());
+  const reopened = await again("GET", vault, undefined, header);
+  assert.equal(reopened.json.state.locked, false);
+  assert.equal(reopened.json.state.tampered, undefined);
+  assert.equal((await again("POST", vault + "/unlock", { key })).status, 200);
+  assert.deepEqual((await again("POST", itemPath + "/same", { values: { password: replacement } }, header)).json, { same: true });
+  checkNoPlaintext(box.home, [secret, replacement, key]);
 });
 
 test("the private socket proves it holds the unlock key and refuses a future request", {
