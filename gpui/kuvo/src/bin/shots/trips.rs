@@ -17,8 +17,8 @@ use super::NOW;
 
 const SESSION: &str = "ses_signup";
 const PC: &str = "key_devbox";
-const STATES: [&str; 18] = [
-    "runs-on", "refused", "before", "before-one", "keep-open", "close", "stays", "there", "away", "morning", "runs-home", "home-away", "home", "home-quiet", "both", "combined", "waits", "failed",
+const STATES: [&str; 19] = [
+    "runs-on", "refused", "before", "before-one", "keep-open", "close", "stays", "there", "away", "morning", "runs-home", "home-away", "home", "home-left", "home-quiet", "both", "combined", "waits", "failed",
 ];
 
 fn project(state: &str) -> Value {
@@ -37,10 +37,11 @@ fn project(state: &str) -> Value {
     project
 }
 
-fn landing(state: &str) -> Option<Value> {
+fn landing(state: &str, other: &str) -> Option<Value> {
     let undo = json!([{ "id": "undo", "label": "Undo" }]);
     Some(match state {
         "home" => json!({ "id": "lnd_1", "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website.", "files": 4, "actions": undo }),
+        "home-left" => json!({ "id": "lnd_1", "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website.", "files": 4, "actions": undo, "from": other, "stays": { "files": ["assets/latest"], "count": 4 } }),
         "home-quiet" => json!({ "id": "lnd_1", "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website.", "files": 4, "quiet": true, "actions": undo }),
         "both" => json!({ "id": "lnd_1", "state": "combining", "title": "You both changed 2 files", "words": "Claude Code is combining SignupForm.tsx and errors.ts. Your folder stays as it is until that’s done.", "files": 4, "actions": [] }),
         "combined" => json!({ "id": "lnd_1", "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website, 2 of them combined with yours.", "files": 4, "actions": undo }),
@@ -71,13 +72,13 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             mac.newer_than_today();
             mac.set_queue(SESSION, Vec::new());
             let away = matches!(state, "away" | "morning" | "runs-home" | "home-away");
-            let rests = matches!(state, "morning" | "runs-home" | "home-away" | "home" | "home-quiet" | "combined" | "waits");
+            let rests = matches!(state, "morning" | "runs-home" | "home-away" | "home" | "home-left" | "home-quiet" | "combined" | "waits");
             mac.set_running(SESSION, !rests);
             mac.set_facts(SESSION, |facts| facts["running"] = json!(!rests));
             if state == "refused" {
                 mac.trip_refused(PC, &refusal);
             }
-            mac.set_landing(SESSION, landing(state));
+            mac.set_landing(SESSION, landing(state, other));
             let client = BoxClient::new(mac.clone());
             if away {
                 client.connect().expect("the stand-in answers");

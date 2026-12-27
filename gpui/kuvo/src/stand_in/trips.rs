@@ -139,7 +139,7 @@ fn act(trips: &mut Trips, id: &str, body: &Value) -> (u16, Value) {
     trips.asked.push(json!({ "route": format!("kuvo/landings/{id}/action"), "body": body }));
     let Some((_, landing)) = trips.landings.iter_mut().find(|(_, landing)| landing["id"] == json!(id)) else { return (404, json!({ "message": "That isn’t kept any more." })) };
     let said = match action.as_str() {
-        "undo" => json!({ "state": "undone", "title": null, "words": "Taken out of Website again.", "actions": [{ "id": "putBack", "label": "Put Back" }] }),
+        "undo" => json!({ "stays": null, "state": "undone", "title": null, "words": "Taken out of Website again.", "actions": [{ "id": "putBack", "label": "Put Back" }] }),
         "putBack" => json!({ "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website.", "actions": [{ "id": "undo", "label": "Undo" }] }),
         "retry" => json!({ "state": "combining", "title": "You both changed 2 files", "words": "Claude Code is combining them.", "why": null, "actions": [] }),
         _ => return (400, json!({ "message": "There’s no such action." })),

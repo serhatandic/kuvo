@@ -76,6 +76,10 @@ impl Shown<'_> {
         if matches!(landing.state.as_str(), "landing" | "combining") {
             notice = notice.leading(spinner("landing-spinner", IconSize::Nav, cx.theme().colors.text_muted));
         }
+        let lead = landing.from.as_ref().map_or_else(|| "Not brought along".to_owned(), |from| format!("Left on {from}"));
+        if let Some(line) = landing.stays.as_ref().and_then(|stays| stayed_line("landing-stays", &lead, stays, cx)) {
+            notice = notice.below(line);
+        }
         notice.trailing(self.actions(landing, acting, false))
     }
 
@@ -171,7 +175,7 @@ fn ending(moves: &Entity<MovesView>, target: &Target, ended: &Ended, retrying: b
             };
             let detail = [message, note.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
             let notice = Notice::inline("trip-there", Tone::Success, title.clone()).callout().wraps().detail(detail);
-            match stays.as_ref().and_then(|stays| stayed_line(stays, cx)) {
+            match stays.as_ref().and_then(|stays| stayed_line("trip-stays", "Not taken along", stays, cx)) {
                 Some(line) => notice.below(line),
                 None => notice,
             }
@@ -220,31 +224,31 @@ fn names(working: &[&Beside], cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// `Not taken along: .env, assets/latest, vendor/theme and 3 more`
-fn stayed(stays: &Stays) -> Option<String> {
+/// `Not taken along: .env, assets/latest, vendor/theme and 3 more`, `Left on Sandbox: assets/latest`
+fn stayed(lead: &str, stays: &Stays) -> Option<String> {
     let count = stays.count.max(stays.files.len());
     let shown = if count <= NAMES + 1 && stays.files.len() == count { count } else { NAMES.min(stays.files.len()) };
     let (files, rest) = (&stays.files[..shown], count - shown);
     Some(match (files, rest) {
         ([], 0) => return None,
-        ([], 1) => "Not taken along: 1 file".into(),
-        ([], rest) => format!("Not taken along: {rest} files"),
-        ([one], 0) => format!("Not taken along: {one}"),
-        ([before @ .., last], 0) => format!("Not taken along: {} and {last}", before.join(", ")),
-        (files, rest) => format!("Not taken along: {} and {rest} more", files.join(", ")),
+        ([], 1) => format!("{lead}: 1 file"),
+        ([], rest) => format!("{lead}: {rest} files"),
+        ([one], 0) => format!("{lead}: {one}"),
+        ([before @ .., last], 0) => format!("{lead}: {} and {last}", before.join(", ")),
+        (files, rest) => format!("{lead}: {} and {rest} more", files.join(", ")),
     })
 }
 
 /// That, quietly under what's said; every name it was told, where the line leaves some out.
-fn stayed_line(stays: &Stays, cx: &App) -> Option<AnyElement> {
-    let words = stayed(stays)?;
+fn stayed_line(id: &'static str, lead: &str, stays: &Stays, cx: &App) -> Option<AnyElement> {
+    let words = stayed(lead, stays)?;
     let left_out = stays.count.saturating_sub(stays.files.len());
     let all = (stays.files.len() > NAMES + 1).then(|| {
         let more = (left_out > 0).then(|| format!("and {left_out} more"));
         SharedString::from(stays.files.iter().cloned().chain(more).collect::<Vec<_>>().join("\n"))
     });
     Some(
-        div().id("trip-stays").debug_selector(|| "trip-stays".into()).w_full().min_w_0().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(words)
+        div().id(id).debug_selector(move || id.into()).w_full().min_w_0().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(words)
             .when_some(all, |line, all| line.tooltip(move |_, cx| Tooltip::label(all.clone()).build(cx)))
             .into_any_element(),
     )
@@ -294,11 +298,12 @@ mod tests {
 
     #[test]
     fn what_stayed_is_named_briefly_and_only_where_something_did() {
-        let said = |files: &[&str], count| stayed(&Stays { files: files.iter().map(|file| (*file).to_owned()).collect(), count });
+        let said = |files: &[&str], count| stayed("Not taken along", &Stays { files: files.iter().map(|file| (*file).to_owned()).collect(), count });
         assert_eq!(said(&[], 0), None);
         assert_eq!(said(&[".env"], 1).unwrap(), "Not taken along: .env");
         assert_eq!(said(&[".env", "a", "b", "c"], 4).unwrap(), "Not taken along: .env, a, b and c");
         assert_eq!(said(&[".env", "a", "b", "c", "d"], 24).unwrap(), "Not taken along: .env, a, b and 21 more");
         assert_eq!(said(&[".env"], 0).unwrap(), "Not taken along: .env", "a count left out");
+        assert_eq!(stayed("Left on Sandbox", &Stays { files: vec!["assets/latest".into()], count: 4 }).unwrap(), "Left on Sandbox: assets/latest and 3 more");
     }
 }

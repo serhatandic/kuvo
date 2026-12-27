@@ -60,6 +60,12 @@ pub struct Landing {
     /// Written on since: a quiet line from then on, no card.
     #[serde(default)]
     pub quiet: bool,
+    /// The computer it came from, by its name.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// What was made there and couldn't come (none: everything did).
+    #[serde(default)]
+    pub stays: Option<crate::moves::Stays>,
 }
 
 /// What's said, in the box's words: a line over the composer, or a card over it where the person
