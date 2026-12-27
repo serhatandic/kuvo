@@ -135,13 +135,13 @@ export class Rentals {
   private readonly providers: ProviderRegistry;
   constructor(deps: Deps) {
     this.deps = deps; this.providers = deps.providers;
-    // Earlier services started an export window even while an active subscription
+    // Earlier services started an export window even while a renewing subscription
     // was waiting for renewal confirmation. It was never an instruction to erase.
     deps.db.run(`UPDATE rentals SET ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0,
         phase=CASE WHEN phase='export' THEN 'sleeping' ELSE phase END
       WHERE ended_at IS NOT NULL AND deleted_at IS NULL AND erase_requested=0 AND sandbox_id IN
         (SELECT s.id FROM sandboxes s JOIN subscriptions sub ON sub.id=s.subscription_id
-         WHERE s.state='live' AND s.ends_at IS NULL AND sub.status='active')`);
+         WHERE s.state='live' AND s.ends_at IS NULL AND sub.status IN ('active','past_due'))`);
     // A stop is fenced before the request goes out. On restart its outcome is
     // uncertain. Inspect first, and retry only if the machine still reads running.
     deps.db.run("UPDATE rentals SET retry_at=? WHERE phase='stopping' AND retry_at=0 AND deleted_at IS NULL", deps.clock.now());
@@ -591,9 +591,9 @@ export class Rentals {
       this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase='failed' THEN phase ELSE 'sleeping' END");
       row = this.row(id);
     }
-    // An active plan past its last known period may already have renewed.
+    // A renewing plan past its last known period may already have renewed.
     // Fence work, but only an actual end can start the export and erase clock.
-    if (!paid && row.state === "live" && row.sub_status === "active" && !row.erase_requested) {
+    if (!paid && row.state === "live" && (row.sub_status === "active" || row.sub_status === "past_due") && !row.erase_requested) {
       await this.keepStopped(row, provider, now, "sleeping");
       return;
     }

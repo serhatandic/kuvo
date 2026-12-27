@@ -27,8 +27,9 @@ async function joined(plan = "starter") {
   return { email, token, sandboxId, subscriptionId, path, read, subscription, own, computerKey, machine };
 }
 
-it("a missed renewal and an unavailable billing service cannot erase a paid disk", async () => {
+for (const last of ["active", "past_due"] as const) it(`a missed renewal and an unavailable billing service cannot erase a paid disk last seen as ${last}`, async () => {
   const r = await joined();
+  if (last === "past_due") await deliver(creem().setStatus(r.subscriptionId, last));
   clock.at = creem().sub(r.subscriptionId).periodEnd;
   creem().renew(r.subscriptionId); // The payment succeeded but its event never arrived.
   await restart();
@@ -280,6 +281,9 @@ it("a failed renewal leaves three days to export the sleeping disk and payment r
   clock.advance(MINUTE);
   await minuteJob();
   assert.equal((await r.read()).paid, false);
+  clock.advance(4 * DAY);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id), "a payment retry cannot exhaust the export window");
   await deliver(creem().setStatus(r.subscriptionId, "unpaid"));
   await restart();
   await minuteJob();

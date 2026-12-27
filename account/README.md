@@ -170,7 +170,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   and answers arriving out of order still end at Creem's latest state. A sandbox exists only once
   Creem says `active` (a trial has paid nothing). A new purchase gets its sandbox even after its hold
   ran out (counted and shown as over capacity). Renewals move the paid period on; a failed
-  payment keeps the sandbox running and mails a portal link; when Creem gives up (`unpaid`,
+  payment keeps the sandbox through retries and mails a portal link; when Creem gives up (`unpaid`,
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
@@ -185,8 +185,9 @@ Installed boxes read these answers and drop fields they don't know, so add field
   (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
   renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
   cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
-  at the end of the paid period and retries hourly. While the last known plan is active
-  but its renewal is unconfirmed, compute stops and the disk stays. A missing renewal
+  at the end of the paid period and retries hourly. While a renewal is unconfirmed
+  or payment is being retried, compute stops at the paid boundary and the disk stays.
+  A final payment failure starts the three days for export. A missing renewal
   event alone starts neither an export deadline nor deletion. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the

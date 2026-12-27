@@ -409,6 +409,12 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
           deps.db.run("UPDATE sandboxes SET state = 'live', ended_at = NULL, ended_reason = NULL WHERE id = ?1", sandbox.id);
         } else if (!goesOn && sandbox.state === "live") {
           endSandbox(deps, sandbox.id, "plan_ended");
+          // Payment retries can outlast the export window. The plan ends when
+          // collection fails, unless this computer already had a scheduled end.
+          if (sandbox.ends_at === null && known?.status !== "scheduled_cancel" &&
+              (known?.status === "past_due" || sub.status === "unpaid" || sub.status === "paused")) {
+            deps.db.run("UPDATE rentals SET ended_at=? WHERE sandbox_id=? AND ended_at IS NULL AND erase_requested=0 AND deleted_at IS NULL", now, sandbox.id);
+          }
           freed = true;
           ended ??= sandbox.id;
         }
@@ -994,7 +1000,7 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
       const erasesAt = rental && rental.ended_at !== null && rental.erase_held_at !== null && rental.is_main === 1 && !rental.erase_requested && rental.deleted_at === null
         ? new Date(rental.ended_at + EXPORT_WINDOW + MAIN_HOLD).toISOString() : null;
       const state: SandboxView["state"] = rentals ? (neverMade ? "failed" : sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
-        row.status !== "active" && row.period_end !== null && row.period_end <= deps.clock.now() || sandbox.ends_at !== null && sandbox.ends_at <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready"
+        row.status !== "active" && row.status !== "past_due" && row.period_end !== null && row.period_end <= deps.clock.now() || sandbox.ends_at !== null && sandbox.ends_at <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready"
         : rental?.phase === "failed" ? "failed" : "starting") : sandbox.state;
       // (A rental row is written at the first minute after the sale: until then, from the sale.)
       const making = rental?.making_since ?? sandbox.created_at;
@@ -1305,7 +1311,7 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
     `SELECT s.id FROM subscriptions s
      WHERE s.grant_id IS NULL AND s.status <> 'canceled' AND (
        (s.period_end < ?1 AND s.checked_at < ?1) OR
-       (s.kind = 'sandbox' AND s.status = 'active' AND ((s.period_end <= ?4 AND s.checked_at < s.period_end) OR (s.period_end IS NULL AND s.checked_at < ?1))) OR
+       (s.kind = 'sandbox' AND s.status IN ('active','past_due') AND ((s.period_end <= ?4 AND s.checked_at < s.period_end) OR (s.period_end IS NULL AND s.checked_at < ?1))) OR
        (s.kind = 'sandbox' AND (s.status = 'active' OR (s.status = 'scheduled_cancel' AND s.period_end > ?4)) AND (?3 = 'all' OR s.account_id = ?3)
         AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state <> 'sold')
         AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)) OR
