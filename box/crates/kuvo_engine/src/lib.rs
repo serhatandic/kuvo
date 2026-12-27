@@ -32,7 +32,7 @@ pub mod model_name;
 pub mod session_provider;
 mod models;
 pub use models::signed;
-pub use queue::sign_in::SignInNotice;
+pub use queue::sign_in::{Plan as WaitingPlan, SignInNotice};
 pub use models::elsewhere::OtherModels;
 mod naming;
 pub use naming::{Kind as MentionKind, Name as MentionName};

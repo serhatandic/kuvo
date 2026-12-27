@@ -26,6 +26,7 @@ const TAKES_OVER: Duration = Duration::from_secs(15);
 type Answer<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
+    Arriving(Provider, Answer<()>),
     Add(AgentKind, Option<String>, Answer<Account>),
     Rename(Provider, Option<String>, Answer<()>),
     Remove(Provider, bool, Answer<()>),
@@ -511,6 +512,14 @@ impl ResidentAgents {
         ));
     }
 
+    pub(crate) async fn arriving_account(&self, provider: Provider) -> io::Result<()> {
+        self.not_removed(provider.kind)?;
+        self.ask(|reply| Command::Arriving(provider.clone(), reply)).await?;
+        self.account_changed(&provider);
+        self.feed.tell_clients(&provider, false);
+        Ok(())
+    }
+
     pub async fn add(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {
         self.not_removed(kind)?;
         let account = self.ask(|reply| Command::Add(kind, label, reply)).await?;
@@ -670,6 +679,20 @@ async fn run(
     let mut staged = Vec::<Account>::new();
     while let Some(command) = commands.recv().await {
         match command {
+            Command::Arriving(provider, reply) => {
+                let result = async {
+                    if roster.find(&provider).is_some() { return Ok(()); }
+                    if !factories.contains_key(&provider.kind) { return Err(io::ErrorKind::Unsupported.into()); }
+                    let account = accounts.add_slot(provider.kind, provider.account, None).await?;
+                    if let Err(error) = roster.reconcile_staged(accounts, &factories, &staged).await {
+                        let _ = accounts.remove(account.provider()).await;
+                        return Err(error);
+                    }
+                    published.send_replace(Arc::new(roster.clone()));
+                    Ok(())
+                }.await;
+                let _ = reply.send(result);
+            }
             Command::Add(kind, label, reply) => {
                 let result = async {
                     if !factories.contains_key(&kind) {

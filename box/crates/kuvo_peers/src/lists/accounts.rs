@@ -57,6 +57,19 @@ impl Accounts {
         if self.rows.iter().any(|row| row["id"] == provider) {
             return self.need(provider);
         }
+        if let Some(slot) = kuvo_agents::accounts::Provider::parse(provider)
+            && slot.account != "default"
+        {
+            let agent = self.rows.iter().find(|row| row["id"] == slot.kind.provider())?;
+            if agent["state"] == "unchecked" || agent["metadata"]["unchecked"] == true { return None; }
+            let name = format!("{} · {}", slot.kind.display_name(), slot.account);
+            return Some(Need {
+                account: Account { id:provider.into(), name, short_name:slot.account, label:None },
+                side: Side::Agents,
+                first: if agent["state"] == "notInstalled" { First::Install } else { First::SignIn },
+                why: Why::Never,
+            });
+        }
         if self.unread.is_some() && !nobody {
             return None;
         }
@@ -89,13 +102,13 @@ pub fn elsewhere(computers: &[Told]) -> Option<Vec<Value>> {
     for computer in computers {
         if computer.checking { return None; }
         let accounts = computer.accounts.as_ref()?;
+        if accounts.unread.is_some() { return None; }
         let mut seen = std::collections::BTreeSet::new();
         for row in &accounts.rows {
             let id = row["id"].as_str()?;
             let side = row["side"].as_str().unwrap_or("agents");
             if row["state"] == "unchecked" || row["metadata"]["unchecked"] == true {
-                if computer.origin.here { here.insert((id, side)); }
-                continue;
+                return None;
             }
             if row["state"] != "signedIn" { continue; }
             if computer.origin.here {

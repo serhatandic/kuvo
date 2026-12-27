@@ -20,7 +20,7 @@ const INTEGRATION: &str = account_facts::WORK_QUEUE;
 /// the person saw when starting that attempt.
 struct Target {
     session: String,
-    model: Value,
+    began: u64,
 }
 
 #[derive(Clone)]
@@ -157,12 +157,20 @@ impl SignIn {
                 if let Some(integration) = provider(&call.request.path) {
                     let side = service.side(&call.request, call.dispatcher())?;
                     let asker = service.asker(&call.request);
-                    let target = service.target(&body).await?;
                     let began = kuvo_store::now_ms_u64();
-                    let started = providers::start(&side, &integration, &body, &asker, &service.returns).await?;
+                    let target = service.target(&body, &integration, began).await?;
+                    let started = match providers::start(&side, &integration, &body, &asker, &service.returns).await {
+                        Ok(started) => started,
+                        Err(error) => {
+                            service.finish_target(target, false).await;
+                            return Err(error);
+                        }
+                    };
                     if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
                         service.signing_in.started(&integration, attempt, kuvo_store::now_ms_u64());
                         service.hold(&integration, attempt, side.agents(), target, began);
+                    } else {
+                        service.finish_target(target, false).await;
                     }
                     if !side.agents() {
                         service.provider_reads.changed(Some(&integration));
@@ -228,7 +236,7 @@ impl SignIn {
                     let side = service.side(&call.request, call.dispatcher())?;
                     let began = kuvo_store::now_ms_u64();
                     let added_key = matches!(&action, Action::AddKey { .. });
-                    let target = if added_key { service.target(&body).await? } else { None };
+                    let target = if added_key { service.target(&body, &provider, began).await? } else { None };
                     let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
                     // (OpenCode knows no key's name: its providers' are given up here.)
                     let adding = match &mut action {
@@ -255,7 +263,14 @@ impl SignIn {
                         } else {
                             why
                         }
-                    })?;
+                    });
+                    let answer = match answer {
+                        Ok(answer) => answer,
+                        Err(error) => {
+                            service.finish_target(target, false).await;
+                            return Err(error);
+                        }
+                    };
                     if let Some(attempt) = &cancelled {
                         service.signing_in.ended(&provider, attempt);
                     }
@@ -700,47 +715,30 @@ impl SignIn {
         self
     }
 
-    async fn target(&self, body: &Value) -> Result<Option<Target>, Refusal> {
+    async fn target(&self, body: &Value, provider: &str, began: u64) -> Result<Option<Target>, Refusal> {
         let Some(id) = body["for"].as_str() else { return Ok(None) };
         let missing = || Refusal::new(StatusCode::NOT_FOUND, "That conversation isn’t here.");
         let header = self.engine.as_ref().ok_or_else(missing)?.work_engine()
             .session_data(id).await.map_err(|_| missing())?;
-        Ok(Some(Target { session: id.to_owned(), model: header["model"].clone() }))
+        if header["model"]["providerID"] == provider { return Ok(None); }
+        self.engine.as_ref().ok_or_else(missing)?
+            .reserve_plan(id, provider, header["model"].clone(), began).await
+            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "That conversation changed. Try again."))?;
+        Ok(Some(Target { session: id.to_owned(), began }))
+    }
+
+    async fn finish_target(&self, target: Option<Target>, confirmed: bool) {
+        if let (Some(engine), Some(target)) = (&self.engine, target)
+            && let Err(error) = engine.plan_attempt_ended(&target.session, target.began, confirmed).await {
+            eprintln!("Recording the sign-in for a conversation: {error}");
+        }
     }
 
     async fn completed(&self, provider: &str, target: Option<Target>, began: u64) {
-        let Some(engine) = &self.engine else { return };
-        engine.signed_in_again(provider, began).await;
-        let (Some(bots), Some(target)) = (self.bots.clone(), target) else { return };
-        let (engine, provider) = (engine.work_engine(), provider.to_owned());
-        // A successful login starts discovery. It can finish after the
-        // sign-in window has closed. Only this attempt's original selection
-        // is eligible, and a cancelled or moved conversation wins.
-        tokio::spawn(async move {
-            let session = target.session.as_str();
-            let mut delay = Duration::from_millis(250);
-            let discover = async {
-                loop {
-                    let Ok(now) = engine.session_data(session).await else { return };
-                    if now["model"] != target.model { return; }
-                    let models = engine.models().await;
-                    let mut offered = models.iter().filter(|row| {
-                        row["providerID"] == provider && row["retiring"] != true
-                            && row["hidden"] != true && row["free"] != true
-                    });
-                    let chosen = offered.clone().find(|row| row["id"] == target.model["id"])
-                        .or_else(|| offered.next());
-                    if let Some(chosen) = chosen {
-                        let model = json!({ "providerID":provider, "id":chosen["id"] });
-                        bots.choose_for_wait(session, &target.model, &model).await;
-                        return;
-                    }
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(5));
-                }
-            };
-            let _ = timeout(Duration::from_secs(60), discover).await;
-        });
+        self.finish_target(target, true).await;
+        if let Some(engine) = &self.engine {
+            engine.signed_in_again(provider, began).await;
+        }
     }
 
     /// OpenCode stays up until this sign-in of its ends, followed by a client or not; one that
@@ -758,6 +756,8 @@ impl SignIn {
             if complete {
                 if !agents { service.signed_in(&integration); }
                 service.completed(&integration, target, began).await;
+            } else {
+                service.finish_target(target, false).await;
             }
             service.signing_in.ended(&integration, &attempt);
         });

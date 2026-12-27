@@ -318,10 +318,10 @@ pub trait Agent: Adoption {
         Vec::new()
     }
 
-    /// Revision of the credentials themselves. Adapters which also watch
-    /// preferences distinguish those from the files that represent a login.
-    fn credential_written(&self) -> Option<std::time::SystemTime> {
-        self.sign_in_files().iter().filter_map(|path| path.metadata().ok()?.modified().ok()).max()
+    /// Stable across rewrites and token refreshes. A remembered identity
+    /// can identify a refused login but never proves that it's signed in.
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { self.plan_sign_in().await.map(|login| login.mark) })
     }
 
     /// Its sign-in changed outside Kuvo: what still runs on the old one makes way once its turns

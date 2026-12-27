@@ -1127,7 +1127,7 @@ async fn offer(
         answer["starting"] = json!(starting);
     }
     if query("signIns").as_deref() == Some("1") {
-        engine.offer_sign_ins(&mut answer, &preferred).await;
+        engine.offer_sign_ins(&mut answer, &preferred, query("signInsRevision").as_deref()).await;
     }
     if defaults || place.is_some() {
         answer["scoped"] = json!(true);

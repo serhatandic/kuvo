@@ -47,9 +47,20 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<H
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn settle(row: &mut Map<String, Value>) {
     let yours = row.remove("userPaused").is_some_and(|yours| yours == true);
+    // Beta 105 rewrites an unrecognised owner as "unknown" on any
+    // edit. Its preserved wait identifies that pause. A real Stop or
+    // Resume still takes precedence.
+    if !yours && row.get("paused") == Some(&json!(true)) && row.get("heldBy") == Some(&json!("unknown"))
+        && ["signInStop", "modelWait"].iter().any(|key| row.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        row.insert("heldBy".into(), json!(HeldBy::SignIn));
+    }
     // An earlier reader can stop or resume a newer version's queue.
     if yours || row.get("paused") != Some(&json!(true)) || row.get("heldBy") != Some(&json!("signIn")) {
         row.remove("signInStop");
+        if row.get("heldBy") != Some(&json!("person")) && row.get("heldBy") != Some(&json!("lead")) {
+            row.remove("modelWait");
+        }
     }
     if row.get("paused") != Some(&json!(true)) {
         row.remove("heldBy");

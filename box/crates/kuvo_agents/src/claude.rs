@@ -717,8 +717,8 @@ impl Agent for Claude {
         Duration::from_secs(30)
     }
 
-    fn credential_written(&self) -> Option<std::time::SystemTime> {
-        Some(self.program.credentials_written())
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { self.program.record_identity().await.map(|(mark, _)| mark) })
     }
 
     fn sign_in_files(&self) -> Vec<PathBuf> {

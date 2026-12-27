@@ -82,6 +82,8 @@ pub(crate) struct Queue {
     limit_stop: Option<LimitStop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in_stop: Option<sign_in::Stop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_wait: Option<sign_in::ModelWait>,
     /// New steers stay behind the messages already released, even after a restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     after_sign_in: bool,
@@ -390,7 +392,7 @@ impl Queue {
             self.after_sign_in = false;
         }
         self.arriving.retain(|_, expires| *expires > now);
-        self.resumed.take_if(|at| now.saturating_sub(*at) >= 60_000);
+        self.resumed.take_if(|at| !self.after_sign_in && now.saturating_sub(*at) >= 60_000);
     }
 
     /// All of it, with each message it keeps.
@@ -545,6 +547,7 @@ impl Queue {
 
     fn has_state(&self) -> bool {
         self.shown_in_overview()
+            || self.model_wait.is_some()
             || !self.order.is_empty()
             || self.resumed.is_some()
             || self.resumed_limit_at.is_some()
@@ -602,6 +605,14 @@ impl Queue {
         limit::next_display_change(home, self.limit_stop.as_ref()?)
     }
 
+    fn bar(&self, shown: &mut Value, unseen: bool, steers: bool) {
+        if self.held_for_sign_in() {
+            shown["bar"] = json!({ "running": {}, "idle": {} });
+        } else {
+            actions::bar(shown, unseen, steers);
+        }
+    }
+
     pub(crate) fn shown(&self, home: &Path) -> Value {
         let mut value = json!({ "paused": self.is_paused(), "held": self.held });
         if !self.waiting.is_empty() {
@@ -642,7 +653,12 @@ impl Queue {
                 || inbox.iter().any(|row| row.id == id && row.edit_hold)
         };
         let given = |id: &str| inbox.iter().any(|row| row.id == id && row.is_given());
-        self.order(inbox).into_iter().filter(|id| !open_edit(id) && !given(id)).min_by_key(|id| {
+        let order = self.order(inbox);
+        if self.after_sign_in {
+            // An edit can delay its turn, never move it behind later messages.
+            return order.into_iter().find(|id| !given(id)).filter(|id| !open_edit(id));
+        }
+        order.into_iter().filter(|id| !open_edit(id) && !given(id)).min_by_key(|id| {
             // The first timer wakes the whole batch. A known result has none.
             inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
                 item.metadata().and_then(|m| message_origin::routine_deadline(&m["kuvo"]))
@@ -818,6 +834,7 @@ impl Queue {
     /// Released as of `now`: a send that ends at once (at a limit) is after it, and holds it again.
     fn release_from(&mut self, now: u64) {
         self.sign_in_stop = None;
+        self.model_wait = None;
         self.held_by = None;
         self.resumed = Some(now);
         if let Some(stop) = &mut self.stopped_by {
@@ -911,11 +928,13 @@ async fn with_items(
     // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
     // until someone lets it go. At a usage limit it still goes by itself.)
     let stays = queue.is_paused() && queue.limit_stop.is_none();
-    let model = if queue.held_for_sign_in() {
-        Some(queue.sign_in().filter(|_| !queue.unread_sign_in)
-            .map(|stop| format!("Waits for a sign-in to {}.", stop.need.account.name)))
+    let model = if queue.plan().is_some() {
+        Some(Some("Waiting for the selected account’s models.".into()))
+    } else if let Some(line) = engine.model_awaited(session) {
+        Some(line)
     } else {
-        engine.model_awaited(session)
+        queue.held_for_sign_in().then(|| queue.sign_in().filter(|_| !queue.unread_sign_in)
+            .map(|stop| format!("Waits for a sign-in to {}.", stop.need.account.name)))
     };
     for id in queue.order(inbox) {
         let held = queue.held.iter().any(|held| held == id);
@@ -1001,7 +1020,7 @@ async fn with_items(
             items.push(row);
         }
     }
-    actions::bar(&mut shown, unseen && items.is_empty(), steers);
+    queue.bar(&mut shown, unseen && items.is_empty(), steers);
     shown["items"] = json!(items);
     Ok(shown)
 }
@@ -1151,7 +1170,7 @@ pub(crate) async fn snapshot(
     } else {
         let mut shown = queue.shown(&engine.home);
         shown["items"] = Value::Null;
-        actions::bar(&mut shown, false, true);
+        queue.bar(&mut shown, false, true);
         Ok(shown)
     }
 }
@@ -1448,6 +1467,27 @@ async fn advance_batch(
     if how == Advance::AfterTurn && running {
         return Ok(true);
     }
+    if how == Advance::AfterTurn {
+        let saved = engine.queues.get(session).await.map_err(save_failed)?;
+        if saved.after_sign_in {
+            // The agent commits the end before becoming idle. Its notification
+            // may still be pending, or lost across restart. Settle the same
+            // end under this turn before admitting any later user row.
+            let page = target.recent(engine, session, 6).await.map_err(queue_failed)?;
+            if !ran_since_failed(&page)
+                && let Some(end) = failed_end(&page)
+                && let Some(at) = end["time"]["created"].as_u64()
+                && saved.resumed.is_none_or(|resumed| at > resumed)
+                && !page.iter().find(|row| row["type"] != "idle")
+                    .is_some_and(|row| row["type"] == "compaction" && row["status"] == "failed")
+            {
+                let stop = limit::classify(&end["error"], at);
+                Box::pin(react_locked(engine, session, QueueEvent::Failed(stop), at, &mut false))
+                    .await.map_err(save_failed)?;
+                return Ok(false);
+            }
+        }
+    }
     if matches!(how, Advance::AfterTurn | Advance::Steer)
         && limit::hold_at_cap(engine, target, session).await.map_err(save_failed)?
     {
@@ -1709,6 +1749,8 @@ struct CarriedQueue {
     held_by: Option<HeldBy>,
     held: Vec<String>,
     waiting: Vec<CarriedWaiting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_wait: Option<sign_in::ModelWait>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1839,7 +1881,7 @@ pub(crate) async fn pack_move(
             state.held_by
         };
         let carried = CarriedQueue {
-            held_by,
+            held_by: if state.model_wait.is_some() && held_by.is_none() { Some(HeldBy::SignIn) } else { held_by },
             held: state
                 .held
                 .iter()
@@ -1851,6 +1893,7 @@ pub(crate) async fn pack_move(
                 waiting.iter().map(|entry| entry.shown.id.clone()).collect()
             },
             waiting,
+            model_wait: state.model_wait,
             limit_stop: state.limit_stop,
         };
         packed.insert(
@@ -1916,6 +1959,7 @@ pub(crate) async fn place_move(
                 // (One that wasn't paused is let go once the move is done.)
                 state.held_by = Some(row.held_by.unwrap_or(HeldBy::Unknown));
                 state.waiting = row.waiting.into_iter().map(|item| Waiting { prompt: Arc::new(item.message), ..item.shown }).collect();
+                state.model_wait = row.model_wait;
                 state.held = row.held;
                 state.order = row.order;
                 state.limit_stop = row.limit_stop.filter(|_| row.held_by.is_some());
@@ -2074,11 +2118,12 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
         async move {
             let session = sessions::id(&call)?;
             let wants = crate::query(&call.request.path, "items").as_deref() == Some("1");
-            let mut shown = snapshot(&engine, &session, false).await?;
+            let current = engine.queues.get(&session).await.map_err(save_failed)?;
+            let mut shown = current.shown(&engine.home);
             if wants {
                 let seen = engine.queues.views.refresh(&engine, &session).await;
                 let view = seen.last.as_deref().unwrap_or(&Value::Null);
-                actions::bar(&mut shown, holds_unseen(view), steers(view));
+                current.bar(&mut shown, holds_unseen(view), steers(view));
                 shown["items"] = view["items"].clone();
             }
             let stops = crate::query(&call.request.path, "stops").as_deref() == Some("1");
@@ -3031,7 +3076,7 @@ impl QueueEvents {
             _ => return,
         };
         let delay = match &operation {
-            QueueEvent::Started | QueueEvent::Reopen => Duration::ZERO,
+            QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Failed(_) => Duration::ZERO,
             QueueEvent::Interrupted { .. } | QueueEvent::Drain => {
                 Duration::from_millis(1500)
             }
@@ -3172,6 +3217,10 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
         return Ok(());
     };
+    react_locked(engine, session, operation, at, kept).await
+}
+
+async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at: u64, kept: &mut bool) -> io::Result<()> {
     if matches!(operation, QueueEvent::Discard) {
         return engine.queues.discard(session).await;
     }
@@ -3452,9 +3501,8 @@ pub(crate) async fn drain(
             .await?;
         return Ok(true);
     }
-    if limit::hold_at_cap(engine, target, session).await? {
-        return Ok(true);
-    }
+    // advance_batch checks the account and cap after finding an eligible
+    // head and observing idle. An empty queue has no message to hold.
     advance_next(engine, target, session, queue, entries)
         .await
         .map_err(|_| io::Error::other("The next waiting message could not be sent."))

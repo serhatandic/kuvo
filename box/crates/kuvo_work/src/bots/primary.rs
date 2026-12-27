@@ -331,6 +331,7 @@ impl Bots {
             let mut holds = bots.inner.engine.work_engine().limit_changes();
             let mut sessions = bots.inner.sessions.clone();
             bots.sign_in_notices().await;
+            let mut plans = true;
             loop {
                 let snapshot = bots.clone();
                 let Ok(completed) = tokio::task::spawn_blocking(move || snapshot.update_primary_checklists()).await else {
@@ -343,17 +344,19 @@ impl Bots {
                         }
                     }
                 }
+                if plans { plans = bots.choose_waiting_plans().await; }
                 let lapses = bots.give_primary_its_model().await.map(|at| std::time::Duration::from_millis(at.saturating_sub(kuvo_store::now_ms_u64())));
                 let retry = crate::wakes::folder::names(&bots.inner.bots).iter().any(|id|
                     is_primary(id) && BotHere::read(&bots.inner.bots, id).is_some_and(|bot|
                         !onboarding_active(&bot) && bot.described.get("jobPending") == Some(&Value::Bool(true))));
                 tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)), if retry => {},
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)), if retry || plans => {},
                     _ = tokio::time::sleep(lapses.unwrap_or_default()), if lapses.is_some() => {},
                     result = peers.changed() => if result.is_err() { break; },
                     result = changes.changed() => if result.is_err() { break; },
                     result = holds.changed() => {
                         if result.is_err() { break; }
+                        plans = true;
                         bots.changed();
                         bots.sign_in_notices().await;
                     },
@@ -441,9 +444,37 @@ impl Bots {
         lapses
     }
 
+    /// The queue owns the selection through a restart, slow discovery or
+    /// an unavailable session. Discovery never owns the conversation turn.
+    async fn choose_waiting_plans(&self) -> bool {
+        let engine = self.inner.engine.work_engine();
+        let Ok(plans) = self.inner.engine.pending_plans().await else { return true };
+        if plans.is_empty() { return false; }
+        let models = engine.models().await;
+        let mut retry = false;
+        for (session, plan) in plans {
+            let Ok(Some(header)) = engine.session_here(&session).await else { retry = true; continue };
+            if header["model"] != plan.before { continue; }
+            let mut offered = models.iter().filter(|row| {
+                row["providerID"] == plan.provider && row["retiring"] != true
+                    && row["hidden"] != true && row["free"] != true
+            });
+            let Some(chosen) = offered.clone().find(|row| row["id"] == plan.before["id"])
+                .or_else(|| offered.next()) else { retry = true; continue };
+            let model = json!({ "providerID":plan.provider, "id":chosen["id"] });
+            if !self.choose_model(&session, &plan.before, &model, Some(plan.began)).await { retry = true; }
+        }
+        retry
+    }
+
     /// A choice made for this conversation survives the app closing. A
     /// later choice, a deletion or a move wins over a late sign-in.
     pub(crate) async fn choose_for_wait(&self, session: &str, before: &Value, model: &Value) -> bool {
+        self.choose_model(session, before, model, None).await
+    }
+
+    async fn choose_model(&self, session: &str, before: &Value, model: &Value, plan: Option<u64>) -> bool {
+        let Some(_choice) = self.inner.engine.choosing_model(session, before, plan).await else { return false };
         let engine = self.inner.engine.work_engine();
         let Ok(header) = engine.session_data(session).await else { return false };
         if header["model"] != *before { return false; }
@@ -452,7 +483,7 @@ impl Bots {
             if bot.session != session || bot.moving() { return false; }
             return self.put_primary_on(&bot, model, None, |now| super::edit::same_model(now, Some(before).filter(|v| !v.is_null()))).await.is_ok();
         }
-        if !engine.select_model_if_unchanged(session, before, model).await { return false; }
+        if !engine.select_model(session, model).await { return false; }
         self.let_go(session);
         true
     }
@@ -470,7 +501,7 @@ impl Bots {
                 fields
             }))
         }, true)?;
-        self.go_on(bot).await;
+        if !self.go_on(bot).await { return Err(io::Error::other("The conversation could not switch models.")); }
         self.forget_model_names();
         self.changed();
         Ok(())

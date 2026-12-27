@@ -502,14 +502,6 @@ impl BotEngine {
 
     /// The conversation put on `model`, as its person's pick is: a turn under way goes on there once
     /// the step it's at is done. Whether it was.
-    pub async fn select_model_if_unchanged(&self, session: &str, before: &Value, model: &Value) -> bool {
-        let _turn = self.engine.turn(session).await;
-        let Ok(_move) = crate::session_move::admit(&self.engine, session, None).await else { return false };
-        let Ok(header) = self.session_data(session).await else { return false };
-        if header["model"] != *before { return false; }
-        self.select_model(session, model).await
-    }
-
     pub async fn select_model(&self, session: &str, model: &Value) -> bool {
         let Some(source) = self.theirs(session).await else {
             return false;

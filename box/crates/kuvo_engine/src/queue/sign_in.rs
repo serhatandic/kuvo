@@ -29,6 +29,148 @@ pub(super) struct Stop {
     bot: Option<String>,
 }
 
+/// Why the queue can't yet name its model. The pause and its reason share
+/// the message transaction, including when no account has been read yet.
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ModelWait {
+    First,
+    Checking,
+    Plan(Plan),
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub provider: String,
+    pub before: Value,
+    pub began: u64,
+    confirmed: bool,
+}
+
+impl Queue {
+    pub(super) fn plan(&self) -> Option<&Plan> {
+        match &self.model_wait {
+            Some(ModelWait::Plan(choice)) => Some(choice),
+            _ => None,
+        }
+    }
+
+    pub(super) fn hold_first(&mut self) {
+        if !self.is_paused() {
+            self.held_by = Some(HeldBy::SignIn);
+            self.model_wait = Some(ModelWait::First);
+            self.cancel_send_now();
+        }
+    }
+}
+
+impl Engine {
+    /// Reserve the conversation before opening a login. No reading of the
+    /// previous account can release it during the login or model discovery.
+    pub async fn reserve_plan(
+        &self,
+        session: &str,
+        provider: &str,
+        before: Value,
+        began: u64,
+    ) -> io::Result<()> {
+        let _turn = self.turn(session).await;
+        let _move = crate::session_move::admit(self, session, None)
+            .await
+            .map_err(|_| io::Error::other("Conversation moving"))?;
+        let now = self
+            .work_engine()
+            .session_data(session)
+            .await
+            .map_err(|_| io::Error::other("Missing conversation"))?;
+        if now["model"] != before {
+            return Err(io::Error::other("Changed model"));
+        }
+        let choice = Plan {
+            provider: provider.into(),
+            before,
+            began,
+            confirmed: false,
+        };
+        self.queues
+            .put(session, move |queue| {
+                if !queue.is_paused() {
+                    queue.held_by = Some(HeldBy::SignIn);
+                }
+                queue.model_wait = Some(ModelWait::Plan(choice));
+                queue.cancel_send_now();
+            })
+            .await?;
+        self.queues.checked(session, false);
+        Ok(())
+    }
+
+    pub async fn plan_attempt_ended(
+        &self,
+        session: &str,
+        began: u64,
+        confirmed: bool,
+    ) -> io::Result<()> {
+        let _turn = self.turn(session).await;
+        self.queues
+            .put(session, move |queue| {
+                if let Some(ModelWait::Plan(plan)) = &mut queue.model_wait
+                    && plan.began == began
+                {
+                    if confirmed {
+                        plan.confirmed = true;
+                    } else {
+                        queue.model_wait = plan.before.is_null().then_some(ModelWait::First);
+                        if queue.held_for_sign_in()
+                            && queue.model_wait.is_none()
+                            && queue.sign_in_stop.is_none()
+                        {
+                            queue.release();
+                        }
+                    }
+                }
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// On restart the login window is gone. Only the requested account's
+    /// current models can complete its choice.
+    pub async fn pending_plans(&self) -> io::Result<Vec<(String, Plan)>> {
+        Ok(self
+            .queues
+            .index()
+            .await?
+            .into_iter()
+            .filter_map(|(id, q)| {
+                let plan = q.plan()?;
+                (plan.confirmed || plan.began < self.queues.opened).then(|| (id, plan.clone()))
+            })
+            .collect())
+    }
+
+    /// Recheck the choice after discovery, with the same turn and move
+    /// admission for a bot's settings and for the session header.
+    pub async fn choosing_model(
+        &self,
+        session: &str,
+        before: &Value,
+        plan: Option<u64>,
+    ) -> Option<impl Send + use<>> {
+        let turn = self.turn(session).await;
+        let movement = crate::session_move::admit(self, session, None).await.ok()?;
+        if self.queues.get(session).await.ok()?.plan().map(|p| p.began) != plan {
+            return None;
+        }
+        let header = self.work_engine().session_data(session).await.ok()?;
+        if header["model"] != *before {
+            return None;
+        }
+        Some((turn, movement))
+    }
+}
+
 fn mark(identity: Option<&str>) -> String {
     hex::encode(Sha256::digest(identity.unwrap_or_default()))
 }
@@ -51,7 +193,7 @@ impl Stop {
             && self
                 .failed
                 .as_ref()
-                .is_some_and(|failed| *failed == mark(identity))
+                .is_some_and(|failed| identity.is_none() || *failed == mark(None) || *failed == mark(identity))
     }
 }
 
@@ -65,6 +207,9 @@ pub(crate) async fn check(
     saved: &Queue,
     failure: Option<(u64, &Value)>,
 ) -> io::Result<bool> {
+    if saved.plan().is_some() && failure.is_none() {
+        return Ok(true);
+    }
     let prior = saved.sign_in();
     if engine.agent_models.is_none()
         || failure.is_some() && saved.is_paused() && !saved.held_for_sign_in()
@@ -98,16 +243,34 @@ pub(crate) async fn check(
             variant: None,
         })
     }) else {
+        // The header travels even for a conversation with no messages.
+        // Restore its first-model registration before any default lookup.
+        if let Some(header) = target.0.session(session).await?
+            && header
+                .get("metadata")
+                .is_some_and(|m| m["kuvo"]["waitsForModel"] == true)
+            && header
+                .get("model")
+                .is_none_or(|m| !m["providerID"].is_string())
+        {
+            engine.wait_for_model(session, None);
+            if saved.has_waiting() {
+                engine.queues.put(session, Queue::hold_first).await?;
+            }
+            return Ok(true);
+        }
         if prior.is_some() {
             engine.queues.checked(session, false);
         }
         return Ok(saved.held_for_sign_in());
     };
-    let revision = || {
+    let rejected_mark = async {
         engine
             .agent_models
             .as_ref()?
-            .sign_in_revision(&model.provider)
+            .login_mark(&model.provider)
+            .await
+            .ok()?
     };
     let reading = engine.sign_in_reading(&model, Some(session)).await;
     let checked = !matches!(reading, Some(Reading::Checking(_)));
@@ -122,6 +285,7 @@ pub(crate) async fn check(
                     .put(session, |queue| {
                         if !queue.is_paused() {
                             queue.held_by = Some(HeldBy::SignIn);
+                            queue.model_wait = Some(ModelWait::Checking);
                             queue.cancel_send_now();
                         }
                     })
@@ -136,15 +300,9 @@ pub(crate) async fn check(
                 side: Side::Agents,
                 why: Why::Ended,
             },
-            Some(mark(revision().as_deref())),
+            Some(mark(rejected_mark.await.as_deref())),
         ),
         Some(Reading::Ready(account, identity)) => {
-            let identity = if failed_at.is_some() || prior.is_some_and(|stop| stop.failed.is_some())
-            {
-                revision().or(identity)
-            } else {
-                identity
-            };
             if failed_at.is_none() {
                 let refused = prior.is_some_and(|stop| stop.refuses(&model, identity.as_deref()));
                 if refused {
@@ -176,7 +334,7 @@ pub(crate) async fn check(
                 need.why = Why::Ended;
             }
             let failed = if failed_at.is_some() {
-                revision().map(|stamp| mark(Some(&stamp)))
+                Some(mark(rejected_mark.await.as_deref()))
             } else {
                 prior
                     .filter(|stop| stop.need.account.id == model.provider)
@@ -216,6 +374,9 @@ pub(crate) async fn check(
             .put(session, move |state| {
                 if !state.is_paused() || state.held_for_sign_in() {
                     state.held_by = Some(HeldBy::SignIn);
+                    if matches!(state.model_wait, Some(ModelWait::Checking)) {
+                        state.model_wait = None;
+                    }
                     state.sign_in_stop = Some(stop);
                     state.cancel_send_now();
                 }
@@ -401,24 +562,18 @@ impl Engine {
     }
 
     pub(crate) async fn sign_in_words(&self, session: &str, model: &Value) -> Option<Value> {
-        if let Ok(saved) = self.queues.get(session).await
-            && let Some(stop) = saved
-                .sign_in()
-                .filter(|stop| model["providerID"] == stop.need.account.id)
+        let saved = self.queues.get(session).await.ok()?;
+        if saved.plan().is_some() {
+            return None;
+        }
+        if let Some(stop) = saved
+            .sign_in()
+            .filter(|stop| model["providerID"] == stop.need.account.id)
         {
             let model: ModelRef = serde_json::from_value(model.clone()).ok()?;
             return match self.sign_in_reading(&model, Some(session)).await? {
                 Reading::Missing(_) => Some(saved.need_words(stop)),
-                Reading::Ready(_, identity)
-                    if stop.refuses(
-                        &model,
-                        self.agent_models
-                            .as_ref()?
-                            .sign_in_revision(&model.provider)
-                            .or(identity.clone())
-                            .as_deref(),
-                    ) =>
-                {
+                Reading::Ready(_, identity) if stop.refuses(&model, identity.as_deref()) => {
                     Some(saved.need_words(stop))
                 }
                 _ => None,
@@ -439,6 +594,31 @@ pub(super) async fn release(
     if !saved.held_for_sign_in() {
         return Ok(());
     }
+    let current;
+    let saved = if let Some(wait) = saved
+        .model_wait
+        .as_ref()
+        .filter(|wait| !matches!(wait, ModelWait::Checking))
+    {
+        let Some(header) = target.0.session(session).await? else {
+            return Ok(());
+        };
+        let model = header.get("model").unwrap_or(&Value::Null);
+        if let ModelWait::Plan(plan) = wait
+            && *model == plan.before
+        {
+            return Ok(());
+        }
+        if !model["providerID"].is_string() {
+            engine.wait_for_model(session, None);
+            return Ok(());
+        }
+        engine.has_model(session);
+        current = engine.queues.put(session, |q| q.model_wait = None).await?;
+        &current
+    } else {
+        saved
+    };
     let stop = saved.sign_in();
     if check(engine, target, session, saved, None).await? {
         return Ok(());

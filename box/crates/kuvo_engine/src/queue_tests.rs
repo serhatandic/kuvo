@@ -1930,3 +1930,31 @@ async fn what_is_attached_to_a_waiting_message_is_never_cleaned_up() {
     engine.reconcile_attachments().await.unwrap();
     assert!(!kept.exists(), "kept with nothing using it");
 }
+
+#[tokio::test]
+async fn checking_a_sign_in_never_offers_a_resume_that_cannot_work() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    engine.queues.put(SESSION, |q| q.held_by = Some(super::HeldBy::SignIn)).await.unwrap();
+    let (status, shown) = call(&routes(&engine), Method::GET, &format!("kuvo/sessions/{SESSION}/queue?items=1"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(shown["needs"].is_null());
+    assert!(shown["bar"]["idle"]["go"].is_null(), "{shown}");
+}
+
+#[tokio::test]
+async fn a_move_carries_one_continuation_for_an_interrupted_sign_in() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    engine.queues.put(SESSION, |q| {
+        q.held_by = Some(super::HeldBy::SignIn);
+        q.sign_in_stop = Some(serde_json::from_value(json!({
+            "account":{"id":"codex-cli","name":"Codex","shortName":"Codex"},
+            "side":"agents","first":"signIn","why":"ended","since":crate::disk::now(),"interrupted":true
+        })).unwrap());
+    }).await.unwrap();
+    let source = Accepts::default();
+    let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()]).await.unwrap();
+    assert_eq!(moved[SESSION]["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(moved[SESSION]["paused"], false);
+}

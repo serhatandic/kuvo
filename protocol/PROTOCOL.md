@@ -1035,7 +1035,11 @@ every client, and with no client connected.
   model reference. Without a target the choice belongs to Chief as before.
 - `kuvo/models/offered?signIns=1` adds `toSignIn` (needs and model names grouped by account),
   optionally `startsOn` (the model and its needs), and `nobody: true` only once all computers
-  report no sign-in. The existing `models` remains for models usable here. A free model must be
+  report no sign-in. Keep `signInsRevision` with the list per computer and picker scope. A
+  subsequent request with `signIns=1&signInsRevision=<revision>` gets `signInsUnchanged: true`
+  and the same revision in place of `toSignIn` if the list matches. Only reuse the cached list
+  for this answer. Omit the revision when the list isn't cached. A changed list comes in full
+  with its new revision. The existing `models` remains for models usable here. A free model must be
   chosen explicitly. POST `kuvo/bots` (201) and `kuvo/sessions` (200) can return `needs` beside
   the created conversation. With `waits: true` a person can start before choosing any model and
   send messages for the first account signed in here.
@@ -1047,7 +1051,9 @@ every client, and with no client connected.
   `open: {session}` for that bot. A move offers `needs` beside the confirmation where its target
   can wait. Only a source that sees this feature on the destination adds `signInWaits: true` to
   its existing check. The destination checks its own account and may then accept with `needs`.
-  A pair that includes an earlier version keeps its previous account checks.
+  The root and side chats keep their respective account slots. The receiving computer creates
+  an empty slot if needed. An earlier version cannot opt in. A missing sign-in or a proposed
+  account substitution from an earlier destination stops the move.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

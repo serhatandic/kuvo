@@ -3408,13 +3408,8 @@ test("a legacy destination refuses a missing sign-in before work is held", {
     relay.replay({ ...packet, payload: frame(Frame.mail, 0, message) });
     return true;
   }));
-  const retry = await move();
-  assert.equal(retry.status, 202, retry.text);
-  await moveRetired(here, retry.json.move.id, () => "The provider check warned: " + note, 45000);
-  const moved = await status(retry.json.move.id);
-  assert.equal(moved.json?.state, "done", moved.text);
-  assert.equal(moved.json.note, note);
-  assert.equal(hasAgentSession(there, id), true);
+  // A warning identifies a substitution. Leave the original in place.
+  await refuses();
 });
 
 test("a restart restores legacy wake-up holds without releasing another move", { timeout: 45000 }, async t => {
@@ -4901,7 +4896,7 @@ test("a native conversation with the same portable ID on its destination is left
   assert.equal((await target.agents.rows(dest,id)).find(row=>row.id==="msg_twin")?.text,"Destination copy.");
 });
 
-test("a bot on a managed Claude account moves to the signed-in personal account with its native conversation", {
+test("a bot keeps its managed Claude account and native conversation beside a signed-in personal account", {
   timeout:180000,
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
@@ -4936,13 +4931,15 @@ test("a bot on a managed Claude account moves to the signed-in personal account 
   assert.equal(begun.status,202,begun.text);
   await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
   const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
-  assert.equal(receipt.json.state,"done",receipt.text);assert.match(receipt.json.note??"",/uses the Claude Code account signed in there/);
+  assert.equal(receipt.json.state,"done",receipt.text);assert.equal(receipt.json.note,undefined);
   const answer=await request(dest,"GET",`kuvo/agents/api/session/${id}`,undefined,agentHeaders);
   assert.equal(answer.status,200,answer.text);
-  assert.equal((answer.json.data??answer.json).model.providerID,"claude-code");
-  assert.equal(readJSON(path.join(placed,"bot.json")).model.providerID,"claude-code");
-  assert.equal(readJSON(path.join(target.home,"agents/sessions",id,"agent.json")).threads["claude-code"].state.claudeSession,native);
-  assert.equal(fs.readFileSync(path.join(project(path.join(target.env.HOME,".claude"),destination),native+".jsonl"),"utf8"),bytes);
+  assert.equal((answer.json.data??answer.json).model.providerID,provider);
+  assert.equal(readJSON(path.join(placed,"bot.json")).model.providerID,provider);
+  assert.equal(readJSON(path.join(target.home,"agents/sessions",id,"agent.json")).threads[provider].state.claudeSession,native);
+  const moved = path.join(target.home,"agents/claude/accounts/work");
+  assert.equal(fs.existsSync(path.join(moved,".credentials.json")),false);
+  assert.equal(fs.readFileSync(path.join(project(moved,destination),native+".jsonl"),"utf8"),bytes);
 });
 
 test("a native bot with a transcript over 100 MB goes whole after its relay disconnects", {

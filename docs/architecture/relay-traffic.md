@@ -700,7 +700,10 @@ Separate requests in the same fixture measure the following exposures.
 Only a picker requesting `signIns=1` gets `toSignIn`. Two copies of a full 2,000-model catalog
 produce one 238,194-byte JSON array (the newest names only), measured after encoding the route
 reply in `only_the_newest_names_are_sent_once_for_a_full_catalog`. The containing key adds 12
-bytes. This uses the existing account and model lists. No new subscription or background traffic.
+bytes. A caller with the list returns the opaque `signInsRevision` in the query. A match sends
+`signInsUnchanged` and the revision while omitting the array. The complete generated JSON
+fixture measures 238,572 bytes on the first read and 390 on the matching read, before transport
+encoding. This uses the existing account and model lists. No new subscription or background traffic.
 
 ### Moving to a computer without a sign-in
 

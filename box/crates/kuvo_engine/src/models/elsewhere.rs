@@ -41,7 +41,12 @@ impl Engine {
         })
     }
 
-    pub(super) async fn offer_sign_ins(&self, answer: &mut Value, preferred: &[Option<ModelRef>]) {
+    pub(super) async fn offer_sign_ins(
+        &self,
+        answer: &mut Value,
+        preferred: &[Option<ModelRef>],
+        known: Option<&str>,
+    ) {
         let Some(read) = &self.other_models else {
             return;
         };
@@ -95,7 +100,17 @@ impl Engine {
                 answer["startsOn"] = start;
             }
         }
-        answer["toSignIn"] = Value::Array(choices);
+        // Only the requested choices are conditional. Local models and the
+        // starting selection may have changed independently.
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(serde_json::to_vec(&choices).expect("JSON values"));
+        let revision = hex::encode(&digest[..16]);
+        if known == Some(&revision) {
+            answer["signInsUnchanged"] = true.into();
+        } else {
+            answer["toSignIn"] = Value::Array(choices);
+        }
+        answer["signInsRevision"] = revision.into();
     }
 }
 
@@ -161,7 +176,8 @@ mod tests {
                 OtherModels { nobody:false, computers:vec![names("Model"), names("Older")] }
             });
         let mut reply = json!({"models":[],"known":{"engine":true,"agents":true},"starting":null});
-        engine.offer_sign_ins(&mut reply, &[]).await;
+        let mut again = reply.clone();
+        engine.offer_sign_ins(&mut reply, &[], None).await;
         let answer: kuvo_protocol::routes::get_kuvo_models_offered::Status200 =
             serde_json::from_value(reply).unwrap();
         let actual = serde_json::to_value(answer).unwrap();
@@ -171,5 +187,16 @@ mod tests {
         assert_eq!(actual["startsOn"]["model"]["id"], "model-0000");
         let bytes = serde_json::to_vec(choices).unwrap().len();
         assert_eq!(bytes, 238194);
+        let revision = actual["signInsRevision"].as_str().unwrap();
+        engine.offer_sign_ins(&mut again, &[], Some(revision)).await;
+        let same: kuvo_protocol::routes::get_kuvo_models_offered::Status200 =
+            serde_json::from_value(again).unwrap();
+        let repeated = serde_json::to_value(same).unwrap();
+        assert!(repeated.get("toSignIn").is_none());
+        assert_eq!(repeated["signInsRevision"], revision);
+        assert_eq!(repeated["signInsUnchanged"], true);
+        // Whole encoded route bodies, including the unchanged local part.
+        assert_eq!(serde_json::to_vec(&actual).unwrap().len(), 238572);
+        assert_eq!(serde_json::to_vec(&repeated).unwrap().len(), 390);
     }
 }

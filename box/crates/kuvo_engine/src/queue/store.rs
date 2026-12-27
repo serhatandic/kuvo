@@ -24,6 +24,8 @@ pub(crate) struct ActiveLimit {
 #[derive(Clone)]
 pub(crate) struct QueueStore {
     messages: Arc<Messages>,
+    pub(super) opened: u64,
+    pub(crate) awaits_model: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     /// Each change goes through it, any number at once; alone in it is what no queue may change
     /// under (`archive_guard`, `leave`).
     gate: Arc<RwLock<()>>,
@@ -54,7 +56,7 @@ impl Drop for Leaving {
     }
 }
 
-fn locked(all: &Mutex<BTreeSet<String>>) -> MutexGuard<'_, BTreeSet<String>> {
+fn locked<T>(all: &Mutex<T>) -> MutexGuard<'_, T> {
     all.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -91,6 +93,8 @@ impl QueueStore {
     pub(crate) fn open(home: &Path) -> Self {
         Self {
             messages: Messages::of(home),
+            opened: disk::now(),
+            awaits_model: Arc::default(),
             gate: Arc::default(),
             leaving: Arc::default(),
             checked: Arc::default(),
@@ -117,7 +121,7 @@ impl QueueStore {
 
     fn read_queue(&self, db: &Connection, session: &str) -> Result<Queue, Error> {
         let mut queue = load(db, session)?;
-        queue.unread_sign_in = queue.held_for_sign_in() && !locked(&self.checked).contains(session);
+        queue.unread_sign_in = queue.held_for_sign_in() && (queue.plan().is_some() || !locked(&self.checked).contains(session));
         Ok(queue)
     }
 
@@ -235,7 +239,7 @@ impl QueueStore {
                     locked(&store.checked).remove(&id);
                 }
                 store.notify();
-                if before.sign_in_stop != queue.sign_in_stop || queue.held_for_sign_in() && before.waiting != queue.waiting
+                if before.model_wait != queue.model_wait || before.sign_in_stop != queue.sign_in_stop || queue.held_for_sign_in() && before.waiting != queue.waiting
                     || before.limit_stop != queue.limit_stop || before.limit_stop.is_some() && before.is_paused() != queue.is_paused() {
                     store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
                 }
@@ -280,10 +284,14 @@ impl QueueStore {
     ) -> io::Result<bool> {
         let (id, mut prompt) = (session.to_owned(), prompt.clone());
         let words = words.unwrap_or(&prompt.text).to_owned();
+        let awaits_model = self.awaits_model.clone();
         let (_, kept) = self.change(session, false, move |queue, db| {
             // (Once in its agent's line, that keeps it.)
             if queue.contains(&prompt.id) || rows::in_line(db, &id, &prompt.id)? {
                 return Ok(true);
+            }
+            if locked(&awaits_model).contains_key(&id) {
+                queue.hold_first();
             }
             let arriving = queue.arriving(&prompt.id);
             // At a limit, what's sent waits behind the rest, the person's too, unless sent now: a
@@ -342,7 +350,7 @@ impl QueueStore {
             queue.order.retain(|ordered| *ordered != id);
             queue.came_held.retain(|held| *held != id);
             if !sent && queue.waiting.is_empty() && queue.held.is_empty() && queue.order.is_empty()
-                && queue.held_for_sign_in() && queue.sign_in().is_none_or(|stop| !stop.interrupted) {
+                && queue.held_for_sign_in() && queue.plan().is_none() && queue.sign_in().is_none_or(|stop| !stop.interrupted) {
                 queue.release();
             }
         }).await

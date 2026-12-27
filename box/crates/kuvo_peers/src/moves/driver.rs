@@ -1039,6 +1039,16 @@ impl Driver {
                         .to_owned();
                     return self.fail_source(view, key, &mut row, message, 409).await;
                 }
+                // Earlier destinations report a substitution only for the root.
+                // For a different side-chat account require its own confirmation
+                // from that computer's existing account list as well.
+                if row.lane && (given["note"].is_string() || !view.advertises(&key, "sign-in.waits")
+                    && !side_accounts_match(view, key, &row))
+                {
+                    let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
+                    let why = format!("Sign in to the same account on {place} before moving this conversation.");
+                    return self.fail_source(view, key, &mut row, why, 409).await;
+                }
                 row.note = given["note"].as_str().map(str::to_owned);
                 row.step = None;
                 row.save(self.run_dir())?;
@@ -2841,9 +2851,9 @@ impl Driver {
         if let Some(model) = model(given) {
             if waits && let Some(need) = engine.model_needs(&given["model"]).await {
                 checked["needs"] = need;
-            } else if let Some(note) = Self::account_here(&engine, &place, name, name, &model, lane, deadline)
-                .await.map_err(|refused| refused.unwrap_or_else(unavailable))? {
-                checked["note"] = note.into();
+            } else {
+                Self::account_here(&engine, &place, name, name, &model, lane, deadline)
+                    .await.map_err(|refused| refused.unwrap_or_else(unavailable))?;
             }
         }
         // (Its side chats go with it: each one's agent is to be here too.)
@@ -2865,9 +2875,7 @@ impl Driver {
         Ok(checked)
     }
 
-    /// Whether `who` (the conversation `name`, or one of its side chats) can talk with its agent
-    /// here: a note where it'll use another account, or why not (none: this computer's agents
-    /// aren't running).
+    /// Each side chat keeps its own account, just like the root conversation.
     async fn account_here(
         engine: &Session,
         place: &str,
@@ -2876,24 +2884,13 @@ impl Driver {
         model: &Model,
         lane: bool,
         deadline: Instant,
-    ) -> Result<Option<String>, Option<String>> {
+    ) -> Result<(), Option<String>> {
         use kuvo_agents::session_store::carry::DestinationAccount;
         let checked =
             tokio::time::timeout_at(deadline, engine.destination_account(&model.provider)).await;
         let side = who != name;
         match checked {
-            Ok(Ok(DestinationAccount::Ready)) => Ok(None),
-            // (The note is the conversation's: a side chat just uses that account too.)
-            Ok(Ok(DestinationAccount::Other { .. })) if side => Ok(None),
-            Ok(Ok(DestinationAccount::Other { agent, label })) => {
-                let account = label
-                    .filter(|label| !label.is_empty())
-                    .map(|label| format!(" ({label})"))
-                    .unwrap_or_default();
-                Ok(Some(format!(
-                    "On {place}, {name} uses the {agent} account signed in there{account}."
-                )))
-            }
+            Ok(Ok(DestinationAccount::Ready)) => Ok(()),
             Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(Some(format!(
                 "{who} talks with {agent}, which isn’t installed on {place}. Install it for {place} in Settings › Accounts."
             ))),
@@ -2907,7 +2904,7 @@ impl Driver {
                 "{name}’s model needs a sign-in on {place}. Sign in to it there in Settings › Accounts, or choose another model, then move {name}."
             ))),
             // The old engine's sign-in probe has always been advisory.
-            _ if !lane => Ok(None),
+            _ if !lane => Ok(()),
             _ => Err(None),
         }
     }
@@ -2948,6 +2945,16 @@ impl Driver {
             local_place(self.run_dir(), view)
         )
     }
+}
+
+fn side_accounts_match(view: &View, key: ComputerKey, row: &Journal) -> bool {
+    let root = row.extra.get("model").and_then(|m| m["providerID"].as_str());
+    let accounts = view.lists.get(&key).and_then(|copy| copy.value.accounts.as_ref());
+    row.extra.get("sides").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|side| side["model"]["providerID"].as_str())
+        .filter(|provider| Some(*provider) != root)
+        .all(|provider| accounts.is_some_and(|accounts| accounts.rows.iter().any(|row|
+            row["id"] == provider && row["state"] == "signedIn" && row["metadata"]["unchecked"] != true)))
 }
 
 fn check_lane(check: &mut Value, waits: bool) {

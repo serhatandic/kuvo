@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { announcedAgents } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
@@ -1283,11 +1283,7 @@ test("a model speed edit refuses a malformed model preference file", async t=>{
 test("a computer without accounts never starts on its free model until it is picked", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("only-free");
-  const free = reference("opencode", "free");
-  here.engine.providers.push({ id: "opencode" });
-  here.engine.models.push({ ...free, name: "One Free" });
-  here.engine.integrations.push({ id: "opencode", name: "OpenCode", methods: [{ type: "key" }], connections: [] });
-  here.engine.defaultModel = free;
+  const free = onlyFreeModel(here);
   const record = await here.start().ready();
   const route = "kuvo/models/offered";
   const answer = await request(record, "GET", route);
@@ -1296,4 +1292,49 @@ test("a computer without accounts never starts on its free model until it is pic
   assert.equal(answer.json.starting, null);
   assert.ok(answer.json.startChoice);
   assert.deepEqual((await request(record, "GET", route + "?provider=opencode&model=free")).json.starting, free);
+});
+
+function onlyFreeModel(here) {
+  const free = reference("opencode", "free");
+  here.engine.providers.push({ id: "opencode" });
+  here.engine.models.push({ ...free, name: "One Free" });
+  here.engine.integrations.push({ id: "opencode", name: "OpenCode", methods: [{ type: "key" }], connections: [] });
+  here.engine.defaultModel = free;
+  return free;
+}
+
+test("beta 105 cannot spend a first-model wait on its own runnable free default", {
+  timeout: 90000, skip: noScripts || !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+}, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("rollback-free");
+  const free = onlyFreeModel(here);
+  const running = here.start();
+  const current = await running.ready();
+  const headers = { "x-kuvo-from": "app" };
+  const offered = await request(current, "GET", "kuvo/models/offered");
+  assert.equal(offered.json.models[0].free, true);
+  const made = await request(current, "POST", "kuvo/sessions", { folder:here.home, waits:true }, headers);
+  assert.equal(made.status, 200, made.text);
+  const chat = "kuvo/sessions/" + made.json.session;
+  const sent = await request(current, "POST", chat + "/send", { id:"msg_keep", words:"Wait for me", delivery:"steer" }, headers);
+  assert.equal(sent.json.waits, true, sent.text);
+  await running.stop();
+
+  const previous = here.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  const old = await previous.ready();
+  const fallback = await request(old, "GET", "kuvo/models/offered");
+  assert.deepEqual(fallback.json.starting, free);
+  const stillHeld = async record => {
+    const items = await until(async () => {
+      const reply = await request(record, "GET", chat + "/queue?items=1", undefined, headers);
+      assert.equal(reply.status, 200, reply.text);
+      assert.equal(reply.json.paused, true, reply.text);
+      return reply.json.items;
+    }, "The waiting queue was never read.");
+    assert.deepEqual(items.map(row => row.id), ["msg_keep"]);
+  };
+  await stillHeld(old);
+  await previous.stop();
+  await stillHeld(await here.start().ready());
 });

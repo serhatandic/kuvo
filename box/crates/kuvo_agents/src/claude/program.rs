@@ -301,11 +301,11 @@ impl Program {
         self.oauth_sign_in(false).await.map(|sign_in| sign_in.identity)
     }
 
-    async fn oauth_sign_in(&self, plan_only: bool) -> Option<crate::roster::PlanSignIn> {
+    pub(super) async fn record_identity(&self) -> Option<(String, String)> {
         let path = self.record_home()?.join(".claude.json");
         let stamp = tokio::fs::metadata(&path).await.ok()?;
         let stamp = (stamp.len(), stamp.modified().ok());
-        let identity = {
+        {
             let mut cache = self.identity.lock().await;
             if let Some(kept) = cache
                 .as_ref()
@@ -342,7 +342,11 @@ impl Program {
                 });
                 parsed
             }
-        }?;
+        }
+    }
+
+    async fn oauth_sign_in(&self, plan_only: bool) -> Option<crate::roster::PlanSignIn> {
+        let identity = self.record_identity().await?;
         // The identity record outlives some sign-outs. Accounts' local status
         // also requires the CLI's actual OAuth credential (file or Keychain).
         let program = self.clone();

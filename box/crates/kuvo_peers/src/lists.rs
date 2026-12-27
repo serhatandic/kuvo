@@ -111,6 +111,9 @@ pub const MODELS_FEATURE: &str = "models.told";
 /// fingerprint of what they are: two lists with the same one are the same, whenever they were told.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct ToldModels {
+    /// Local time we received changed names, never set on our outgoing catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) received: Option<Millis>,
     pub fingerprint: String,
     /// The version here that couldn't read all of it: a later one asks for it once more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,7 +125,7 @@ impl ToldModels {
     pub fn new(catalog: Catalog) -> Self {
         use sha2::{Digest, Sha256};
         let hash = Sha256::digest(serde_json::to_vec(&catalog).expect("models serialize"));
-        Self { fingerprint: hash[..8].iter().map(|byte| format!("{byte:02x}")).collect(), short: None, catalog }
+        Self { received: None, fingerprint: hash[..8].iter().map(|byte| format!("{byte:02x}")).collect(), short: None, catalog }
     }
 }
 
@@ -857,7 +860,7 @@ impl View {
                 }
                 Some(name)
             }).collect();
-            computers.push((copy.seen, names));
+            computers.push((told.received, names));
         }
         computers.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         kuvo_engine::OtherModels { nobody, computers: computers.into_iter().map(|(_, rows)| rows).collect() }

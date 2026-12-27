@@ -1608,7 +1608,11 @@ impl Resident {
                 if let Some(mut told) = told {
                     self.models_asked.remove(&key);
                     told.value.short = partly.then(|| KNOWS.to_owned());
+                    // Only changed catalogs advance their local receipt. A peer's
+                    // own clock and confirmations of unrelated lists don't count.
+                    told.value.received = self.view.models.get(&key).and_then(|old| old.received);
                     if self.view.models.get(&key).is_none_or(|kept| **kept != told.value) {
+                        told.value.received = Some(now);
                         kept::write(&copy_path(&self.run, &key, MODELS_FILE), &told.value)?;
                         self.view.models.insert(key, Arc::new(told.value));
                     }
@@ -2162,6 +2166,58 @@ mod announced_tests {
             reader.changed().await.unwrap();
         }
         assert!(!file([7; 32]).exists(), "removed while running");
+    }
+
+    #[test]
+    fn unread_plans_never_establish_that_nobody_uses_them() {
+        let run = tempfile::tempdir().unwrap();
+        let resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mut all = resident.view.accounts(1);
+        for computer in &mut all {
+            computer.checking = false;
+            computer.accounts = Some(Arc::default());
+        }
+        assert_eq!(lists::accounts::elsewhere(&all), Some(vec![]));
+        for row in [json!({"id":"example","state":"unchecked"}), json!({"id":"example","state":"signedOut","metadata":{"unchecked":true}})] {
+            all[1].accounts = Some(Arc::new(lists::accounts::Accounts { rows:vec![row], ..Default::default() }));
+            assert_eq!(lists::accounts::elsewhere(&all), None);
+        }
+        all[1].accounts = Some(Arc::new(lists::accounts::Accounts { unread: Some("Still reading providers".into()), ..Default::default() }));
+        assert_eq!(lists::accounts::elsewhere(&all), None);
+    }
+
+    #[test]
+    fn model_receipt_order_survives_unrelated_list_updates_and_restart() {
+        let run = tempfile::tempdir().unwrap();
+        let mut roster = other_computer();
+        let mut second = roster.members[0].clone();
+        second.key = [9;32];
+        second.address = Some([10;16]);
+        second.name = "Newer".into();
+        roster.members.push(second);
+        let mut resident = Resident::load(run.path().to_owned(), roster.clone(), None);
+        let now = kuvo_store::now_ms_u64() as i64;
+        for (key, addr, name, at) in [(7,8,"Old",now-2),(9,10,"Chosen",now-1)] {
+            let mut catalog = lists::Catalog::default();
+            catalog.offered.models.push(serde_json::from_value(json!({
+                "providerID":"codex-cli","side":"agents","id":name,"name":name,"aliases":[],"efforts":[]
+            })).unwrap());
+            let mut models = json!(lists::ToldModels::new(catalog));
+            models["at"] = json!(at);
+            resident.receive(relay::Event::Mail {from:[addr;16],key:[key;32],envelope:envelope(json!({"models":models}))},at).unwrap();
+        }
+        for (key, addr, at) in [(9,10,now),(7,8,now+1)] {
+            let accounts = lists::accounts::Accounts {rows:vec![json!({"id":"codex-cli","state":"signedIn"})],..Default::default()};
+            let list = lists::LocalList {epoch:"e".into(),seq:1,needs_you:Some(vec![]),..Default::default()};
+            let mut value = json!(Local {list:Some(list),bots:Some(Default::default()),accounts:Some(Arc::new(accounts)),agent_signed_in:Some(true),..Default::default()}.publication().unwrap());
+            value["at"] = json!(at);
+            resident.receive(relay::Event::Mail {from:[addr;16],key:[key;32],envelope:envelope(json!({"setupLists":value}))},at).unwrap();
+        }
+        for view in [&resident.view, &Resident::load(run.path().to_owned(),roster,None).view] {
+            let offers = view.other_models();
+            assert_eq!(offers.computers.len(),2);
+            assert_eq!(offers.computers[0][0]["id"],"Chosen");
+        }
     }
 
     fn other_computer() -> Roster {

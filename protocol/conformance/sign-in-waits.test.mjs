@@ -88,11 +88,15 @@ test("beta 105 reads a held queue, keeps the messages, and a later box can take 
   assert.equal(was.paused, true);
   assert.equal(was.items[0].words, "Saved");
   assert.ok(was.bar.idle.go);
+  const edit = "sessions/" + id + "/queue/msg_Saved/edit";
+  const opened = await read(box, edit);
+  await read(box, edit, {revision:opened.revision, words:"Edited"});
   await box.stop();
   assert.equal(savedQueue(box.home, id).signInStop.account.id, provider);
   signIn(box);
   await box.start();
-  await box.idles(id);
+  const rows = await box.idles(id);
+  assert.deepEqual(rows.filter(r => r.type === "user").map(r => r.text), ["Edited"]);
   assert.equal(box.sent("turn/start").length, 1);
 });
 
@@ -196,17 +200,51 @@ for (const via of ["key", "page"]) test("another plan by " + via + " takes over 
 import { result, scriptedClaude } from "./claude.mjs";
 import { seedClaudeAuth } from "./stand-ins/claude-stand-in.mjs";
 
+const refusal = [
+  { type:"assistant", error:"authentication_failed", message:{ id:"auth", role:"assistant", content:[{type:"text", text:"Sign in again."}] } },
+  result(["$UUID"], "error_during_execution"),
+];
+
+function changeClaudeLogin(box) {
+  for (const folder of ["", ".claude"]) {
+    const file = path.join(box.env.HOME, folder, ".claude.json");
+    const record = readJSON(file);
+    record.oauthAccount.accountUuid = "another";
+    write(file, JSON.stringify(record));
+  }
+}
+
+test("a rejected sign-in keeps the following message until another account is confirmed", { timeout:60000 }, async t => {
+  const box = await scriptedClaude({signedIn:false});
+  t.after(() => box.close());
+  const id = "ses_rejectedOrder";
+  box.seed(id);
+  box.script("First", refusal);
+  await box.start();
+  for (const text of ["First", "Next"]) await send(box, id, text);
+  await listing(box, id, 2);
+  seedClaudeAuth(box.env.HOME);
+  await box.idles(id);
+  const users = () => box.heard().filter(line => line.type === "user").length;
+  await until(async () => users() > 1 || (await queue(box, id)).needs?.why === "ended", () => box.log(), 20000);
+  assert.equal(users(), 1);
+  assert.deepEqual((await listing(box, id, 1)).items.map(row => row.words), ["Next"]);
+  await box.stop();
+  await box.start();
+  await until(async () => users() > 1 || (await queue(box, id)).needs?.why === "ended", () => box.log(), 20000);
+  assert.equal(users(), 1);
+  changeClaudeLogin(box);
+  const rows = await box.idles(id, 2);
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["First", "Next"]);
+});
+
 test("a rejected sign-in stops a turn again after one continuation", { timeout: 90000 }, async t => {
   const box = await scriptedClaude();
   t.after(() => box.close());
   const id = "ses_endedTwice";
   box.seed(id);
-  const failure = [
-    { type:"assistant", error:"authentication_failed", message:{ id:"auth", role:"assistant", content:[{type:"text", text:"Sign in again."}] } },
-    result(["$UUID"], "error_during_execution"),
-  ];
-  box.script("Begin", failure);
-  box.script("The account is signed in again.…", failure);
+  box.script("Begin", refusal);
+  box.script("The account is signed in again.…", refusal);
   await box.start();
   await send(box, id, "Begin");
   const ended = async n => {
@@ -215,7 +253,12 @@ test("a rejected sign-in stops a turn again after one continuation", { timeout: 
     return until(async () => (await queue(box, id)).needs?.why === "ended", "No sign-in wait after a refusal", 20000);
   };
   await ended(1);
+  await box.stop();
   seedClaudeAuth(box.env.HOME);
+  await box.start();
+  await until(async () => (await queue(box, id)).needs?.why === "ended", "Rewriting the same login released it");
+  assert.equal(box.heard().filter(line => line.type === "user").length, 1);
+  changeClaudeLogin(box);
   await ended(2);
   await box.stop();
   const wait = savedQueue(box.home, id);
@@ -258,6 +301,14 @@ test("only the picker asking for sign-ins gets the other computer's names, and a
   assert.equal(picker.models.some(row => row.providerID === provider), false);
   assert.equal(picker.startsOn.needs.account.id, provider);
   assert.equal(picker.nobody, undefined);
+  assert.ok(picker.signInsRevision);
+  const same = await read(lab, route + "?signIns=1&signInsRevision=" + picker.signInsRevision);
+  assert.equal(same.toSignIn, undefined);
+  assert.equal(same.signInsUnchanged, true);
+  assert.equal(same.signInsRevision, picker.signInsRevision);
+  const changed = await read(lab, route + "?signIns=1&signInsRevision=older");
+  assert.deepEqual(changed.toSignIn, picker.toSignIn);
+  assert.equal(changed.signInsUnchanged, undefined);
   const accounts = await until(async () => {
     const answer = await read(lab, "accounts/catalog?layout=rows&used=1");
     return answer.usedElsewhere?.some(row => row.id === provider && row.side === "agents") && answer;
@@ -298,6 +349,11 @@ test("a bot and a session can wait for their first model through a restart", { t
   assert.equal((await send(box, made.bot.session, "Second")).waits, true);
   assert.equal(box.sent("turn/start").length, 0);
   await box.stop();
+  if (process.env.KUVO_LEAD_BIN) {
+    await box.start(boxBinary(process.env.KUVO_LEAD_BIN));
+    for (const id of [plain.session, made.bot.session]) assert.equal((await queue(box, id)).paused, true);
+    await box.stop();
+  }
   signIn(box);
   await box.start();
   await box.idles(plain.session);
@@ -360,62 +416,189 @@ test("three rounds of one waiting wake-up leave one notice and the newest words"
   assert.equal((await notices()).length, 1);
 });
 
-for (const older of ["", "source", "destination"]) test(older
-  ? "beta 105 as " + older + " keeps the existing move refusal for a missing sign-in"
-  : "a move to an unsigned computer carries the model and waits on arrival", {
-    timeout: 120000, skip: older && !process.env.KUVO_LEAD_BIN ? "Supply beta 105 as KUVO_LEAD_BIN" : false,
+for (const scenario of ["current", "source", "destination", "work", "first", "side", "substitute"]) {
+  const first = scenario === "first";
+  const work = scenario === "work";
+  const side = scenario === "side";
+  const substitute = scenario === "substitute";
+  const legacy = scenario === "source" || scenario === "destination" || side || substitute;
+  const title = {
+    current: "a move to an unsigned computer carries the model and waits on arrival",
+    work: "a missing account slot never falls back to the signed-in personal account",
+    substitute: "beta 105 cannot substitute a different login for the main conversation",
+    side: "beta 105 cannot substitute a different login for a side chat",
+    first: "a moved conversation with no model takes its first sign-in on arrival",
+  };
+  test(title[scenario] ?? "beta 105 as " + scenario + " keeps the existing move refusal for a missing sign-in", {
+    timeout: 120000, skip: legacy && !process.env.KUVO_LEAD_BIN ? "Supply beta 105 as KUVO_LEAD_BIN" : false,
   }, async t => {
-  const { computer, relay } = await bench(t, {agents:true});
-  const old = older && boxBinary(process.env.KUVO_LEAD_BIN);
-  const here = await computer("Studio", older === "source" ? old : undefined);
-  const there = await computer("Sandbox", older === "destination" ? old : undefined);
-  const {member} = seedPeerSetup(here.home, relay.url);
-  seedPeerSetup(there.home, relay.url, 2);
-  for (const box of [here, there]) {
-    const root = box.agents.root;
-    standInCodex(root, {signedIn:older && box === here ? "chatgpt" : null});
-    Object.assign(box.env, {CODEX_HOME:path.join(root, ".codex"), KUVO_CODEX_ROOT:root});
-  }
-  const id = "ses_movesSignedOut";
-  const directory = path.join(here.home, "chats");
-  fs.mkdirSync(directory, {recursive:true});
-  seedCodexSession(here.home, id, {directory, metadata:{kuvo:{chat:directory}}});
-  const [a, b] = [here.start(), there.start()];
-  [here.listener, there.listener] = await Promise.all([a.ready(), b.ready()]);
-  const logs = () => a.log() + "\n" + b.log();
-  const place = await until(async () => {
-    const answer = await read(here, "moves/places?kind=chat&id=" + id);
-    return answer.places.find(row => row.key === member.key && row.ok && (older || row.needs));
-  }, logs, 30000);
-  if (older) {
-    assert.equal(place.needs, undefined);
-  } else {
-    assert.equal(place.needs.account.id, provider);
-    assert.match(place.confirm.message, /until you sign in\.$/);
-    assert.equal((await send(here, id, "BeforeMove")).waits, true);
-    await listing(here, id, 1);
-  }
-  const started = await read(here, "moves", {kind:"chat", id, to:member.key, receipt:true}, 202);
-  const done = await until(async () => {
-    const result = await read(here, "moves/receipt?id=" + started.move.id);
-    return ["done", "failed"].includes(result.state) && result;
-  }, logs, 60000);
-  if (older) {
-    assert.equal(done.state, "failed", JSON.stringify(done));
-    assert.match(done.message, /sign.?in|signed in/i);
-    assert.equal((await state(here, id)).model.providerID, provider);
-    return;
-  }
-  assert.equal(done.state, "done", JSON.stringify(done));
-  assert.equal((await state(there, id)).model.providerID, provider);
-  await until(async () => (await queue(there, id)).needs?.account.id === provider, logs, 30000);
-  assert.equal((await send(there, id, "AfterMove")).waits, true);
-  const held = await listing(there, id, 2);
-  assert.deepEqual(held.items.map(row => row.words), ["BeforeMove", "AfterMove"]);
-  signIn(there);
-  const rows = await until(async () => {
-    const rows = await there.agents.rows(there.listener, id);
-    return rows.filter(row => row.type === "idle" && row.outcome !== "failed").length === 2 && rows;
-  }, logs, 30000);
-  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["BeforeMove", "AfterMove"]);
+    const { computer, relay } = await bench(t, {agents:true});
+    const old = legacy && boxBinary(process.env.KUVO_LEAD_BIN);
+    const here = await computer("Studio", scenario === "source" ? old : undefined);
+    const there = await computer("Sandbox", legacy && scenario !== "source" ? old : undefined);
+    const {member} = seedPeerSetup(here.home, relay.url);
+    seedPeerSetup(there.home, relay.url, 2);
+    for (const box of [here, there]) {
+      if (first) box.agents.signOut();
+      const root = box.agents.root;
+      standInCodex(root, {signedIn:(work ? box === there : side || substitute || legacy && box === here) ? "chatgpt" : null});
+      Object.assign(box.env, {CODEX_HOME:path.join(root, ".codex"), KUVO_CODEX_ROOT:root});
+    }
+    const id = "ses_movesSignedOut";
+    const directory = path.join(here.home, "chats");
+    fs.mkdirSync(directory, {recursive:true});
+    seedCodexSession(here.home, id, {directory, metadata:{kuvo:{chat:directory}}});
+    if (first) {
+      const file = path.join(here.home,"agents/sessions",id,"session.json");
+      const row = readJSON(file);
+      delete row.model;
+      row.metadata.kuvo.waitsForModel = true;
+      write(file,JSON.stringify(row));
+    }
+    if (work || side || substitute) {
+      const named = side ? "ses_side" : id;
+      if (side) seedCodexSession(here.home, named, {directory, metadata:{kuvo:{sideOf:id}}});
+      const file = path.join(here.home,"agents/sessions",named,"session.json");
+      const row = readJSON(file);
+      row.model.providerID = provider + "@account2";
+      write(file,JSON.stringify(row));
+      write(path.join(here.home,"agents/accounts.json"),JSON.stringify([{formatVersion:1},{kind:"codex",id:"account2",label:"Work"}]));
+      write(path.join(here.home,"agents/codex/accounts/account2/fixture"),"empty");
+    }
+    const [a, b] = [here.start(), there.start()];
+    [here.listener, there.listener] = await Promise.all([a.ready(), b.ready()]);
+    const logs = () => a.log() + "\n" + b.log();
+    const place = await until(async () => {
+      const answer = await read(here, "moves/places?kind=chat&id=" + id);
+      return answer.places.find(row => row.key === member.key && row.ok && (legacy || first || row.needs));
+    }, logs, 30000);
+    if (legacy) {
+      assert.equal(place.needs, undefined);
+    } else {
+      if (!first) {
+        assert.equal(place.needs?.account.id, work ? provider + "@account2" : provider);
+        assert.match(place.confirm.message, /until you sign in\.$/);
+      }
+      assert.equal((await send(here, id, "BeforeMove")).waits, true);
+      await listing(here, id, 1);
+    }
+    const started = await read(here, "moves", {kind:"chat", id, to:member.key, receipt:true}, 202);
+    const done = await until(async () => {
+      const result = await read(here, "moves/receipt?id=" + started.move.id);
+      return ["done", "failed"].includes(result.state) && result;
+    }, logs, 60000);
+    if (legacy) {
+      assert.equal(done.state, "failed", JSON.stringify(done));
+      assert.match(done.message, /sign.?in|signed in/i);
+      if (side) assert.equal((await state(here,"ses_side")).model.providerID,provider + "@account2");
+      assert.equal((await state(here, id)).model.providerID, substitute ? provider + "@account2" : provider);
+      return;
+    }
+    assert.equal(done.state, "done", JSON.stringify(done));
+    if (work) {
+      assert.equal((await state(there,id)).model.providerID,provider + "@account2");
+      await until(async () => (await queue(there,id)).needs?.account.id === provider + "@account2",logs,20000);
+      assert.equal((await listing(there,id,1)).items[0].words,"BeforeMove");
+    } else if (first) {
+      assert.equal((await listing(there,id,1)).paused, true);
+    } else {
+      assert.equal((await state(there, id)).model.providerID, provider);
+      await until(async () => (await queue(there, id)).needs?.account.id === provider, logs, 30000);
+    }
+    assert.equal((await send(there, id, "AfterMove")).waits, true);
+    const held = await listing(there, id, 2);
+    assert.deepEqual(held.items.map(row => row.words), ["BeforeMove", "AfterMove"]);
+    if (work) {
+      await read(there,"sign-in/action?integration=codex-cli%40account2&agents=1",{action:"addKey",key:"sk-fixture"});
+    } else {
+      signIn(there);
+    }
+    const rows = await until(async () => {
+      const rows = await there.agents.rows(there.listener, id);
+      return rows.filter(row => row.type === "idle" && row.outcome !== "failed").length === 2 && rows;
+    }, logs, 30000);
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["BeforeMove", "AfterMove"]);
+    assert.equal((await state(there,id)).model.providerID, work ? provider + "@account2" : provider);
+  });
+}
+
+test("a limit on the first released message holds the second before the next handoff", {timeout:60000}, async t => {
+  const box = await scriptedCodex({signedIn:null});
+  t.after(() => box.close());
+  const id = "ses_limitOrder";
+  box.seed(id);
+  const error = {message:"You've hit your usage limit. Try again in 600 seconds.", codexErrorInfo:"usageLimitExceeded"};
+  box.script("First", [["error", {error,willRetry:false}], {end:{status:"failed",error}}]);
+  await box.start();
+  for (const words of ["First", "Next"]) await send(box, id, words);
+  signIn(box);
+  await box.idles(id);
+  await until(async () => box.sent("turn/start").length > 1 || (await queue(box,id)).limit, () => box.log(), 20000);
+  assert.equal(box.sent("turn/start").length, 1);
+  assert.deepEqual((await listing(box,id,1)).items.map(row => row.words), ["Next"]);
+  // Crash boundary. The end is durable and the agent is idle, but its event
+  // has not yet recorded the limit in the queue.
+  await box.stop();
+  const {waiting} = savedQueue(box.home,id);
+  saveQueue(box.home,id,{waiting,paused:false,held:[],afterSignIn:true});
+  await box.start();
+  await until(async () => box.sent("turn/start").length > 1 || (await queue(box,id)).limit, () => box.log(), 20000);
+  assert.equal(box.sent("turn/start").length,1);
+  assert.equal((await queue(box,id)).items[0].words,"Next");
+});
+
+test("an open edit keeps its place through a sign-in", {timeout:60000}, async t => {
+  const box = await scriptedCodex({signedIn:null});
+  t.after(() => box.close());
+  const id = "ses_editOrder";
+  box.seed(id);
+  await box.start();
+  for (const words of ["First", "Next"]) await send(box,id,words);
+  const edit = "sessions/" + id + "/queue/msg_First/edit";
+  const opened = await read(box,edit);
+  signIn(box);
+  await until(async () => !(await queue(box,id)).paused, "Still paused", 20000);
+  await read(box, edit, {revision:opened.revision,words:"Edited"});
+  const rows = await box.idles(id,2);
+  assert.deepEqual(rows.filter(r => r.type === "user").map(r => r.text), ["Edited","Next"]);
+});
+
+test("removing the last waiting message leaves no wait on restart", {timeout:60000}, async t => {
+  const box = await scriptedCodex({signedIn:null});
+  t.after(() => box.close());
+  const id = "ses_signEmpty";
+  box.seed(id);
+  box.seed("ses_control");
+  await box.start();
+  await send(box,id,"Only");
+  await send(box,"ses_control","Control");
+  const removed = await request(box.listener, "DELETE", "kuvo/sessions/" + id + "/queue/msg_Only?receipt=msg_removed", undefined, headers);
+  assert.equal(removed.status,200,removed.text);
+  await box.stop();
+  await box.start();
+  await until(async () => (await queue(box,"ses_control")).needs, "No account reading");
+  assert.equal((await queue(box,id)).paused,false);
+  assert.equal((await queue(box,id)).needs,undefined);
+});
+
+test("a plan chosen before model discovery survives restart", {timeout:60000}, async t => {
+  const box = await scriptedCodex({signedIn:null});
+  t.after(() => box.close());
+  const id = "ses_savedPlan";
+  box.seed(id);
+  const file = path.join(box.home,"agents/sessions",id,"session.json");
+  const row = readJSON(file);
+  row.model.providerID = "claude-code";
+  write(file,JSON.stringify(row));
+  box.go("codex-refuses-models");
+  await box.start();
+  await send(box,id,"Chosen");
+  await read(box,"sign-in/action?integration=codex-cli&agents=1",{action:"addKey",for:id,key:"sk-fixture"});
+  await box.stop();
+  assert.equal(box.sent("turn/start").length,0);
+  fs.unlinkSync(path.join(box.root,"codex-refuses-models"));
+  await box.start();
+  await box.idles(id);
+  assert.equal((await state(box,id)).model.providerID,provider);
+  assert.equal(box.sent("turn/start").length,1);
 });

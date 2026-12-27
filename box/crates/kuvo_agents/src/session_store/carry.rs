@@ -139,14 +139,9 @@ pub struct LeftOf {
     directory: String,
 }
 
-/// What the destination can run, with an account reassignment kept distinct
-/// from a refusal. The same account choice places the native lane later.
+/// Only the exact slot can take this conversation.
 pub enum DestinationAccount {
     Ready,
-    Other {
-        agent: &'static str,
-        label: Option<String>,
-    },
     NotInstalled {
         agent: &'static str,
     },
@@ -154,46 +149,6 @@ pub enum DestinationAccount {
         agent: &'static str,
     },
     NeedsModelSignIn,
-}
-
-enum AccountPick<'a> {
-    Signed {
-        entry: &'a crate::roster::Entry,
-        status: crate::account_check::AccountStatus,
-    },
-    Unavailable {
-        installed: bool,
-        fallback: Option<&'a crate::roster::Entry>,
-    },
-}
-impl<'a> AccountPick<'a> {
-    fn entry(self) -> Option<&'a crate::roster::Entry> {
-        match self {
-            Self::Signed { entry, .. } => Some(entry),
-            Self::Unavailable { fallback, .. } => fallback,
-        }
-    }
-}
-async fn pick_account<'a>(roster: &'a Roster, provider: &Provider) -> AccountPick<'a> {
-    let own = roster.find(provider);
-    let others = roster.all().iter().filter(|entry| {
-        entry.account.kind == provider.kind && entry.account.provider() != *provider
-    });
-    let mut installed = false;
-    let mut fallback = own;
-    for entry in own.into_iter().chain(others) {
-        fallback = fallback.or(Some(entry));
-        if let Ok(status) = entry.status(false).await {
-            installed |= status.installed;
-            if status.installed && status.signed_in {
-                return AccountPick::Signed { entry, status };
-            }
-        }
-    }
-    AccountPick::Unavailable {
-        installed,
-        fallback,
-    }
 }
 
 pub struct Packed {
@@ -276,25 +231,18 @@ impl Carrying {
         };
         let roster = self.agents.roster();
         let agent = provider.kind.display_name();
-        match pick_account(&roster, &provider).await {
-            AccountPick::Signed { entry, .. } if entry.account.provider() == provider => {
-                DestinationAccount::Ready
-            }
-            AccountPick::Signed { status, .. } => DestinationAccount::Other {
-                agent,
-                label: status.label,
-            },
-            AccountPick::Unavailable { .. }
-                if provider.kind == crate::accounts::AgentKind::OpenCode =>
-            {
-                DestinationAccount::NeedsModelSignIn
-            }
-            AccountPick::Unavailable {
-                installed: true, ..
-            } => DestinationAccount::SignedOut { agent },
-            AccountPick::Unavailable {
-                installed: false, ..
-            } => DestinationAccount::NotInstalled { agent },
+        let status = match roster.find(&provider) {
+            Some(entry) => entry.status(false).await.ok(),
+            None => None,
+        };
+        if status.as_ref().is_some_and(|s| s.installed && s.signed_in && !s.ended && !s.unchecked) {
+            DestinationAccount::Ready
+        } else if provider.kind == crate::accounts::AgentKind::OpenCode {
+            DestinationAccount::NeedsModelSignIn
+        } else if status.is_some_and(|s| !s.installed) {
+            DestinationAccount::NotInstalled { agent }
+        } else {
+            DestinationAccount::SignedOut { agent }
         }
     }
 
@@ -538,7 +486,7 @@ impl Carrying {
         {
             return Err(invalid("Its conversations aren't its own."));
         }
-        let roster = self.agents.roster();
+        let mut roster = self.agents.roster();
         let mut hosts = BTreeMap::new();
         let providers = manifest
             .lanes
@@ -556,12 +504,11 @@ impl Carrying {
             let Some(provider) = Provider::of_model(&name) else {
                 continue;
             };
-            let entry = if waits && roster.find(&provider).is_some() {
-                roster.find(&provider)
-            } else {
-                pick_account(&roster, &provider).await.entry()
-            };
-            if let Some(entry) = entry {
+            if waits && provider.account != "default" && roster.find(&provider).is_none() {
+                self.agents.arriving_account(provider.clone()).await?;
+                roster = self.agents.roster();
+            }
+            if let Some(entry) = roster.find(&provider) {
                 hosts.insert(
                     name,
                     (entry.account.provider().to_string(), entry.agent.clone()),

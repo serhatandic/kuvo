@@ -358,11 +358,12 @@ impl Models {
 }
 
 impl AgentModelSource for Models {
-    fn sign_in_revision(&self, id: &str) -> Option<String> {
-        let roster = self.agents.roster();
-        let entry = roster.find(&Provider::parse(id)?)?;
-        let written = entry.agent.credential_written()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-        Some(written.as_nanos().to_string())
+    fn login_mark<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async move {
+            let roster = self.agents.roster();
+            let Some(entry) = Provider::parse(id).and_then(|provider| roster.find(&provider)) else { return Ok(None) };
+            Ok(entry.agent.login_mark().await)
+        })
     }
 
     fn sign_in<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
@@ -370,8 +371,18 @@ impl AgentModelSource for Models {
         Box::pin(async move {
             let Some(provider) = Provider::parse(id) else { return Ok(None) };
             let roster = self.agents.roster();
-            let Some(entry) = roster.find(&provider) else { return Ok(None) };
             if self.agents.removed().has(provider.kind) { return Ok(None); }
+            let Some(entry) = roster.find(&provider) else {
+                // The roster knows the agent, but this named slot hasn't arrived yet.
+                let Some(agent) = roster.all().iter().find(|e| e.account.kind == provider.kind) else { return Ok(None) };
+                let name = format!("{} · {}", provider.kind.display_name(), provider.account);
+                let account = Account { id:id.into(), short_name:provider.account.clone(), name, label:None };
+                let Some(status) = agent.status(false).await.ok().filter(|s| !s.unchecked) else {
+                    return Ok(Some(Reading::Checking(account)));
+                };
+                return Ok(Some(Reading::Missing(Need { account, side:Side::Agents, why:Why::Never,
+                    first:if status.installed { First::SignIn } else { First::Install } })));
+            };
             let status = entry.status(false).await.ok().filter(|status| !status.unchecked);
             let name = entry.account.display_name(status.as_ref());
             let account = Account {
@@ -380,7 +391,9 @@ impl AgentModelSource for Models {
             };
             let Some(status) = status else { return Ok(Some(Reading::Checking(account))) };
             Ok(Some(if status.installed && status.signed_in && !status.ended {
-                Reading::Ready(account, entry.display_mark(&status).await.or(status.identity))
+                // The cached status can still be signed in just after a rejection.
+                // Compare the same local login on both sides of that transition.
+                Reading::Ready(account, entry.agent.login_mark().await.or(status.identity))
             } else {
                 Reading::Missing(Need {
                     account, side: Side::Agents,

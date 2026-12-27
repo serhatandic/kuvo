@@ -959,6 +959,13 @@ impl AgentMove {
         sessions: &[String],
         queues: std::collections::BTreeMap<String, Value>,
     ) -> Result<Vec<String>, MoveEngineError> {
+        for session in sessions {
+            if let Some(header) = self.source.session(session).await.map_err(MoveEngineError::Storage)?
+                && header.get("metadata").is_some_and(|m| m["kuvo"]["waitsForModel"] == true)
+                && header.get("model").is_none_or(|m| !m["providerID"].is_string()) {
+                self.engine.wait_for_model(session, None);
+            }
+        }
         queue::place_move(&self.engine, sessions, queues)
             .await
             .map_err(MoveEngineError::Storage)
