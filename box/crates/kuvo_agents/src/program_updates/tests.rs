@@ -858,6 +858,7 @@ fn a_newer_program_that_cant_be_staged_leaves_the_one_serving() {
     }
     let second = second.unwrap();
     assert_eq!(second.executable, serving);
+    assert!(second.source_key.is_none(), "the serving copy cannot share the install's version read");
     assert_eq!(second.known_version(&entry, &cache), None);
     assert_eq!(std::fs::read_to_string(&second.executable).unwrap(), "codex 1");
     assert!(second.executable.with_file_name("codex-code-mode-host").is_file());
@@ -865,6 +866,7 @@ fn a_newer_program_that_cant_be_staged_leaves_the_one_serving() {
     // Readable again, version 2 is staged whole and serves.
     let third = store::prepare(home.path(), "codex", &entry, None).unwrap();
     assert_ne!(third.executable, serving);
+    assert_eq!(third.source_key, store::codex_key(&entry));
     assert_eq!(third.known_version(&entry, &cache).as_deref(), Some("2.0.0"));
     assert_eq!(std::fs::read_to_string(&third.executable).unwrap(), "codex 2");
 }
