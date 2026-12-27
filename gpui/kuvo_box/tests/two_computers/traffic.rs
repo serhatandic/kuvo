@@ -9,11 +9,17 @@ use std::sync::{
 
 /// Count topic data separately from the line heartbeat, device probes and
 /// other traffic sharing the paired connection. Leave every byte in place.
-struct CountLine(Arc<dyn Transport>, Arc<AtomicU64>, Option<std::sync::mpsc::Sender<Closer>>);
+#[derive(Default)]
+struct Counts {
+    bytes: AtomicU64,
+    results: AtomicU64,
+    reads: AtomicU64,
+}
+struct CountLine(Arc<dyn Transport>, Arc<Counts>, Option<std::sync::mpsc::Sender<Closer>>);
 struct Bytes {
     inner: Box<dyn std::io::BufRead + Send>,
     pending: Vec<u8>,
-    total: Arc<AtomicU64>,
+    total: Arc<Counts>,
 }
 impl std::io::Read for Bytes {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -23,8 +29,10 @@ impl std::io::Read for Bytes {
             if part.ends_with(b"\n") {
                 let frame: serde_json::Value = serde_json::from_slice(&self.pending)?;
                 if frame.get("d").is_some() {
-                    self.total
-                        .fetch_add(self.pending.len() as u64, Ordering::Relaxed);
+                    self.total.bytes.fetch_add(self.pending.len() as u64, Ordering::Relaxed);
+                    if frame["d"]["type"] == "session.tool.success" {
+                        self.total.results.fetch_add(1, Ordering::SeqCst);
+                    }
                 }
                 self.pending.clear();
             }
@@ -34,7 +42,11 @@ impl std::io::Read for Bytes {
 }
 impl Transport for CountLine {
     fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
-        self.0.send(request)
+        if !request.route().ends_with("/open") { return self.0.send(request); }
+        self.1.reads.fetch_add(1, Ordering::SeqCst);
+        let reply = self.0.send(request);
+        self.1.reads.fetch_sub(1, Ordering::SeqCst);
+        reply
     }
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
         let mut opening = request.clone();
@@ -68,6 +80,16 @@ use kuvo_box::follow::Followed;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WITHIN: Duration = Duration::from_secs(40);
+
+// An initial page can arrive before the owner's subscription. Start the
+// measured turn only after that subscription has sent its first event.
+fn watching(app: &BoxClient, session: &str) -> (kuvo_box::Follow<ConversationUpdate>, Arc<Counts>) {
+    let counts = Arc::new(Counts::default());
+    let app = BoxClient::new(CountLine(app.transport(), counts.clone(), None));
+    let follow = app.follow_conversation(session, FollowTiming::default());
+    until("the owner's live conversation feed", WITHIN, || (counts.bytes.load(Ordering::Relaxed) > 0).then_some(()));
+    (follow, counts)
+}
 
 fn past_work(two: &TwoComputers, count: usize, name: &str, minute: bool) -> String {
     let bot = format!("bot_{name}");
@@ -121,9 +143,9 @@ fn changing_one_title_in_a_bots_activity_sends_only_that_change_to_another_compu
                 .ok()
                 .filter(|page| page.finished.len() == count)
         });
-        let bytes = Arc::new(AtomicU64::default());
+        let counts = Arc::new(Counts::default());
         let (opened, lines) = std::sync::mpsc::channel();
-        let b = BoxClient::new(CountLine(two.b_from_a().transport(), bytes.clone(), Some(opened)));
+        let b = BoxClient::new(CountLine(two.b_from_a().transport(), counts.clone(), Some(opened)));
         let feed = b.follow_session_background(&session);
         let read = |title: &str| {
             until("the app to show the work and the title", WITHIN, || {
@@ -152,11 +174,11 @@ fn changing_one_title_in_a_bots_activity_sends_only_that_change_to_another_compu
         assert_eq!(after.finished, expected.finished);
         eprintln!("Activity, one title in {count} rows: {sent} B");
         bills.push(sent);
-        bytes.store(0, Ordering::Relaxed);
+        counts.bytes.store(0, Ordering::Relaxed);
         lines.recv_timeout(WITHIN).unwrap().close();
         let _new_line = lines.recv_timeout(WITHIN).expect("a new line");
         let resumed = until("the revision with no changes", WITHIN, || {
-            let n = bytes.load(Ordering::Relaxed);
+            let n = counts.bytes.load(Ordering::Relaxed);
             (n > 0).then_some(n)
         });
         eprintln!("Unchanged Activity on a new line, {count} rows: {resumed} B");
@@ -199,7 +221,7 @@ fn a_minute_of_activity_with_four_agents_working_uses_only_the_heartbeat() {
         (!lists.updates().is_empty() && !usage.updates().is_empty() && !bots.updates().is_empty())
             .then_some(())
     });
-    let topic = Arc::new(AtomicU64::new(0));
+    let topic = Arc::new(Counts::default());
     let b = BoxClient::new(CountLine(two.b_from_a().transport(), topic.clone(), None));
     let feed = b.follow_session_background(&session);
     let next = || {
@@ -211,7 +233,7 @@ fn a_minute_of_activity_with_four_agents_working_uses_only_the_heartbeat() {
         })
     };
     let first = next();
-    assert!(topic.swap(0, Ordering::Relaxed) > 0);
+    assert!(topic.bytes.swap(0, Ordering::Relaxed) > 0);
     let before = two.relayed();
     let second = b.follow_session_background(&session);
     until("the same feed", WITHIN, || second.updates().try_recv().ok());
@@ -236,7 +258,7 @@ fn a_minute_of_activity_with_four_agents_working_uses_only_the_heartbeat() {
         "Activity over {:?}, {ticks} local ticks and a second reader: {sent} B",
         started.elapsed()
     );
-    let activity = topic.load(Ordering::Relaxed);
+    let activity = topic.bytes.load(Ordering::Relaxed);
     eprintln!("Activity topic data over the minute: {activity} B");
     assert_eq!(activity, 0);
     assert!(sent < 12_000, "including probes and heartbeats: {sent} B");
@@ -313,7 +335,7 @@ fn starting_a_step_after_a_long_answer_only_sends_the_new_step() {
         let has = |messages: &[Message], find: &dyn Fn(&Content) -> bool| messages.iter().any(|message| {
             matches!(message, Message::Assistant(row) if row.content.iter().any(find))
         });
-        let follow = app.follow_conversation(&id, FollowTiming::default());
+        let (follow, _) = watching(&app, &id);
         let shown = |what: &str, find: &dyn Fn(&Content) -> bool| until(what, Duration::from_secs(120), || {
             let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
             (!c.cached && has(&c.messages, find)).then_some(c)
@@ -353,7 +375,9 @@ fn starting_a_step_after_a_long_answer_only_sends_the_new_step() {
             let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
             (!c.running && matches!(c.messages.last(), Some(Message::Idle { .. }))).then_some(())
         });
-        eprintln!("end of the turn with {count} commands: {} B", two.carried("B") - before);
+        let end = two.carried("B") - before;
+        eprintln!("end of the turn with {count} commands: {end} B");
+        assert!(end < 32_000, "finishing {count} commands sent {end} bytes");
     }
     assert!(bills[1] < 10_000 && bills[1] < bills[0] + 5_000, "starting one command sent {bills:?} bytes");
 }
@@ -419,4 +443,84 @@ fn a_running_commands_next_word_costs_only_what_it_added() {
         }
     }
     assert!(bills.iter().all(|&sent| sent < 2500), "next word and completion sent {bills:?} bytes");
+}
+
+#[test]
+fn finishing_claude_commands() {
+    finish_commands("claude");
+}
+
+#[test]
+fn finishing_codex_commands() {
+    finish_commands("codex");
+}
+
+#[test]
+#[cfg(unix)]
+fn finishing_opencode_commands() {
+    finish_commands("opencode");
+}
+
+// Wait for A to draw the last command before allowing B to end the turn.
+// Count through the arrival of the authoritative page (including its idle mark).
+fn finish_commands(agent: &str) {
+    let two = TwoComputers::with_turns_on_b(agent);
+    for (route, app) in [("nearest", two.app()), ("direct", two.b_from_a())] {
+        finish_on(&two, agent, route, app);
+    }
+}
+
+fn finish_on(two: &TwoComputers, agent: &str, route: &str, app: BoxClient) {
+    let b = two.on_b();
+    let mut costs = Vec::new();
+    for count in [1, 20, 120] {
+        let id = format!("ses_{agent}{count}commands{route}");
+        let commands: Vec<_> = (0..count).map(|n| json!({
+            "id": format!("cmd_{n}"), "command": format!("run {n}"),
+            "text": prose(5000+n, 400), "output": prose(9000+n, 1300)
+        })).collect();
+        two.agents("B", "agents.seed", json!([id, {}]));
+        two.agents("B", "agents.commands", json!([id, commands]));
+        until("the agent's conversation", WITHIN, || app.where_is(&id).ok());
+        let (follow, counts) = watching(&app, &id);
+        until("the empty conversation", WITHIN, || {
+            let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+            (!c.cached).then_some(())
+        });
+        let start = two.carried("B");
+        b.send_draft(&id, &Draft::new(BoxClient::new_id(), &id), None).unwrap();
+        let finished = |rows: &[Message]| rows.iter().filter_map(|msg| match msg {
+            Message::Assistant(row) => Some(&row.content),
+            _ => None,
+        }).flatten().filter(|part| matches!(part, Content::Tool { state, .. } if state["status"] == "completed")).count();
+        until("all completed commands on A", Duration::from_secs(150), || {
+            let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+            (finished(&c.messages) == count && c.running).then_some(())
+        });
+        // A repair read under load can draw a later step before that
+        // step's event gets here. Count the tail of the stream with the
+        // stream, before letting the owner finish.
+        until("the last result on the line", WITHIN, || {
+            (counts.results.load(Ordering::SeqCst) >= count as u64 && counts.reads.load(Ordering::SeqCst) == 0).then_some(())
+        });
+        let before = two.carried("B");
+        two.agents("B", "agents.go", json!([id]));
+        let shown = until("the final page on A", WITHIN, || {
+            let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+            (!c.running && matches!(c.messages.last(), Some(Message::Idle { .. }))).then_some(c)
+        });
+        let end = two.carried("B") - before;
+        eprintln!("turn {agent} {count} commands via {route}: {} B streaming, {end} B end", before - start);
+        costs.push(end);
+        let page = b.open_conversation(&id, 100).unwrap().page.data;
+        let mut ours = shown.messages.into_iter().rev().take(page.len()).collect::<Vec<_>>();
+        for msg in &mut ours {
+            if let Message::User(user) = msg { user.read_parts = None; }
+        }
+        assert_eq!(ours.len(), page.len());
+        for (mine, theirs) in ours.iter().zip(page) {
+            assert!(mine == &theirs, "different final row {}", mine.id());
+        }
+    }
+    assert!(costs.iter().all(|&n| n < 32_000), "{agent} via {route} ended by sending {costs:?} bytes");
 }

@@ -12,7 +12,7 @@ use kuvo_protocol::routes::{
     get_kuvo_work_queue_labels as get, post_kuvo_work_queue_labels as post,
 };
 use kuvo_server::{Access, Caller, Refusal, Registry, RouteReply};
-use kuvo_setup::{LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueSetup, Receipt, SetupHandle};
+use kuvo_setup::{MOST_LABELS, LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueSetup, Receipt, SetupHandle};
 use kuvo_store::{format::Fields, work_queue::state};
 use serde_json::{Value, json};
 use std::{collections::HashSet, time::Duration};
@@ -183,8 +183,8 @@ impl Edit {
                 if named(&library.labels, &Value::String(name.clone())).is_some() {
                     return Err(format!("There's a label called {name} already."));
                 }
-                if library.labels.len() >= 60 {
-                    return Err("There are 60 labels already: remove one first.".into());
+                if library.labels.len() >= MOST_LABELS {
+                    return Err(format!("There are {MOST_LABELS} labels already: remove one first."));
                 }
                 let mut id = format!("lbl_{slug}");
                 for index in 2.. {

@@ -104,6 +104,10 @@ fn keep_to_read(files: &Files, mut lost: Vec<(SharedKind, String, Value)>) -> Re
 pub(super) struct Asked {
     next: Option<Instant>,
     times: u32,
+    /// How often it was in all.
+    turn: usize,
+    /// Whether it took none of those that went together.
+    apart: bool,
 }
 
 fn edited(kind: SharedKind) -> bool {
@@ -153,6 +157,78 @@ fn sequence(link: &Link, kind: SharedKind) -> u64 {
     link.shared.get(&kind).map_or(0, |entry| entry.sequence)
 }
 
+/// Takes out of `changes` those that would break a rule of the list, which holds however it's changed: no
+/// two labels, subagents or computers go by one name, and there are only so many labels. What's there stays.
+fn keep_the_rules(link: &Link, kind: SharedKind, present: &Fields, changes: &mut BTreeMap<String, Change>) -> Result<Vec<(String, Value)>, Error> {
+    let computers = if kind == SharedKind::SetupNames { link.member_list()?.boxes } else { Vec::new() };
+    let name = |key: &str, value: &Value| match kind {
+        SharedKind::QueueLabels => value["name"].as_str().map(str::to_lowercase),
+        SharedKind::SetupSubagents => (!value.is_null()).then(|| key.to_lowercase()),
+        SharedKind::SetupNames => computers.iter().find(|peer| peer.key == key)
+            .map(|peer| crate::names::alike(&crate::names::of(&Fields::from_iter([(key.to_owned(), value.clone())]), peer))),
+        _ => None,
+    };
+    let mut lost = Vec::new();
+    loop {
+        let after: Vec<_> = present.iter().filter(|(key, _)| !changes.contains_key(*key))
+            .chain(changes.iter().map(|(key, change)| (key, &change.now)))
+            .map(|(key, value)| (key, name(key, value))).collect();
+        // (One that keeps its name makes no double, whatever else has it.)
+        let double = changes.iter().find(|(key, change)| {
+            let own = name(key, &change.now);
+            own.is_some() && own != name(key, at(present, key)) && after.iter().any(|(other, name)| other != key && *name == own)
+        });
+        let too_many = kind == SharedKind::QueueLabels && after.iter().flat_map(|(_, name)| name).count() > work_queue::MOST_LABELS;
+        let one_more = || changes.iter().rev().find(|(key, change)| too_many && !change.now.is_null() && !present.contains_key(*key));
+        let Some(key) = double.or_else(one_more).map(|(key, _)| key.clone()) else { return Ok(lost) };
+        lost.extend(changes.remove(&key).map(|change| (key, change.now)));
+    }
+}
+
+/// A subagent's new name is one added and the old one deleted. Where one isn't taken, takes out of
+/// `changes` the deletions that may belong to it: all but those whose new name is still among them.
+fn keep_the_renamed(present: &Fields, changes: &mut BTreeMap<String, Change>) -> Vec<(String, Value)> {
+    let gone: Vec<String> = changes.iter().filter(|(_, change)| change.now.is_null()).map(|(key, _)| key.clone())
+        .filter(|key| !changes.iter().any(|(other, change)| {
+            !change.now.is_null() && (other.to_lowercase() == key.to_lowercase() || &change.now == at(present, key))
+        })).collect();
+    gone.into_iter().filter_map(|key| changes.remove(&key).map(|change| (key, change.now))).collect()
+}
+
+/// The computer that `key` of `kind` is about, if it's one's own.
+fn about(kind: SharedKind, key: &str) -> Option<&str> {
+    match kind {
+        SharedKind::SetupNames => Some(key),
+        SharedKind::SetupChoices => crate::choices::whose(key),
+        _ => None,
+    }
+}
+
+/// What of `kind` goes at once. Where the main is another, two that go by themselves would each be made on
+/// the same copy of its value, and the first one taken is the end of that: so one goes at a time, another
+/// each `turn`. `apart`: the main took none of those that went together, as it does where it refuses one.
+fn round(kind: SharedKind, changes: BTreeMap<String, Change>, here: bool, apart: bool, turn: usize) -> Vec<Fields> {
+    let whole = turn % 2 == 0;
+    let changes = changes.into_iter().map(|(key, change)| (key, change.now));
+    if !edited(kind) && kind != SharedKind::SetupStarredModels {
+        // (A list goes whole: some of its changes alone could break its rules.)
+        return vec![changes.collect()];
+    }
+    // (Names go whole every other time too: two computers may have changed theirs with each other.)
+    let names = kind == SharedKind::SetupNames;
+    let turn = if names { turn / 2 } else { turn };
+    if edited(kind) && (!apart || names && whole) {
+        return vec![changes.take(64).collect()];
+    }
+    let mut each: Vec<_> = changes.map(|change| Fields::from_iter([change])).collect();
+    if here {
+        each.truncate(64);
+    } else if !each.is_empty() {
+        each = vec![each.swap_remove(turn % each.len())];
+    }
+    each
+}
+
 /// Whether both know the change `sequence` of `kind` and it isn't the same one.
 fn forked(here: &Outcomes, there: &Outcomes, kind: SharedKind, sequence: u64) -> bool {
     let of = |outcomes: &Outcomes| -> Vec<String> {
@@ -177,12 +253,7 @@ pub(super) fn note(files: &Files, before: &Link, next: &mut Link, outcomes: &Out
     let (ours_too, theirs_too) = (members(before)?, members(next)?);
     // (What's of a computer that only one of them has goes with it.)
     let of_another = |kind, key: &str| {
-        let whose = match kind {
-            SharedKind::SetupNames => Some(key),
-            SharedKind::SetupChoices => crate::choices::whose(key),
-            _ => None,
-        };
-        whose.is_some_and(|computer| ![&ours_too, &theirs_too].iter().all(|members| members.iter().any(|member| member == computer)))
+        about(kind, key).is_some_and(|computer| ![&ours_too, &theirs_too].iter().all(|members| members.iter().any(|member| member == computer)))
     };
     for kind in KINDS {
         let Some(ours) = before.shared.get(&kind) else { continue };
@@ -284,18 +355,28 @@ impl Owner {
         let count = |untold: &Untold| untold.kinds.values().map(BTreeMap::len).sum::<usize>();
         let before = count(&untold);
         let mut present = BTreeMap::new();
+        let members = self.link.member_list()?.boxes;
         for (kind, changes) in &mut untold.kinds {
             let (fields, sequence) = (fields(&self.files, &self.link, *kind)?, sequence(&self.link, *kind));
+            let mut no_place = false;
             changes.retain(|key, change| {
-                if same(*kind, at(&fields, key), &change.now) {
+                // (What's of a computer that was removed since goes with it.)
+                let removed = about(*kind, key).is_some_and(|computer| !members.iter().any(|peer| peer.key == computer));
+                if removed || same(*kind, at(&fields, key), &change.now) {
                     return false;
                 }
                 let kept = mark(&self.link, *kind, &fields, key) == change.was && change.from.is_none_or(|from| sequence <= from);
                 if !kept {
+                    no_place |= !change.now.is_null();
                     lost.push((*kind, key.clone(), change.now.clone()));
                 }
                 kept
             });
+            let mut out = keep_the_rules(&self.link, *kind, &fields, changes)?;
+            if *kind == SharedKind::SetupSubagents && (no_place || !out.is_empty()) {
+                out.extend(keep_the_renamed(&fields, changes));
+            }
+            lost.extend(out.into_iter().map(|(key, now)| (*kind, key, now)));
             present.insert(*kind, fields);
         }
         untold.kinds.retain(|_, changes| !changes.is_empty());
@@ -320,14 +401,11 @@ impl Owner {
             self.changed_alone = Asked::default();
             return Ok(None);
         }
-        // (One the main refuses takes those sent with it along: the next times each goes by itself.)
-        let alone = self.changed_alone.times > 0;
+        let (apart, turn) = (self.changed_alone.apart || self.changed_alone.times > 0, self.changed_alone.turn);
         let next = Instant::now() + AGAIN * (1 << self.changed_alone.times);
-        self.changed_alone = Asked { next: Some(next), times: self.changed_alone.times + 1 };
+        self.changed_alone = Asked { next: Some(next), times: self.changed_alone.times + 1, turn: turn + 1, apart };
         for (kind, changes) in untold.kinds {
-            let changes: Fields = changes.into_iter().take(64).map(|(key, change)| (key, change.now)).collect();
-            let each = if alone && edited(kind) { changes.into_iter().map(|change| Fields::from_iter([change])).collect() } else { vec![changes] };
-            for changes in each {
+            for changes in round(kind, changes, here, apart, turn) {
                 if let Err(error) = self.change_again(kind, &present[&kind], changes).await {
                     eprintln!("telling the main computer a setting that was changed here ({}): {error}", json!(kind));
                 }
@@ -378,12 +456,12 @@ impl Owner {
                 self.ask_queue_labels(change, reply()).await;
             }
             SharedKind::SetupStarredModels => {
-                for (star, starred) in changes.iter().take(16) {
+                for (star, starred) in &changes {
                     let Ok(star) = serde_json::from_str(star) else { continue };
-                    self.ask_model_star(model_stars::Change::here(star, !starred.is_null()), reply()).await;
+                    self.ask_model_star(model_stars::Change::here(star, !starred.is_null(), seen), reply()).await;
                 }
             }
-            SharedKind::SetupSubagents => self.change_subagents(json!(present), json!(all(changes)), reply()).await,
+            SharedKind::SetupSubagents => self.change_subagents(json!(present), json!(all(changes)), seen, reply()).await,
             SharedKind::SetupInstructions => {
                 if let Ok(kept) = serde_json::from_value::<SetupInstructions>(json!(changes)) {
                     self.instructions(kept.text, seen, reply()).await;
@@ -403,9 +481,9 @@ impl Owner {
                 let target = edits::Target { kind };
                 let view = edits::view(&self.files, &self.link, target, false)?;
                 let edit = edits::Edit::read(json!({
-                    "ref": target, "operation": fingerprint(&json!([kind, view["revision"], changes])), "baseRevision": view["revision"], "fields": changes,
+                    "ref": target, "operation": fingerprint(&json!([kind, view["revision"], seen, changes])), "baseRevision": view["revision"], "fields": changes,
                 }))?;
-                let mut outgoing = edits::Outgoing::stage(&self.files, &self.link, &self.own()?.public.clone(), edit, edits::Submitter::Computer)?;
+                let mut outgoing = edits::Outgoing::stage_for(&self.files, &self.link, &self.own()?.public.clone(), edit, edits::Submitter::Computer, seen)?;
                 self.deliver_edit(&mut outgoing).await?;
             }
         }

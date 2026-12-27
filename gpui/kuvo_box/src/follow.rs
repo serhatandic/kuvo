@@ -613,6 +613,8 @@ struct Shown {
     moved: bool,
     /// The newest page as last read, so its box sends only what changed since.
     page: Option<Arc<kuvo_wire::page::Page>>,
+    streamed: kuvo_wire::page::Turn,
+    finished: Option<kuvo_wire::page::Words>,
 }
 
 /// The transcript boundary at disconnect, before a new feed can add messages.
@@ -764,10 +766,10 @@ enum Opening {
 
 /// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
 fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>) -> Read {
-    let (session, place, known, moved, had) = {
+    let (session, place, known, moved, had, words) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
-        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved, now.page.clone())
+        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved, now.page.clone(), now.finished.take().unwrap_or_default())
     };
     // Where its box opens it in one answer, its page comes with whether it runs and its parts.
     // (One that moved since is read where it was, as before: its box there says where it went.)
@@ -777,7 +779,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     };
     let opened = match opened {
         Some(opened) => Some(Ok(opened)),
-        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation_on(&session, READ, computer, had.as_deref()) {
+        None if !moved && client.advertised(messages::OPEN) => match client.open_after_turn(&session, READ, computer, had.as_deref(), &words) {
             Ok(opened) if !opened.is_at(location, place) => {
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
@@ -1138,7 +1140,10 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         Some(Opening::Separate(page, _)) => parts.retain_for(&page.data),
         None => {}
     }
-    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts, live: false, unheard: false, moved: false, page: None }));
+    let shown = Arc::new(Mutex::new(Shown {
+        conversation, during: None, reconnecting: None, parts, live: false, unheard: false, moved: false, page: None,
+        streamed: Default::default(), finished: None,
+    }));
     let newest = shown.clone();
     *wants.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(messages::Reader {
         client: client.clone(),
@@ -1187,6 +1192,11 @@ fn watch_conversation(client: &BoxClient, location: &messages::Location, session
                     wants_events.change(|wanted| wanted.check_turn = true);
                 }
                 let connected = event["type"] == "server.connected";
+                if event["data"]["sessionID"] == now.conversation.session
+                    && let Some(words) = now.streamed.event(&event)
+                {
+                    now.finished = Some(words);
+                }
                 let applied = now.conversation.apply(&event);
                 if applied != Applied::Nothing
                     && let Some(during) = now.during.as_mut()
