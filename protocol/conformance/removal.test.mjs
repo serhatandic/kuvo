@@ -13,7 +13,7 @@ import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, localRelay
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
-import { savedChanges } from "./queue-store.mjs";
+import { refuseSaves, savedChanges, savedState } from "./queue-store.mjs";
 
 const fromMac = { "x-kuvo-from": "mac" };
 const applicant = process.env.KUVO_CONFORMANCE_JOIN_BIN
@@ -610,11 +610,15 @@ test("an app-owned Mac member clears its identity after detach and acknowledges 
   skip: process.platform !== "darwin", timeout: 55000,
 }, t => appOwnedWipe(t, true));
 
+test("a Mac member's wipe requested before the main opens its empty queue finishes without another request", {
+  skip: process.platform !== "darwin", timeout: 55000,
+}, t => appOwnedWipe(t, true, { opening: true }));
+
 test("the installer finishes an authorized stopped Mac wipe without its helper", {
   skip: process.platform !== "darwin", timeout: 55_000,
 }, t => appOwnedWipe(t, false, { resumeWithoutHelper: true }));
 
-async function appOwnedWipe(t, member, { resumeWithoutHelper = false } = {}) {
+async function appOwnedWipe(t, member, { resumeWithoutHelper = false, opening = false } = {}) {
   const root = fs.realpathSync(scratch());
   const env = isolatedEnv(root);
   const binary = boxBinary();
@@ -739,14 +743,25 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
   }, () => `The app did not load its setup. ${resident.log()}`, 15000);
   const { setup, you } = before.json;
   let ask = (...args) => request(record, ...args);
+  let allowMain;
   if (member) {
+    const queue = path.join(studio.home, "run", "work-queue");
+    // Studio can hold the setup lease before its Work Queue has caught up.
+    if (opening) allowMain = refuseSaves(queue, "state", "NEW.name = 'main'");
     ask = studio.connect(await studio.start().ready());
     await until(() => leases.leaseFor(setup), "The main did not acquire the relay lease.");
+    if (!opening) await until(() => savedState(queue, "main")?.ready, "Studio did not take over its Work Queue.");
   }
   const route = `kuvo/computers/${you.key}/${member ? "unlink-and-wipe" : "unlink"}`;
   const requested = await ask("POST", route, { operation }, fromMac);
   assert.equal(requested.status, 200, requested.text);
-  assert.equal(requested.json.removal?.state, "wipe-pending", requested.text);
+  if (opening) {
+    assert.deepEqual(requested.json.removal, { state: "handing-over", accessRemoved: false }, requested.text);
+    assert.equal(fs.readFileSync(work, "utf8"), "old app data");
+    allowMain();
+  } else {
+    assert.equal(requested.json.removal?.state, "wipe-pending", requested.text);
+  }
   assert.equal(requested.json.offer, undefined, requested.text);
   const bundle = path.join(root, "Fixture.app");
   write(path.join(bundle, "Contents", "Info.plist"),
