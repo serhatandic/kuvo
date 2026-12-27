@@ -3332,11 +3332,12 @@ test("a conversation stays home while its background work is running", { timeout
   assert.equal(agentSessionIds(there).length, 0);
 });
 
-test("an unavailable destination or missing sign-in refuses before work is held", {
-  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
+test("a legacy destination refuses a missing sign-in before work is held", {
+  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"
+    || !process.env.KUVO_LEAD_BIN && "Provide the released box",
 }, async t => {
   const { computer, relay } = await agentBench(t);
-  const here = await computer("account-source"), there = await computer("account-target");
+  const here = await computer("account-source"), there = await computer("account-target", boxBinary(process.env.KUVO_LEAD_BIN));
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const codec = await testMail(t), incoming = mailBetween(relay, codec, there, here);

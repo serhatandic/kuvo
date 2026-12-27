@@ -511,6 +511,21 @@ impl Carrying {
         queued: BTreeSet<String>,
         chat: bool,
     ) -> io::Result<Placement> {
+        self.place_on(from, keep, directory, root, sessions, rewritten, queued, chat, false).await
+    }
+
+    pub async fn place_on(
+        &self,
+        from: &Path,
+        keep: &Path,
+        directory: &Path,
+        root: &str,
+        sessions: &[String],
+        rewritten: BTreeMap<String, Vec<Value>>,
+        queued: BTreeSet<String>,
+        chat: bool,
+        waits: bool,
+    ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
         let mut verified = tokio::task::spawn_blocking(move || manifest(&path, &id)).await??;
@@ -541,7 +556,12 @@ impl Carrying {
             let Some(provider) = Provider::of_model(&name) else {
                 continue;
             };
-            if let Some(entry) = pick_account(&roster, &provider).await.entry() {
+            let entry = if waits && roster.find(&provider).is_some() {
+                roster.find(&provider)
+            } else {
+                pick_account(&roster, &provider).await.entry()
+            };
+            if let Some(entry) = entry {
                 hosts.insert(
                     name,
                     (entry.account.provider().to_string(), entry.agent.clone()),

@@ -22,6 +22,65 @@ pub struct Accounts {
     pub unread: Option<String>,
 }
 
+impl Accounts {
+    /// A current account row can explain a destination before a move starts.
+    /// The destination independently checks its own credentials during the move.
+    pub fn need(&self, id: &str) -> Option<kuvo_engine::signed::Need> {
+        use kuvo_engine::signed::{Account, First, Need, Side, Why};
+        let row = self.rows.iter().find(|row| row["id"] == id)?;
+        if row["metadata"]["unchecked"] == true || row["section"] == "addCodingAgent" { return None; }
+        let first = match row["state"].as_str()? {
+            "notInstalled" => First::Install,
+            "signedOut" | "ended" => First::SignIn,
+            _ => return None,
+        };
+        let name = row["name"].as_str()?;
+        Some(Need {
+            account: Account { id:id.into(), name:name.into(), short_name:name.split(" · ").next()?.into(),
+                label:row["metadata"]["label"].as_str().map(str::to_owned) },
+            side: if row["side"] == "engine" { Side::Engine } else { Side::Agents },
+            first,
+            why: if row["state"] == "ended" { Why::Ended } else { Why::Never },
+        })
+    }
+
+    /// Signed-out providers have no individual row. Only use the source's
+    /// provider name where the destination has finished its own reading.
+    pub(crate) fn need_for_move(
+        &self,
+        source: &Local,
+        provider: &str,
+        model: &str,
+        nobody: bool,
+    ) -> Option<kuvo_engine::signed::Need> {
+        use kuvo_engine::signed::{Account, First, Need, Side, Why};
+        if self.rows.iter().any(|row| row["id"] == provider) {
+            return self.need(provider);
+        }
+        if self.unread.is_some() && !nobody {
+            return None;
+        }
+        let agent = self.rows.iter().find(|row| row["id"] == kuvo_agents::accounts::AgentKind::OpenCode.provider())?;
+        if agent["section"] == "addCodingAgent" || agent["metadata"]["unchecked"] == true || agent["state"] == "unchecked" {
+            return None;
+        }
+        let offered = &source.models.as_ref()?.catalog.offered.models;
+        let entry = offered.iter().find(|row| row.provider_id == provider && row.id == model)?;
+        if entry.free == Some(true) {
+            return None;
+        }
+        let row = source.accounts.as_ref()?.rows.iter().find(|row|
+            row["id"] == provider && row["side"] == "engine" && row["state"] == "signedIn")?;
+        let name = row["name"].as_str()?;
+        Some(Need {
+            account: Account { id: provider.into(), name:name.into(), short_name:name.into(), label:None },
+            side: Side::Engine,
+            first: if agent["state"] == "notInstalled" { First::Install } else { First::SignIn },
+            why: Why::Never,
+        })
+    }
+}
+
 /// The most common sign-ins this computer lacks, derived from the existing
 /// account rows. A missing list cannot establish that nobody uses an account.
 pub fn elsewhere(computers: &[Told]) -> Option<Vec<Value>> {

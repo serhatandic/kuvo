@@ -1041,6 +1041,13 @@ every client, and with no client connected.
   send messages for the first account signed in here.
 - `GET kuvo/accounts/catalog?used=1` may include `usedElsewhere`, up to six account IDs and
   their sides, most computers first. Empty means none, omitted means still unknown.
+- `sign-in.waits` covers the account, queue, picker and creation fields above. A waiting bot
+  says `needsYou`. Its first unattended arrival or interrupted turn gets one notice. The latest
+  occurrence of a repeating wake replaces its previous text in place. Group attention can include
+  `open: {session}` for that bot. A move offers `needs` beside the confirmation where its target
+  can wait. Only a source that sees this feature on the destination adds `signInWaits: true` to
+  its existing check. The destination checks its own account and may then accept with `needs`.
+  A pair that includes an earlier version keeps its previous account checks.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

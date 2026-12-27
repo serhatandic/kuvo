@@ -870,6 +870,10 @@ impl Engine {
 }
 
 impl AgentMove {
+    pub async fn model_needs(&self, model: &Value) -> Option<Value> {
+        self.engine.model_needs(model).await
+    }
+
     pub async fn prepare(&self, session: &str) -> Result<(), MoveEngineError> {
         self.source
             .prepare_move(session)

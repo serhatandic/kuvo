@@ -23,6 +23,8 @@ pub(super) struct Stop {
     failed: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    told: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot: Option<String>,
 }
@@ -44,10 +46,6 @@ impl Queue {
 }
 
 impl Stop {
-    pub(super) fn shown(&self) -> Value {
-        self.need.shown(true, self.bot.as_deref(), None)
-    }
-
     fn refuses(&self, model: &ModelRef, identity: Option<&str>) -> bool {
         self.need.account.id == model.provider
             && self
@@ -203,6 +201,7 @@ pub(crate) async fn check(
     };
     let stop = Stop {
         need,
+        told: prior.is_some_and(|stop| stop.told),
         bot,
         failed,
         since: prior
@@ -230,7 +229,144 @@ pub(crate) async fn check(
     Ok(true)
 }
 
+impl Queue {
+    fn wake_name(&self) -> Option<String> {
+        self.waiting.iter().find_map(|row| {
+            let metadata = row.prompt.metadata.as_ref()?;
+            metadata.pointer("/kuvo/wake/occurrence")?;
+            super::wake_summary(&row.prompt.text, Some(metadata))
+        })
+    }
+
+    pub(super) fn need_words(&self, stop: &Stop) -> Value {
+        stop.need
+            .shown(true, stop.bot.as_deref(), self.wake_name().as_deref())
+    }
+}
+
+pub struct SignInNotice {
+    pub session: String,
+    pub since: u64,
+    pub name: String,
+    pub detail: String,
+}
+
 impl Engine {
+    /// The repeating wake keeps its existing message ID and position. It
+    /// cannot cross a handoff, removal, Stop or move.
+    pub(crate) async fn update_waiting_wake(
+        &self,
+        session: &str,
+        id: String,
+        note: String,
+        summary: Option<String>,
+    ) -> io::Result<bool> {
+        let _turn = self.turn(session).await;
+        let _admitted = crate::session_move::admit(self, session, None)
+            .await
+            .map_err(|_| io::Error::other("Conversation is moving"))?;
+        let (_, replaced) = self
+            .queues
+            .change(session, false, move |queue, _| {
+                if !queue.held_for_sign_in() {
+                    return Ok(false);
+                }
+                let Some(row) = queue
+                    .waiting
+                    .iter_mut()
+                    .find(|row| row.id == id && !row.edit_hold)
+                else {
+                    return Ok(false);
+                };
+                let prompt = std::sync::Arc::make_mut(&mut row.prompt);
+                let Some(wake) = prompt
+                    .metadata
+                    .as_mut()
+                    .and_then(|m| m.pointer_mut("/kuvo/wake"))
+                    .and_then(Value::as_object_mut)
+                else {
+                    return Ok(false);
+                };
+                wake.remove("summary");
+                if let Some(summary) = summary {
+                    wake.insert("summary".into(), summary.into());
+                }
+                prompt.text = format!("{}{note}", crate::wake_port::WAKE_MARKER);
+                row.text = note;
+                Ok(true)
+            })
+            .await?;
+        Ok(replaced)
+    }
+
+    pub fn waits_for_sign_in(&self, session: &str) -> bool {
+        self.queues.sign_in_waiting(session)
+    }
+
+    /// Only unattended arrivals have bell news. A person's own messages use
+    /// the conversation bar, even when several arrive together.
+    pub async fn sign_in_notices(&self) -> Vec<SignInNotice> {
+        let Ok(index) = self.queues.index().await else {
+            return vec![];
+        };
+        let mut pending = Vec::new();
+        for (session, queue) in index {
+            let Some(stop) = queue
+                .sign_in()
+                .filter(|stop| !stop.told && !queue.unread_sign_in)
+            else {
+                continue;
+            };
+            let wake = queue.wake_name();
+            if !stop.interrupted
+                && wake.is_none()
+                // A sender label alone could be Kuvo introducing a new bot.
+                && !queue.waiting.iter().any(|row| {
+                    let prompt = &row.prompt;
+                    !kuvo_store::message_origin::from_person(&prompt.text, prompt.metadata.as_ref())
+                        && super::sender(&prompt.text, prompt.metadata.as_ref()).is_some()
+                })
+            {
+                continue;
+            }
+            let name = match &stop.bot {
+                Some(name) => name.clone(),
+                None => self
+                    .work_engine()
+                    .session_data(&session)
+                    .await
+                    .ok()
+                    .and_then(|header| header["title"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "A conversation".to_owned()),
+            };
+            let detail = wake
+                .map(|wake| format!("{wake} waits for it."))
+                .unwrap_or_else(|| format!("Sign in to {} to go on.", stop.need.account.name));
+            pending.push(SignInNotice {
+                session,
+                since: stop.since,
+                name,
+                detail,
+            });
+        }
+        pending
+    }
+
+    pub async fn sign_in_notice_kept(&self, session: &str, since: u64) {
+        let _ = self
+            .queues
+            .put(session, move |queue| {
+                if let Some(stop) = queue
+                    .sign_in_stop
+                    .as_mut()
+                    .filter(|stop| stop.since == since)
+                {
+                    stop.told = true;
+                }
+            })
+            .await;
+    }
+
     /// The existing account observer calls this after reading the local
     /// sign-ins. No new timer, client subscription or peer publication.
     pub async fn signed_in_again(&self, provider: &str, began: u64) {
@@ -272,7 +408,7 @@ impl Engine {
         {
             let model: ModelRef = serde_json::from_value(model.clone()).ok()?;
             return match self.sign_in_reading(&model, Some(session)).await? {
-                Reading::Missing(_) => Some(stop.shown()),
+                Reading::Missing(_) => Some(saved.need_words(stop)),
                 Reading::Ready(_, identity)
                     if stop.refuses(
                         &model,
@@ -283,7 +419,7 @@ impl Engine {
                             .as_deref(),
                     ) =>
                 {
-                    Some(stop.shown())
+                    Some(saved.need_words(stop))
                 }
                 _ => None,
             };

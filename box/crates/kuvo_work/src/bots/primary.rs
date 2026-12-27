@@ -328,7 +328,9 @@ impl Bots {
         tokio::spawn(async move {
             let mut peers = bots.inner.peers.clone();
             let mut changes = bots.changes();
+            let mut holds = bots.inner.engine.work_engine().limit_changes();
             let mut sessions = bots.inner.sessions.clone();
+            bots.sign_in_notices().await;
             loop {
                 let snapshot = bots.clone();
                 let Ok(completed) = tokio::task::spawn_blocking(move || snapshot.update_primary_checklists()).await else {
@@ -350,10 +352,35 @@ impl Bots {
                     _ = tokio::time::sleep(lapses.unwrap_or_default()), if lapses.is_some() => {},
                     result = peers.changed() => if result.is_err() { break; },
                     result = changes.changed() => if result.is_err() { break; },
+                    result = holds.changed() => {
+                        if result.is_err() { break; }
+                        bots.changed();
+                        bots.sign_in_notices().await;
+                    },
                     result = sessions.changed() => if !result { break; },
                 }
             }
         })
+    }
+
+    async fn sign_in_notices(&self) {
+        let Some(notices) = self.notices() else { return };
+        let computer = self.inner.peers.view().roster.local().name;
+        for wait in self.inner.engine.sign_in_notices().await {
+            let session = wait.session.clone();
+            let notice = crate::notices::Notice {
+                title: format!("{} needs a sign-in on {computer}", wait.name),
+                category: "blocked".into(),
+                thread: Some(wait.session.clone()),
+                body: Some(wait.detail),
+                data: serde_json::Map::from_iter([("session".into(), json!(session))]),
+                ..Default::default()
+            };
+            let kept = notices.apart(move |notices| notices.sign_in_wait(notice, &session, wait.since)).await;
+            if kept == Some(true) {
+                self.inner.engine.sign_in_notice_kept(&wait.session, wait.since).await;
+            }
+        }
     }
 
     /// Chief made with no model of its own (no agent signed in as it was made) gets this

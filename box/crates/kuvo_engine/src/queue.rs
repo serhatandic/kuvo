@@ -615,7 +615,7 @@ impl Queue {
             }).collect::<Vec<_>>());
         }
         if let Some(stop) = self.sign_in().filter(|_| !self.unread_sign_in) {
-            value["needs"] = stop.shown();
+            value["needs"] = self.need_words(stop);
         }
         if self.is_paused() {
             if let Some(line) = self.limit_line(home) {
@@ -1812,8 +1812,34 @@ pub(crate) async fn pack_move(
         if ids.values().collect::<HashSet<_>>().len() != ids.len() {
             return Err(MoveEngineError::WaitingQueue);
         }
+        // Only the local sign-in stop stays behind. The regular move format
+        // carries an interrupted turn as one queued continuation, or the
+        // messages that will continue it. Old work still needs a human.
+        let held_by = if let Some(stop) = state.sign_in() {
+            if stop.interrupted && waiting.is_empty() {
+                let message = limit::continuation(engine, "Go on with what you were doing before the move.")
+                    .map_err(MoveEngineError::UnreadableQueue)?;
+                waiting.push(CarriedWaiting {
+                    shown: Waiting {
+                        id: message.id.clone(),
+                        text: message.text.clone(),
+                        from: Some("Kuvo".into()),
+                        at: stop.since,
+                        ..Default::default()
+                    },
+                    message,
+                });
+            }
+            let now = disk::now();
+            let old = now.saturating_sub(stop.since) > limit::OLD || limit::waited_too_long(&state, now);
+            old.then_some(HeldBy::Age)
+        } else if state.held_for_sign_in() {
+            limit::waited_too_long(&state, disk::now()).then_some(HeldBy::Age)
+        } else {
+            state.held_by
+        };
         let carried = CarriedQueue {
-            held_by: state.held_by,
+            held_by,
             held: state
                 .held
                 .iter()

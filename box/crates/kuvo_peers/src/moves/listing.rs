@@ -459,6 +459,7 @@ pub(crate) fn register_start(
             let waits = if busy { super::TURN_RUNS } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo’s trash folder" };
             let accepted = checkpointed(&look.run);
+            let accounts = view.accounts(look.now());
             let places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {
                 let key = kuvo_wire::keys::encode(&peer.key);
                 let entry = view.announced.get(&key);
@@ -503,10 +504,23 @@ pub(crate) fn register_start(
                         message.push_str(&format!(" Its unanswered questions stay on {source}."));
                     }
                     message.push_str(&format!(" Vault items, integrations and browser sign-ins stay on {source}. The original goes to {trash} on {source}."));
-                    json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm": {
+                    let nobody = view.lists.get(&peer.key).is_some_and(|copy| copy.value.agent_signed_in == Some(false));
+                    let need = accounts.iter().find(|t| t.origin.computer.id == key && !t.checking && !t.older
+                        && view.advertises(&peer.key, "sign-in.waits") && !t.origin.standing.away())
+                        .and_then(|t| t.accounts.as_ref())
+                        .and_then(|accounts| model.iter().chain(sides.iter().filter_map(|side| side.model.as_ref()))
+                            .find_map(|model| accounts.need_for_move(&view.local, &model.provider, &model.id, nobody)));
+                    if let Some(need) = &need {
+                        message.push_str(&format!(" {} isn’t signed in on {name} yet, so {what} waits there until you sign in.", need.account.name));
+                    }
+                    let mut place = json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm": {
                         "title":if kind==super::Kind::Bot{format!("Move “{what}” to {name}?")}else{format!("Move {what} to {name}?")}, "label":"Move",
                         "message":message,
-                    }})
+                    }});
+                    if let Some(need) = need {
+                        place["needs"] = need.shown(false, None, None);
+                    }
+                    place
                 }
             }).collect();
             let answer = if stays.sessions != 0 || stays.asks != 0 || stays.agent.is_some() || stays.starts_over.is_some() {

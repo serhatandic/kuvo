@@ -105,7 +105,14 @@ impl QueueStore {
     pub(super) fn checked(&self, session: &str, current: bool) {
         let mut known = locked(&self.checked);
         let changed = if current { known.insert(session.to_owned()) } else { known.remove(session) };
-        if changed { self.notify(); }
+        if changed {
+            self.notify();
+            self.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+    }
+
+    pub(super) fn sign_in_waiting(&self, session: &str) -> bool {
+        locked(&self.checked).contains(session)
     }
 
     fn read_queue(&self, db: &Connection, session: &str) -> Result<Queue, Error> {
@@ -228,7 +235,8 @@ impl QueueStore {
                     locked(&store.checked).remove(&id);
                 }
                 store.notify();
-                if before.limit_stop != queue.limit_stop || before.limit_stop.is_some() && before.is_paused() != queue.is_paused() {
+                if before.sign_in_stop != queue.sign_in_stop || queue.held_for_sign_in() && before.waiting != queue.waiting
+                    || before.limit_stop != queue.limit_stop || before.limit_stop.is_some() && before.is_paused() != queue.is_paused() {
                     store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
                 }
             }

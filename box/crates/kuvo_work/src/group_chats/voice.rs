@@ -76,6 +76,14 @@ impl GroupChatVoice {
             .map_err(unavailable)
     }
 
+    /// The group can ask its next member while this one needs a sign-in.
+    /// Never leave a prompt that might answer a grant after it has ended.
+    async fn signed_out(&self, key: &GrantKey) -> bool {
+        if self.engine.waits_for_sign_in(&key.conversation) { return true; }
+        let Ok(header) = self.engine.work_engine().session_data(&key.conversation).await else { return false };
+        self.engine.needs_here(&header["model"], Some(&key.conversation)).await.is_some()
+    }
+
     async fn deliver(&self, grant: Grant, mut page: ReadPage) -> Reply<()> {
         let key = &grant.key;
         self.check(key).await?;
@@ -113,6 +121,7 @@ impl GroupChatVoice {
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changes = source.message_changes().ok_or(GroupChatError::Unsupported)?;
         if !source.has_message(&key.conversation, &key.prompt).await? {
+            if self.signed_out(key).await { return Ok(()); }
             agents
                 .tell(
                     &key.conversation,
@@ -133,19 +142,31 @@ impl GroupChatVoice {
                 .await
                 .map_err(unavailable)?;
         }
+        let mut holds = self.engine.work_engine().limit_changes();
         // Queue acceptance alone does not advance the host's read cursor. A busy
         // conversation gets to it after its own work, however long that takes.
         loop {
             changes.borrow_and_update();
+            holds.borrow_and_update();
             if source.has_message(&key.conversation, &key.prompt).await? {
                 return Ok(());
             }
-            changes.changed().await.map_err(unavailable)?;
+            // A busy member's sign-in can end after the command was queued.
+            if self.engine.waits_for_sign_in(&key.conversation)
+                && agents.withdraw(&key.conversation, &key.prompt).await.map_err(unavailable)?
+            {
+                return Ok(());
+            }
+            tokio::select! {
+                change = changes.changed() => change.map_err(unavailable)?,
+                change = holds.changed() => change.map_err(unavailable)?,
+            }
         }
     }
 
     async fn settle(&self, key: GrantKey) -> Reply<TurnEnd> {
         self.check(&key).await?;
+        if self.signed_out(&key).await { return Ok(Settlement::Unavailable.into()); }
         turn_end(&self.engine, &key.conversation, &key.prompt).await
     }
 }
@@ -417,6 +438,7 @@ mod tests {
     // The agent's input and model list are scripted. The engine, native
     // transcript, queue, bot directory and tool dispatch run in a scratch home.
     struct Agent {
+        signed_out: std::sync::atomic::AtomicBool,
         store: SessionStore,
         sent: Mutex<Vec<(String, bool)>>,
         running: watch::Sender<Arc<BTreeSet<String>>>,
@@ -525,6 +547,16 @@ mod tests {
     }
 
     impl kuvo_engine::AgentModelSource for Agent {
+        fn sign_in<'a>(&'a self, id: &'a str) -> kuvo_engine::CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
+            use kuvo_engine::signed::{Account, First, Need, Reading, Side, Why};
+            Box::pin(async move {
+                Ok(self.signed_out.load(std::sync::atomic::Ordering::Relaxed).then(|| Reading::Missing(Need {
+                    account: Account { id: id.into(), name: "Test".into(), short_name: "Test".into(), label: None },
+                    first: First::SignIn, side: Side::Agents, why: Why::Never,
+                })))
+            })
+        }
+
         fn catalog(&self, _: bool) -> kuvo_engine::CatalogRead<'_, kuvo_engine::AgentCatalog> {
             Box::pin(async {
                 Ok(kuvo_engine::AgentCatalog {
@@ -623,6 +655,7 @@ mod tests {
         std::fs::write(home.join(format!("bots/{bot}/session")), lead).unwrap();
         let store = SessionStore::new(home.join("agents/sessions"));
         let agent = Arc::new(Agent {
+            signed_out: Default::default(),
             store: store.clone(),
             sent: Default::default(),
             page_read: Default::default(),
@@ -746,6 +779,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(settled.unwrap(), Settlement::Failed.into());
+    }
+
+    #[tokio::test]
+    async fn a_member_without_a_sign_in_does_not_keep_the_floor() {
+        let (_root, _peers, work, agent, _store) = setup().await;
+        let voice = work.group_chat_voice();
+        let computer = work.group_chat_computer().unwrap();
+        let key = GrantKey {
+            group_chat: GroupChatRef { host: computer.clone(), id: "group_chat_test".parse().unwrap() },
+            revision: 1, grant: "speak".into(), member: MemberId::Session("ses_existing".into()),
+            computer, conversation: "ses_existing".into(), prompt: "msg_speak".into(),
+        };
+        agent.signed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(voice.follow(key).await.unwrap(), Settlement::Unavailable.into());
     }
 
     #[tokio::test]

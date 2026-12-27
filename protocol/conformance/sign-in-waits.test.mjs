@@ -305,3 +305,117 @@ test("a bot and a session can wait for their first model through a restart", { t
   await box.idles(made.bot.session, 2);
   assert.equal(box.sent("turn/start").length, 4);
 });
+
+import { setWakes, wakesOf } from "./wakes.mjs";
+import { seedCodexSession } from "./codex.mjs";
+
+test("a bot with a person's waiting message shows the sign-in without a notice", { timeout: 60000 }, async t => {
+  const box = await scriptedCodex({ signedIn:null });
+  t.after(() => box.close());
+  write(path.join(box.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
+  write(path.join(box.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+  await box.start();
+  const {bot} = await read(box, "bots", { name:"Mira", model:{providerID:provider, id:"gpt-test"}, waits:true }, 201);
+  await send(box, bot.session, "WaitHere");
+  const held = await listing(box, bot.session, 1);
+  assert.match(held.needs.words, /Mira starts on this/);
+  const row = await until(async () => {
+    const found = (await read(box, "bots")).bots.find(row => row.id === bot.id);
+    return found?.now?.state === "needsYou" && found;
+  }, "The waiting bot did not ask for a sign-in");
+  assert.equal(row.line.waiting, "Needs a sign-in");
+  const notices = (await read(box, "notices")).notices.filter(row => row.notice.data?.session === bot.session);
+  assert.deepEqual(notices.map(row => row.notice.title), []);
+  assert.equal(box.sent("turn/start").length, 0);
+});
+
+test("three rounds of one waiting wake-up leave one notice and the newest words", {timeout: 120000}, async t => {
+  const box = await scriptedCodex({ signedIn: null });
+  t.after(() => box.close());
+  const id = "ses_threeRounds";
+  box.seed(id);
+  const folder = path.join(box.home, "wakes", id);
+  write(path.join(folder, "session"), id);
+  write(path.join(folder, "directory"), box.home);
+  const due = round => (Math.floor(Date.now() / 1000) - 20 + round) + "-Often1-1d";
+  write(path.join(folder, "wakes", due(1)), "Round 1");
+  await box.start();
+  const notices = async () => (await read(box, "notices")).notices
+    .filter(row => row.notice.data?.session === id && row.notice.title.includes("needs a sign-in"));
+  for (let round = 1; round <= 3; ++round) {
+    if (round > 1) setWakes(box.home, id, { wakes:{[due(round)]:"Round " + round} });
+    await until(() => wakesOf(box.home, id).wakes[0]?.due > Date.now() / 1000, () => box.log(), 20000);
+    const held = await listing(box, id, 1);
+    assert.equal(held.items[0].words, "Round " + round);
+    assert.match(held.needs.words, /is waiting/);
+    await until(async () => (await notices()).length > 0, () => box.log(), 20000);
+    assert.equal((await notices()).length, 1);
+    await box.stop();
+    await box.start();
+  }
+  signIn(box);
+  await box.idles(id);
+  assert.equal(box.sent("turn/start").length, 1);
+  assert.ok(JSON.stringify(box.sent("turn/start")).includes("Round 3"));
+  assert.equal((await notices()).length, 1);
+});
+
+for (const older of ["", "source", "destination"]) test(older
+  ? "beta 105 as " + older + " keeps the existing move refusal for a missing sign-in"
+  : "a move to an unsigned computer carries the model and waits on arrival", {
+    timeout: 120000, skip: older && !process.env.KUVO_LEAD_BIN ? "Supply beta 105 as KUVO_LEAD_BIN" : false,
+  }, async t => {
+  const { computer, relay } = await bench(t, {agents:true});
+  const old = older && boxBinary(process.env.KUVO_LEAD_BIN);
+  const here = await computer("Studio", older === "source" ? old : undefined);
+  const there = await computer("Sandbox", older === "destination" ? old : undefined);
+  const {member} = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  for (const box of [here, there]) {
+    const root = box.agents.root;
+    standInCodex(root, {signedIn:older && box === here ? "chatgpt" : null});
+    Object.assign(box.env, {CODEX_HOME:path.join(root, ".codex"), KUVO_CODEX_ROOT:root});
+  }
+  const id = "ses_movesSignedOut";
+  const directory = path.join(here.home, "chats");
+  fs.mkdirSync(directory, {recursive:true});
+  seedCodexSession(here.home, id, {directory, metadata:{kuvo:{chat:directory}}});
+  const [a, b] = [here.start(), there.start()];
+  [here.listener, there.listener] = await Promise.all([a.ready(), b.ready()]);
+  const logs = () => a.log() + "\n" + b.log();
+  const place = await until(async () => {
+    const answer = await read(here, "moves/places?kind=chat&id=" + id);
+    return answer.places.find(row => row.key === member.key && row.ok && (older || row.needs));
+  }, logs, 30000);
+  if (older) {
+    assert.equal(place.needs, undefined);
+  } else {
+    assert.equal(place.needs.account.id, provider);
+    assert.match(place.confirm.message, /until you sign in\.$/);
+    assert.equal((await send(here, id, "BeforeMove")).waits, true);
+    await listing(here, id, 1);
+  }
+  const started = await read(here, "moves", {kind:"chat", id, to:member.key, receipt:true}, 202);
+  const done = await until(async () => {
+    const result = await read(here, "moves/receipt?id=" + started.move.id);
+    return ["done", "failed"].includes(result.state) && result;
+  }, logs, 60000);
+  if (older) {
+    assert.equal(done.state, "failed", JSON.stringify(done));
+    assert.match(done.message, /sign.?in|signed in/i);
+    assert.equal((await state(here, id)).model.providerID, provider);
+    return;
+  }
+  assert.equal(done.state, "done", JSON.stringify(done));
+  assert.equal((await state(there, id)).model.providerID, provider);
+  await until(async () => (await queue(there, id)).needs?.account.id === provider, logs, 30000);
+  assert.equal((await send(there, id, "AfterMove")).waits, true);
+  const held = await listing(there, id, 2);
+  assert.deepEqual(held.items.map(row => row.words), ["BeforeMove", "AfterMove"]);
+  signIn(there);
+  const rows = await until(async () => {
+    const rows = await there.agents.rows(there.listener, id);
+    return rows.filter(row => row.type === "idle" && row.outcome !== "failed").length === 2 && rows;
+  }, logs, 30000);
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["BeforeMove", "AfterMove"]);
+});

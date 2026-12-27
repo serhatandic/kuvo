@@ -75,6 +75,12 @@ impl Session {
             Self::Agent(_) => Ok(()),
         }
     }
+    pub(super) async fn model_needs(&self, model: &Value) -> Option<Value> {
+        match self {
+            Self::Agent(port) => port.sessions.model_needs(model).await,
+        }
+    }
+
     pub(super) async fn destination_account(
         &self,
         provider: &str,

@@ -702,6 +702,15 @@ produce one 238,194-byte JSON array (the newest names only), measured after enco
 reply in `only_the_newest_names_are_sent_once_for_a_full_catalog`. The containing key adds 12
 bytes. This uses the existing account and model lists. No new subscription or background traffic.
 
+### Moving to a computer without a sign-in
+
+A move between two computers with `sign-in.waits` adds 19 bytes to the existing
+check. Its reply adds one `needs` when applicable, 174 bytes for the Codex example.
+Neither addition includes history. The test
+`sign_in_costs_one_flag_and_one_answer_even_with_many_side_chats` measures JSON
+before compression with 0 and 2,000 side chats. Earlier computers get neither
+addition. There is no extra round trip or traffic while a conversation waits.
+
 ## Insights with the screen closed
 
 `usage-on-demand.test.mjs` starts two real residents on a private relay with
