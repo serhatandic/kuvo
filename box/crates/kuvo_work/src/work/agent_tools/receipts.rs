@@ -20,7 +20,7 @@ use tokio::sync::OwnedMutexGuard;
 const WAIT: Duration = Duration::from_secs(35);
 
 /// The tools a call of which, cut short, is gone on with rather than refused.
-const RECOVERS: &[&str] = &["send_message", "start_session"];
+const RECOVERS: &[&str] = &["send_message", "start_session", "mac_ask"];
 /// The tools whose call, cut short, may have run its command.
 const COMMANDS: &[&str] = &["schedule_wake_up", "watch_for_change", "cancel_wake_up", "user_at_computer", "kuvo-wake"];
 

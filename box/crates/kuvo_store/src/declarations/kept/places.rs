@@ -353,6 +353,7 @@ pub const KEPT: &[Kept] = &[
     each("run/library/peers/*.json", 4 * MB, COMPUTER),
     each("run/peers/*/reads/*.json", 4 * MB, "100 newer ones are kept, or the computer is removed"),
     each("run/primary-bots/*.json", 4, "Never: it says which bots were a setup's first"),
+    each("run/mac-asks/*.json", 4, "One per waiting conversation and permission until answered or stopped, and one decision per permission"),
     each("run/proposals/*.json", 1024, "3 days after it's answered"),
     each("run/undone/*.json", 1024, CONVERSATION),
     each("run/waiting/*.json", 32 * MB, OLD),

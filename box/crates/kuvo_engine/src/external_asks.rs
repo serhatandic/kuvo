@@ -18,6 +18,7 @@ pub enum ExternalCard {
     Vault(VaultCard),
     Reset(PermissionCard),
     Project(PermissionCard),
+    Mac(PermissionCard),
     Browser(PermissionCard),
     SignIn(SignInCard),
     Proposal(ProposalCard),
@@ -29,7 +30,7 @@ impl ExternalCard {
             Self::Vault(card) => &card.id,
             Self::SignIn(card) => &card.id,
             Self::Proposal(card) => &card.id,
-            Self::Reset(card) | Self::Project(card) | Self::Browser(card) => &card.id,
+            Self::Reset(card) | Self::Project(card) | Self::Mac(card) | Self::Browser(card) => &card.id,
         }
     }
 
@@ -38,7 +39,7 @@ impl ExternalCard {
             Self::Vault(card) => &card.session,
             Self::SignIn(card) => &card.session,
             Self::Proposal(card) => &card.session,
-            Self::Reset(card) | Self::Project(card) | Self::Browser(card) => &card.session,
+            Self::Reset(card) | Self::Project(card) | Self::Mac(card) | Self::Browser(card) => &card.session,
         }
     }
 
@@ -47,7 +48,7 @@ impl ExternalCard {
             Self::Vault(card) => serde_json::json!(card),
             Self::SignIn(card) => serde_json::json!(card),
             Self::Proposal(card) => serde_json::json!(card),
-            Self::Reset(card) | Self::Project(card) | Self::Browser(card) => serde_json::json!(card),
+            Self::Reset(card) | Self::Project(card) | Self::Mac(card) | Self::Browser(card) => serde_json::json!(card),
         }
     }
 }
@@ -62,6 +63,7 @@ pub enum ExternalAskKind {
     Vault,
     Reset,
     Project,
+    Mac,
     Browser,
     /// What an agent proposes for the person to approve (a skill, a setting).
     Proposal,
@@ -112,6 +114,10 @@ pub trait ExternalAsks: Send + Sync {
     ) -> AskResult<'a, Vec<ExternalAsk>>;
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()>;
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
+    /// A Mac permission belongs to this computer, even when the conversation moves.
+    fn withdraw_mac_request<'a>(&'a self, _session: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
     /// A proposal turned down, open again.
     fn reopen(&self, _session: &str, _id: &str) -> Result<(), Refusal> {
         Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more."))
@@ -142,6 +148,12 @@ pub trait ExternalAsks: Send + Sync {
 }
 
 impl crate::Engine {
+    pub(crate) async fn withdraw_mac_request(&self, session: &str) {
+        if let Some(asks) = &self.external_asks {
+            asks.withdraw_mac_request(session).await;
+        }
+    }
+
     pub fn with_external_asks(mut self, source: Arc<dyn ExternalAsks>) -> Self {
         self.external_asks = Some(source);
         self

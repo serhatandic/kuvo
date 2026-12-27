@@ -1136,8 +1136,8 @@ not turned into a conversation-only cut.
 
 Every ask says the same things in `shown`, and a card of any kind is drawn from it: `title` (the
 ask), `line` under it, who asks (`from: {name, provider?, bot?}`: a bot, or the coding agent), `about`
-(only for an icon: `command`, `files`, `folder`, `permission`, `page`, `question`, `vault`,
-`integration`, `reset`, `delete`, a proposal's kind or `other`; an unknown one gets a plain icon),
+(`command`, `files`, `folder`, `permission`, `macPermission`, `page`, `question`, `vault`, `integration`,
+`reset`, `delete`, a proposal's kind or `other`, with a plain icon for an unknown one),
 `waits` (work stands still until it's answered: a step, or an agent that went on and has ended its
 turn; never an offer), `at` (since when), `note` (what an answer does),
 `until` (when it ends by itself) and, where it has no `choices`, its buttons' words, `yes` and `no`.
@@ -1174,6 +1174,14 @@ working like a posted question. A request for an item is posted at once. One to 
 after a minute without an answer: the call returns without having used anything, the card stays, and
 the answer is told to the conversation, for the identical call to use once. The message box stays usable beside every ask; only what isn't
 `posted` is drawn as waiting for the person.
+A posted permission with `shown.about` set to `macPermission` asks for one switch on the Mac
+named in its title. Draw `message` when present. Keep the card until it leaves the asks stream.
+The offered `once` opens System Settings on that Mac, or shows Kuvo Helper in Finder when
+`item` is `finder`. Neither grants access. Only the Helper can report Allowed. The offered
+`reject` means Not Now. Each waiting conversation gets its own answer in
+`metadata.kuvo.proposal` with kind `macPermission` or `macPermissionLater`. Older clients can
+show and answer the same permission choices. A computer from before this tool never offers it.
+
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a

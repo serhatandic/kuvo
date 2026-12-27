@@ -261,6 +261,13 @@ impl QueueStore {
             // try would only end at the limit again.
             let limited = queue.holds_sends(disk::now()) && !prompt.send_now;
             let releasing = queue.limit_stop.as_ref().is_some_and(|stop| stop.releasing);
+            // One switch answers every waiting conversation, including paused bots.
+            // Check the hold in this transaction so an answer cannot steer past it.
+            if queue.stopped_by_you() && prompt.metadata.as_ref()
+                .and_then(|m| m["kuvo"]["answer"]["ask"].as_str()).is_some_and(|id| id.starts_with("mac_"))
+            {
+                prompt.delivery = Delivery::Queue;
+            }
             let steers = prompt.delivery == Delivery::Steer && !arriving && !limited;
             // (Behind those still waiting here, though nothing holds them any more: each turn's end
             // lets one go.)

@@ -680,6 +680,9 @@ impl AskCard {
         let pressed = self.pressed.take();
         match result {
             // (Answered meanwhile elsewhere: gone all the same.)
+            // The Mac keeps the request live through Open and Open Again. Its stream
+            // supplies the next state, including when another computer answers first.
+            Ok(()) if self.asks.iter().any(|each| each.id() == ask && each.shown().about == "macPermission") => {}
             Ok(()) => self.drop_ask(ask, cx),
             // (One given already can't have gone: why it can't be changed is said.)
             Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 && !self.is_changing(ask) => self.drop_ask(ask, cx),
@@ -1081,6 +1084,33 @@ mod tests {
         assert_eq!(place.shown(), Some("d"), "the next after it");
         place.update(Vec::new());
         assert_eq!((place.shown(), place.words()), (None, None));
+    }
+
+    #[gpui::test]
+    fn opening_settings_keeps_the_permission_card_until_the_mac_confirms(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::unsent::init(folder.path().to_owned(), None, cx));
+        let client = BoxClient::new(crate::stand_in::StandIn::new(crate::stand_in::Replies::Never));
+        let card = cx.new(|cx| AskCard::new(client, "ses_mac".into(), Some("one"), cx));
+        let asking = |title: &str| serde_json::from_value(serde_json::json!({ "asks": [{
+            "kind":"permission", "session":"ses_mac", "id":"mac_one", "posted":true,
+            "title":"Allow Screen Recording on Studio?", "message":null, "command":null,
+            "shown":{"title":"Allow Screen Recording on Studio?", "about":"macPermission", "waits":true},
+            "choices":[{"answer":"once","title":title}, {"answer":"reject","title":"Not Now"}]
+        }] })).unwrap();
+        card.update(cx, |card, cx| {
+            card.take(asking("Open System Settings"), cx);
+            assert!(card.is_asking());
+            card.pressed = Some(choice_id(&card.choices()[0]));
+            // The changed ask and the reply may reach the app in either order.
+            card.take(asking("Open Again"), cx);
+            card.answered("mac_one", Ok(()), cx);
+            assert_eq!(card.choices()[0].title, "Open Again");
+            card.answered("mac_one", Ok(()), cx);
+            assert!(card.is_asking());
+            card.take(Asks { asks: vec![], unreadable: None, undos: vec![] }, cx);
+            assert!(!card.is_asking());
+        });
     }
 
     #[gpui::test]

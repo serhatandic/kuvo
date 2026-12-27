@@ -104,7 +104,7 @@ fn open_and_keep(screen: &dyn Screen, opened: &Opened, permissions: &Value, id: 
 /// of a permission that applies here, from its fixed address, and only once this account is
 /// known to be at the screen, as it is where this Mac's own app asks (`here`). Turning it on stays
 /// the person's, in macOS.
-fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str, here: bool) -> Result<(), Refusal> {
+pub(crate) fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str, here: bool) -> Result<(), Refusal> {
     let applies = permissions["applies"] == true
         && permissions["list"].as_array().into_iter().flatten().any(|each| each["id"] == id);
     let pane = mac_permissions::pane(id).filter(|_| applies).ok_or_else(|| {

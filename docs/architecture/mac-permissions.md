@@ -50,9 +50,11 @@ So nothing but a release may ever have Kuvo Helper's ID:
   (`old_helper.rs`): that one path, in the account Kuvo runs in, only where Kuvo's team signed it, nothing
   runs it and no kept release leads to it. Without that, nobody else on the Mac sees the row. It doesn't mend
   the entry.
-- Kuvo never resets a permission by itself, nor reads macOS's own database of them. Nothing tells it that an
-  entry is another build's, so a row that has waited 20 seconds says what to do if it's on already: take Kuvo
-  Helper out of the list with − and press Open Again, which has it asked for anew.
+- Kuvo never resets a permission or queries the macOS privacy database. To check Full Disk Access,
+  Kuvo Helper tries to read one byte of the protected database file and discards it. Only whether
+  the read succeeded matters. Nothing tells Kuvo that an entry is another build’s, so after 20
+  seconds the row explains how to ask again if the switch is already on. Remove Kuvo Helper
+  from the list with − and press Open Again.
 
 To see whose signature an entry goes by, without changing anything:
 `log show --last 10m --info --debug --predicate 'process == "tccd" AND eventMessage CONTAINS "run.kuvo.code.box"'`.
@@ -61,6 +63,39 @@ To see whose signature an entry goes by, without changing anything:
 question at a time: one left open, though hidden behind System Settings, keeps the next and its row from
 coming. So for Accessibility nothing is asked on macOS 27, which lists a program that only looked. It hears
 only a process's first request for Screen Recording, so a new process asks each time.
+
+## When an agent needs a permission
+
+Every coding agent gets the same short hint in Kuvo’s tool guide on a Mac. It can look up
+`mac_ask` and give one permission (`screen`, `accessibility` or `files`) and what it needs to
+do (`why`). A blank picture or a failed command is a reason to check. Kuvo never watches command
+output for this. A folder prompt alone doesn’t mean Full Disk Access is needed.
+
+The Mac running the conversation checks Kuvo Helper’s observation, including in Full Access.
+It answers directly if the permission is already allowed, doesn’t apply or can’t be confirmed.
+Only a confirmed missing permission opens a conversation card. Skipping permissions after
+joining doesn’t suppress the first request from an agent.
+
+The first conversation waiting on a switch owns the ordinary posted permission card. Other
+agents join the same wait. Only the app or a paired device can answer. Open System Settings
+asks the Helper and opens that switch’s pane on the named Mac, with the same checks of who
+is at its screen as Settings. Only a subsequent observation can confirm access. Not Now lets
+all the waiting agents work without it and quiets that switch for a day or until observed on.
+
+One local check every 15 seconds covers all active cards. For ten minutes after Open System
+Settings or Open Again opens the pane, Kuvo checks once a second while that account is at the
+screen and the switch is still needed. Checks end when the last request is gone. Send Now
+replaces the running turn and keeps its card. The usual asks stream conveys changes. No
+other computer follows the Helper. A missing observation during Quit & Reopen keeps the
+request open. On restart the resident loads the waiters from `run/mac-asks`. It saves the
+decision before delivering each answer through `WakeEngine::tell_answer` with a stable id.
+If a conversation is unreachable, Kuvo retries for up to a day without checking the Helper
+again. A paused conversation keeps its answer in the queue until it resumes. Stopping,
+archiving, deleting or moving a conversation off the Mac withdraws just its request. The
+next conversation waiting for that switch gets the card. A Stop for an earlier turn
+leaves the current turn's card alone.
+
+## Other Mac behavior
 
 **Other apps.** An agent's command that controls another app is Kuvo Helper's to ask about too, not the
 shell's or `kuvo-box`'s. macOS asks once for each app, and only where the Helper is signed with

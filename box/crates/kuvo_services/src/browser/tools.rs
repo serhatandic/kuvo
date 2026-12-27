@@ -253,7 +253,13 @@ impl ToolServer {
         let Definitions { instructions, rules, vault_instructions, .. } = &self.definitions;
         let routes = bot.map(|bot| self.routes_for(bot)).unwrap_or_default();
         let vault = if vault { format!("\n{vault_instructions}") } else { String::new() };
-        format!("{instructions}{routes}\n- A tool not in your list: find_tools describes it, call_tool runs it.{rules}{vault}")
+        let mac = if self.offers_mac_permissions() { "\n- macOS denial or blank screenshot? mac_ask." } else { "" };
+        format!("{instructions}{mac}{routes}\n- Unlisted? find_tools describes it, call_tool runs it.{rules}{vault}")
+    }
+
+    // A machine's Helper can become available after the tool server starts.
+    fn offers_mac_permissions(&self) -> bool {
+        self.mac || crate::mac_permissions::machine_helper(&self.home)
     }
 
     async fn tool_list(&self, session: Option<&str>, cancel: CancellationToken) -> (Vec<Value>, String) {
@@ -555,6 +561,9 @@ impl ToolServer {
         let name = params["name"].as_str().unwrap_or_default();
         if name == "kuvo_help" {
             return super::help::answer(self, &params["arguments"], cancel).await;
+        }
+        if name == "mac_ask" && !self.offers_mac_permissions() {
+            return text("macOS permissions don’t apply to Kuvo on this computer.", false);
         }
         let given = |key: &str| params["arguments"][key].as_str().filter(|given| !given.is_empty());
         if name == "show_in_panel" && given("path").is_none() && let Some(url) = given("url") {
@@ -883,7 +892,7 @@ mod wording_tests {
     #[test]
     fn everything_a_conversation_is_told_is_read_whole() {
         let home = tempfile::tempdir().unwrap();
-        let server = ToolServer::new(home.path().into(), false).unwrap();
+        let server = ToolServer::new(home.path().into(), true).unwrap();
         server.group_chats_enabled.set(true).unwrap();
         for bot in [Some(true), Some(false), None] {
             let guide = server.guide(bot, true);

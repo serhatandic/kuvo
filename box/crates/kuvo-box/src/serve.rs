@@ -433,8 +433,12 @@ pub async fn run(
     // The answer's wake-up must use the ownership fence as other box messages do.
     // Attach before the external ask holder to avoid a resident/engine cycle.
     vault.attach_engine(engine.clone());
+    let mac_asks = kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac, {
+        let directory = peers.reader();
+        move || directory.view().roster.local().name
+    });
     let proposals = kuvo_services::proposals::Proposals::new(home);
-    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), work_asks.clone(), browser_asks.clone(), proposals.clone())));
+    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), work_asks.clone(), browser_asks.clone(), proposals.clone(), mac_asks.clone())));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
@@ -475,7 +479,6 @@ pub async fn run(
     let mut carrying = None;
     let plan_book = agents::suggestions::PlanBook::new(limits.clone(), home.join("bots"));
     let mut suggestions = None;
-    kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
         &mut routes,
         update_home.clone(),
@@ -580,7 +583,7 @@ pub async fn run(
             Some(Arc::new(engine.hold_old_lines())),
         );
         let requests = runs.notice_requests()
-            .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals, &group_chat_asks))
+            .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals, &group_chat_asks, mac_asks.waiting()))
             .with_unreadable(vault.requests_unreadable());
         peers.follow_notice_asks(requests.clone()).await?;
         runs.use_person(at_computer.presence());
@@ -1158,6 +1161,7 @@ pub async fn run(
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
     .with_work_asks(work_asks.clone())
+    .with_mac_asks(mac_asks.clone())
     .with_group_chat_asks(group_chat_asks)
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_suggestions(usage_settings.clone())
@@ -1179,10 +1183,11 @@ pub async fn run(
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
     let _work_news = work.follow_work_asks();
+    let _mac_news = work.follow_mac_asks();
     let _offer_news = work.follow_offers();
     let _group_chat_news = work.follow_group_chat_asks();
     let _work_answers = work.answer_work_asks();
-    let _asks_end = super::vault_asks::end_with_conversations(engine.clone(), vault.clone(), work_asks.clone(), proposals.clone());
+    let _asks_end = super::vault_asks::end_with_conversations(engine.clone(), vault.clone(), work_asks.clone(), proposals.clone(), mac_asks);
     if let Some(native) = browser_tools.as_ref() {
         native.set_bots(Arc::new(work.clone()));
         native.set_approval(Arc::new(work.clone()));

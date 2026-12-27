@@ -283,6 +283,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/library/peers/*.json` | one each | 4 MB | The computer is removed |
 | `run/peers/*/reads/*.json` | one each | 4 MB | 100 newer ones are kept, or the computer is removed |
 | `run/primary-bots/*.json` | one each | 4 KB | Never: it says which bots were a setup's first |
+| `run/mac-asks/*.json` | one each | 4 KB | One per waiting conversation and permission until answered or stopped, and one decision per permission |
 | `run/proposals/*.json` | one each | 1 MB | 3 days after it's answered |
 | `run/undone/*.json` | one each | 1 MB | Its conversation is deleted |
 | `run/waiting/*.json` | one each | 32 MB | An earlier version's: it's taken in, or removed once an update from it is over |

@@ -220,3 +220,53 @@ fn a_box_that_doesnt_answer_where_the_app_is_doesnt_hold_up_the_button(cx: &mut 
     assert_eq!(came.0.lock().unwrap().first(), Some(&"asked"));
     assert_eq!(cx.opened_url().as_deref(), Some(SCREEN));
 }
+
+/// The ordinary ask card is still there after Open. A changed row, arriving on the asks
+/// stream, supplies Open Again and Finder. All three presses go back to the same Mac.
+#[gpui::test]
+fn opening_the_pane_does_not_answer_the_ask(cx: &mut TestAppContext) {
+    use kuvo::ask_card::AskCard;
+    use serde_json::{Value, json};
+
+    cx.update(|cx| {
+        Theme::init(Appearance::Dark, cx);
+        kuvo::bind_keys(cx);
+    });
+    let replies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sent = replies.clone();
+    let window = cx.add_window(move |_, cx| {
+        AskCard::new(BoxClient::new(nothing_allowed()), "ses_one".into(), None, cx)
+            .answered_by(move |id, answer| {
+                assert_eq!(id, "mac_one");
+                sent.lock().unwrap().push(json!(answer));
+                Ok(())
+            })
+    });
+    let card = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(550.), px(650.)));
+    let take = |cx: &mut VisualTestContext, waited: bool| {
+        let mut choices = vec![json!({"answer":"once","title":if waited { "Open Again" } else { "Open System Settings" }})];
+        if waited { choices.push(json!({"answer":"once","item":"finder","title":"Show Kuvo Helper in Finder"})); }
+        choices.push(json!({"answer":"reject","title":"Not Now"}));
+        let asks = serde_json::from_value(json!({"asks":[{
+            "id":"mac_one","session":"ses_one","kind":"permission","posted":true,"choices":choices,
+            "message":waited.then_some("Switch on Kuvo Helper in the list."), "command":null,
+            "title":"Allow Screen Recording on Studio?", "keys":{"return":"once"},
+            "shown":{"about":"macPermission","title":"Allow Screen Recording on Studio?","waits":true,
+                     "line":"The agent needs to check the layout.","note":"System Settings opens on Studio’s screen."}
+        }]})).unwrap();
+        card.update(cx, |card, cx| card.take(asks, cx));
+        wait(cx, SECOND);
+    };
+    take(cx, false);
+    click(cx, "ask-choice-once");
+    assert!(shown(cx, "ask-choice-once"));
+    take(cx, true);
+    click(cx, "ask-choice-once-finder");
+    click(cx, "ask-choice-once");
+    click(cx, "ask-choice-reject");
+    let got = replies.lock().unwrap();
+    assert_eq!(got.iter().map(|body| body["answer"].as_str().unwrap()).collect::<Vec<_>>(), ["once", "once", "once", "reject"]);
+    assert_eq!(got[1]["item"], "finder");
+}

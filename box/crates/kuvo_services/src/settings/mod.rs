@@ -10,6 +10,7 @@ mod by_agents;
 pub use by_agents::{AgentSettings, Asked, Did, Step, Wanted, is_app};
 mod claude;
 mod computer;
+pub(crate) use computer::open_on_screen;
 mod every_account;
 mod everywhere;
 mod from_others;
