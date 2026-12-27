@@ -34,6 +34,9 @@ import { lane, requires, STONE } from "./release-lanes.mjs";
 function format(version) {
   return /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version) && lane(version) === "after" ? "box/2" : "box/1";
 }
+// The most a release's pack may weigh, the box's and the app's alike, as in
+// box/crates/kuvo_keeper/src/manifest.rs.
+const LARGEST = 1_000_000_000, LARGEST_UNPACKED = 3_000_000_000;
 const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
   "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm",
@@ -87,9 +90,8 @@ if (process.argv[2] === "--apps") {
     // (The Mac's is its bundle as `ditto -c -k --keepParent` packs it, for Apple silicon, which it's built for.)
     const target = targetNames.find(target => name === `app-${body.version}-${target}.${target.includes("apple") ? "zip" : "tar.gz"}`);
     if (!target || target === "x86_64-apple-darwin" || !body.packs?.[target] || apps[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
-    // Match AppPack in box/crates/kuvo_keeper/src/manifest.rs.
     const size = fs.statSync(pack).size;
-    if (!size || size > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    if (!size || size > LARGEST) throw new Error(`${name} is larger than a computer takes.`);
     // COMPAT(2027-03-11): beta.65 skips app updates over 300 MB (1 GB unpacked), and a computer on it
     // can skip beta.66, so every release keeps under those until none is left. Keep headroom for
     // the first Mac upgrade.
@@ -100,7 +102,7 @@ if (process.argv[2] === "--apps") {
     if (size > 300_000_000) throw new Error(`${name} is over the 300 MB computers on 0.8.0-beta.65 take.`);
     const data = fs.readFileSync(pack);
     const unpacked = target.includes("apple") ? bundleIn(name, data) : appIn(name, target, gunzipSync(data));
-    if (!unpacked || unpacked > 3_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    if (!unpacked || unpacked > LARGEST_UNPACKED) throw new Error(`${name} is larger than a computer takes.`);
     if (unpacked > 1_000_000_000) throw new Error(`${name} unpacks to over the 1 GB computers on 0.8.0-beta.65 take.`);
     commits.add(fs.readFileSync(`${pack}.built-from`, "utf8").trim());
     apps[target] = { url: new URL(name, folder).href, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length, unpacked };
@@ -185,6 +187,16 @@ function packed(file, address) {
   const data = fs.readFileSync(file);
   return { url: address, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length };
 }
+/** A target's pack, which every computer it's for can take. */
+function weighed(file, address) {
+  const name = path.basename(file), size = fs.statSync(file).size;
+  // COMPAT(2027-03-11): every version before 0.8.0-beta.105 refuses a box pack over 100 MB (500 MB unpacked),
+  // and could never leave it. A release after 0.8.0 reaches only computers past those.
+  const [most, unpacked] = format(version) === "box/1" ? [100_000_000, 500_000_000] : [LARGEST, LARGEST_UNPACKED];
+  // (A gzip file ends with its size unpacked.)
+  if (size > most || fs.readFileSync(file).readUInt32LE(size - 4) > unpacked) throw new Error(`${name} is larger than a computer takes.`);
+  return packed(file, address);
+}
 const required = new Set(targetNames);
 const packs = {};
 let bridge;
@@ -220,7 +232,7 @@ if (targets.length) {
     if (flag !== "--target" || !required.delete(target) || !file || !address) {
       throw new Error("Give one --target <triple> <pack> <URL> for each supported Rust target.");
     }
-    packs[target] = packed(file, address);
+    packs[target] = weighed(file, address);
     i += 4;
   }
   if (required.size || box.launch !== "rust") {

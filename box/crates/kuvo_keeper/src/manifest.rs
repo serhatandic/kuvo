@@ -53,13 +53,27 @@ pub const BOX1: &str = "box/1";
 pub const BOX2: &str = "box/2";
 const INVALID: &str = "That isn't a release.";
 
+/// The most a release's pack may weigh, the box's and the app's alike, in bytes: as it's downloaded, and
+/// unpacked. A version keeps these for good, and could never take a later release over them, nor say what
+/// to do. So they're many times what one weighs, and only keep a wrong answer from filling the disk: what
+/// a pack is, its signed manifest says. `scripts/sign-box.mjs` signs none over them.
+pub const LARGEST: u64 = 1_000_000_000;
+pub const LARGEST_UNPACKED: u64 = 3_000_000_000;
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Pack {
     pub url: String,
     pub sha256: String,
+    /// Its size as it's downloaded. One that can't be read never keeps a computer from the release.
+    size: Option<Value>,
 }
 
 impl Pack {
+    /// The most bytes it can be.
+    pub(crate) fn most(&self) -> u64 {
+        self.size.as_ref().and_then(Value::as_u64).map_or(LARGEST, |size| size.min(LARGEST))
+    }
+
     fn validate(&self) -> io::Result<()> {
         if is_sha256(&self.sha256) {
             Ok(())
@@ -102,14 +116,10 @@ pub struct AppPack {
 }
 
 impl AppPack {
-    /// App archive limits in bytes. Keep scripts/sign-box.mjs in sync.
-    pub const LARGEST: u64 = 1_000_000_000;
-    const LARGEST_UNPACKED: u64 = 3_000_000_000;
-
     fn valid(&self) -> bool {
         is_sha256(&self.sha256)
-            && (1..=Self::LARGEST).contains(&self.size)
-            && (1..=Self::LARGEST_UNPACKED).contains(&self.unpacked)
+            && (1..=LARGEST).contains(&self.size)
+            && (1..=LARGEST_UNPACKED).contains(&self.unpacked)
             && reqwest::Url::parse(&self.url)
                 .is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
     }
@@ -165,10 +175,6 @@ pub struct ReleaseRef {
 }
 
 impl ReleaseRef {
-    pub fn matches_bytes(&self, bytes: &[u8]) -> bool {
-        self.sha256 == sha256(bytes)
-    }
-
     pub fn target(&self) -> io::Result<Release> {
         if !is_sha256(&self.sha256) {
             return Err(invalid());
@@ -340,14 +346,6 @@ impl SignedRelease {
         } else {
             self.engine_build(target).is_some()
         }
-    }
-
-    pub(crate) fn rust_pack_by_hash(&self, digest: &str) -> Option<&Pack> {
-        self.launches_rust().then_some(())?;
-        self.manifest
-            .packs
-            .values()
-            .find(|pack| pack.sha256 == digest)
     }
 
     pub fn reference(&self, pack: &Pack) -> ReleaseRef {

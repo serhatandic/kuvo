@@ -1,7 +1,7 @@
 //! Runs a released machine's update, holding its account from the first command to the last.
 
 use std::{
-    collections::HashSet, io, path::PathBuf, process::ExitStatus, time::Duration,
+    collections::HashSet, io::{self, Read}, path::PathBuf, process::ExitStatus, time::Duration,
 };
 
 use kuvo_store::home::Home;
@@ -16,7 +16,6 @@ use super::{
 
 const ROOT: &str = ".kuvo-code";
 const PROBE: Duration = Duration::from_secs(30);
-const MAX_INPUT: usize = 102 * 1024 * 1024;
 const WRONG_MACHINE: i32 = 78;
 
 pub struct SavedMachine {
@@ -118,7 +117,7 @@ pub async fn with_saved_machine<T>(
     for address in &machine.addresses {
         let connection = open(home.root().to_owned(), address.clone()).await?;
         let probe = format!("{}\nexit 0", machine.prove());
-        let checked = run(&connection, &probe, Vec::new(), PROBE).await;
+        let checked = run(&connection, &probe, io::empty(), PROBE).await;
         if checked.is_ok_and(|reply| reply.status.success()) {
             selected = Some((address.clone(), connection));
             break;
@@ -131,7 +130,7 @@ pub async fn with_saved_machine<T>(
         )
     })?;
     let claiming = claim_script(&token, &machine.prove());
-    let claim = run(&connection, &claiming, Vec::new(), PROBE).await?;
+    let claim = run(&connection, &claiming, io::empty(), PROBE).await?;
     if !claim.status.success() {
         return Err(io::Error::other(
             "The saved SSH machine's account could not be reserved.",
@@ -151,7 +150,7 @@ pub async fn with_saved_machine<T>(
         let released = run(
             &reserved.connection,
             &release_script(&reserved.token),
-            Vec::new(),
+            io::empty(),
             PROBE,
         )
         .await;
@@ -176,14 +175,9 @@ impl SavedMachine {
     pub async fn run(
         &mut self,
         script: &str,
-        input: Vec<u8>,
+        input: impl Read + Send + 'static,
         timeout: Duration,
     ) -> io::Result<SavedOutput> {
-        if input.len() > MAX_INPUT {
-            return Err(invalid(
-                "The SSH update input exceeds the release size limit.",
-            ));
-        }
         if !self.settled {
             return Err(io::Error::other(
                 "The previous SSH write did not report its outcome.",
@@ -238,7 +232,7 @@ async fn open(home: PathBuf, address: Address) -> io::Result<Connection> {
 async fn run(
     connection: &Connection,
     script: &str,
-    input: Vec<u8>,
+    input: impl Read + Send + 'static,
     timeout: Duration,
 ) -> io::Result<Ran> {
     let connection = connection.clone();
@@ -435,7 +429,7 @@ HOME="$KUVO_TEST_SAVED_SSH/remote" exec /bin/sh -c "$2"
             assert_eq!(machine.address(), "workshop");
             assert_eq!(machine.identity(), ID);
             let input = machine
-                .run(r#"cat > "$K/data""#, b"fixture input".to_vec(), PROBE)
+                .run(r#"cat > "$K/data""#, b"fixture input".as_slice(), PROBE)
                 .await?;
             assert!(input.status.success());
             fs::write(
@@ -443,7 +437,7 @@ HOME="$KUVO_TEST_SAVED_SSH/remote" exec /bin/sh -c "$2"
                 "00000000000000000000000000000000",
             )?;
             let refused = machine
-                .run(r#"printf wrong > "$K/data""#, Vec::new(), PROBE)
+                .run(r#"printf wrong > "$K/data""#, io::empty(), PROBE)
                 .await;
             assert!(
                 refused

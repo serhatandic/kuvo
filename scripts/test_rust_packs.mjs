@@ -180,6 +180,32 @@ test("native packs sign together with a separately signed stored bridge", t => {
   assert.throws(sign, /primary pack must be the Apple silicon/);
 });
 
+test("a box pack is signed only as large as the computers it's for take", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-pack-weight-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const key = crypto.generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+  const box = path.join(root, "box.json"), pack = path.join(root, "box.tar.gz");
+  const sign = (version, size, unpacked) => {
+    fs.writeFileSync(box, JSON.stringify({ version, launch: "rust" }));
+    // (A gzip file ends with its size unpacked.)
+    const end = Buffer.alloc(4);
+    end.writeUInt32LE(unpacked);
+    fs.writeFileSync(pack, "");
+    fs.truncateSync(pack, size - 4);
+    fs.appendFileSync(pack, end);
+    execFileSync(process.execPath, ["scripts/sign-box.mjs", version, box, "https://test.invalid/box.tar.gz", box,
+      ...targets.flatMap(target => ["--target", target, pack, "https://test.invalid/box.tar.gz"])], { cwd: repo, env: { PATH: process.env.PATH, KUVO_BOX_SIGNING_KEY: key }, stdio: "pipe" });
+  };
+  const refused = (...given) => assert.throws(() => sign(...given), /box\.tar\.gz is larger than a computer takes/);
+  // Computers before 0.8.0-beta.105 take up to 100 MB, unpacked 500 MB, and 0.8.0 still goes to them.
+  sign("0.8.0", 100_000_000, 500_000_000);
+  refused("0.8.0", 100_000_001, 500_000_000);
+  refused("0.8.0", 100_000_000, 500_000_001);
+  sign("0.8.1", 100_000_001, 500_000_001);
+  refused("0.8.1", 1_000_000_001, 1);
+  refused("0.8.1", 1000, 3_000_000_001);
+});
+
 test("native catalogs and route fixture catalogs describe the same releases", () => {
   const read = file => JSON.parse(fs.readFileSync(path.join(repo, file)));
   for (const name of ["integrations.json", "mcp-catalog.json"])

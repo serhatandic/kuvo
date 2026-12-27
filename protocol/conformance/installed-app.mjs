@@ -88,7 +88,7 @@ if ($one -and !$one.HasExited) {
 // MARK: What a release is
 
 /** An archive of `files` ({name: bytes}), each a plain file, as a release's are. */
-export function tar(files) {
+export function tar(files, level = 1) {
   const blocks = [];
   for (const [name, bytes] of Object.entries(files)) {
     const header = Buffer.alloc(512);
@@ -98,7 +98,7 @@ export function tar(files) {
     header.write([...header].reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0") + "\0 ", 148);
     blocks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
   }
-  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level: 1 });
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level });
 }
 
 const packs = new Map();
@@ -116,13 +116,15 @@ export const updaterFiles = (version, updater) => ({
 });
 
 /** The box's pack of `version`: the box under test (or `binary`), named as that release; with an updater of
- *  its own where `updater` says how it is. `broken`: the box in it crashes, once it's switched to. */
-export function boxPack(version, binary = boxBinary(), { updater, broken = false } = {}) {
-  if (!packs.has(version) || packs.get(version).binary !== binary.file || updater && (packs.get(version).updater !== updater || packs.get(version).broken !== broken)) {
+ *  its own where `updater` says how it is. `broken`: the box in it crashes, once it's switched to.
+ *  `small`: packed tighter, which takes longer, for a Kuvo before 0.8.0-beta.105: it takes 100 MB at most, and a
+ *  debug box is over that otherwise. */
+export function boxPack(version, binary = boxBinary(), { updater, broken = false, small = false } = {}) {
+  if (!packs.has(version) || packs.get(version).binary !== binary.file || updater && (packs.get(version).updater !== updater || packs.get(version).broken !== broken) || small && !packs.get(version).small) {
     const files = { [`bin/kuvo-box${exe}`]: broken ? Buffer.concat([beside("kuvo-updater-stand-in"), Buffer.from("\nstand-in crashes\n")]) : fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"),
       ...Object.fromEntries(Object.entries(windowsRuntimeFiles(binary)).map(([name, bytes]) => [name.startsWith("bin/") ? name : `bin/${name}`, Buffer.from(bytes)])), ...(updater ? updaterFiles(version, updater) : {}) };
     const record = encode({ kuvo: "box/1", version, launch: "rust", engine, files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) });
-    packs.set(version, { binary: binary.file, updater, broken, files: { "box.json": record, ...files }, bytes: tar({ "box.json": record, ...files }) });
+    packs.set(version, { binary: binary.file, updater, broken, small, files: { "box.json": record, ...files }, bytes: tar({ "box.json": record, ...files }, small ? 6 : 1) });
   }
   return packs.get(version);
 }
@@ -190,7 +192,10 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   const folder = path.join(here.env.HOME, "Programs", "Kuvo");
   const key = keypair(), feed = await releases(t);
   const own = boxPack(version, binary), hash = digest(own.bytes);
-  const pack = of => ({ url: `${feed.url}/box-${of}.tar.gz`, sha256: digest(boxPack(of, of === version ? binary : undefined).bytes) });
+  const pack = of => {
+    const { bytes } = boxPack(of, of === version ? binary : undefined);
+    return { url: `${feed.url}/box-${of}.tar.gz`, sha256: digest(bytes), size: bytes.length };
+  };
   const signed = (version, apps, switchAt = new Date(0).toISOString()) => encode(envelope({ kuvo: "box/1", version, engine, spreads: true, launch: "rust", switchAt,
     pack: pack(version), packs: { [target]: pack(version) }, ...(apps ? { apps: { [target]: apps } } : {}) }, key));
   // The release it runs, as its keeper left it.
@@ -302,7 +307,8 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   /** The same from an app from before that, which told its box. */
   const tell = async (record, one) => request(record, "POST", "kuvo/box/app", { version: one.version, process: one.pid }, { "x-kuvo-from": "app" });
   const offer = (version, { opens, files = appFiles(version, opens), bytes = tar(files), apps, switchAt, updater, broken } = {}) => {
-    if (updater) boxPack(version, undefined, { updater, broken });
+    const small = binary.file !== boxBinary().file;
+    if (updater || small) boxPack(version, undefined, { updater, broken, small });
     const unpacked = Object.values(files).reduce((sum, file) => sum + file.length, 0);
     feed.files.set(`/box-${version}.tar.gz`, boxPack(version).bytes);
     feed.files.set(`/app-${version}.tar.gz`, bytes);
