@@ -203,7 +203,7 @@ impl Workspace {
             return div()
                 .debug_selector(|| "column-foot".into())
                 .flex_none().flex().flex_col().items_center().gap(space::S1).pt(space::S1_5).pb(space::S2)
-                .child(self.queue_button(cx)).child(rings).children(cloud).child(more).child(settings)
+                .children(self.coming(true, cx)).child(self.queue_button(cx)).child(rings).children(cloud).child(more).child(settings)
                 .into_any_element();
         }
         div()
@@ -214,7 +214,7 @@ impl Workspace {
             .px(space::S2)
             .pt(space::S1_5)
             .pb(space::S2)
-            .children(self.coming_row(cx))
+            .children(self.coming(false, cx))
             .child(self.queue_row(cx))
             .child(
                 div().flex().items_center().gap(space::S1_5).h(px(40.)).pt(space::S1).pl(space::S1)

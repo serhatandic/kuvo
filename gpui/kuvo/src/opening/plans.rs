@@ -11,6 +11,7 @@ use kuvo_box::welcome::Says;
 use kuvo_ui::{
     ActiveTheme as _, Button, ButtonSize, IconSize, PlanChip, PlanTile, StyledType as _, TypeSize,
     icon::Mark,
+    menu::OwnTrigger,
     plan_tile::{self, fills},
     small::spinner,
     stage::{Place, Time, crosses, ease_in_out, ease_out, lerp, shows},
@@ -75,7 +76,7 @@ pub(super) fn tile_name(key: &str) -> SharedString {
 
 impl Opening {
     /// What Chief says over the plans, and what the way on is.
-    pub(super) fn says(&self, cx: &App) -> Says {
+    pub fn says(&self, cx: &App) -> Says {
         let said = self.sign_ins.read(cx).says(cx);
         match self.free.as_ref().filter(|_| !said.wants) {
             Some(FreeModel { state, words: Some(words), .. }) if *state != FreeState::Offered => {
@@ -103,6 +104,12 @@ impl Opening {
         Some(self.lay.tile(at).moved(0., f32::from(self.scroll.offset().y)))
     }
 
+    /// The plan the keyboard is at, by its tile's name (tests).
+    #[cfg(feature = "stand-in")]
+    pub fn keyboard_at(&self) -> Option<&SharedString> {
+        self.at_keyboard.as_ref()
+    }
+
     /// The pointer came to a plan, or left it.
     fn point_at(&mut self, name: SharedString, on: bool, cx: &mut Context<Self>) {
         if on {
@@ -117,10 +124,14 @@ impl Opening {
         cx.notify();
     }
 
-    /// Which plan the keyboard is at, where that's what the person goes by.
-    fn see_keyboard(&mut self, rows: &[Row], window: &Window, cx: &mut Context<Self>) {
-        let at = rows.iter().map(|row| tile_name(&row.key)).find(|name| self.places.get(name).is_some_and(|place| place.is_focused(window)));
-        let at = at.filter(|_| window.last_input_was_keyboard());
+    /// Which plan the keyboard is at, where that's what the person goes by. One with nothing left
+    /// to press gives it back: from there Return is the way on.
+    fn see_keyboard(&mut self, rows: &[Row], window: &mut Window, cx: &mut Context<Self>) {
+        let at = rows.iter().find(|row| self.places.get(&tile_name(&row.key)).is_some_and(|place| place.is_focused(window)));
+        if at.is_some_and(|row| !row.now.takes_press()) {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        let at = at.filter(|row| row.now.takes_press() && window.last_input_was_keyboard()).map(|row| tile_name(&row.key));
         if self.at_keyboard != at {
             self.at_keyboard = at;
             self.tell_him(cx);
@@ -174,10 +185,10 @@ impl Opening {
                 if p <= 0.001 || turned.contains(&ix) || self.into_card(&row.key) {
                     return None;
                 }
-                let name = tile_name(&row.key);
-                let card = self.card_beside(&name, window, cx);
+                let (name, trigger) = (tile_name(&row.key), OwnTrigger::new());
+                let card = self.card_beside(&name, &trigger, window, cx);
                 let sees = self.keeps_in_view(&name, window, cx);
-                let tile = self.tile(row, cx);
+                let tile = trigger.around(self.tile(row, cx)).size_full();
                 Some(lay.tile(ix).moved(0., RING - lay.wall_y).frame().opacity(p).child(tile).children(sees).children(card).into_any_element())
             })
             .collect();
@@ -317,7 +328,7 @@ impl Opening {
             let ready = maker.ways.iter().any(|way| sign_ins.read(cx).is_in(&way.key));
             let id = maker.id.clone();
             let chip = PlanChip::new(name.clone(), maker.name.clone()).mark(super::accounts::mark(false, &maker.id)).ready(ready);
-            chips.push(self.chip(name, chip, cx.listener(move |this, _, _, cx| this.open_maker(&id, cx)), window, cx));
+            chips.push(self.chip(name, chip, cx.listener(move |this, _, window, cx| this.open_maker(&id, window.last_input_was_keyboard(), cx)), window, cx));
         }
         for (key, id, words) in &keyed.others {
             if !sign_ins.read(cx).in_use(key) {
@@ -326,11 +337,11 @@ impl Opening {
             let (name, ready) = (tile_name(key), sign_ins.read(cx).is_in(key));
             let of = key.clone();
             let chip = PlanChip::new(name.clone(), words.clone()).mark(super::accounts::mark(false, id)).ready(ready);
-            chips.push(self.chip(name, chip, cx.listener(move |this, _, _, cx| this.open_other(Some(of.clone()), cx)), window, cx));
+            chips.push(self.chip(name, chip, cx.listener(move |this, _, window, cx| this.open_other(Some(of.clone()), window.last_input_was_keyboard(), cx)), window, cx));
         }
         if !keyed.others.is_empty() {
             let name: SharedString = "opening-others".into();
-            chips.push(self.chip(name.clone(), PlanChip::new(name, "Another provider"), cx.listener(|this, _, _, cx| this.open_other(None, cx)), window, cx));
+            chips.push(self.chip(name.clone(), PlanChip::new(name, "Another provider"), cx.listener(|this, _, window, cx| this.open_other(None, window.last_input_was_keyboard(), cx)), window, cx));
         }
         let c = &cx.theme().colors;
         Some(
@@ -345,10 +356,10 @@ impl Opening {
     }
 
     fn chip(&mut self, name: SharedString, chip: PlanChip, press: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let focus = self.place_of(&name, cx);
-        let card = self.card_beside(&name, window, cx);
+        let (focus, trigger) = (self.place_of(&name, cx), OwnTrigger::new());
+        let card = self.card_beside(&name, &trigger, window, cx);
         let sees = self.keeps_in_view(&name, window, cx);
-        div().relative().child(chip.selected(card.is_some()).track_focus(focus).on_click(press)).children(sees).children(card).into_any_element()
+        trigger.around(chip.selected(card.is_some()).track_focus(focus).on_click(press)).children(sees).children(card).into_any_element()
     }
 
     /// The other ways in, and the way on.
@@ -382,24 +393,25 @@ impl Opening {
         div().w_full().h(px(FOOT)).flex().items_center().gap(space::S4).child(ways).child(div().flex_none().child(go))
     }
 
-    /// The arrow keys go round the plans, from the first where the keyboard is at none.
+    /// The arrow keys go round the plans that can be pressed, from the first where the keyboard is at
+    /// none.
     pub(super) fn walk(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let rows = self.sign_ins.read(cx).tiles(cx);
-        let names: Vec<SharedString> = rows.iter().map(|row| tile_name(&row.key)).collect();
-        let places: Vec<FocusHandle> = names.iter().map(|name| self.place_of(name, cx)).collect();
+        let places: Vec<FocusHandle> = rows.iter().map(|row| self.place_of(&tile_name(&row.key), cx)).collect();
+        let presses = |ix: &usize| rows[*ix].now.takes_press();
         let across = self.lay.across();
         let to = match places.iter().position(|place| place.is_focused(window)) {
-            None if self.focus_handle(cx).is_focused(window) => Some(0),
+            None if self.focus_handle(cx).is_focused(window) => (0..rows.len()).find(presses),
             None => return false,
             Some(at) => match key {
-                "left" => at.checked_sub(1),
-                "right" => Some(at + 1),
-                "up" => at.checked_sub(across),
-                _ => Some(at + across),
+                "left" => (0..at).rev().find(presses),
+                "right" => (at + 1..rows.len()).find(presses),
+                "up" => (0..at).rev().filter(|ix| (at - ix) % across == 0).find(presses),
+                _ => (at + 1..rows.len()).filter(|ix| (ix - at) % across == 0).find(presses),
             },
         };
-        if let Some(place) = to.and_then(|to| places.get(to)) {
-            window.focus(place, cx);
+        if let Some(to) = to {
+            window.focus(&places[to], cx);
             cx.notify();
         }
         true

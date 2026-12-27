@@ -192,6 +192,9 @@ impl Workspace {
     /// How the box stands changed: the opening is told, and a box just reached is asked whether
     /// it's been had, where that isn't known yet.
     fn box_changed(&mut self, cx: &mut Context<Self>) {
+        if self.box_state == BoxState::Held {
+            self.opening_is_held(cx);
+        }
         self.tell_opening(cx);
         if self.box_state == BoxState::Connected {
             self.ask_welcomed(cx);

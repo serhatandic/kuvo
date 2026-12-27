@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, SharedString, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task};
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::{AccountEntry, Accounts, Action, Installed, NotInstalled, ProgramInstall, Side, State, said};
 use kuvo_box::error::{Error, Offered};
@@ -13,7 +13,7 @@ use kuvo_box::welcome::{self, Stand};
 use kuvo_ui::{Button, icon::Mark};
 
 use crate::launch::HERE_IN_WORDS;
-use crate::settings::sign_in::{self, SignIn};
+use crate::settings::sign_in::{self, PutAway, SignIn};
 
 /// How far one account's sign-in has got. Each has its own: starting or giving up one leaves the
 /// others going.
@@ -29,7 +29,7 @@ enum Attempt {
     },
     /// It's here: the sign-in opens as soon as the box offers it.
     Installed,
-    SignIn { sheet: Entity<SignIn>, _watch: [Subscription; 2] },
+    SignIn { sheet: Entity<SignIn>, _watch: [Subscription; 3] },
 }
 
 /// Why an account's last attempt came to nothing: in a few words, and in a sentence that says what
@@ -69,6 +69,17 @@ pub enum Now {
     Asks { says: SharedString, sheet: Entity<SignIn>, browser: bool },
     /// Why it stopped, in a few words and in a sentence.
     Stopped { short: SharedString, why: String },
+}
+
+impl Now {
+    /// Whether there's something to press on its tile.
+    pub fn takes_press(&self) -> bool {
+        match self {
+            Now::Unknown | Now::In | Now::Out { does: None, .. } => false,
+            Now::Coming { cancels } | Now::Browser { cancels, .. } => *cancels,
+            Now::Out { does: Some(_), .. } | Now::Asks { .. } | Now::Stopped { .. } => true,
+        }
+    }
 }
 
 impl Row {
@@ -168,6 +179,9 @@ pub struct SignIns {
     focus: FocusHandle,
     tasks: Vec<Task<()>>,
 }
+
+/// (Escape in what one of them asks for.)
+impl EventEmitter<PutAway> for SignIns {}
 
 impl SignIns {
     pub fn new(live: bool, cx: &mut Context<Self>) -> Self {
@@ -375,16 +389,24 @@ impl SignIns {
         self.accounts.is_some()
     }
 
-    /// The plans signed in to with an account, each once: those Kuvo knows of itself while the box
-    /// hasn't said, with nothing said of how they stand.
+    /// The plans signed in to with an account, each once. Those Kuvo knows of itself are in their
+    /// places from the start, with nothing said of how they stand while that isn't known.
     pub fn tiles(&self, cx: &App) -> Vec<Row> {
-        let Some(accounts) = &self.accounts else {
-            return welcome::known()
-                .map(|(agent, id, name, runs)| Row { key: key(agent, id).into(), id: id.into(), agent, name: name.into(), runs: runs.into(), now: Now::Unknown })
-                .collect();
-        };
-        let entries = offered(accounts);
-        welcome::plans(&described(&entries)).tiles.into_iter().map(|tile| self.row(entries[tile.at], tile.name, tile.runs, cx)).collect()
+        let entries = self.accounts.as_ref().map(offered).unwrap_or_default();
+        let mut listed: Vec<Row> = welcome::plans(&described(&entries)).tiles.into_iter().map(|tile| self.row(entries[tile.at], tile.name, tile.runs, cx)).collect();
+        let mut tiles = Vec::new();
+        for (agent, id, name, runs) in welcome::known() {
+            let key: SharedString = key(agent, id).into();
+            let read = listed.iter().position(|row| row.key == key).map(|at| listed.remove(at));
+            tiles.extend(read.or_else(|| self.unread_side(agent).then(|| Row { key, id: id.into(), agent, name: name.into(), runs: runs.into(), now: Now::Unknown })));
+        }
+        tiles.extend(listed);
+        tiles
+    }
+
+    /// Whether the coding agents' accounts (`agent`), or OpenCode's, aren't known.
+    fn unread_side(&self, agent: bool) -> bool {
+        self.accounts.as_ref().is_none_or(|accounts| if agent { accounts.agents_down.is_some() } else { accounts.engine_down.is_some() })
     }
 
     /// The other providers, by who sells their plans.
@@ -465,9 +487,11 @@ impl SignIns {
             .collect();
         let plans: Vec<(&str, &str, Stand)> = tiles.iter().chain(&others).map(|row| (row.name.as_ref(), row.runs.as_ref(), row.stand())).collect();
         let mut says = welcome::says(&plans, self.found.unwrap_or(usize::MAX), HERE_IN_WORDS);
-        // (Not every one could be read: what isn't there isn't said to be signed out.)
+        // (Not every one is known: what isn't there isn't said to be signed out.)
         if let Some(why) = trouble && !says.enough {
             (says.words, says.wants) = (why, true);
+        } else if !self.settled() && !says.enough && !says.wants {
+            says.words = welcome::looking(HERE_IN_WORDS);
         }
         says
     }
@@ -485,6 +509,13 @@ impl SignIns {
     /// Whether it is, or something's going on with it.
     pub fn in_use(&self, key: &str) -> bool {
         self.is_in(key) || self.attempts.contains_key(key) || self.stopped.contains_key(key) || self.checking.contains(key)
+    }
+
+    /// What the account `key` asks for here is shown again: the keyboard goes to it.
+    pub fn take_keyboard(&self, key: &str, cx: &mut Context<Self>) {
+        if let Some(Attempt::SignIn { sheet, .. }) = self.attempts.get(key) {
+            sheet.update(cx, |sheet, cx| sheet.take_keyboard(cx));
+        }
     }
 
     /// The accounts whose sign-in wants something here, by their key.
@@ -659,6 +690,7 @@ impl SignIns {
                 this.read(cx);
                 cx.notify();
             }),
+            cx.subscribe(&sheet, |_, _, _: &PutAway, cx| cx.emit(PutAway)),
         ];
         sheet.update(cx, |sheet, cx| sheet.start(cx));
         self.attempts.insert(key, Attempt::SignIn { sheet, _watch: watch });

@@ -35,6 +35,7 @@ use kuvo_ui::{
 use crate::bot_face::{self, Sight};
 use crate::first_jobs::FirstJobs;
 use crate::launch::HERE_IN_WORDS;
+use crate::settings::sign_in::PutAway;
 use crate::yours::FirstMinutes;
 
 pub mod accounts;
@@ -215,7 +216,7 @@ pub struct Opening {
     wants_focus: Option<FocusHandle>,
     frame: bool,
     wake: Option<(Instant, Task<()>)>,
-    _watch: Subscription,
+    _watch: [Subscription; 2],
 }
 
 impl EventEmitter<Asks> for Opening {}
@@ -234,11 +235,14 @@ impl Opening {
 
     /// The same, with the sign-ins that are under way already.
     pub fn beside(sign_ins: Entity<SignIns>, step: Step, live: bool, cx: &mut Context<Self>) -> Self {
-        let watch = cx.observe(&sign_ins, |this, _, cx| {
-            this.tick(cx);
-            this.follow_sign_ins(cx);
-            cx.notify();
-        });
+        let watch = [
+            cx.observe(&sign_ins, |this, _, cx| {
+                this.tick(cx);
+                this.follow_sign_ins(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&sign_ins, |this, _, _: &PutAway, cx| this.put_away(true, cx)),
+        ];
         let focus = sign_ins.read(cx).focus().clone();
         let mut opening = Self {
             client: None,
@@ -876,7 +880,7 @@ impl Render for Opening {
             }))
             // (Only the keyboard goes from thing to thing: after a click Return is the way on, as it says.)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                if !this.is_typed_in(window, cx) {
+                if !this.is_typed_in(window, cx) && this.card.is_none() {
                     window.focus(&this.focus_handle(cx), cx);
                 }
             }))

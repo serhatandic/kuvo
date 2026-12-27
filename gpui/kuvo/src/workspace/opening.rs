@@ -4,7 +4,7 @@
 
 use kuvo_box::bots::{FreeModel, FreeState};
 use kuvo_box::client::Draft;
-use kuvo_ui::{IconSize, Standing, row::NavRow, small::{spinner, status_dot}};
+use kuvo_ui::{Button, ButtonSize, IconSize, Standing, row::NavRow, small::{spinner, status_dot}};
 
 use super::*;
 use crate::first_jobs::{self, FirstJobs};
@@ -247,6 +247,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Its box has to be updated first, which the app says with the way to do it: nothing here can go
+    /// on until then. The first minutes come back to where they were once it has.
+    pub(super) fn opening_is_held(&mut self, cx: &mut Context<Self>) {
+        let Some(over) = &self.opening else { return };
+        let (view, left) = (over.view.clone(), over.leaves.is_some());
+        let opening = view.read(cx);
+        let comes_back = !left && !opening.is_over_app() && !opening.knows_app();
+        self.keep_sign_ins(opening.sign_ins().clone(), cx);
+        self.opening_over(cx);
+        if comes_back {
+            (self.welcome, self.welcome_answered) = (Welcome::Unknown, false);
+        }
+        self.in_window(cx, |this, window, cx| {
+            let focus = this.main_focus(cx);
+            window.focus(&focus, cx);
+        });
+    }
+
     /// The window is needed for something else: the opening goes from wherever it is, and doesn't
     /// come again.
     pub fn drop_opening(&mut self, cx: &mut Context<Self>) {
@@ -289,13 +307,20 @@ impl Workspace {
         own.or_else(|| self.free_model(cx).filter(|free| free.state == FreeState::Coming).map(|_| ("Getting a free model…".into(), false)))
     }
 
-    /// The column's line for it, over the Work Queue. A press opens the plans, which say how it goes.
-    pub(super) fn coming_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The column's line for it, over the Work Queue, or its mark alone in the narrow strip. A press
+    /// opens the plans, which say how it goes.
+    pub(super) fn coming(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (words, asks) = self.on_its_way(cx)?;
         let c = &cx.theme().colors;
-        let mark = if asks { status_dot(c.warning).into_any_element() } else { spinner("column-coming-turns", IconSize::Nav, c.text_muted).into_any_element() };
-        let row = NavRow::new("column-coming", words).leading(mark).on_click(cx.listener(|this, _, _, cx| this.open_plans(cx)));
-        Some(div().debug_selector(|| "column-coming".into()).child(row).into_any_element())
+        let turns = if narrow { IconSize::Large } else { IconSize::Nav };
+        let mark = if asks { status_dot(c.warning).into_any_element() } else { spinner("column-coming-turns", turns, c.text_muted).into_any_element() };
+        let open = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.open_plans(cx));
+        let line = if narrow {
+            Button::mark_only("column-coming", mark, words).size(ButtonSize::Medium).on_click(open).into_any_element()
+        } else {
+            NavRow::new("column-coming", words).leading(mark).on_click(open).into_any_element()
+        };
+        Some(div().debug_selector(|| "column-coming".into()).child(line).into_any_element())
     }
 
     // MARK: What Chief asks first

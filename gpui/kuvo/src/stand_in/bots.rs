@@ -116,6 +116,13 @@ pub enum Free {
 }
 
 impl Primary {
+    /// Nothing answers him yet: what's sent to him waits, with this under it where it's known what
+    /// for. None where something does (or his own computer's box says).
+    pub(super) fn waits(&self) -> Option<Option<String>> {
+        let answers = self.signed_in || self.free == Free::Given || self.older || self.computer.is_some();
+        (!answers).then(|| self.guide()["comes"]["words"].as_str().map(str::to_owned))
+    }
+
     /// What a box says to draw around its conversation (`primaryGuide`), in a box's words.
     fn guide(&self) -> Value {
         let mut guide = json!({});
@@ -144,6 +151,9 @@ impl Primary {
         guide
     }
 }
+
+/// Chief's own conversation.
+pub(super) const CHIEF: &str = "ses_chief";
 
 /// Chief's greeting, as a fresh setup's box writes it.
 pub const CHIEF_GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
@@ -236,7 +246,7 @@ impl Bots {
     pub fn add_chief(&mut self, now: f64, signed_in: bool) {
         self.bots.retain(|bot| bot["id"] != json!("bot_chief"));
         self.bots.insert(0, json!({
-            "id": "bot_chief", "session": "ses_chief", "name": "Chief",
+            "id": "bot_chief", "session": CHIEF, "name": "Chief",
             "look": { "color": "indigo", "shape": "round", "face": "bright" },
             "job": "Your main bot",
             "jobDetails": "", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
@@ -930,7 +940,7 @@ fn work(bot: &str, now: f64) -> Vec<Value> {
 pub fn conversation(session: &str, now: f64) -> Option<Vec<Value>> {
     let t = now - 26.0 * HOUR;
     match session {
-        "ses_chief" => Some(vec![
+        CHIEF => Some(vec![
             json!({ "type": "assistant", "id": "msg_chief", "time": { "created": now - 60_000.0, "completed": now - 60_000.0 }, "agent": "build", "finish": "stop", "content": [
                 { "type": "text", "text": CHIEF_GREETING }
             ] }),

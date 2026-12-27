@@ -9,6 +9,7 @@ use gpui::{
 use kuvo_ui::{
     ActiveTheme as _, Button, ButtonSize, Icon, IconName, IconSize, PickerItem, PickerList, Raised as _, SearchField, Segment, Segmented, StyledType as _, TextField, TypeSize,
     anchor::{Placement, Popover},
+    menu::OwnTrigger,
     small::spinner,
     text_field::TextFieldEvent,
     theme::space,
@@ -59,13 +60,20 @@ impl Opening {
     pub(super) fn open_card(&mut self, card: Card, cx: &mut Context<Self>) {
         // (From here the field in it takes the keyboard.)
         self.wants_focus = Some(self.sign_ins.read(cx).focus().clone());
+        if let Some(key) = card.key() {
+            self.sign_ins.update(cx, |sign_ins, cx| sign_ins.take_keyboard(key, cx));
+        }
         self.card = Some(card);
         cx.notify();
     }
 
+    pub(super) fn close_card(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.put_away(window.last_input_was_keyboard(), cx);
+    }
+
     /// Puts it away. A sign-in that only waited for something typed in it goes with it; one that
     /// goes on elsewhere (an install, a page in the browser) goes on.
-    pub(super) fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn put_away(&mut self, by_keys: bool, cx: &mut Context<Self>) {
         let Some(card) = self.card.take() else { return };
         if let Some(key) = card.key() {
             let only_here = self.sign_ins.read(cx).row_of(key, cx).is_some_and(|row| matches!(row.now, Now::Asks { browser: false, .. } | Now::Stopped { .. }));
@@ -75,12 +83,11 @@ impl Opening {
             }
         }
         // (To what it opened from, where that's seen to have the keyboard: after a click Return is the way on.)
-        let back = if window.last_input_was_keyboard() { self.place_of(&card.beside, cx) } else { self.focus_handle(cx) };
-        window.focus(&back, cx);
+        self.wants_focus = Some(if by_keys { self.place_of(&card.beside, cx) } else { self.focus_handle(cx) });
         cx.notify();
     }
 
-    pub(super) fn close_card_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_card_of(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
         if self.card.as_ref().is_some_and(|card| card.is_of(key)) {
             self.close_card(window, cx);
         }
@@ -113,7 +120,10 @@ impl Opening {
     }
 
     /// A maker's chip pressed: its key is asked for, or its card put away again.
-    pub(super) fn open_maker(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_maker(&mut self, id: &str, by_keys: bool, cx: &mut Context<Self>) {
+        if self.is_beside(&maker_name(id)) {
+            return self.put_away(by_keys, cx);
+        }
         let keyed = self.sign_ins.read(cx).keyed();
         let Some(maker) = keyed.makers.iter().find(|maker| maker.id == id) else { return };
         let sign_ins = self.sign_ins.read(cx);
@@ -130,12 +140,12 @@ impl Opening {
     /// What a press on a maker's chip, or on Another provider, does (shots and tests).
     #[cfg(feature = "stand-in")]
     pub fn press_maker(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.open_maker(id, cx);
+        self.open_maker(id, true, cx);
     }
 
     #[cfg(feature = "stand-in")]
     pub fn press_others(&mut self, cx: &mut Context<Self>) {
-        self.open_other(None, cx);
+        self.open_other(None, true, cx);
     }
 
     /// Another of its plans or regions.
@@ -157,8 +167,12 @@ impl Opening {
         cx.notify();
     }
 
-    /// The list of every other provider, or one of them that's in use.
-    pub(super) fn open_other(&mut self, picked: Option<String>, cx: &mut Context<Self>) {
+    /// The list of every other provider, or one of them that's in use; or its card put away again.
+    pub(super) fn open_other(&mut self, picked: Option<String>, by_keys: bool, cx: &mut Context<Self>) {
+        let beside = picked.as_deref().map_or_else(|| "opening-others".into(), tile_name);
+        if self.is_beside(&beside) {
+            return self.put_away(by_keys, cx);
+        }
         let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
         let typed = cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => {
@@ -167,9 +181,8 @@ impl Opening {
                 }
             }
             TextFieldEvent::Changed => cx.notify(),
-            TextFieldEvent::Cancel => {}
+            TextFieldEvent::Cancel => this.put_away(true, cx),
         });
-        let beside = picked.as_deref().map_or_else(|| "opening-others".into(), tile_name);
         let search_first = picked.is_none().then(|| search.focus_handle(cx));
         self.open_card(Card { beside, of: Of::Others { search, picked, _typed: typed } }, cx);
         if search_first.is_some() {
@@ -201,8 +214,13 @@ impl Opening {
         others.into_iter().filter(|(_, id, name)| typed.is_empty() || name.to_lowercase().contains(&typed) || kuvo_box::welcome::known_as(id).iter().any(|word| word.contains(&typed))).collect()
     }
 
-    /// The card, where `name` is what it opens from.
-    pub(super) fn card_beside(&mut self, name: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Whether the card open now opened from the thing called `name`.
+    fn is_beside(&self, name: &SharedString) -> bool {
+        self.card.as_ref().is_some_and(|card| card.beside == *name)
+    }
+
+    /// The card, where `name` is what it opens from: `trigger`, whose presses are its own.
+    pub(super) fn card_beside(&mut self, name: &SharedString, trigger: &OwnTrigger, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.card.as_ref().filter(|card| card.beside == *name)?;
         let inside = match &card.of {
             Of::Account(key) => {
@@ -241,7 +259,7 @@ impl Opening {
             .flex()
             .flex_col()
             .gap(space::S3)
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_card(window, cx)))
+            .on_mouse_down_out(trigger.outside(cx.listener(|this, _, window, cx| this.close_card(window, cx))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(inside);
         Some(Popover::new(SharedString::from(format!("opening-card-{name}")), Placement::below(), shell).into_any_element())

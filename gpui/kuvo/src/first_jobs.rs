@@ -8,13 +8,14 @@ use std::{cell::Cell, path::{Path, PathBuf}, rc::Rc, time::Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Look;
 use kuvo_box::first_jobs::{FirstJob, FirstJobKind};
 use kuvo_ui::{
     ActiveTheme as _, Button, ButtonSize, Icon, IconName, IconSize, JobCard, Standing, StyledType as _, TypeSize, WorkCard,
+    chat_list::OnReach,
     icon::Mark,
     stage::{Place, Time, comes, crosses, ease_in_out, ease_out, shows},
     theme::TextSize,
@@ -85,6 +86,13 @@ pub struct Asked {
     before: Option<(Standing, Instant)>,
 }
 
+impl Asked {
+    /// How it stands, as its card says it.
+    pub fn stands(&self) -> &Standing {
+        &self.stands
+    }
+}
+
 /// How it's drawn at a moment.
 pub(crate) struct Told {
     pub at: Jobs,
@@ -116,6 +124,9 @@ pub struct FirstJobs {
     hovered: Option<usize>,
     lit: Option<usize>,
     places: [FocusHandle; 3],
+    /// The card the keyboard is at, and what brings one it comes to into view.
+    keyboard: Option<usize>,
+    reach: Option<OnReach>,
     /// Where it is on the window, as last laid out in his chat, and the room it has there.
     at: Rc<Cell<Option<Bounds<Pixels>>>>,
     room: Size<Pixels>,
@@ -141,6 +152,8 @@ impl FirstJobs {
             hovered: None,
             lit: None,
             places: [(); 3].map(|_| cx.focus_handle()),
+            keyboard: None,
+            reach: None,
             at: Rc::default(),
             room: Size::default(),
             held: false,
@@ -232,6 +245,12 @@ impl FirstJobs {
         }
     }
 
+    /// The card `ix` pressed (shots, which have no pointer).
+    #[cfg(feature = "stand-in")]
+    pub fn press_job(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.press(ix, cx);
+    }
+
     fn is_asked(&self, job: &FirstJob) -> bool {
         self.asked.iter().any(|asked| asked.id == job.id)
     }
@@ -284,6 +303,12 @@ impl FirstJobs {
             asked.before = Some((std::mem::replace(&mut asked.stands, stands), now));
             cx.notify();
         }
+    }
+
+    /// The card the keyboard is at (tests).
+    #[cfg(feature = "stand-in")]
+    pub fn keyboard_at(&self, window: &Window) -> Option<usize> {
+        self.places.iter().position(|place| place.is_focused(window))
     }
 
     // MARK: Where it is
@@ -344,6 +369,17 @@ impl FirstJobs {
 
     fn see(&mut self, window: &Window, cx: &mut Context<Self>) {
         let keyboard = window.last_input_was_keyboard().then(|| self.places.iter().position(|place| place.is_focused(window))).flatten();
+        if std::mem::replace(&mut self.keyboard, keyboard) != keyboard
+            && let Some(((ix, at), reach)) = keyboard.zip(self.at.get()).zip(self.reach.clone())
+        {
+            let card = Jobs::of(lay(window, cx), at.origin.x.into(), at.size.width.into()).card(ix).moved(0., f32::from(at.origin.y) - title_bar::HEIGHT);
+            let (card, window) = (Bounds::new(point(px(card.x), px(card.y)), size(px(card.w), px(card.h))), window.window_handle());
+            // (Once the list it's in is laid out.)
+            cx.defer(move |cx| {
+                reach(card, cx);
+                window.update(cx, |_, window, _| window.refresh()).ok();
+            });
+        }
         let lit = keyboard.or(self.hovered).filter(|ix| self.jobs().get(*ix).is_some_and(|job| !self.is_asked(job)));
         if self.lit != lit {
             self.lit = lit;
@@ -531,11 +567,11 @@ fn lay(window: &Window, cx: &App) -> Lay {
 }
 
 /// It, as the first row of his chat: as tall as what's said since leaves it (`room`), and at least
-/// down to its cards.
-pub fn row(jobs: &Entity<FirstJobs>, room: Size<Pixels>, window: &Window, cx: &mut App) -> Div {
+/// down to its cards. `reach` brings a card into view as the keyboard comes to it.
+pub fn row(jobs: &Entity<FirstJobs>, room: Size<Pixels>, reach: OnReach, window: &Window, cx: &mut App) -> Div {
     let places = Jobs::of(lay(window, cx), 0., room.width.into());
     let least = places.end() + places.under() - title_bar::HEIGHT;
-    jobs.update(cx, |jobs, _| jobs.room = room);
+    jobs.update(cx, |jobs, _| (jobs.room, jobs.reach) = (room, Some(reach)));
     div().w_full().h(room.height.max(px(least))).child(jobs.clone())
 }
 

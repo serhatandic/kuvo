@@ -3432,10 +3432,10 @@ impl Render for ConversationView {
             let items = self.chat_references.items();
             let first = self.first_jobs.clone().filter(|_| self.greeting().is_some());
             self.list.fill_first(first.is_some());
-            let rows = self.list.clone();
+            let (rows, reach_job) = (self.list.clone(), reach.clone());
             let list = chat_list(&self.list, move |ix, window, cx| {
                 if ix == 0 && let Some(jobs) = &first {
-                    return crate::first_jobs::row(jobs, rows.first_room(), window, cx).into_any_element();
+                    return crate::first_jobs::row(jobs, rows.first_room(), reach_job.clone(), window, cx).into_any_element();
                 }
                 let cx: &App = cx;
                 let this = list_view.read(cx);

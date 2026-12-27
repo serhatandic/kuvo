@@ -121,8 +121,8 @@ pub struct SignIn {
     fields: Vec<Field>,
     misses: u32,
     wants_focus: bool,
-    /// Drawn in place, under its account's row (the first run), rather than as a sheet: no card
-    /// or title of its own.
+    /// Drawn in place, in the card beside its plan (the first minutes), rather than as a sheet: no
+    /// card or title of its own.
     in_place: bool,
     /// What holds it in place, beside other accounts' sign-ins: it takes the keyboard from this,
     /// never from a field another one has in use.
@@ -141,6 +141,11 @@ pub struct SignIn {
 }
 
 impl EventEmitter<Closed> for SignIn {}
+
+/// Escape in one that's drawn in place: what holds it knows what goes with it.
+pub struct PutAway;
+
+impl EventEmitter<PutAway> for SignIn {}
 
 /// An account the sheet signs in to, and its ways.
 #[derive(Clone)]
@@ -161,13 +166,13 @@ impl SignIn {
         // Return sends what's in a field; Escape closes the sheet, as anywhere in it.
         cx.subscribe(&key, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.connect_key(cx),
-            TextFieldEvent::Cancel => this.close(cx),
+            TextFieldEvent::Cancel => this.escape(cx),
             TextFieldEvent::Changed => {}
         })
         .detach();
         cx.subscribe(&code, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.send_code(cx),
-            TextFieldEvent::Cancel => this.close(cx),
+            TextFieldEvent::Cancel => this.escape(cx),
             TextFieldEvent::Changed => {}
         })
         .detach();
@@ -178,7 +183,7 @@ impl SignIn {
                     this.choose_account(first, cx);
                 }
             }
-            TextFieldEvent::Cancel => this.close(cx),
+            TextFieldEvent::Cancel => this.escape(cx),
             TextFieldEvent::Changed => cx.notify(),
         })
         .detach();
@@ -381,7 +386,7 @@ impl SignIn {
                     // Return goes on, as its button does; Escape closes, as anywhere in it.
                     cx.subscribe(&text, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
                         TextFieldEvent::Submit(_) => this.submit_form(cx),
-                        TextFieldEvent::Cancel => this.close(cx),
+                        TextFieldEvent::Cancel => this.escape(cx),
                         TextFieldEvent::Changed => cx.notify(),
                     })
                     .detach();
@@ -749,6 +754,16 @@ impl SignIn {
         }
     }
 
+    /// Shown again where it's drawn in place: the keyboard goes to what it asks for.
+    pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.wants_focus = true;
+        cx.notify();
+    }
+
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.in_place { cx.emit(PutAway) } else { self.close(cx) }
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.closed.store(true, Ordering::SeqCst);
         self.cancel_attempt();
@@ -827,16 +842,13 @@ impl Render for SignIn {
             .debug_selector(|| "sign-in".into())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+                // (In place it goes on to what holds it.)
+                if event.keystroke.key == "escape" && !this.in_place {
                     this.close(cx);
-                    // (In place, Escape gives up the sign-in alone, not the step it's in.)
-                    if this.in_place {
-                        cx.stop_propagation();
-                    }
                 }
             }));
         if self.in_place {
-            // (In first run its host has the way out, except once it failed.)
+            // (Its host has the way out, except once it failed.)
             let close = (matches!(self.step, Step::Failed(_)) && foot.back.is_none()).then(|| self.close_button(cx));
             let buttons: Vec<Button> = foot.back.into_iter().chain(close).chain(foot.ahead).collect();
             let buttons = (!buttons.is_empty()).then(|| div().flex().justify_end().gap(space::S2).pt(space::S1).children(buttons));

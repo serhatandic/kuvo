@@ -1,6 +1,6 @@
 //! The first-launch usage note (#222) and the app's own events, against the stand-in box (nothing
 //! real is reached): a card at the window's corner where this computer's box says it's due (a
-//! fresh install once its first run is over, or an install from before the note), in nothing's way;
+//! fresh install once its first minutes are over, or an install from before the note), in nothing's way;
 //! Learn more leaves it be; Turn Off tells the box sharing's off, its close or its time (counted
 //! only while it's looked at) that it was shown, sharing left on. And the app's events go
 //! through that box.
@@ -84,15 +84,15 @@ fn turn_off_in_the_note_switches_sharing_off_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_fresh_install_shows_it_once_its_first_run_is_over(cx: &mut TestAppContext) {
+fn a_fresh_install_shows_it_once_its_first_minutes_are_over(cx: &mut TestAppContext) {
     let folder = folder();
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     stand_in.analytics_unnoted();
     let (home, cx) = open(cx, stand_in.clone(), folder.path());
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
-    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_some()), "the first run first");
-    assert!(!shown(cx, "usage-note"), "never over the first run");
-    workspace.update(cx, |workspace, cx| workspace.skip_first_run(cx));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.opening().is_some()), "the first minutes first");
+    assert!(!shown(cx, "usage-note"), "never over them");
+    workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
     cx.run_until_parked();
     assert!(shown(cx, "usage-note"), "then the note");
     click(cx, "usage-note-close");

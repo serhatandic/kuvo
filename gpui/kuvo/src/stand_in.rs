@@ -1951,12 +1951,21 @@ impl StandIn {
         self.state().bots.primary_coming = true;
     }
 
-    /// Chief as the box keeps it, changed (a sign-in, a step done); those following hear it.
+    /// Chief as the box keeps it, changed (a sign-in, a free model); those following hear it. What
+    /// waited for something to answer him goes, in order, as soon as something does.
     pub fn set_chief(&self, change: impl FnOnce(&mut bots::Primary)) {
         let mut state = self.state();
         if let Some(primary) = state.bots.primary.as_mut() {
             change(primary);
         }
+        if state.chief_waits(bots::CHIEF).is_none() {
+            let now = now_ms();
+            for item in state.queues.remove(bots::CHIEF).unwrap_or_default() {
+                let message = user(item["id"].as_str().unwrap_or_default(), now, item["words"].as_str().unwrap_or_default());
+                state.messages.entry(bots::CHIEF.into()).or_default().push(message);
+            }
+        }
+        state.told(bots::CHIEF, Followed::Queue);
         state.sync_bots();
     }
 
@@ -4289,8 +4298,15 @@ impl State {
 
     /// `session`'s queue, as a box says it: what waits (the draft Edit puts back is the stand-in's
     /// own), why, and what it says of those that haven't left.
+    /// What's said under what's sent to Chief while nothing answers him; none for any other
+    /// conversation, and once something does.
+    fn chief_waits(&self, session: &str) -> Option<Option<String>> {
+        self.bots.primary.as_ref().filter(|_| session == bots::CHIEF)?.waits()
+    }
+
     fn queue_said(&self, session: &str) -> Value {
         let steers = !self.reads_at_the_end.contains(session);
+        let waits = self.chief_waits(session);
         let items: Vec<Value> = self.queues.get(session).into_iter().flatten().map(|item| {
             let mut item = item.clone();
             if let Some(item) = item.as_object_mut() {
@@ -4304,6 +4320,9 @@ impl State {
                 let shown = item["shownIn"].clone();
                 waiting::item(&mut item, steers);
                 if !shown.is_null() { item["shownIn"] = shown; }
+            }
+            if let Some(line) = &waits {
+                waiting::for_a_model(&mut item, line.as_deref());
             }
             item
         }).collect();
@@ -6472,8 +6491,9 @@ impl StandIn {
                 // For after the run, while one runs (or a Stop holds the queue): it waits in the queue.
                 // (Steered in while it runs, on a box that says so, it waits for the agent's next step.)
                 let steered = body["delivery"] == json!("steer") && state.running.contains(&session);
-                if (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
-                    let on = if state.paused.contains(&session) { "box" } else { "engine" };
+                let waits = state.chief_waits(&session).is_some();
+                if waits || (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
+                    let on = if waits || state.paused.contains(&session) { "box" } else { "engine" };
                     let delivery = if steered { "steer" } else { "queue" };
                     let files: Vec<Value> = body["files"].as_array().into_iter().flatten().filter_map(|file| file["name"].as_str().map(|name| json!(name))).collect();
                     if let Some(sent) = body["files"].as_array().filter(|sent| !sent.is_empty()) {
