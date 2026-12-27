@@ -275,8 +275,8 @@ pub struct ConversationView {
     /// The questions of its sessions still waiting on it, opened for them until they're answered
     /// ([`ConversationView::keep_asks_open`]).
     waiting_asks: Rc<HashSet<Fold>>,
-    /// How the rows of a bot's chat stood when they were last drawn.
-    stood: Vec<(String, Option<f64>, entries::Next)>,
+    /// Which bot rows had a footer and what followed them when last measured.
+    stood: Vec<(String, bool, entries::Next)>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -3428,16 +3428,15 @@ impl ConversationView {
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
     }
 
-    /// Has the rows that stand otherwise now measured again: what comes under a row says how much
-    /// room it has, and a picture that comes can start a message.
-    fn rows_stand(&mut self, now: &[BotRow]) {
-        let now = || self.entries.iter().map(Entry::key).zip(now).map(|(key, row)| (key, row.began, row.next));
-        if self.stood.iter().map(|(key, began, next)| (key.as_str(), *began, *next)).eq(now()) { return; }
-        let was: HashMap<&str, _> = self.stood.iter().map(|(key, began, next)| (key.as_str(), (*began, *next))).collect();
-        for (ix, _) in now().enumerate().filter(|(_, (key, began, next))| was.get(key).is_some_and(|was| *was != (*began, *next))) {
+    /// A picture arriving can move a message's footer even when its words stayed the same.
+    fn rows_stand(&mut self, rows: &[BotRow]) {
+        let now = || self.entries.iter().zip(rows).map(|(entry, row)| (entry.key(), row.footer.is_some(), row.next));
+        if self.stood.iter().map(|(key, footer, next)| (key.as_str(), *footer, *next)).eq(now()) { return; }
+        let was: HashMap<&str, _> = self.stood.iter().map(|(key, footer, next)| (key.as_str(), (*footer, *next))).collect();
+        for (ix, _) in now().enumerate().filter(|(_, (key, footer, next))| was.get(key).is_some_and(|was| *was != (*footer, *next))) {
             self.list.list_state().remeasure_items(ix..ix + 1);
         }
-        self.stood = now().map(|(key, began, next)| (key.to_owned(), began, next)).collect();
+        self.stood = now().map(|(key, footer, next)| (key.to_owned(), footer, next)).collect();
     }
 
     /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
@@ -3511,18 +3510,20 @@ impl Render for ConversationView {
             });
             // One time, Copy and Quote for each reply, at its end, shown while the pointer is on
             // any of its rows (the user, 11-22: "for each full response").
-            let ends = Rc::new(entries::reply_ends(&self.entries));
             let sign_ins = self.sign_ins(window, cx);
-            let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
-            if let Some(rows) = &bot_rows { self.rows_stand(rows); }
-            let end_of = {
-                let bot_rows = bot_rows.clone();
-                move |ix: usize| match &bot_rows {
-                    Some(rows) => rows.get(ix).and_then(|row| row.end),
-                    None => ends.get(ix).copied().flatten(),
+            let bot_rows = self.bot_rows(sign_ins.as_ref(), cx);
+            let ends = match &bot_rows {
+                Some(rows) => {
+                    self.rows_stand(rows);
+                    rows.iter().map(|row| row.end).collect()
                 }
+                None => entries::reply_ends(&self.entries),
             };
-            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(&end_of);
+            // A trailing step count or status line still belongs to the answer above it.
+            let last_answer = (0..ends.len()).rev().find(|&ix| {
+                ends[ix].is_some() || matches!(self.entries[ix], Entry::Message(_) | Entry::Working(_) | Entry::Outgoing { .. } | Entry::Group { .. })
+            }).and_then(|ix| ends[ix]);
+            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(|ix| ends[ix]);
             let items = self.chat_references.items();
             let first = self.first_jobs.clone().filter(|_| self.greeting().is_some());
             self.list.fill_first(first.is_some());
@@ -3679,7 +3680,7 @@ impl Render for ConversationView {
                     show_changes: this.show_changes.clone(),
                 };
                 let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()), list: Some(this.list.clone()) };
-                let reply = end_of(ix);
+                let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.
                 if this.editing_sent() == Some(entry.key()) && let Some(card) = this.edit_sent_card(&list_view, cx) {
@@ -3688,20 +3689,24 @@ impl Render for ConversationView {
                 // Edit, on one of yours its box says can be sent again in its place.
                 let editable = matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if user.can_edit));
                 // (One of yours with only files has its row too: its time and Edit.)
-                let said = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (time, true));
-                let said = said.or_else(|| entries::files_only(entry).map(|time| (time, false)));
+                let said = if let Some(footer) = bot.and_then(|row| row.footer) {
+                    Some((footer.time, footer.words))
+                } else if matches!(entry, Entry::Message(_)) || ends_reply {
+                    entries::copyable(entry).map(|(_, time)| (time, Some(ix)))
+                        .or_else(|| entries::files_only(entry).map(|time| (time, None)))
+                } else {
+                    None
+                };
                 let actions = said.map(|(time, words)| {
-                    let key = entry.key().to_owned();
+                    let key = this.entries[words.unwrap_or(ix)].key().to_owned();
                     let (copier, quoter, editor) = (list_view.clone(), list_view.clone(), list_view.clone());
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
-                        of: key.clone(),
-                        time: bot.is_none_or(|row| !row.inset).then_some(time),
-                        shown: ends_reply && hovered_end == Some(ix),
-                        now: this.now(),
+                        time: crate::time::said_at(time, this.now()),
+                        shown: ends_reply && (hovered_end == Some(ix) || last_answer == Some(ix)),
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
-                        copy: words.then(|| Rc::new(move |_: &mut Window, cx: &mut App| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
-                        quote: words.then(|| Rc::new(move |window: &mut Window, cx: &mut App| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
+                        copy: words.is_some().then(|| Rc::new(move |_: &mut Window, cx: &mut App| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
+                        quote: words.is_some().then(|| Rc::new(move |window: &mut Window, cx: &mut App| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });

@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, MessageActions, MessageFace, MessageHead, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
+    LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, count_badge, spinner, words_action},
@@ -229,18 +229,16 @@ fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static 
     canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
 }
 
-/// A bot's message: its face and its time where it starts, its words under them, and its actions under it, which
-/// show while it's pointed at or the keyboard is in them.
+/// A bot's face beside its words and the actions under them.
 fn bot_message(cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let worker = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
     let message = |group: &'static str, time: &'static str, says: &'static str, shown: bool| {
-        div().group(group).relative().w(px(320.)).pb(px(22.)).text_ui(TypeSize::Body)
-            .child(MessageHead::new(group, worker(), time))
-            .child(div().pl(bot_message_inset()).child(says))
-            .child(div().absolute().left(bot_message_inset()).bottom_0().h(px(20.))
-                .child(MessageActions::new(group, group, shown, div().flex().items_center().gap(space::S3).text_ui(TypeSize::Caption).text_color(c.text_faint)
-                    .child("Copy").child("Quote").into_any_element())))
+        div().group(group).relative().w(px(320.)).pl(bot_message_inset()).text_role(TextRole::Reading)
+            .child(MessageFace::new(worker()).beside(group))
+            .child(div().child(says))
+            .child(MessageActions::new(group, group, shown, div().flex().items_center().gap(space::S3).text_ui(TypeSize::Caption).text_color(c.text_faint)
+                .child("Copy").child("Quote").child(time).into_any_element()))
     };
     div().flex().gap(space::S8).items_start()
         .child(message("bot-said", "14:32", "Point at this one, or tab into it.", false))

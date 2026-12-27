@@ -202,8 +202,7 @@ impl Chat {
                             line()
                                 .flex_wrap()
                                 .child(starts(author.map(|p| opens(face(p, FACE, cx), "face", &row.key, p, view))))
-                                .children(author.map(|p| opens(label(p.name.clone()).into_any_element(), "name", &row.key, p, view)))
-                                .child(note(m.time_words.clone(), cx)),
+                                .children(author.map(|p| opens(label(p.name.clone()).into_any_element(), "name", &row.key, p, view))),
                         )
                         .child(div().pl(WORDS).child(words_of(div()).child(drawn)))
                         .children(files.map(|files| line().pl(WORDS).child(files)))
@@ -226,7 +225,35 @@ impl Chat {
             return div().into_any_element();
         };
         let selector = row.key.clone();
-        entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
+        let body = div().debug_selector(move || selector).child(body).into_any_element();
+        let Some(m) = row.message.as_ref().filter(|_| row.drawn.is_some()) else {
+            return entries::frame(i, &row.key, body, row.key == STATUS);
+        };
+        let yours = m.kind == MessageKind::User;
+        let has_words = !m.text.trim().is_empty();
+        let text = m.text.clone();
+        let key = row.key.clone();
+        let chat = view.clone();
+        let list = self.list.clone();
+        let actions = entries::Actions {
+            time: m.time_words.clone(),
+            shown: !yours && self.rows.get(i + 1).is_none_or(|next| next.key == STATUS),
+            copied: false,
+            copy: has_words.then(|| Rc::new(move |_: &mut Window, cx: &mut App| selection::copy_to_clipboard(text.clone(), cx)) as _),
+            quote: (has_words && self.quotes(cx)).then(|| Rc::new(move |window: &mut Window, cx: &mut App| {
+                let chat = chat.read(cx);
+                let Some(row) = chat.rows.iter().find(|row| row.key == key) else { return };
+                let items = chat.items.items();
+                let words = row.units(items.as_deref()).into_iter().map(|unit| unit.text.to_string()).collect::<Vec<_>>().join("\n\n");
+                let composer = chat.composer.clone();
+                composer.update(cx, |composer, cx| composer.quote(&kuvo_ui::markdown::plain_items(&words), cx));
+                window.focus(&composer.read(cx).focus_handle(cx), cx);
+            }) as _),
+            edit: None,
+        };
+        let reach = Rc::new(move |bounds, _: &mut App| list.show(bounds));
+        let footer = entries::actions_row(&row.key, yours, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
+        entries::framed(i, &row.key, body, S5, Some(footer))
     }
 
     /// The top row, while there are earlier messages: they're read as it comes into view.

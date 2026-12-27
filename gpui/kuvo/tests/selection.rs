@@ -481,7 +481,7 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<gpui::Bounds<Pix
 fn a_message_shows_its_time_copy_and_quote_under_the_pointer_without_moving_anything(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "ses_signup");
     let key = "msg_s2#3";
-    assert!(bounds(cx, &format!("message-actions-{key}")).is_none(), "hidden until the pointer is over it");
+    let reserved = bounds(cx, &format!("message-actions-{key}")).expect("space reserved before pointing");
     let row = bounds(cx, &format!("entry-{key}")).expect("the reply is drawn");
     let below = cx.debug_bounds("entry-msg_s3").map(|next| next.top());
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
@@ -490,8 +490,9 @@ fn a_message_shows_its_time_copy_and_quote_under_the_pointer_without_moving_anyt
     assert_eq!(bounds(cx, &format!("entry-{key}")), Some(row), "nothing moved");
     assert_eq!(cx.debug_bounds("entry-msg_s3").map(|next| next.top()), below, "nor the next row");
     let time = bounds(cx, &format!("message-time-{key}")).expect("its time");
-    assert!(actions.top() >= row.bottom() - px(24.) && time.left() < actions.left() + px(8.), "under the agent's words, at their start: {actions:?} / {time:?}");
-    assert!(time.right() <= bounds(cx, &format!("message-copy-{key}")).unwrap_or(time).left() + px(1.));
+    assert_eq!(actions, reserved);
+    assert!(actions.bottom() + px(4.) <= row.bottom());
+    assert!(time.left() >= bounds(cx, &format!("message-quote-{key}")).unwrap().right());
 
     // Copy puts its Markdown on the clipboard, and shows a check.
     let copy = bounds(cx, &format!("message-copy-{key}")).expect("Copy");
