@@ -1533,8 +1533,7 @@ impl ConversationView {
         self.show_outgoing(cx);
     }
 
-    /// Whether anything is drawn in the queue over the composer (the box's, or yours on its way to
-    /// it): "Queue for After This Run" has something to wait for.
+    /// Include messages still on their way when checking whether a new message would wait.
     fn tell_has_queue(&self, cx: &mut App) {
         let has = !self.queue_items().is_empty() || self.composer.read(cx).outgoing().iter().any(|outgoing| outgoing.is_queued());
         self.composer.update(cx, |composer, cx| composer.set_has_queue(has, cx));

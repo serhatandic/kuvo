@@ -17,7 +17,11 @@ pub fn read(cx: &App) -> Vec<Shortcut> {
         let name = binding.action().name();
         // (Nor a key left to a terminal's shell, `crate::command_as_control`.)
         if standard(name) || gpui::is_no_action(binding.action()) { return None; }
-        let (area, title) = title(name).unwrap_or(("General", "Shortcut"));
+        let (area, title) = match name {
+            "composer::CommandEnter" if crate::yours::now(cx).general.send_with == crate::yours::SendWith::CommandReturn =>
+                ("Writing a message", "Send"),
+            _ => title(name).unwrap_or(("General", "Shortcut")),
+        };
         Some(Shortcut {
             area: area.into(),
             title: title.into(),
@@ -98,7 +102,8 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "app_menu::Hide" => ("General", "Hide Kuvo"),
         "app_menu::HideOthers" => ("General", "Hide other apps"),
         "app_menu::Minimize" => ("General", "Minimize the window"),
-        "composer::SendQueued" => ("Writing a message", "Queue for after the run"),
+        "composer::CommandEnter" => ("Writing a message", "Queue for after the run"),
+        "composer::QueueWithShift" => ("Writing a message", if cfg!(target_os = "macos") { "Queue when ⌘Return sends" } else { "Queue when Ctrl+Enter sends" }),
         "composer::ChooseModel" => ("Writing a message", "Choose model"),
         "edit_sent::SendEdit" => ("Writing a message", "Send the edited message"),
         "model_picker::Next" => ("Model picker", "Next model"),

@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::model_picker::{Catalog, ModelPicker};
 use crate::unsent::Written;
+use crate::yours::SendWith;
 
 use kuvo_box::queue::DeliveryBox;
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
@@ -38,7 +39,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, SendQueued, ChooseModel]);
+actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, CommandEnter, QueueWithShift, ChooseModel]);
 
 mod editing;
 pub mod dock;
@@ -58,9 +59,13 @@ const MENTION_PAUSE: Duration = Duration::from_millis(150);
 /// How many of the list's offers show at once (the rest scroll).
 const LIST_MOST: usize = 8;
 
-/// The keys the mention list takes while it shows, ahead of the field's own; ⌘Return, for after this run.
+/// The composer's shortcuts and the keys the mention list takes ahead of the field.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-enter", SendQueued, Some(CONTEXT)), KeyBinding::new("cmd-shift-m", ChooseModel, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-enter", CommandEnter, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-enter", QueueWithShift, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-m", ChooseModel, Some(CONTEXT)),
+    ]);
     let context = format!("{LIST} > {}", kuvo_ui::text_field::CONTEXT);
     let context = Some(context.as_str());
     cx.bind_keys([
@@ -86,14 +91,11 @@ pub enum Target {
     GroupChat { id: String },
 }
 
-/// How a message goes while the agent works (0.7's choice on send): into the run under way, at the
-/// agent's next step (Return, the default); after the run (⌘Return); or now, the step under way
-/// stopped for it (Send Now).
+/// A new message goes to the agent at its next step or waits for the run to finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendAs {
     Steer,
     Queue,
-    Now,
 }
 
 /// The placeholder while the agent works: what Send does then (Steer, whichever key sends).
@@ -332,13 +334,10 @@ pub struct Composer {
     to_go: std::collections::VecDeque<Going>,
     /// The conversation's computer isn't answering: one quiet line says so until it does.
     unanswered: bool,
-    /// Whether anything waits in the conversation's queue (as its box says): ⌘Return queues after
-    /// it even with nothing running.
+    /// New queued messages follow any already waiting, even with nothing running.
     has_queue: bool,
     /// Whether the agent takes nothing while it works, as its box says: Send queues for after it.
     only_queues: bool,
-    /// The menu beside Send while the agent works.
-    send_menu: PopoverMenuHandle,
     /// The model picker, open from its chip or ⇧⌘M.
     model_menu: PopoverMenuHandle,
     /// What the picker offers, worked out once for what the box last said.
@@ -636,6 +635,7 @@ impl Composer {
 
     fn make(client: BoxClient, target: Target, folder: Option<String>, read: bool, item: Option<(usize, &'static str)>, cx: &mut Context<Self>) -> Composer {
         let item_editor = item.is_some();
+        let mut submits = !item_editor && crate::yours::now(cx).general.send_with == SendWith::Return;
         let item_selector = if item.is_some_and(|(_, words)| words != "Add description…") { "comment-composer" } else { "item-composer" };
         let placeholder: SharedString = match &target {
             Target::Session { .. } => "Ask anything".into(),
@@ -645,7 +645,7 @@ impl Composer {
             Target::GroupChat { .. } => "Message the group…".into(),
         };
         let field = cx.new(|cx| {
-            let field = TextField::new(cx).counted_by_owner().multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
+            let field = TextField::new(cx).counted_by_owner().multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(submits).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
             // (What's pasted long is kept apart in what's sent: drawn monospaced, folded, in a
             // group chat's too, whose messages carry only words and what was pasted in them.)
             let field = if !item_editor { field.takes_files() } else { field };
@@ -663,9 +663,13 @@ impl Composer {
         }
         let previews = tiles::previews(cx);
         let watching = cx.observe(&previews, |_, _, cx| cx.notify());
-        let send_with = cx.observe_global::<crate::yours::Store>(|this: &mut Composer, cx| {
-            let submits = !this.item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return;
-            this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
+        let send_with = cx.observe_global::<crate::yours::Store>(move |this: &mut Composer, cx| {
+            let now = !this.item_editor && crate::yours::now(cx).general.send_with == SendWith::Return;
+            if now != submits {
+                submits = now;
+                this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
+                cx.notify();
+            }
         });
         let subscription = cx.subscribe(&field, |this: &mut Composer, _, event: &TextFieldEvent, cx| {
             if this.item_editor {
@@ -731,7 +735,6 @@ impl Composer {
             unanswered: false,
             has_queue: false,
             only_queues: false,
-            send_menu: PopoverMenuHandle::default(),
             model_menu: PopoverMenuHandle::default(),
             catalog: None,
             header_model: None,
@@ -1099,7 +1102,7 @@ impl Composer {
         }
     }
 
-    /// Whether "Queue for After This Run" has anything to wait for: a run, or a queue.
+    /// Whether a queued message has a run or another message to wait for.
     pub fn can_queue(&self) -> bool {
         matches!(self.target, Target::Session { .. }) && (self.running || self.has_queue)
     }
@@ -1702,12 +1705,10 @@ impl Composer {
         }
         let mut draft = Draft::new(BoxClient::new_id(), text.clone());
         draft.pasted = pasted;
-        // How it goes is its box's to work out from what it asks: for after the run (its box sends
-        // it at once with nothing to wait for), or now, the step under way stopped for it.
+        // The box sends a queued message at once if there is nothing to wait for.
         draft.delivery = match how {
             SendAs::Steer => Delivery::Steer,
             SendAs::Queue => Delivery::Queue,
-            SendAs::Now => Delivery::Now,
         };
         // (Its files go with it as its box takes them, read as it goes: `go`.)
         let files = std::mem::take(&mut self.attached);
@@ -3366,53 +3367,6 @@ fn ahead_of(front: &str, now: &str) -> String {
     }
 }
 
-impl Composer {
-    /// While the agent works: Send (into its run, at its next step), Queue for After This Run, and
-    /// Send Now (the step under way stopped for it), as 0.7 offered them. An agent that takes nothing
-    /// while it works has no Send: Return queues.
-    fn send_choices(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity();
-        let (only_queues, can_queue) = (self.only_queues, self.can_queue());
-        // (Kept in place while one's on its way, so Send doesn't move. It goes once that's sent: the
-        // keyboard stays in the field.)
-        let trigger = Button::icon_only("send-choices", IconName::ChevronDown, "More ways to send").ghost().size(ButtonSize::Small).keeps_focus().disabled(self.sending);
-        div()
-            .debug_selector(|| "send-choices".into())
-            .child(PopoverMenu::new("send-choices-menu", trigger, move |_, cx| Self::send_menu(this.clone(), only_queues, can_queue, cx)).with_handle(self.send_menu.clone()).align_right().above().centered())
-            .into_any_element()
-    }
-
-    fn send_menu(this: Entity<Composer>, only_queues: bool, can_queue: bool, cx: &mut App) -> Entity<Menu> {
-        let (steer, queue, now) = (this.clone(), this.clone(), this);
-        cx.new(|cx| {
-            let queued = MenuEntry::new("Queue for After This Run").disabled(!can_queue).on_select(move |_, cx| queue.update(cx, |this, cx| this.send_as(SendAs::Queue, cx)));
-            let menu = Menu::new(cx).width(px(400.));
-            let menu = if only_queues {
-                menu.entry(queued.shortcut("↩"))
-            } else {
-                menu.entry(MenuEntry::new("Send").detail("At its next step").shortcut("↩").on_select(move |_, cx| steer.update(cx, |this, cx| this.send_as(SendAs::Steer, cx))))
-                    .entry(queued.detail("Once this run ends").shortcut("⌘↩"))
-            };
-            menu.entry(MenuEntry::new("Send Now").detail("Stops its current step").on_select(move |_, cx| now.update(cx, |this, cx| this.send_as(SendAs::Now, cx))))
-        })
-    }
-
-    /// Opens the menu beside Send (for shots).
-    pub fn open_send_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Self::send_menu(cx.entity(), self.only_queues, self.can_queue(), cx);
-        self.send_menu.open(menu, window, cx);
-        cx.notify();
-    }
-
-    /// Opens the menu beside Send with its first row highlighted (for shots).
-    pub fn open_send_menu_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Self::send_menu(cx.entity(), self.only_queues, self.can_queue(), cx);
-        menu.update(cx, |menu, cx| menu.highlight_first(cx));
-        self.send_menu.open(menu, window, cx);
-        cx.notify();
-    }
-}
-
 /// The box you write in (#5269): the conversation's, a side chat's, and the card a sent message
 /// is edited in. It holds what you write and what goes with it (quotes, attachments), Send at its
 /// right; every other control is on the row under it ([`row`]).
@@ -3572,17 +3526,18 @@ impl Render for Composer {
                     .keeps_focus().disabled(self.read_only).on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
             ).into_any_element()
         } else {
-            // While the agent works, 0.7's words: Return steers it in, ⌘Return waits for the run.
             let steers = self.running && !empty && matches!(self.target, Target::Session { .. });
             Button::icon_only("send", IconName::ArrowUp, if empty { "Type to send" } else { "Send" })
                 .accent()
                 .pill()
                 .when(steers, |button| {
-                    let (send, queue) = if cfg!(target_os = "macos") { ("Return", "⌘Return") } else { ("Enter", "Ctrl+Enter") };
+                    let key = crate::yours::now(cx).general.send_with;
+                    let send = key.title();
                     button.tooltip(if self.only_queues {
                         format!("Queue for after this run ({send})")
                     } else {
-                        format!("Send: the agent reads it at its next step ({send}). {queue} queues it for after this run.")
+                        let queue = key.queue_title();
+                        format!("Send at the agent’s next step ({send}). Queue for after this run ({queue}).")
                     })
                 })
                 .loading(self.sending && self.target == Target::NewBot)
@@ -3590,8 +3545,6 @@ impl Render for Composer {
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
                 .into_any_element()
         };
-        // The other ways to send while the agent works, beside Send (none while editing: Save).
-        let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
         // The list's keys while it shows, and while a mention's suggestions are on their way.
         let waiting = self.mention_pending && mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str());
         let context = if !offers.is_empty() || waiting {
@@ -3605,7 +3558,7 @@ impl Render for Composer {
             .children(self.editing_strip(cx))
             .children(self.quote_cards(cx))
             .children(self.attachments(cx))
-            .child(field_line(self.field.clone(), choices.into_iter().chain(self.suggestion_key(suggested, cx)).chain([send])));
+            .child(field_line(self.field.clone(), self.suggestion_key(suggested, cx).into_iter().chain([send])));
         // Alone (a new conversation's), it says its own notices over itself; in a conversation,
         // its conversation says them with its own, in one slot (#5103).
         // (New Bot has a place for them under it.)
@@ -3624,9 +3577,16 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &SendQueued, _, cx| {
+            .on_action(cx.listener(|this, _: &CommandEnter, _, cx| {
                 // (Where ⌘Return is how you send, it sends as Return would.)
-                if crate::yours::now(cx).general.send_with == crate::yours::SendWith::CommandReturn { this.send(cx) } else { this.send_as(SendAs::Queue, cx) }
+                if crate::yours::now(cx).general.send_with == SendWith::CommandReturn { this.send(cx) } else { this.send_as(SendAs::Queue, cx) }
+            }))
+            .on_action(cx.listener(|this, _: &QueueWithShift, _, cx| {
+                if matches!(this.target, Target::Session { .. }) && crate::yours::now(cx).general.send_with == SendWith::CommandReturn {
+                    this.send_as(SendAs::Queue, cx);
+                } else {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &ChooseModel, window, cx| {
                 this.open_model_picker(window, cx);
