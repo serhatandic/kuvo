@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { openProviderPause } from "../src/pauses.ts";
-import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, DAY, db, deps, deliver, mail, MINUTE, minuteJob, paid, pay, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, checkoutIdOf, clock, creem, endPeriod, DAY, db, deps, deliver, mail, MINUTE, minuteJob, paid, pay, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -75,7 +75,7 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   await minuteJob();
   const machine = [...boat().machines.values()][0];
   await registerMachine(sandboxId);
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
   clock.advance(DAY);
   await minuteJob();
@@ -96,6 +96,7 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   const second = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
   assert.equal(second.status, 201, second.text);
   assert.equal((await call("GET", `/v1/holds/${held.json.id}`, { token })).json.state, "cancelled");
+  creem().checkouts.get(checkoutIdOf(held.json.checkoutUrl))!.status = "expired";
   const again = await paid(token, second.json);
   assert.equal(again.sandboxId, sandboxId);
   assert.notEqual(again.subscriptionId, subscriptionId);
@@ -107,9 +108,9 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   assert.equal(boat().calls.findLast((c) => c.path.endsWith("/resume"))!.body.type, "default", "it wakes at the new plan's size");
 
   // Ended again and past the window: the machine is deleted and can't come back.
-  await deliver(creem().setStatus(again.subscriptionId, "canceled"));
+  await deliver(endPeriod(again.subscriptionId));
   await minuteJob();
-  clock.advance(3 * DAY);
+  clock.advance(4 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } })).json.error, "not_resumable");
@@ -124,7 +125,9 @@ it("a sandbox ended by a failed card can't be resubscribed while its old subscri
   const machine = [...boat().machines.values()][0];
   const sandbox = () => db().get<{ state: string; subscription_id: string; hold_id: string }>("SELECT state, subscription_id, hold_id FROM sandboxes WHERE id = ?", sandboxId)!;
   const holdBefore = sandbox().hold_id;
+  await registerMachine(sandboxId);
 
+  clock.at = creem().sub(subscriptionId).periodEnd;
   for (const status of ["unpaid", "paused"] as const) {
     // Creem sends no event of its own for a pause: an update carries it.
     const event = status === "paused" ? (creem().sub(subscriptionId).status = status, creem().updated(subscriptionId)) : creem().setStatus(subscriptionId, status);
@@ -137,7 +140,7 @@ it("a sandbox ended by a failed card can't be resubscribed while its old subscri
   assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM holds WHERE resumes IS NOT NULL")!.n, 0, "no checkout was opened");
 
   // Creem collects the old subscription after all: the same sandbox comes back, billed by it alone.
-  assert.equal((await deliver(creem().setStatus(subscriptionId, "active"))).status, 200);
+  assert.equal((await deliver(creem().renew(subscriptionId))).status, 200);
   assert.deepEqual({ ...sandbox() }, { state: "live", subscription_id: subscriptionId, hold_id: holdBefore });
   assert.deepEqual(db().all<{ id: string }>("SELECT id FROM sandboxes WHERE account_id = (SELECT account_id FROM sandboxes WHERE id = ?)", sandboxId).map((s) => s.id), [sandboxId]);
   await minuteJob();
@@ -150,7 +153,7 @@ it("once its old subscription is cancelled a sandbox can be resubscribed, and th
   const { sandboxId, subscriptionId } = await buy(token, "starter");
   assert.equal((await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-returning" } })).status, 200);
   await minuteJob();
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
 
   const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
@@ -163,7 +166,7 @@ it("once its old subscription is cancelled a sandbox can be resubscribed, and th
   assert.deepEqual(after, [{ id: sandboxId, state: "live", subscription_id: again.subscriptionId, hold_id: held.json.id }]);
 
   // Should the old one ever come back, it's answered (no retry loop) and nothing of ours moves.
-  assert.equal((await deliver(creem().setStatus(subscriptionId, "active"))).status, 200);
+  assert.equal((await deliver(creem().renew(subscriptionId))).status, 200);
   assert.deepEqual(sandboxes(), after);
   await minuteJob();
   assert.deepEqual(sandboxes(), after);
@@ -178,11 +181,12 @@ it("a resubscribe paid after disk expiry stops billing even if the first cancell
   const { sandboxId, subscriptionId } = await buy(token, "starter");
   await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: SETUP } });
   await minuteJob();
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
   const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
   assert.equal(held.status, 201);
-  clock.advance(3 * DAY);
+  creem().checkouts.get(checkoutIdOf(held.json.checkoutUrl))!.status = "expired";
+  clock.advance(4 * DAY);
   await minuteJob();
   creem().ignoreImmediateCancel = true;
   const late = await pay(held.json.checkoutUrl);
@@ -203,12 +207,13 @@ it("paid after sales closed, the owner hears a sandbox was made only when one wa
   const { sandboxId, subscriptionId } = await buy(token, "starter");
   await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: SETUP } });
   await minuteJob();
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
   const gone = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
   const fresh = await call("POST", "/v1/holds", { token: await signIn("new@example.test"), body: { plan: "starter", billing: "monthly" } });
   db().run("UPDATE owner_settings SET new_rentals = 'off'");
-  clock.advance(3 * DAY);
+  creem().checkouts.get(checkoutIdOf(gone.json.checkoutUrl))!.status = "expired";
+  clock.advance(4 * DAY);
   await minuteJob();
   const told = (id: string) => mail.to(ADMIN_EMAIL).filter((m) => m.text.includes(id)).map((m) => m.text.includes("its sandbox is made"));
   assert.deepEqual(told(await pay(gone.json.checkoutUrl)), [false], "its disk is gone: cancelled, and said once");
@@ -266,7 +271,7 @@ it("a cancelled grant is reusable only once the old disk is gone", async () => {
   await minuteJob();
   assert.equal(await used(), 1);
   assert.equal((await rent()).status, 409);
-  clock.advance(3 * DAY);
+  clock.advance(4 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal(await used(), 0);

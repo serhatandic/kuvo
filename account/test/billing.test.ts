@@ -120,6 +120,7 @@ describe("Creem webhooks", () => {
     await setCapacity(4);
     const token = await signIn("fin@example.com");
     const { subscriptionId } = await buy(token, "starter");
+    clock.at = creem().sub(subscriptionId).periodEnd;
     // A renewal's event is read back while the subscription runs, and Creem's answer is slow…
     const slow = creem().slowNextRead();
     const renewed = deliver(creem().renew(subscriptionId));
@@ -149,6 +150,7 @@ describe("Creem webhooks", () => {
     const token = await signIn("gia@example.com");
     const held = await hold(token, "starter");
     const paid = creem().pay(checkoutIdOf(held.json.checkoutUrl));
+    creem().payments.clear();
     creem().sub(paid.subscriptionId).status = "trialing";
     for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
     assert.deepEqual(sandboxRows(), []);
@@ -523,7 +525,7 @@ describe("the work licence", () => {
       const cancels = creem().calls.filter(c => c.path.endsWith("/cancel"));
       assert.deepEqual(cancels.map(c => [c.path, c.body]), [[`/v1/subscriptions/${licence}/cancel`, { mode: "scheduled" }]]);
       // Ending the sandbox first leaves the rest of the paid licence usable.
-      await deliver(creem().setStatus(sandbox, "canceled"));
+      await deliver(creem().refund(sandbox));
       assert.deepEqual((await call("GET", "/v1/licence", { token })).json, { active: true, via: "subscription", subscriptionId: licence });
       clock.advance(366 * DAY);
       assert.equal((await call("GET", "/v1/licence", { token })).json.active, false);
@@ -697,7 +699,7 @@ describe("the work licence", () => {
     await deliver(creem().renew(sandbox));
     assert.deepEqual((await call("GET", "/v1/licence", { token })).json, included);
     // Ended, and brought back by its same subscription.
-    await deliver(creem().setStatus(sandbox, "canceled"));
+    await deliver(creem().refund(sandbox));
     assert.equal((await call("GET", "/v1/licence", { token })).json.active, false);
     await deliver(creem().setStatus(sandbox, "active"));
     assert.deepEqual((await call("GET", "/v1/licence", { token })).json, included);

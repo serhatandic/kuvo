@@ -281,8 +281,15 @@ export class CreemClient implements Creem {
       const answer = object(await this.#call("GET", `/v1/transactions/search?${query}`), "transactions");
       if (!Array.isArray(answer.items)) throw new Error("Creem sent transactions without items");
       found.push(...answer.items.map(parsePayment));
-      const next = (answer.pagination as Json | undefined)?.next_page;
-      if (typeof next !== "number" || next <= page) return found;
+      const pages = object(answer.pagination, "transaction pagination");
+      if (pages.current_page !== page) throw new Error("Unexpected transaction page");
+      if (pages.next_page == null) {
+        if (pages.total_records !== found.length || new Set(found.map(p => p.id)).size !== found.length) {
+          throw new Error("Incomplete transaction list");
+        }
+        return found;
+      }
+      if (pages.next_page !== page + 1) throw new Error("Missing transaction page");
     }
     throw new Error("Creem's transactions did not end");
   }

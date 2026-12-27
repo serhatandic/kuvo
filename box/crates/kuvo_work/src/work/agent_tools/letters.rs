@@ -169,6 +169,7 @@ impl Work {
         for (member, list) in &told {
             // (It tells its sessions the latest first, without times.)
             let mut sessions_there = 0;
+            let standby = self.standby_copy(member);
             for agent in list {
                 let listing = told
                     .iter()
@@ -186,7 +187,7 @@ impl Work {
                     name: agent.name.clone(),
                     bot,
                     project: None,
-                    about: None,
+                    about: standby.clone(),
                     computer: Some(name_of(member)),
                     latest: true,
                     now: bot || sessions_there <= LATEST_THERE,
@@ -1036,12 +1037,21 @@ impl Work {
                         "{name}'s computer runs an older Kuvo, which can't say how a turn ended. Read the conversation without stopped: its end says an error where there was one."
                     ));
                 }
-                // Its computer isn't there: said at once, not kept (a read wanted now is no use next week).
-                let asleep = format!(
-                    "{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.",
-                    name_of(&peer)
-                );
-                if view.away(&peer.key) {
+                // A read travels by letter, outside the work call queue. Wake before leaving
+                // the letter so a failed wake never queues a read for some later day.
+                let asleep = if view.advertises(&peer.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE) {
+                    let why = format!("Kuvo couldn't reach {} to read {name}'s conversation. Try again in a moment.", name_of(&peer));
+                    if let Some(calls) = self.calls.get() && !calls.wake_for(peer.key, "letters-read").await {
+                        return refused(why);
+                    }
+                    why
+                } else {
+                    format!(
+                        "{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.",
+                        name_of(&peer)
+                    )
+                };
+                if self.peers.view().away(&peer.key) {
                     return refused(asleep);
                 }
                 let read = match query {

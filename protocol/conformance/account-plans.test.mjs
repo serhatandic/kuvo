@@ -569,3 +569,63 @@ describe("private feedback through the local app", () => {
     assert.ok(mail.sent[3].text.includes(saved.version) && mail.sent[3].text.includes(saved.os));
   });
 });
+
+test("an interrupted large rental export leaves no partial folder and retries as one verified archive", { timeout: 90000 }, async t => {
+  // A real resident, local account stand-in and loopback storage. Cut a chunk
+  // in half after earlier chunks have already reached the client.
+  const count = 16, size = 1024 * 1024;
+  const part = n => Buffer.alloc(size, 65 + n);
+  const hash = data => createHash("sha256").update(data).digest("hex");
+  let interrupt = true;
+  const reads = [];
+  const storage = http.createServer((req, res) => {
+    assert.equal(req.headers.authorization, undefined);
+    const n = Number(req.url.slice(1));
+    reads.push(n);
+    if (interrupt && n === 8) {
+      res.writeHead(200, { "Content-Length": size });
+      return res.write(part(n).subarray(0, size / 2), () => res.destroy());
+    }
+    res.end(part(n));
+  });
+  await new Promise(resolve => storage.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => storage.close(resolve)));
+  const chunks = Array.from({ length: count }, (_, n) => ({
+    size, sha256: hash(part(n)), url: `http://127.0.0.1:${storage.address().port}/${n}`,
+  }));
+  let setupId;
+  const service = await accountStandIn(t, {
+    view: () => ({ setupId, paid: false, revoke: false }),
+    manifest: () => ({ format: "chunks-v1", entries: [{ name: "disk.bin", size: count * size, chunks }] }),
+  });
+  const { computer } = await bench(t);
+  const owner = await computer("Owner", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
+  const ask = owner.connect(await owner.start().ready());
+  setupId = (await ask("GET", "kuvo/setup")).json.setup;
+  const app = { "x-kuvo-from": "mac" };
+  const start = await ask("POST", "kuvo/account/signin/start", { email: "export@example.invalid" }, app);
+  assert.equal((await ask("POST", "kuvo/account/signin/verify", { challengeId: start.json.challengeId, code: "ABCD1234" }, app)).status, 200);
+  const route = "kuvo/account/rentals/sbx_export/export";
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.deepEqual(reads, [0,1,2,3,4,5,6,7,8]);
+  assert.deepEqual(fs.readdirSync(path.join(owner.home, "exports")), []);
+  await assert.rejects(ask("GET", route + "/file", undefined, app));
+  assert.equal((await ask("POST", route + "/saved", { bytes: size * 8 }, app)).json.state, "failed");
+
+  interrupt = false;
+  reads.length = 0;
+  const result = await ask("GET", route + "/file", undefined, app);
+  assert.equal(result.status, 200);
+  assert.deepEqual(reads, chunks.map((_, i) => i));
+  const tar = result.bytes;
+  const readmeSize = parseInt(tar.toString("ascii", 124, 136), 8);
+  const header = 512 + Math.ceil(readmeSize / 512) * 512;
+  assert.equal(tar.toString("ascii", header, header + 8), "disk.bin");
+  const data = header + 512;
+  assert.equal(tar.length, data + count * size + 1024);
+  for (let n = 0; n < count; n++) {
+    assert.equal(hash(tar.subarray(data + n * size, data + (n + 1) * size)), chunks[n].sha256);
+  }
+  assert.deepEqual(tar.subarray(-1024), Buffer.alloc(1024));
+  assert.equal((await ask("POST", route + "/saved", { bytes: tar.length }, app)).json.state, "saved");
+});

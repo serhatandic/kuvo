@@ -5,8 +5,9 @@
 // The one file that knows boat: its settings, sizes, states and errors become the provider seam's
 // (providers.ts) here, and nowhere else.
 import type { Db } from "./db.ts";
+import { sha256Hex } from "./crypto.ts";
 import type { PlanId } from "./plans.ts";
-import { EXPORT_FORMAT, EXPORT_LIMITS, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
+import { EXPORT_FORMAT, EXPORT_LIMITS, MissingExportKey, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import {
   ProviderError, type MachineState, type ProviderAdapter, type KeyAlarm, type ProviderAlarm, type ProviderCapabilities,
   type ProviderErrorCode, type ProviderMachine, type ProvisionRequest, type ReleaseReason, type SandboxProvider,
@@ -47,6 +48,14 @@ export interface Machine {
   id: string; state: string; labels?: Record<string, string>;
 }
 
+function machineIn(value: unknown): Machine {
+  const machine = value as Partial<Machine> | null;
+  if (!machine || typeof machine.id !== "string" || !machine.id || typeof machine.state !== "string" || !machine.state) {
+    throw new Error("Incomplete Boat machine");
+  }
+  return machine as Machine;
+}
+
 /** Where the guest's service finds its rental, written once by boat at first start (`files`). */
 export const RENTAL_ENV_FILE = "/tmp/kuvo-rental.env";
 
@@ -66,6 +75,11 @@ export class BoatError extends Error {
     if (this.status === 0) return "unreachable";
     return `${this.status} ${this.code ?? "no code"}${this.action ? ` action=${this.action}` : ""}`;
   }
+}
+
+/** A proxy or a missing route can also answer 404. Neither says the disk is gone. */
+function machineMissing(error: unknown): boolean {
+  return error instanceof BoatError && error.status === 404 && (error.code === "not_found" || error.code === "sandbox_not_found");
 }
 
 /** A scope or action name as boat writes them, and nothing else (never free text from a body). */
@@ -157,23 +171,43 @@ export class BoatClient {
     });
   }
 
-  /** The one machine labelled with this rental, if boat has it (a lost create's reply included). */
-  async find(rental: string): Promise<Machine | undefined> {
+  /** Absence is meaningful only after a complete, consistent list. */
+  private async *machines(rental?: string): AsyncGenerator<Machine> {
     let cursor: string | null = null;
-    const matches: Machine[] = [];
     for (let pages = 0; ; pages++) {
       if (pages >= 50) throw new Error("Boat pagination did not end");
-      const query = new URLSearchParams({ label: `kuvo-rental=${rental}`, limit: "200" });
+      const query = new URLSearchParams();
+      if (rental !== undefined) query.set("label", `kuvo-rental=${rental}`);
+      query.set("limit", "200");
       if (cursor) query.set("cursor", cursor);
       const answer = await this.request("GET", `/sandboxes?${query}`);
-      if (!Array.isArray(answer.sandboxes)) throw new Error("Boat list without sandboxes");
-      // A cancelled machine is deleted for good: it is no rental's machine any more.
-      matches.push(...(answer.sandboxes as Machine[]).filter((m) => m.labels?.["kuvo-rental"] === rental && m.state !== "cancelled"));
+      if (answer.type !== "sandbox.list" || !Array.isArray(answer.sandboxes)) throw new Error("Boat list without sandboxes");
+      for (const item of answer.sandboxes) {
+        const machine = machineIn(item);
+        if (rental !== undefined && machine.labels?.["kuvo-rental"] !== rental) throw new Error("Inconsistent Boat label lookup");
+        if (machine.state !== "cancelled") yield machine;
+      }
+      if (answer.pageInfo?.hasMore === false) {
+        if (answer.pageInfo.nextCursor) throw new Error("Conflicting Boat page");
+        return;
+      }
       const next = answer.pageInfo?.hasMore === true ? answer.pageInfo.nextCursor : null;
-      if (typeof next !== "string" || !next) break;
+      if (typeof next !== "string" || !next) throw new Error("Incomplete Boat page");
       if (next === cursor) throw new Error("Boat pagination did not advance");
       cursor = next;
     }
+  }
+
+  /** A one-off not_found can be a routing error. Confirm by ID independently of labels. */
+  async absent(id: string): Promise<boolean> {
+    for await (const machine of this.machines()) if (machine.id === id) return false;
+    return true;
+  }
+
+  /** The one machine labelled with this rental, if boat has it (a lost create's reply included). */
+  async find(rental: string): Promise<Machine | undefined> {
+    const matches: Machine[] = [];
+    for await (const machine of this.machines(rental)) matches.push(machine);
     if (matches.length > 1) throw new Error("Multiple machines for one rental; manual reconciliation needed");
     return matches[0];
   }
@@ -195,13 +229,17 @@ export class BoatClient {
       labels: { "kuvo-rental": rental }, name: rental,
       files: [{ path: RENTAL_ENV_FILE, content: Object.entries(settings).map(([k, v]) => `${k}=${v}\n`).join(""), encoding: "utf8" }],
     }, { "idempotency-key": idempotencyKey }));
-    if (typeof answer.sandbox?.id !== "string") throw new Error("Boat create without a sandbox");
-    return answer.sandbox;
+    // An uncertain create is recovered by the rental label. Never keep an
+    // unrelated machine ID for later stops, export or permanent deletion.
+    const machine = machineIn(answer.sandbox);
+    if (machine.labels?.["kuvo-rental"] !== rental) throw new Error("Boat create for a different rental");
+    return machine;
   }
   async get(id: string): Promise<Machine> {
     const answer = await this.request("GET", this.path(id));
-    if (typeof answer.sandbox?.state !== "string") throw new Error("Boat sandbox without a state");
-    return answer.sandbox;
+    const machine = machineIn(answer.sandbox);
+    if (machine.id !== id) throw new Error("Boat read for a different machine");
+    return machine;
   }
   /** Snapshots the disk and stops. 202 while it saves, 200 when already stopped. */
   async stop(id: string): Promise<void> { await this.request("POST", `${this.path(id)}/stop`, {}); }
@@ -213,53 +251,90 @@ export class BoatClient {
   /** Deletes the machine and its disk for good (boat answers 202 and finishes on its own). */
   async delete(id: string): Promise<void> {
     try { await this.request("DELETE", this.path(id), undefined, { "x-ascii-confirm-delete": id }); }
-    catch (error) { if (!(error instanceof BoatError) || error.status !== 404) throw error; }
+    catch (error) { if (!machineMissing(error)) throw error; }
   }
   /**
    * The latest completed snapshot as the export's files: one `generation-NNNNNN.tar.zst` per
    * generation, base first, each its chunks in order (boat: "for each snapshot in ascending
    * generation, concat its chunks by chunkIndex and pipe through zstd -d | tar -x"). The whole chain
-   * must be there, every chunk with its size and digest, or nothing is exported. boat's inventory
-   * (a listing of the final snapshot's files) is left out: it comes with no size or digest to check.
+   * must be there. The current inventory determines which files still exist in the final home.
    */
   async exportManifest(id: string): Promise<ExportManifest> {
     const snapshot = (await this.request("GET", `${this.path(id)}/snapshots/latest`)).snapshot;
     if (!snapshot || snapshot.sandboxId !== id || snapshot.status !== "completed" || typeof snapshot.id !== "string") throw new BoatError(409, 30);
-    const manifest = await this.request("GET", `/snapshots/${encodeURIComponent(snapshot.id)}/download`);
-    if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download") throw new Error("Boat snapshot mismatch");
+    const path = `/snapshots/${encodeURIComponent(snapshot.id)}/download`;
+    let manifest = await this.request("GET", path);
+    // The last stop can finish just before its inventory becomes available.
+    for (const wait of [500, 1000, 2000]) {
+      if (manifest.inventory !== null) break;
+      await new Promise(resolve => setTimeout(resolve, wait));
+      manifest = await this.request("GET", path);
+    }
+    if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download" ||
+        manifest.generation !== snapshot.generation) throw new Error("Boat snapshot mismatch");
     const url = (given: unknown) => {
       if (typeof given !== "string" || given.length > 4096) throw new Error("Invalid snapshot URL");
-      const parsed = new URL(given);
+      // URL's exception carries its complete input, including a signed query.
+      let parsed: URL;
+      try { parsed = new URL(given); } catch { throw new Error("Invalid snapshot URL"); }
       const standIn = !this.config.live && parsed.protocol === "http:" && parsed.origin === this.config.base.origin && parsed.hostname === "127.0.0.1";
       if (parsed.username || parsed.password || parsed.hash || !(parsed.protocol === "https:" || standIn)) throw new Error("Unexpected snapshot storage origin");
       if (!this.config.exportHosts.some(rule => matchesExportHost(parsed.hostname, rule))) {
-        // The host alone (never the signed link), so the owner can add it to BOAT_EXPORT_HOSTS.
-        console.error(`Rental export refused: snapshot download host ${parsed.hostname} isn't in BOAT_EXPORT_HOSTS`);
+        console.error("Rental export refused at snapshot storage validation. Check BOAT_EXPORT_HOSTS.");
         throw new Error("Unexpected snapshot storage origin");
       }
       return parsed.toString();
     };
     if (!Number.isSafeInteger(manifest.generation) || manifest.generation < 0 || manifest.generation >= EXPORT_LIMITS.entries ||
         !Array.isArray(manifest.chunks) || !manifest.chunks.length || manifest.chunks.length > EXPORT_LIMITS.chunks) throw new Error("Invalid snapshot chain");
-    const generations: { snapshotId: string; chunks: { index: number; chunk: ExportManifest["entries"][number]["chunks"][number] }[] }[] = [];
+    const generations: { snapshotId: string; sourceId: string; chunks: { index: number; chunk: ExportManifest["entries"][number]["chunks"][number] }[] }[] = [];
     for (const chunk of manifest.chunks) {
       if (!Number.isSafeInteger(chunk.generation) || chunk.generation < 0 || chunk.generation > manifest.generation ||
           !Number.isSafeInteger(chunk.chunkIndex) || chunk.chunkIndex < 0 || !Number.isSafeInteger(chunk.sizeBytes) || chunk.sizeBytes < 1 ||
           typeof chunk.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(chunk.sha256) || typeof chunk.snapshotId !== "string") throw new Error("Invalid snapshot chunk");
-      const generation = generations[chunk.generation] ??= { snapshotId: chunk.snapshotId, chunks: [] };
+      // The image's inherited layers keep their original storage identity.
+      // The clone's snapshotId identifies the chain, not the key or frame AAD.
+      const sourceId = typeof chunk.r2Key === "string" && /(?:^|\/)chains\/[^/]+\/snapshots\/([A-Za-z0-9_-]{1,128})\/[^/]+\/chunks\/[^/]+$/.exec(chunk.r2Key)?.[1];
+      if (!sourceId) throw new MissingExportKey();
+      const generation = generations[chunk.generation] ??= { snapshotId: chunk.snapshotId, sourceId, chunks: [] };
+      if (generation.sourceId !== sourceId) throw new MissingExportKey();
       if (generation.snapshotId !== chunk.snapshotId) throw new Error("Invalid snapshot chain");
       generation.chunks.push({ index: chunk.chunkIndex, chunk: { size: chunk.sizeBytes, sha256: chunk.sha256, url: url(chunk.signedUrl) } });
     }
     // The newest generation is the snapshot asked for: a chain ending anywhere else isn't this disk.
     if (generations[manifest.generation]?.snapshotId !== snapshot.id) throw new Error("Boat snapshot mismatch");
+    const keys = manifest.snapshotDeks;
+    if (keys !== undefined && (!keys || typeof keys !== "object" || Array.isArray(keys))) throw new MissingExportKey();
     const entries = Array.from({ length: manifest.generation + 1 }, (_, number) => {
       // Every generation from the base, each with its chunks 0, 1, 2… once: a gap is a broken chain.
       const chunks = generations[number]?.chunks.sort((a, b) => a.index - b.index);
       if (!chunks || chunks.some(({ index }, at) => index !== at)) throw new Error("Invalid snapshot chain");
       const size = chunks.reduce((sum, { chunk }) => sum + chunk.size, 0);
-      return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk) };
+      const sourceId = generations[number]!.sourceId;
+      if (keys && !Object.hasOwn(keys, sourceId)) throw new MissingExportKey();
+      return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk),
+        sourceId, ...(keys ? { seal: { snapshotId: sourceId, key: keys[sourceId] } } : {}) };
     });
-    return checkExportManifest({ format: EXPORT_FORMAT, entries });
+    // The provider may supply a chain or a generation in the inventory path.
+    // A cloned layer's storage ID cannot identify the final file list. Pin the
+    // inventory object itself on refresh, without forwarding the storage path.
+    const index = manifest.inventory;
+    if (typeof index?.r2Key !== "string" || !index.r2Key.length || index.r2Key.length > 4096) throw new Error("Invalid snapshot inventory");
+    const chain = /(?:^|\/)chains\/([^/]+)\//.exec(index.r2Key)?.[1];
+    const generation = /(?:^|\/)inventory[-/](\d+)\.json\.zst$/.exec(index.r2Key)?.[1];
+    if ((chain && snapshot.chainId && chain !== snapshot.chainId) ||
+        (generation !== undefined && Number(generation) !== manifest.generation) ||
+        (index.generation !== undefined && index.generation !== manifest.generation) ||
+        (index.snapshotId !== undefined && index.snapshotId !== snapshot.id)) throw new Error("Snapshot inventory mismatch");
+    // Signed storage URLs may have a bucket prefix. Bind the entire object
+    // path, not just the generation in the separately reported name.
+    const link = url(index.signedUrl);
+    let pathname: string;
+    try { pathname = decodeURIComponent(new URL(link).pathname); }
+    catch { throw new Error("Snapshot inventory mismatch"); }
+    if (!pathname.endsWith("/" + index.r2Key)) throw new Error("Snapshot inventory mismatch");
+    const inventory = { snapshotId: snapshot.id, objectId: sha256Hex(index.r2Key), url: link };
+    return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", expiresInSeconds: manifest.expiresInSeconds, inventory, entries });
   }
   /** An account read, with the account key only. */
   private account(path: string): Promise<any> { return this.request("GET", path, undefined, {}, "account"); }
@@ -422,7 +497,7 @@ export class BoatProvider implements SandboxProvider {
       return { id: machineId, state: machineState(machine.state) };
     }
     catch (error) {
-      if (error instanceof BoatError && error.status === 404) return { id: machineId, state: "gone" };
+      if (machineMissing(error) && await mapped("confirm a missing machine", this.client.absent(machineId))) return { id: machineId, state: "gone" };
       throw providerError(error, "read a machine's state");
     }
   }
@@ -430,7 +505,14 @@ export class BoatProvider implements SandboxProvider {
   wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped("start a machine", this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
   renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped("renew a machine's lease", this.client.lease(machineId, ttlSeconds)); }
   exportManifest(machineId: string): Promise<ExportManifest> { return mapped("read a machine's snapshot", this.client.exportManifest(machineId)); }
-  release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped("delete a machine", this.client.delete(machineId)); }
+  async release(machineId: string, _reason: ReleaseReason): Promise<void> {
+    // DELETE returns a pending operation. Keep reconciling the same machine until
+    // the provider confirms removal, including after a lost answer or restart.
+    await mapped("delete a machine", this.client.delete(machineId));
+    if ((await this.inspect(machineId)).state !== "gone") {
+      throw new ProviderError("conflict", 60, false, { call: "confirm a machine's deletion" });
+    }
+  }
   alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
   checkAccess(): Promise<KeyAlarm[]> { return this.client.checkAccess(); }
 }

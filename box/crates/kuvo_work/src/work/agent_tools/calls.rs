@@ -51,7 +51,7 @@ pub enum Went {
     Answer(Said),
     Failed(String),
     Away {
-        why: &'static str,
+        why: Unanswered,
         kept: bool,
         sent: bool,
     },
@@ -59,6 +59,34 @@ pub enum Went {
         kept: bool,
     },
     Older,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    Away,
+    TimedOut,
+    Sandbox,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Away => AWAY_WORDS,
+            Self::TimedOut => "it didn't answer in time",
+            Self::Sandbox => "Kuvo couldn't reach the sandbox",
+        })
+    }
+}
+
+impl Unanswered {
+    pub fn advice(self, name: &str, doing: &str) -> String {
+        if self == Self::Sandbox {
+            return format!("Kuvo couldn't reach {name}, so {doing}. Check computers_read for its status and try again.");
+        }
+        format!(
+            "{name} isn't answering: it may be asleep, off or offline, so {doing}. Nothing can wake it from here: try again once it's back (a wake-up can remind you), or do it on another computer."
+        )
+    }
 }
 
 fn verb_of(tool: &str) -> &'static str {
@@ -93,6 +121,29 @@ pub(crate) fn tool_of(name: &str) -> Option<Tool> {
 }
 
 impl Work {
+    fn unanswered(&self, peer: &Member, unreachable: bool) -> Unanswered {
+        let view = self.peers.view();
+        if view.advertises(&peer.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE) {
+            Unanswered::Sandbox
+        } else if unreachable || view.away(&peer.key) {
+            Unanswered::Away
+        } else {
+            Unanswered::TimedOut
+        }
+    }
+
+    /// Date the saved listing by its local receipt, even on a computer without the account.
+    pub(super) fn standby_copy(&self, peer: &Member) -> Option<String> {
+        let view = self.peers.view();
+        if !view.wakes_by_itself(&peer.key) || !view.listed_away(&peer.key, self.peers.now()) {
+            return None;
+        }
+        let announcement = view.announcement(&encode(&peer.key))?;
+        let when = announcement.heard.or(announcement.received_at)
+            .and_then(|at| kuvo_protocol::display_words::age(at as f64, self.peers.now() as f64));
+        Some(when.map_or_else(|| "on standby, last known".into(), |age| format!("on standby, last heard from {}", age.words)))
+    }
+
     fn members(&self) -> Vec<Member> {
         self.peers.view().roster.members.clone()
     }
@@ -217,17 +268,9 @@ impl Work {
                 kept,
                 sent,
                 unreachable,
-            }) => {
-                let away = unreachable || self.peers.view().away(&peer.key);
-                let why = if away {
-                    AWAY_WORDS
-                } else {
-                    "it didn't answer in time"
-                };
-                Went::Away { why, kept, sent }
-            }
+            }) => Went::Away { why: self.unanswered(peer, unreachable), kept, sent },
             Err(_) => Went::Away {
-                why: AWAY_WORDS,
+                why: self.unanswered(peer, true),
                 kept: false,
                 sent: false,
             },
@@ -262,13 +305,13 @@ impl Work {
             Went::Failed(why) => refused(format!("On {name}: {why}")),
             Went::Older => refused(older),
             Went::Offline { .. } => refused(self.offline_words(&name)),
-            Went::Away { .. } => {
+            Went::Away { why, .. } => {
                 let doing = if tool == "list_models" {
                     "its models can't be read now"
                 } else {
                     "its projects can't be read now"
                 };
-                refused(asleep(&name, doing))
+                refused(why.advice(&name, doing))
             }
         }
     }
@@ -344,11 +387,15 @@ impl Work {
         let outcomes = futures_util::future::join_all(asked).await;
         let mut away = Vec::new();
         let mut offline_any = false;
+        let mut includes_sandbox = false;
         for (peer, went) in peers.iter().zip(outcomes) {
             match went {
                 Went::Answer(answer) => return answer,
                 Went::Offline { .. } => offline_any = true,
-                Went::Away { .. } => away.push(name_of(peer)),
+                Went::Away { why, .. } => {
+                    includes_sandbox |= why == Unanswered::Sandbox;
+                    away.push(name_of(peer));
+                }
                 _ => {}
             }
         }
@@ -364,8 +411,9 @@ impl Work {
             } else {
                 ("isn't", "it")
             };
+            let reason = if includes_sandbox { String::new() } else { format!(" ({AWAY_WORDS})") };
             return said(format!(
-                "There's no session {session} here, or on your other computers that answered. {} {are} answering ({AWAY_WORDS}): your {verb} is kept for {them}, in case it's there, and you'll hear if it was.",
+                "There's no session {session} here, or on your other computers that answered. {} {are} answering{reason}: your {verb} is kept for {them}, in case it's there, and you'll hear if it was.",
                 away.join(" and ")
             ));
         }
@@ -511,10 +559,13 @@ impl Work {
         }
         let before = kept.iter().find(|each| each.computer == peer.key)?;
         let away = match went {
-            Went::Away { why, .. } => why.to_owned(),
+            Went::Away { why: Unanswered::Sandbox, .. } if self.standby_copy(peer).is_some() => {
+                "it's on standby and wakes when used".into()
+            }
+            Went::Away { why, .. } => why.to_string(),
             Went::Offline { .. } => "this computer is off the relay".into(),
             Went::Answer(_) => "its answer didn't come whole".into(),
-            _ => AWAY_WORDS.into(),
+            _ => self.unanswered(peer, true).to_string(),
         };
         Some(RowsThere {
             name,
@@ -545,11 +596,5 @@ pub struct RowsThere {
 pub(crate) fn older_words(name: &str) -> String {
     format!(
         "{name} needs a newer version of Kuvo to take work from other computers. It updates by itself: try again once it has."
-    )
-}
-
-pub fn asleep(name: &str, doing: &str) -> String {
-    format!(
-        "{name} isn't answering: it may be asleep, off or offline, so {doing}. Nothing can wake it from here: try again once it's back (a wake-up can remind you), or do it on another computer."
     )
 }

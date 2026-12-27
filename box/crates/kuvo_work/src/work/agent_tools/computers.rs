@@ -3,7 +3,7 @@
 //! them (`move_session`). A move is always the person's to decide, on a card, in every approval
 //! mode: the tool only proposes it, and only `Moves::apply` or `Moves::go_on` begins one.
 //!
-//! Nothing here wakes, stops, adds or removes a computer: no agent does.
+//! Reading the list never wakes a computer. Checking a requested move can wake its sandbox.
 
 use std::{sync::Arc, time::Duration};
 
@@ -101,6 +101,7 @@ fn computer_line(row: &Value, main: Option<&str>, since: Option<&str>, whole: bo
     match reach {
         _ if standby => out.push_str(&format!("on standby{heard}: asleep while nobody uses it, and it wakes by itself when it's used")),
         Some("connected") => out.push_str("on"),
+        Some("away") if row["sandbox"]["state"] == "ended" => out.push_str(field("title").unwrap_or("Ended")),
         Some("away") => out.push_str(&format!("out of reach{heard}: {AWAY_WORDS}, which isn't known from here")),
         _ if row["sandbox"].is_object() || row["joining"].is_object() => {
             out.push_str(field("title").unwrap_or("Getting ready"));

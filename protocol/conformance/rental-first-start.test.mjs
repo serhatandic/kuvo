@@ -82,21 +82,29 @@ test("a rented computer installs from its image, joins, keeps running, updates a
     await reached();
 
     // A newer release: the joined rental takes it by itself, and is still the same computer.
+    const publish = async newer => {
+      const next = await linuxInstallMedia(t, boxBinary(), path.join(root, newer), key, "", undefined, newer);
+      const pack = { ...next.pack, url: `${feed.url}/box-${newer}.tar.gz` };
+      feed.files.set(`/box-${newer}.tar.gz`, next.bytes);
+      feed.files.set("/boxes.json", encode(envelope({ kuvo: "box/1", version: newer, engine: "2.2.6", launch: "rust", spreads: true,
+        switchAt: new Date(0).toISOString(), pack, packs: { [target]: pack } }, key)));
+    };
     const newer = "0.8.1";
-    const next = await linuxInstallMedia(t, boxBinary(), path.join(root, "next"), key, "", undefined, newer);
-    const pack = { ...next.pack, url: `${feed.url}/box-${newer}.tar.gz` };
-    feed.files.set(`/box-${newer}.tar.gz`, next.bytes);
-    feed.files.set("/boxes.json", encode(envelope({ kuvo: "box/1", version: newer, engine: "2.2.6", launch: "rust", spreads: true,
-      switchAt: new Date(0).toISOString(), pack, packs: { [target]: pack } }, key)));
+    await publish(newer);
     write(path.join(home, "run/keeper-check-now"), "");
     const updated = await on(newer);
     assert.equal((await updated("GET", "kuvo/setup")).json.you.key, sandbox.rental.key);
     await reached();
 
-    // Asleep, then woken: it's already in, so it asks for no claim, and runs what it had.
+    // Another release arrives while the rental is asleep. Boot alone must
+    // find it, without a manual check or another claim.
     await off();
+    const sleeping = feed.asked.length;
+    await publish("0.8.2");
+    assert.equal(feed.asked.length, sleeping);
     await boot();
-    const woken = await on(newer);
+    const woken = await on("0.8.2");
+    assert.ok(feed.asked.length > sleeping);
     assert.equal((await woken("GET", "kuvo/setup")).json.you.key, sandbox.rental.key);
     await reached();
     assert.equal(sandbox.rental.claims, 1, "the claim is used once");

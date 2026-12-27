@@ -281,6 +281,12 @@ export function sign(body: string, secret = WEBHOOK_SECRET): string {
   return hmacHex(secret, body);
 }
 
+/** Expire the last settled period as well as the subscription. */
+export function endPeriod(id: string, status: "unpaid" | "canceled" = "canceled") {
+  clock.at = Math.max(clock.now(), creem().sub(id).periodEnd);
+  return creem().setStatus(id, status);
+}
+
 /** Delivers a Creem event to the webhook, signed as Creem signs it. */
 export async function deliver(event: unknown, signature?: string): Promise<Answer> {
   const body = JSON.stringify(event);
