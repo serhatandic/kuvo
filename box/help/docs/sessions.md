@@ -72,7 +72,9 @@ Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or so
 
 You can move a chat you started with **No project**, or a bot with a folder of its own. A session or bot working in a project stays there. To work on the project elsewhere, open or add the project on the other computer and [start a new session](/docs/sessions/#start-a-session) there.
 
-1. Have both computers on and connected. Wait for background commands and subagents to finish or stop them, including any in side chats.
+Both computers need to be connected for the move. If you choose a rented computer on standby, Kuvo wakes it first and waits for it to connect.
+
+1. Wait for background commands and subagents to finish or stop them, including any in side chats.
 2. Right-click the chat or bot in the sidebar, choose **Move to…** and pick the computer.
 3. Check what will move and click **Move**.
 

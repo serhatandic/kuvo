@@ -28,7 +28,8 @@ with a new version and the stored signed bridge directory ([release inputs](docs
 For the default staging location, with VERSION set to the staged version, run
 
 ```sh
-VERSION="$VERSION" RUST_PROGRAMS="$HOME/.kuvo-code-build/rust-release/$VERSION/programs" scripts/build-desktop-app.sh
+VERSION="$VERSION" RUST_PROGRAMS="$HOME/.kuvo-code-build/rust-release/$VERSION/programs" \
+  scripts/heavy.sh mac-build scripts/build-desktop-app.sh
 scripts/check-desktop-app.sh --run build/Kuvo.app
 ```
 

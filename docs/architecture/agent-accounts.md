@@ -10,7 +10,8 @@ account folder on the same computer. Show only the actions the box offers.
 
 - **The first account** uses the agent's normal sign-in where it has one. See the
   exceptions for the SDK and Antigravity below. Codex and Claude Code renew their own
-  sign-ins. Never refresh a rotating CLI token independently.
+  sign-ins. Never refresh a rotating CLI token independently. You can sign out of
+  the first account. Only added accounts can be removed.
 - **Each added account is the same agent pointed at a folder of its own**
   (`agents/<kind>/accounts/<id>`), through the agent's supported switch, signed in with the
   agent's own sign-in.

@@ -18,6 +18,9 @@ computer (one more, only while it asks that computer something).
 
 ### Measuring idle traffic
 
+The December 24, 2026 measurements point to processor time as the limit, since
+24,000 idle connections in pairs would nearly fill the relay's one core.
+
 Run the same plan on both builds. Match the number of computers, their histories and the time
 connected. For a large setup use `--size real`. Compare CPU runs on the same host in turn.
 Count both ends of a connection and say whether HTTP, WebSocket framing and TLS are included.

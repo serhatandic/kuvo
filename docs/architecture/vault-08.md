@@ -453,8 +453,9 @@ advertise `vault.run`.
 Both need the authenticated app on the same computer. Relay and SSH get 403.
 Use [the guide](../../box/help/docs/vault.md#import-from-a-password-manager) for formats.
 
-- `vault.import` reads an unencrypted export, detects the format by content and keeps the
-  preview in zeroizing memory. Only metadata and a short-lived token go to the app.
+- `vault.import` detects the format by content. It refuses encrypted exports with
+  `encrypted_export` and skips archived and trashed items. It keeps the preview in
+  zeroizing memory. Only metadata and a short-lived token go to the app.
   Bitwarden JSON can carry API keys, notes and SSH keys too. Other formats bring over
   logins. Keep size, archive and item checks in `kuvo_services/src/vault/import/formats.rs`.
 - `import/add` saves each selected item with its grants. Report failures separately. Adding

@@ -41,7 +41,7 @@ Kuvo 0.8 is in beta on Mac, Windows and Linux, and you can use it today.
 
 | Your computer | Download |
 | --- | --- |
-| **Mac** with Apple silicon, macOS 26 or later | [Download](https://github.com/serhatandic/kuvo/releases/download/beta/Kuvo.dmg) |
+| **Mac** with Apple silicon, macOS 26 or later | [Download](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoCode.dmg) |
 | **Windows 11** | [Intel or AMD](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-x64.exe) · [Arm](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-arm64.exe) |
 | **Linux** on x86-64 or Arm64 | [install.sh](https://github.com/serhatandic/kuvo/releases/download/beta/install.sh) |
 

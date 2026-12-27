@@ -183,7 +183,8 @@ lookup and the model catalog; keep account state and held-worker state separate.
 
 ## 4. Released versions and the move
 
-- **Release and keeper.** Keep the signed pack, manifest and launch information together.
+- **Release and keeper.** Keep `box.json` beside `bin/` in the signed Rust pack.
+  The manifest must name the release version and set `launch: "rust"`.
   The [keeper](updates-unstoppable.md) selects the release and decides a trial. A resident
   restart must adopt existing holders. Keep [older launch and rollback paths](one-client-process.md#launch-and-rollback)
   readable while supported releases use them.

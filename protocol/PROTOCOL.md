@@ -964,11 +964,15 @@ agent's `settings_read` and `settings_change` of the page `app`.
 
 ## Moves
 
-Ask the source while both computers are connected. Only a top-level chat without a project
-or a bot working in its own folder can move. Side chats go with their parent. A background
-command or subagent in any of them blocks the move. Show the destination's confirmation
-from `moves/listing.rs`. Sessions it started and unanswered asks stay on the source, as do
-Vault items, integrations and browser sign-ins. Wake-ups move with the conversation.
+Only a top-level chat without a project or a bot working in its own folder can move.
+Side chats and wake-ups go with it. A background command or subagent in any of the
+conversations blocks the move. Sessions it started, unanswered asks, Vault items,
+integrations and browser sign-ins stay on the source.
+
+Ask the source for `GET kuvo/moves/places`. For each destination show `places[].confirm`
+when `ok` is true, or `why` and `note` when false. Both computers must be connected for
+the transfer. If the destination is a rented computer on standby, the source wakes it
+and waits for it to answer before starting the move.
 
 After the request the client can go away. The boxes finish one move at a time by peer mail.
 
@@ -2513,11 +2517,12 @@ What a client must know that the routes don't say.
   then base64, a `key` of `engine`, `kuvo` or `native` standing for the hash the reader makes from
   the record. A page never has both, so a computer that can't read it refuses it and asks again.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
-  `usr_you`). The main keeps the queue. Each member keeps a read copy and
-  makes each write there, so lists and reads work with the main away; a write made while it's away
-  is shown at once with `waitingFor` (the main's name). For a waiting write, keep the operation
-  ID across attempts. Give a new call a fresh mail time. Replays of the refused call with the
-  original time get the same refusal while the main remembers it (`queue/acts/records.rs`).
+  `usr_you`). The main makes every write. Each member keeps a read copy for lists and
+  reads. While the main is away, the member shows a change at once with `waitingFor`
+  (the main's name). When the main returns, the member sends the waiting changes in
+  order for the main to apply. Keep the operation ID across attempts. Give a new call
+  a fresh mail time. Replays of a refused call with the original time get the same
+  refusal while the main remembers it (`queue/acts/records.rs`).
   A computer bringing its own queue sends pages (`copyMove`) and file chunks (`copyMoveFile`).
   Until then the others show its last report (`told`, read-only). Only set aside the items named
   by the acknowledgement (`copyMoved`) once the read copy has caught up. A change in flight

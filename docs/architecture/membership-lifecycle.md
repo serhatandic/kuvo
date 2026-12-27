@@ -146,9 +146,17 @@ same operation. See [Unlink and wipe](../../protocol/PROTOCOL.md#your-setup) for
 signed instruction, one-year expiry, cancellation and takeover rules. An untrusted relay
 can delay delivery or replay a still-valid instruction after a cancellation it withholds.
 
-Unlink leaves local work. A wipe needs its own approval. Follow `kuvo_setup/src/wipe.rs`
-for the locks, journal, restart and completion receipt outside the erased tree. A writer
-can still flush data during shutdown. Never erase on an earlier inventory alone.
+Unlink leaves local work. A wipe needs its own approval. A writer can still flush data
+during shutdown. Never erase on an earlier inventory alone.
+
+Recovery depends on the phase recorded by `kuvo_setup/src/wipe.rs`.
+
+- **Before the erase commit**, if the resident is gone, restart the source's existing
+  installation through its keeper. The resident resumes removal delivery and preparation
+  (`actor/turns.rs`). A pending marker alone never authorizes erasure.
+- **Once the journal says `Erasing` or `Detached`**, a restart finishes detaching and
+  erasing the approved directory. Completion is reported from the receipt outside the
+  erased tree. See `resume_app_wipe` and `installer_wipe`.
 
 Daily backups and restores are retired. Two paths remain in `kuvo_setup/src/backup`.
 

@@ -101,6 +101,9 @@ neither the desktop app nor another computer receives the credentials. See [agen
   - **Per provider:** Claude answers resets apart from the limits (`Agent::read_plan_resets`), Codex
     and ChatGPT give both in one answer. A provider that gets resets gives its count's `read` (when
     it was asked, not answered) and goes in `counts_resets`; the rest follows.
+  - **Spending a Codex reset:** Codex uses `request` as the `idempotencyKey` for
+    `account/rateLimitResetCredit/consume`. Retry with the same request ID and credit ID,
+    even if the first answer was lost.
 - **Views:** account rows, card words, Ledger meters and menu rings are all assembled in the
   resident from the same accepted reading, freshness and error state; the app draws, it never
   reads or merges usage. Old fields stay for mixed versions.
