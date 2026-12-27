@@ -175,3 +175,48 @@ test("a file label leaves the side chat's name to the first words, on another li
     await box.close();
   }
 });
+
+test("the first answer names a session from its native title or one disposable call", async () => {
+  const box = await scriptedClaude({
+    nativeHistory: true, routineVerdict: "“Map legend colours.”",
+    catalog: [
+      { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5" },
+      { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5" },
+    ],
+  });
+  const calls = () => fs.readFileSync(path.join(box.env.HOME, "claude-processes.jsonl"), "utf8")
+    .trim().split("\n").map(JSON.parse).filter(row => row.args?.includes("--no-session-persistence") && row.args.includes("--print"));
+  const parent = "ses_titleMain";
+  box.seed(parent);
+  const ask = (method, route, body) => request(box.listener, method, route, body, headers, 45000);
+  try {
+    await box.start();
+    for (const native of [true, false]) {
+      const id = (await ask("POST", "kuvo/sessions", { side: parent })).json.session;
+      const words = native ? "How do I read the map?" : "Why are the lines blue?";
+      box.script(words, [{ until: id }, ...streams("$UUID", [{ type: "text", text: "Blue lines are rivers." }]), result(["$UUID"])]);
+      const sent = await ask("POST", `kuvo/sessions/${id}/send`, { id: `msg_map${Number(native)}`, words, delivery: "steer" });
+      assert.equal(sent.status, 200, sent.text);
+      await until(() => box.saved(id).firstMessageTitleHash, "The opening words didn't arrive.");
+      if (native) {
+        const sessionId = await until(() => box.heard().find(row => row.native)?.native, "No native session.");
+        const project = fs.realpathSync(box.home).replace(/[^A-Za-z0-9]/g, "-");
+        const file = path.join(box.env.HOME, ".claude", "projects", project, sessionId + ".jsonl");
+        fs.appendFileSync(file, JSON.stringify({ type: "ai-title", aiTitle: "Reading a map", sessionId }) + "\n");
+      }
+      box.go(id);
+      await box.idles(id);
+      const title = native ? "Reading a map" : "Map legend colours";
+      await until(async () => (await ask("GET", `kuvo/sessions/${parent}/sides`)).json.sides
+        .some(row => row.session === id && row.title === title), () => JSON.stringify(box.saved(id)), 25000);
+      assert.equal(calls().length, Number(!native));
+      assert.equal(box.saved(id).firstMessageTitleHash, undefined);
+      assert.deepEqual(texts(await box.rows(id)), ["Blue lines are rivers."]);
+    }
+    const [call] = calls();
+    assert.equal(call.args[call.args.indexOf("--model") + 1], "haiku");
+    assert.equal(call.args[call.args.indexOf("--tools") + 1], "");
+  } finally {
+    await box.close();
+  }
+});

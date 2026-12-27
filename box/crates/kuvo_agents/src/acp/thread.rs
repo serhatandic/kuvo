@@ -149,7 +149,6 @@ impl Conversation {
                 known: KnownTools::default(),
                 closing: false,
                 deadline: None,
-                titled: false,
             }
             .run(receiver, events),
         );
@@ -252,6 +251,9 @@ impl ActiveTurn for Turn {
 
 /// A turn under way.
 struct Active {
+    /// A session_info_update can be a shortened copy of the prompt before the title arrives.
+    opening: Option<String>,
+    title: Option<String>,
     id: String,
     start_cancel: CancellationToken,
     sink: Arc<dyn TurnSink>,
@@ -305,6 +307,13 @@ impl Active {
         projection: Projection,
     ) -> Self {
         Self {
+            opening: match &input.kind {
+                TurnKind::Prompt(prompt) if !prompt.synthetic && !input.bot
+                    && !kuvo_store::message_origin::has_automated_opening(&prompt.text) =>
+                    Some(prompt.text.trim_start().chars().take(120).collect()),
+                _ => None,
+            },
+            title: None,
             id: input.id.clone(),
             start_cancel: input.start_cancel.clone(),
             sink,
@@ -453,8 +462,6 @@ struct Actor {
     known: KnownTools,
     closing: bool,
     deadline: Option<Instant>,
-    /// Its agent's title for it was taken (one that titles itself).
-    titled: bool,
 }
 
 fn envelope(event: TurnEvent) -> EventEnvelope {
@@ -1299,6 +1306,15 @@ impl Actor {
             (Some(session), Some(native)) => session == native,
             _ => true,
         };
+        if let wire::Update::Title(title) = &update.update {
+            if ours && let Some(active) = &mut self.active
+                && let Some(opening) = &active.opening
+                && !opening.starts_with(title.trim_end_matches(['.', '…']).trim_end())
+            {
+                active.title = Some(title.clone());
+            }
+            return Ok(());
+        }
         if ours {
             match &update.update {
                 crate::acp::wire::Update::ConfigOptions(options) => {
@@ -2321,7 +2337,7 @@ impl Actor {
             // the next message.)
             events.push(TurnEvent::ContextCleared);
         }
-        if let Some(title) = self.own_title(&active.process).await {
+        if !active.stopping && matches!(outcome, Outcome::Succeeded) && let Some(title) = active.title.take() {
             events.push(TurnEvent::Titled(title));
         }
         let outcome = if active.stopping && !matches!(outcome, Outcome::Failed(_)) {
@@ -2344,23 +2360,6 @@ impl Actor {
         }
         self.set_busy();
         Ok(())
-    }
-
-    /// The title its agent gave it, as a turn ends, for one that titles itself: taken once.
-    async fn own_title(&mut self, process: &Process) -> Option<String> {
-        if self.titled || !self.shared.flavour.kind().titles_itself() || process.closed() {
-            return None;
-        }
-        let native = self.native.clone()?;
-        let params = json!({"cwd": self.directory});
-        let answer = process
-            .rpc
-            .request("session/list", Some(params), Some(STOP))
-            .await
-            .ok()?;
-        let title = wire::listed_title(&answer, &native)?;
-        self.titled = true;
-        Some(title)
     }
 
     /// Stops what the agent does for this conversation now.

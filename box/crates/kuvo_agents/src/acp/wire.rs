@@ -69,7 +69,8 @@ pub(crate) enum Update {
     /// Summarized: said only once it's done.
     Compacted,
     Plan(Vec<Todo>),
-    /// Nothing to show (its commands, the session's title).
+    Title(String),
+    /// Nothing to show (its commands).
     Ignored,
     /// A kind Kuvo doesn't know: its words, if any.
     Unknown {
@@ -93,15 +94,6 @@ pub fn prompt_usage(answer: &Value) -> Option<crate::session::Usage> {
         ..crate::session::Usage::default()
     };
     (used.input + used.output + used.cache_read + used.cache_write > 0).then_some(used)
-}
-
-/// The title an agent gave its session `id`, from `session/list`'s answer; none while it has only
-/// its placeholder ("New session - …").
-pub fn listed_title(answer: &Value, id: &str) -> Option<String> {
-    let sessions = answer["sessions"].as_array()?;
-    let title = sessions.iter().find(|session| session["sessionId"] == id)?["title"].as_str()?.trim();
-    let placeholder = ["New session - ", "Child session - "].iter().any(|start| title.starts_with(start));
-    (!title.is_empty() && !placeholder).then(|| title.to_owned())
 }
 
 fn tokens(value: &Value) -> Option<u64> {
@@ -163,7 +155,18 @@ impl Update {
                     })
                     .collect(),
             ),
-            "available_commands_update" | "session_info_update" | "config_option_update" => {
+            "session_info_update" => {
+                let title = update["title"].as_str().unwrap_or_default().trim();
+                if title.is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control)
+                    || ["New session", "Child session", "New conversation", "Untitled"]
+                        .iter().any(|name| title.eq_ignore_ascii_case(name) || title.starts_with(&format!("{name} - ")))
+                {
+                    Self::Ignored
+                } else {
+                    Self::Title(title.into())
+                }
+            }
+            "available_commands_update" | "config_option_update" => {
                 Self::Ignored
             }
             _ => {
@@ -338,12 +341,10 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_title_is_read_as_said_and_a_placeholder_is_no_title() {
-        let listed = json!({"sessions": [
-            {"sessionId": "ses_a", "cwd": "/w", "title": "New session - 2026-11-26T05:00:00.000Z"},
-            {"sessionId": "ses_b", "cwd": "/w", "title": " Fix the login "}]});
-        assert_eq!(listed_title(&listed, "ses_a"), None);
-        assert_eq!(listed_title(&listed, "ses_b").as_deref(), Some("Fix the login"));
-        assert_eq!(listed_title(&listed, "ses_c"), None);
+    fn a_session_update_carries_a_title_but_never_a_placeholder() {
+        let read = |title| Update::read(&json!({"sessionUpdate":"session_info_update","title":title}));
+        assert!(matches!(read("New session - 2026-11-26T05:00:00.000Z"), Update::Ignored));
+        assert!(matches!(read(" Fix the login "), Update::Title(name) if name == "Fix the login"));
+        assert!(matches!(read(""), Update::Ignored));
     }
 }

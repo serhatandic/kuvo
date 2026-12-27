@@ -4,6 +4,8 @@
 //! other messages wait, and goes when they send something or the agent says something new to them.
 //! It's kept only in memory and never becomes part of the conversation.
 
+mod titles;
+
 use crate::{
     accounts::Provider,
     generate::OneOff,
@@ -397,7 +399,12 @@ impl Inner {
         let roster = self.agents.roster();
         let Some(entry) = roster.find(&provider) else { return Ok(None) };
         let Ok(Ok(models)) = tokio::time::timeout(CHECK, entry.agent.choice_models()).await else { return Ok(None) };
-        Ok(small_model(provider.kind, named, on["id"].as_str(), &models.models).map(|id| ModelRef { provider: named.to_owned(), id, variant: None }))
+        Ok(small_model(provider.kind, named, on["id"].as_str(), &models.models).map(|id| {
+            let mut model = ModelRef { provider: named.to_owned(), id, variant: None };
+            model.variant = models.models.iter().find(|listed| is(listed, &model))
+                .and_then(|listed| effort(&listed.efforts, None));
+            model
+        }))
     }
 
     /// Whether `agent` has `model`: false only where it listed them all.

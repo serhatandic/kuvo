@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- Sessions and side chats can start with a file or picture. The first words you write name the chat, even on a later line or in a later message. Until then it shows the file name.
+- Sessions and side chats you start show your first words or the file name, then get a short title after the first answer. A name you set stays.
 
 - Signing in on another computer can now finish when the agent listens only on IPv6 and Linux or Windows lists only IPv4 for localhost.
 - Changing several settings in a row uses less data between computers. Each computer gets the changes since its last confirmed copy.

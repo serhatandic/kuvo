@@ -2041,12 +2041,18 @@ impl Projection {
 
 impl Projection {
     async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>, ended: Option<u64>) -> io::Result<()> {
+        if let TurnEvent::Titled(title) = event {
+            if !title.trim().is_empty() && self.store.finish_title(&self.session, title.clone()).await? {
+                self.told.push(Told::Renamed(title.clone()));
+                self.tell();
+            }
+            return Ok(());
+        }
         if !matches!(
             event,
             TurnEvent::Context { .. }
                 | TurnEvent::ContextCleared
                 | TurnEvent::RanOn(_)
-                | TurnEvent::Titled(_)
                 | TurnEvent::Finished(_)
         ) {
             return Ok(());
@@ -2080,12 +2086,6 @@ impl Projection {
                 }
                 TurnEvent::ContextCleared => {
                     header.remove("context");
-                }
-                TurnEvent::Titled(title) => {
-                    if !title.trim().is_empty() && crate::session_store::titles::accepts_agent_title(header) {
-                        crate::session_store::titles::set_title(header, title.clone());
-                        let _ = tell.send(Told::Renamed(title));
-                    }
                 }
                 TurnEvent::RanOn(name) if !name.trim().is_empty() => {
                     let kuvo = object(object(header, "metadata"), "kuvo");

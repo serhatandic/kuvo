@@ -605,6 +605,7 @@ pub async fn run(
             kind == ComputerKind::Mac,
             Arc::new(plan_book.clone()),
         );
+        suggested.name_sessions();
         agents::suggestions::register(suggested.clone(), sessions.clone(), &mut routes);
         suggestions = Some(suggested);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());

@@ -101,6 +101,7 @@ struct Script {
     judgment: Option<String>,
     judgment_wait: bool,
     judgment_started: Arc<Notify>,
+    judgment_gate: Option<Arc<Notify>>,
     judged: Vec<(String, String)>,
     /// The level each was asked at.
     judged_at: Vec<Option<String>>,
@@ -150,6 +151,7 @@ fn script() -> Shared {
         judgment: None,
         judgment_wait: false,
         judgment_started: Arc::new(Notify::new()),
+        judgment_gate: None,
         judged: Vec::new(),
         judged_at: Vec::new(),
         steered: Vec::new(),
@@ -252,10 +254,17 @@ impl Agent for StandAgent {
         script.judged_at.push(model.and_then(|model| model.variant.clone()));
         let result = script.judgment.clone();
         let wait = script.judgment_wait;
+        let gate = script.judgment_gate.clone();
         script.judgment_started.notify_one();
         Box::pin(async move {
             if wait { std::future::pending::<()>().await; }
-            result.filter(|answer| answer != "ERROR").map(Into::into).ok_or_else(|| std::io::Error::other("No answer"))
+            if let Some(gate) = gate { gate.notified().await; }
+            if result.as_deref() == Some("OFFLINE") { return Err(std::io::ErrorKind::NotConnected.into()); }
+            let text = result.filter(|answer| answer != "ERROR").ok_or_else(|| std::io::Error::other("No answer"))?;
+            Ok(kuvo_agents::generate::OneOff {
+                text,
+                usage: Some(kuvo_agents::session::Usage { input: 42, output: 5, ..Default::default() }),
+            })
         })
     }
 
@@ -4236,13 +4245,14 @@ async fn first_message_title_yields_to_the_agent_and_a_rename_wins_over_both() {
 }
 
 #[tokio::test]
-async fn first_message_title_skips_opencode() {
+async fn first_message_title_on_opencode_is_provisional_until_its_own_arrives() {
     let mut case = Case::new_on(AgentKind::OpenCode).await;
     let id = case.create_on("ses_native", "opencode-go");
     case.send(&id, "Review the checkout", Delivery::Steer).await;
     case.settled(&id, 1).await;
-    assert!(header(&case, &id).await["title"].is_null());
-
+    let saved = header(&case, &id).await;
+    assert_eq!(saved["title"], "Review the checkout");
+    assert!(saved["firstMessageTitleHash"].is_string());
 }
 
 async fn title_opening(kind: AgentKind, words: &str, files: Vec<Value>, paths: Value, title: &str) {
@@ -4764,7 +4774,11 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
 
 /// The person's plans, as a suggestion's model is held on them.
 #[derive(Default)]
-struct StandPlans(Mutex<Option<kuvo_agents::suggestions::Held>>, Mutex<Vec<String>>);
+struct StandPlans(
+    Mutex<Option<kuvo_agents::suggestions::Held>>,
+    Mutex<Vec<String>>,
+    Mutex<Vec<(String, String, u64, u64)>>,
+);
 
 impl kuvo_agents::suggestions::Plans for StandPlans {
     /// (As the box reads a bot's: `kuvo_engine::bot_turns`.)
@@ -4782,7 +4796,9 @@ impl kuvo_agents::suggestions::Plans for StandPlans {
         self.0.lock().unwrap().clone()
     }
 
-    fn spent(&self, _: &str, _: &kuvo_agents::session::ModelRef, _: kuvo_agents::session::Usage) {}
+    fn spent(&self, session: &str, model: &kuvo_agents::session::ModelRef, usage: kuvo_agents::session::Usage) {
+        self.2.lock().unwrap().push((session.into(), model.provider.clone(), usage.input, usage.output));
+    }
 }
 
 struct Suggesting {
@@ -4862,6 +4878,205 @@ impl Suggesting {
 async fn suggested(shown: &mut Shown) -> kuvo_agents::suggestions::Suggestion {
     let found = tokio::time::timeout(Duration::from_secs(10), shown.wait_for(Option::is_some)).await;
     found.expect("a suggestion comes").unwrap().clone().unwrap()
+}
+
+async fn wait_for_title(case: &Case, id: &str, title: &str) {
+    let path = case.root.join("agents/sessions").join(id).join("session.json");
+    until(title, || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["title"] == title).await;
+}
+
+#[tokio::test]
+async fn session_title_after_an_answer_is_separate_from_suggestions_and_the_turn() {
+    let mut on = Suggesting::new("“Checkout on mobile.”").await;
+    on.pick(None);
+    on.suggestions.name_sessions();
+    let main = on.case.create("ses_parent");
+    let side = on.case.create_side(&main, "ses_mobile");
+    on.case.send(&side, "Fix the payment form", Delivery::Steer).await;
+    on.case.settled(&side, 1).await;
+    wait_for_title(&on.case, &side, "Checkout on mobile").await;
+    let (prompt, model) = on.case.with(|s| s.judged[0].clone());
+    assert_eq!(model, "stand-mini");
+    assert_eq!(on.case.with(|s| s.judged_at.clone()), [Some("low".into())]);
+    assert_eq!(*on.plans.2.lock().unwrap(), [(side.clone(), "codex-cli".to_owned(), 42, 5)]);
+    assert!(prompt.contains("Fix the payment form") && prompt.contains("on: Fix the payment form"));
+    assert!(header(&on.case, &side).await["firstMessageTitleHash"].is_null());
+    assert!(!json!(on.case.rows(&side).await).to_string().contains("Checkout on mobile"));
+    on.case.send(&side, "A second turn", Delivery::Steer).await;
+    on.case.settled(&side, 2).await;
+    assert_eq!(on.asked(), 1);
+}
+
+#[tokio::test]
+async fn session_title_for_a_file_uses_the_answer_without_the_file_or_added_text() {
+    let mut on = Suggesting::new("Lease renewal dates").await;
+    on.suggestions.name_sessions();
+    let id = on.case.create("ses_lease");
+    on.case.with(|s| s.mode = Mode::Works);
+    let file = json!({"name":"plan.pdf","mime":"application/pdf","uri":"file:///tmp/plan.pdf"});
+    let mut input = Input::new("msg_pdf".into(),
+        "[plan.pdf]\n\n<attached-files>\n/tmp/plan.pdf\n</attached-files>".into(), vec![file], Delivery::Steer);
+    input.metadata = json!({"kuvo":{"person":true,"parts":{"words":"[plan.pdf]"}}}).as_object().cloned();
+    on.case.runs.prompt(id.clone(), input, None).await.unwrap();
+    until("the answer", || on.case.with(|s| s.spoke == 1)).await;
+    on.case.release(Outcome::Succeeded);
+    on.case.settled(&id, 1).await;
+    wait_for_title(&on.case, &id, "Lease renewal dates").await;
+    let prompt = on.case.with(|s| s.judged[0].0.clone());
+    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    assert_eq!(input, json!({"message":"","answer":"working"}));
+}
+
+#[tokio::test]
+async fn session_title_for_an_old_opening_waits_for_another_answer() {
+    let mut on = Suggesting::new("Fixing the violin").await;
+    let id = on.case.create("ses_old");
+    on.case.send(&id, "Violin repair", Delivery::Steer).await;
+    on.case.settled(&id, 1).await;
+    on.suggestions.name_sessions();
+    assert_eq!(header(&on.case, &id).await["title"], "Violin repair");
+    assert_eq!(on.asked(), 0);
+    on.case.send(&id, "Tell me more", Delivery::Steer).await;
+    on.case.settled(&id, 2).await;
+    wait_for_title(&on.case, &id, "Fixing the violin").await;
+    let prompt = on.case.with(|s| s.judged[0].0.clone());
+    assert!(prompt.contains("Violin repair") && !prompt.contains("Tell me more"));
+}
+
+#[tokio::test]
+async fn session_title_never_calls_for_bot_work_or_for_a_named_session() {
+    let mut on = Suggesting::new("Only the witness").await;
+    on.suggestions.name_sessions();
+    for (id, notes, title) in [
+        ("ses_bot", json!({"bot":"bot_ada"}), None),
+        ("ses_work", json!({"startedBy":"ses_bot","by":{"bot":"bot_ada"}}), Some("Assigned")),
+        ("ses_untitled", json!({"startedBy":"ses_bot"}), None),
+        ("ses_side", json!({"sideOf":"ses_bot"}), None),
+        ("ses_group", json!({"groupChatAdmission":"task"}), None),
+        ("ses_child", json!({}), None),
+        ("ses_named", json!({}), Some("My name")),
+    ] {
+        let id = on.case.create(id);
+        on.case.store.update(&id, kuvo_agents::session_store::SessionPatch {
+            metadata: json!({"kuvo":notes,"kuvoSubagent":id == "ses_child"}).as_object().cloned(),
+            title: title.map(str::to_owned), ..Default::default()
+        }).await.unwrap();
+        if id == "ses_untitled" {
+            let mut task = Input::new("msg_task".into(), "[Message from Ada · ses_bot] (Your starter)\n\nFirst words".into(), vec![], Delivery::Steer);
+            task.metadata = json!({"kuvo":{"person":false, "parts":{"mail":{"session":"ses_bot","name":"Ada"},"words":"First words"}}}).as_object().cloned();
+            on.case.runs.prompt(id.clone(), task, None).await.unwrap();
+        } else {
+            on.case.send(&id, "First words", Delivery::Steer).await;
+        }
+        on.case.settled(&id, 1).await;
+    }
+    let witness = on.case.create("ses_witness");
+    on.case.send(&witness, "A normal question", Delivery::Steer).await;
+    on.case.settled(&witness, 1).await;
+    wait_for_title(&on.case, &witness, "Only the witness").await;
+    assert_eq!(on.asked(), 1);
+    assert!(header(&on.case, "ses_bot").await["title"].is_null());
+    assert_eq!(header(&on.case, "ses_work").await["title"], "Assigned");
+    assert_eq!(header(&on.case, "ses_untitled").await["title"], "First words");
+    assert_eq!(header(&on.case, "ses_named").await["title"], "My name");
+}
+
+#[tokio::test]
+async fn session_title_retries_once_on_the_next_answer_after_a_connection_failure() {
+    let mut on = Suggesting::new("OFFLINE").await;
+    on.suggestions.name_sessions();
+    let id = on.case.create("ses_offline");
+    on.case.send(&id, "The first question", Delivery::Steer).await;
+    on.case.settled(&id, 1).await;
+    let path = on.case.root.join("agents/sessions").join(&id).join("session.json");
+    until("eligible for retry", || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["titleRequest"] == "retry").await;
+    on.case.with(|s| s.judgment = Some("An improved title".into()));
+    on.case.send(&id, "Another question", Delivery::Steer).await;
+    on.case.settled(&id, 2).await;
+    wait_for_title(&on.case, &id, "An improved title").await;
+    assert_eq!(on.asked(), 2);
+    on.case.with(|s| assert_eq!(s.judged[0], s.judged[1]));
+}
+
+#[tokio::test]
+async fn session_title_in_flight_cannot_hold_the_turn_or_overwrite_a_rename() {
+    let mut on = Suggesting::new("Generated name").await;
+    on.suggestions.name_sessions();
+    let id = on.case.create("ses_renamed");
+    let gate = Arc::new(Notify::new());
+    let began = on.case.with(|s| {
+        s.judgment_gate = Some(gate.clone());
+        s.judgment_started.clone()
+    });
+    on.case.send(&id, "Fix this", Delivery::Steer).await;
+    on.case.settled(&id, 1).await;
+    tokio::time::timeout(Duration::from_secs(10), began.notified()).await.unwrap();
+    on.case.send(&id, "Continue", Delivery::Steer).await;
+    on.case.settled(&id, 2).await;
+    on.case.store.update(&id, kuvo_agents::session_store::SessionPatch {
+        title: Some("I chose this".into()), ..Default::default()
+    }).await.unwrap();
+    gate.notify_one();
+    on.case.with(|s| s.judgment_gate = None);
+    let witness = on.case.create("ses_next");
+    on.case.send(&witness, "Another task", Delivery::Steer).await;
+    on.case.settled(&witness, 1).await;
+    wait_for_title(&on.case, &witness, "Generated name").await;
+    assert_eq!(on.asked(), 2);
+    assert_eq!(header(&on.case, &id).await["title"], "I chose this");
+}
+
+#[tokio::test]
+async fn session_title_ignores_a_stop_and_automated_turns_then_uses_the_first_answer() {
+    let mut on = Suggesting::new("River colours").await;
+    let id = on.case.create("ses_stopped");
+    on.suggestions.name_sessions();
+    on.case.with(|s| s.mode = Mode::Works);
+    on.case.send(&id, "Stopped request", Delivery::Steer).await;
+    turn_started(&mut on.case.events, &id).await;
+    on.case.runs.interrupt(id.clone()).await.unwrap();
+    on.case.settled(&id, 1).await;
+    on.case.with(|s| s.mode = Mode::Replies);
+    on.case.hears(&id, "[Wake-up] Clock", Delivery::Steer).await;
+    on.case.settled(&id, 2).await;
+    on.case.hears(&id, "[Message from Ada] A note", Delivery::Steer).await;
+    on.case.settled(&id, 3).await;
+    on.case.send(&id, "Why blue?", Delivery::Steer).await;
+    on.case.settled(&id, 4).await;
+    wait_for_title(&on.case, &id, "River colours").await;
+    assert_eq!(on.asked(), 1);
+    let prompt = on.case.with(|s| s.judged[0].0.clone());
+    assert!(prompt.contains("on: Why blue?"));
+    assert!(!prompt.contains("Clock") && !prompt.contains("Ada") && !prompt.contains("Stopped request"));
+}
+
+#[tokio::test]
+async fn session_title_keeps_the_provisional_name_after_bad_output_or_a_second_failure() {
+    for output in ["Here is a title:\nA second line", "ERROR", "OFFLINE"] {
+        let mut on = Suggesting::new(output).await;
+        on.suggestions.name_sessions();
+        let id = on.case.create("ses_bad");
+        on.case.send(&id, "First request", Delivery::Steer).await;
+        on.case.settled(&id, 1).await;
+        until("the first attempt", || on.asked() == 1).await;
+        if output == "OFFLINE" {
+            let file = on.case.root.join("agents/sessions").join(&id).join("session.json");
+            until("the retry", || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap()["titleRequest"] == "retry").await;
+            on.case.send(&id, "Another turn", Delivery::Steer).await;
+            on.case.settled(&id, 2).await;
+            until("the second attempt", || on.asked() == 2).await;
+        }
+        let attempts = on.asked();
+        on.case.with(|s| s.judgment = Some("Witness only".into()));
+        on.case.send(&id, "Third turn", Delivery::Steer).await;
+        on.case.settled(&id, attempts + 1).await;
+        let witness = on.case.create("ses_next");
+        on.case.send(&witness, "Another task", Delivery::Steer).await;
+        on.case.settled(&witness, 1).await;
+        wait_for_title(&on.case, &witness, "Witness only").await;
+        assert_eq!(on.asked(), attempts + 1);
+        assert_eq!(header(&on.case, &id).await["title"], "First request");
+    }
 }
 
 // The answer to a typed message, in a conversation somebody has open, gets one suggestion: from
