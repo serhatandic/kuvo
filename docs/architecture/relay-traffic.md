@@ -308,13 +308,19 @@ The largest page of 16,384 entries, with a three-byte setup ID and 13-digit time
 takes 704,552, 229,462 and 229,416 JSON bytes respectively before packing. The two
 key bounds let a receiver compare one interval without inferring anything about another.
 
-An attachment stays where the main was as it was attached, and nothing of it goes as the main
-changes. Opening one that isn't there takes one request of about 244 bytes to each computer asked,
-a short answer from one that hasn't got it, and the file once: text and base64, packed (10,000
-bytes of repeated text took 324). The main keeps it, so it opens there without a message after
-that. A member's opening asks the main each time, as before, and another only where the main
-hasn't got it. Taking away the files of an item deleted for good sends nothing: the deletion was
-said already.
+An attachment follows the main, at most once to each computer and one part of 256 KB at a time
+(`queue/bringing.rs`), over the relay: computers have no other line to each other. Ten seconds after a
+change of main the new one asks each connected computer once for the files of open items it hasn't
+got: a request of about 310 bytes for each part, a short answer from one that hasn't got it, and the
+file, 1.03 times its size where it doesn't pack. Measured by the
+scenario "the files of open items follow the main once…": 100,000 bytes on an open item took 103,185
+in all, the role back and there again nothing, and 5,000,000 bytes at a removal 5,132,667.
+Nothing goes where it has them all, so not as the role goes back and forth, nor at a start. A file
+cut off goes on where it stopped (after a restart of the one that brings it, that file from its start).
+Files of Done and Canceled items go as someone opens one on the main, or before the only computer that
+has them is removed. A member's opening asks the main each time, as before, and another only where the
+main hasn't got it. Taking away the files of an item deleted for good, or one taken off an item, sends
+nothing: the change was said already.
 
 When the restored main had lost its steps, it first supplied the usual copy to
 establish a common base. Returning a title from beta 104 then took one 315–317 byte
@@ -351,10 +357,13 @@ conformance relay, December 26.
 | The removed one as it's back | its question who leads (0.4 KB), what was left for it (0.4 KB; 2 KB come down), that it's done (0.4 KB) |
 | The first again, as somebody opens the computers list | what they said (0.4 KB, once a minute at most), and that it can go (0.4 KB); then nothing |
 
+The renewal goes before the removal is answered, in the place of the one that went right after it. Where the relay
+has it only after the removed one took over, the main that removed it sends that one the removal itself (2.1 KB),
+at growing intervals, until it lets go.
 The renewal names who was removed (61 bytes each, the latest 64 at most: 4 KB), only with a list that changed.
 The removal is up to 8 KB where signed lists have to lead to that main. The relay writes to its disk three
 times for all that: the removal, that it's done, and that both are gone. "A lost main computer is erased as it comes back" in
-`protocol/conformance/handover-removed.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
+`protocol/conformance/handover-removed.test.mjs` and `handover-removed-earlier.test.mjs` hold these. A computer the relay doesn't know any more asks about ten times
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 

@@ -120,6 +120,28 @@ impl Fleet {
         }).map_err(|_| ())
     }
 
+    /// Takes what was in the Vault of the setups this computer led alone as its own, before their lists
+    /// go. Whether that's done: not while the Vault can't be read.
+    pub(super) async fn bring_led(&self, resident: &Arc<Resident>, setup: &Current) -> Result<bool> {
+        if setup.led.is_empty() || self.kept_list.lock().is_ok_and(|kept| kept.as_ref() == Some(&Some(setup.id.clone()))) {
+            return Ok(true);
+        }
+        let (led, home, now) = (setup.led.clone(), self.home.clone(), setup.id.clone());
+        let (done, changed) = blocking(resident, move |vault| {
+            let Some(held) = vault.setups_held()? else { return Ok((false, false)) };
+            let mut changed = false;
+            for (id, key) in led.iter().filter(|(id, _)| *id != now && held.contains(id)) {
+                let list = List::open(&home, id)?.catalogue()?;
+                changed |= vault.keep_led(id, key, list.as_deref())?;
+            }
+            Ok((true, changed))
+        }).await?;
+        if changed {
+            resident.vault_changed();
+        }
+        Ok(done)
+    }
+
     /// Setups this computer isn't in any more leave nothing here of their lists.
     pub(super) async fn forget_left(&self, setup: Option<String>) -> Result<()> {
         if self.kept_list.lock().is_ok_and(|kept| *kept == Some(setup.clone())) {

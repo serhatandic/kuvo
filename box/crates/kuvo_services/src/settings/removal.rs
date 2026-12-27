@@ -13,6 +13,9 @@ fn never(here: bool) -> String {
 }
 /// How long the setup has to let this computer go before the removal gives up.
 const LEAVING: Duration = Duration::from_secs(300);
+const ASKS: Duration = Duration::from_secs(10);
+/// How long after it last sent one of its files it's still taken to be sending them.
+const COPYING: Duration = Duration::from_secs(90);
 
 /// How a removal asked of this resident stands.
 #[derive(Default)]
@@ -264,12 +267,26 @@ async fn leave_setup(ctx: &Context) -> Result<(), String> {
         .and_then(|computer| computer["key"].as_str())
         .ok_or("This computer isn’t in its own list of computers.")?
         .to_owned();
-    if let Err(refusal) = ctx.ask(Method::POST, &format!("kuvo/computers/{key}/unlink"), Some(json!({}))).await {
+    let route = format!("kuvo/computers/{key}/unlink");
+    let setup = ctx.settings.setup.queue_setup().map(|setup| setup.id);
+    if let Err(refusal) = ctx.ask(Method::POST, &route, Some(json!({}))).await {
         return Err(super::pages::said(refusal, "Your setup didn’t let this computer go.").await);
     }
     let deadline = tokio::time::Instant::now() + LEAVING;
-    while setup_facts(ctx).0 {
-        if tokio::time::Instant::now() >= deadline {
+    let mut asks = tokio::time::Instant::now() + ASKS;
+    while let (true, takes_over) = setup_facts(ctx) {
+        // (Files that only this computer has may turn out not to come: the main says so when asked.)
+        if takes_over.is_none() && tokio::time::Instant::now() >= asks {
+            if let Err(refusal) = ctx.ask(Method::POST, &route, Some(json!({"setup": setup}))).await
+                && let Some(words) = super::pages::lost_files(refusal).await
+            {
+                return Err(words);
+            }
+            asks = tokio::time::Instant::now() + ASKS;
+        }
+        // (The main computer may still be copying files that only this one has.)
+        let copying = ctx.settings.setup.last_file_sent().is_some_and(|at| at.elapsed() < COPYING);
+        if tokio::time::Instant::now() >= deadline && !copying {
             return Err("Your other computers haven’t let this one go yet, so nothing was removed. Try again once they’re online.".into());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;

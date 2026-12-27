@@ -27,6 +27,51 @@ pub struct Listing {
     /// Machines this box is bringing in that aren't members yet (a released one waiting to finish
     /// its update), by the name it saved them under.
     pub joining: Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)>,
+    pub files: FilesFacts,
+}
+
+/// Files of Work Queue items: how many, and the items they're on, as people name them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemFiles {
+    pub files: usize,
+    pub items: Vec<String>,
+}
+
+/// What the main computer knows of the files it hasn't got.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilesFacts {
+    pub elsewhere: ItemFiles,
+    /// The computers that weren't removed as these may be only on them, by key.
+    pub kept: std::collections::BTreeMap<String, ItemFiles>,
+}
+
+impl ItemFiles {
+    /// "3 files of Work Queue items (#4 and #7) may be only on Studio."
+    fn may_be_only_on(&self, name: &str) -> String {
+        const NAMED: usize = 5;
+        // (A queue that couldn't be read: how many isn't known.)
+        if self.files == 0 {
+            return format!("Files of Work Queue items may be only on {name}.");
+        }
+        let more = self.items.len().saturating_sub(NAMED);
+        let more = (more > 0).then(|| format!("{more} more"));
+        let items: Vec<_> = self.items.iter().take(NAMED).map(String::as_str).chain(more.as_deref()).collect();
+        let (count, noun) = if self.files == 1 { ("A".into(), "file") } else { (self.files.to_string(), "files") };
+        let of = if self.items.len() == 1 { "a Work Queue item" } else { "Work Queue items" };
+        format!("{count} {noun} of {of} ({}) may be only on {name}.", kuvo_protocol::display_words::listed(&items))
+    }
+
+    /// Asks a person who's removing `name` whether to go on without them.
+    pub fn asks(&self, name: &str) -> String {
+        let (they, them) = if self.files == 1 { ("It", "it") } else { ("They", "them") };
+        format!("{} {they} couldn’t be copied from there, and can’t be opened on your other computers once {name} is removed. Choose Remove again to go on without {them}.",
+            self.may_be_only_on(name))
+    }
+
+    /// Of a computer that wasn't removed as nobody was there to ask.
+    pub(crate) fn kept(&self, name: &str) -> String {
+        format!("{name} wasn’t removed. {} Remove {name} again to decide.", self.may_be_only_on(name))
+    }
 }
 
 /// A locally saved SSH destination, with the Windows-hosted distribution if applicable.
@@ -115,6 +160,7 @@ impl What {
 
 pub struct Manage<'a> {
     facts: &'a ManageFacts,
+    files: &'a FilesFacts,
     view: &'a View,
     here: &'a str,
     reachable: bool,
@@ -125,6 +171,7 @@ pub struct Manage<'a> {
 impl<'a> Manage<'a> {
     pub fn new(
         facts: &'a ManageFacts,
+        files: &'a FilesFacts,
         view: &'a View,
         here: &'a str,
         now: crate::reach::Millis,
@@ -137,7 +184,7 @@ impl<'a> Manage<'a> {
                 announced(view, key, MANAGE_FEATURE),
             ),
         };
-        Self { facts, view, here, reachable, takes, now }
+        Self { facts, files, view, here, reachable, takes, now }
     }
 
     /// The actions for `row`, in the order a client offers them. `trying`: it's being reached
@@ -181,12 +228,22 @@ impl<'a> Manage<'a> {
                     let choices = if row.mac || row.away { json!(["unlink"]) } else { json!(["unlink","wipe"]) };
                     action["removal"] = json!({"choices":choices});
                     if row.away && !row.here {
+                        // (`files`: said back as the person goes on, so they aren't asked again.)
+                        let lost = &self.files.elsewhere;
+                        let mut line = "Your other computers stop trusting it at once. Its files stay as they are.".to_owned();
+                        if lost.files > 0 {
+                            line = format!("{line} {} Your other computers can’t open {} once {name} is removed.",
+                                lost.may_be_only_on(name), if lost.files == 1 { "it" } else { "them" });
+                        }
                         action["removal"]["away"] = json!({
                             "title": format!("Remove {name}?"),
-                            "line": "Your other computers stop trusting it at once. Its files stay as they are.",
+                            "line": line,
                             "note": "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.",
                             "button": "Remove",
                         });
+                        if lost.files > 0 {
+                            action["removal"]["away"]["files"] = lost.files.into();
+                        }
                     }
                     if next.is_some() {
                         action["removal"]["handOver"] = Value::String(message);
@@ -323,4 +380,19 @@ fn announced(view: &View, key: &str, feature: &str) -> bool {
 
 fn heard(view: &View, key: &str) -> Option<crate::reach::Millis> {
     view.announced.get(key).and_then(|said| said.heard)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ItemFiles;
+
+    #[test]
+    fn a_person_hears_how_many_files_may_be_lost_and_on_which_items() {
+        let files = |files, items: &[&str]| ItemFiles { files, items: items.iter().map(|&item| item.into()).collect() }.may_be_only_on("Studio");
+        assert_eq!(files(1, &["#4"]), "A file of a Work Queue item (#4) may be only on Studio.");
+        assert_eq!(files(3, &["#4"]), "3 files of a Work Queue item (#4) may be only on Studio.");
+        assert_eq!(files(9, &["#1", "#2", "#3", "#4", "#5", "#6", "#7"]),
+            "9 files of Work Queue items (#1, #2, #3, #4, #5 and 2 more) may be only on Studio.");
+        assert_eq!(files(0, &[]), "Files of Work Queue items may be only on Studio.");
+    }
 }

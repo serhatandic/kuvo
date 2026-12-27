@@ -11,6 +11,7 @@ use kuvo_ui::{
 };
 
 use super::{Choice, PlansView};
+use crate::areas::Reading;
 use crate::plans::Held;
 
 const HEADLINE: [&str; 2] = ["A second computer for", "always-on bots and heavy work."];
@@ -94,9 +95,28 @@ impl PlansView {
     }
 
     /// The sandboxes a change of plan is for, by name: all those billed together that go on.
-    fn changed_with(&self, cx: &App) -> Vec<String> {
+    pub(super) fn changed_with(&self, cx: &App) -> Vec<String> {
         let subscription = self.changing.as_deref().and_then(|id| self.account.read(cx).subscription(id));
         subscription.into_iter().flat_map(|subscription| subscription.renewing()).map(|sandbox| sandbox.name.clone().unwrap_or_else(|| "Sandbox".into())).collect()
+    }
+
+    /// Changing a plan while it isn't known which sandboxes that's for: nothing is offered, as what it
+    /// costs isn't known either.
+    pub(super) fn unknown_plan(&self, cx: &mut Context<Self>) -> AnyElement {
+        let account = self.account.read(cx);
+        if account.asking {
+            return stack().size_full().child(kuvo_ui::LoadingLabel::new("plans-change-loading", "Loading this sandbox’s plan…").fill()).into_any_element();
+        }
+        let why = match (&account.billing, &account.problem) {
+            (Reading::Failed(why), _) | (_, Some(why)) => why.clone(),
+            _ if account.me.as_ref().is_some_and(|me| me.account.is_none()) => "Sign in to your Kuvo Account to change it.".into(),
+            _ => "Your account didn’t list it.".into(),
+        };
+        kuvo_ui::CouldntLoad::new("plans-change-unread", "Couldn’t Read This Sandbox’s Plan")
+            .then(why)
+            .quiet()
+            .on_retry(cx.listener(|this, _, _, cx| this.account.update(cx, |account, cx| account.refresh(cx))))
+            .into_any_element()
     }
 
     /// Whether the sandbox whose plan this changes can have `plan` now, as the service says, else as

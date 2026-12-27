@@ -77,7 +77,7 @@ fn search(cx: &mut VisualTestContext, words: &str) {
     if !shown(cx, "search") {
         click(cx, "open-search");
     }
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input(words);
     cx.run_until_parked();
 }
@@ -197,7 +197,7 @@ fn archived_ones_are_brought_back_and_deleted_with_the_pointer(cx: &mut TestAppC
 fn archived_ones_are_brought_back_and_deleted_with_the_keyboard(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, archived());
     click(cx, "open-archived");
-    cx.simulate_keystrokes("down cmd-backspace");
+    cx.simulate_keystrokes("down secondary-backspace");
     cx.run_until_parked();
     assert!(!is_archived(&workspace, "ses_dark", cx), "the keys that archive bring back");
     assert_eq!(walked(&workspace, cx).as_deref(), Some("session-archived-project:ses_lost"), "on to the next");
@@ -280,7 +280,7 @@ fn another_computers_archived_sessions_are_there_and_an_away_one_says_so(cx: &mu
     cx.simulate_keystrokes("escape");
     click(cx, "open-archived");
     assert!(shown(cx, "session-said-ses_invoices-seen 2h"));
-    cx.simulate_keystrokes("down cmd-backspace");
+    cx.simulate_keystrokes("down secondary-backspace");
     cx.run_until_parked();
     assert!(shown(cx, "session-action-error"));
     assert!(is_archived(&workspace, "ses_invoices", cx) && shown(cx, "session-archived-project-ses_invoices"), "it stays where it was");

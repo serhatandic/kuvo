@@ -72,9 +72,9 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 
 fn search(cx: &mut VisualTestContext, words: &str) {
     if !shown(cx, "search") {
-        keys(cx, "cmd-k");
+        keys(cx, "secondary-k");
     }
-    keys(cx, "cmd-a backspace");
+    keys(cx, "secondary-a backspace");
     cx.simulate_input(words);
     cx.run_until_parked();
 }
@@ -106,18 +106,18 @@ fn the_keys_open_it_from_every_area_and_put_it_away_with_the_keyboard_back_where
         workspace.update_in(cx, |workspace, window, cx| workspace.show_area(area, window, cx));
         cx.run_until_parked();
         let focus = cx.update(|window, cx| window.focused(cx));
-        keys(cx, "cmd-k");
+        keys(cx, "secondary-k");
         assert!(shown(cx, "search"), "over {area:?}");
-        keys(cx, "cmd-k");
+        keys(cx, "secondary-k");
         assert!(!shown(cx, "search"));
-        keys(cx, "cmd-k escape");
+        keys(cx, "secondary-k escape");
         assert!(!shown(cx, "search"));
         assert_eq!(cx.update(|window, cx| window.focused(cx)), focus, "{area:?} has the keyboard again");
         assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), area);
     }
     // A press beside it puts it away too.
     let focus = cx.update(|window, cx| window.focused(cx));
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     cx.simulate_click(gpui::point(px(20.), px(700.)), Modifiers::default());
     cx.run_until_parked();
     assert!(!shown(cx, "search"));
@@ -280,7 +280,7 @@ fn nothing_typed_shows_what_waits_then_where_you_were(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_limits", window, cx));
     cx.run_until_parked();
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     click(cx, "search-waiting/more");
     in_order(cx, &["search-waiting/ses_cms", "search-waiting/bot:bot_inbox", "search-waiting/group_chat:group_chat_grpplanning:keyA", "search-waiting/item:wqi_232", "search-been/ses_dark", "search-been/group_chat:group_chat_grplaunch:keyA"]);
     assert!(!shown(cx, "search-been/ses_limits"), "not where you are");
@@ -292,7 +292,7 @@ fn nothing_typed_shows_what_waits_then_where_you_were(cx: &mut TestAppContext) {
 fn the_first_day_it_offers_places_once_it_is_known_that_nothing_waits(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::empty(Replies::Never));
     workspace.update(cx, |workspace, _| workspace.hold_search());
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     assert!(!shown(cx, "search-go-to/area:queue"), "not before the box said that nothing waits");
     answer(&workspace, false, cx);
     in_order(cx, &["search-go-to/area:queue", "search-go-to/area:marketplace", "search-go-to/area:settings"]);
@@ -390,7 +390,7 @@ fn it_sends_nothing_while_closed_and_asks_once_for_what_is_typed(cx: &mut TestAp
     let stand_in = sample();
     let (_, cx) = open(cx, stand_in.clone());
     assert_eq!(stand_in.searched(), (0, 0));
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     assert_eq!(stand_in.searched(), (1, 0), "nothing typed asks no other computer");
     cx.simulate_input("red");
     cx.run_until_parked();
@@ -439,18 +439,18 @@ fn where_you_were_is_there_after_a_restart(cx: &mut TestAppContext) {
 #[gpui::test]
 fn going_elsewhere_by_its_keys_puts_it_away_and_no_sheet_hides_it(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, sample());
-    for elsewhere in ["ctrl-3", "cmd-n"] {
+    for elsewhere in ["ctrl-3", "secondary-n"] {
         search(cx, "launch");
         keys(cx, elsewhere);
         assert!(!shown(cx, "search"), "{elsewhere}");
     }
     search(cx, "launch");
-    keys(cx, "cmd-b");
+    keys(cx, "secondary-b");
     assert!(shown(cx, "search"), "what moves no keyboard leaves it");
     keys(cx, "escape");
     workspace.update_in(cx, |workspace, window, cx| workspace.show_shortcuts("", window, cx));
     cx.run_until_parked();
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     assert!(!shown(cx, "search"), "not under a sheet");
 }
 
@@ -518,7 +518,7 @@ fn its_box_is_asked_once_for_a_pause_in_typing(cx: &mut TestAppContext) {
     until(cx, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().is_read()));
     workspace.update_in(cx, |workspace, _, cx| workspace.drop_opening(cx));
     keyboard_at_the_start(&workspace, cx);
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     until(cx, |_| stand_in.searched() == (1, 0));
     for letter in ["r", "e", "d", "i", "s"] {
         cx.simulate_input(letter);
@@ -560,7 +560,7 @@ fn a_computer_still_reading_its_conversations_is_asked_again(cx: &mut TestAppCon
     until(cx, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().is_read()));
     workspace.update_in(cx, |workspace, _, cx| workspace.drop_opening(cx));
     keyboard_at_the_start(&workspace, cx);
-    keys(cx, "cmd-k");
+    keys(cx, "secondary-k");
     cx.simulate_input("zircon");
     cx.executor().advance_clock(typed);
     until(cx, |cx| shown(cx, "search-nothing") && shown(cx, "search-looking"));

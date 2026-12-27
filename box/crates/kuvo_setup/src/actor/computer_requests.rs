@@ -66,8 +66,11 @@ pub(crate) enum ComputerRequest {
     /// Your instructions for every session, for all the setup's computers. `seen`, for one made
     /// earlier: which change of the setup's value it's for, so that it never undoes a later one.
     Instructions { text: String, seen: Option<u64> },
+    /// What this computer had of its own as it joined.
+    ImportInstructions { text: String, more: bool },
     Subagents { before: Value, after: Value, seen: Option<u64> },
-    ImportSubagents { agents: Map<String, Value> },
+    /// `joined`: it brings them along, not late from before the setup kept them.
+    ImportSubagents { agents: Map<String, Value>, joined: bool },
     QueueUse { enabled: bool, seen: Option<u64> },
 }
 
@@ -78,7 +81,7 @@ impl ComputerRequest {
             Self::Offer { .. } => 45,
             Self::AddPage => 20,
             Self::Unlink { .. } | Self::Rename { .. } => 45,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => 20,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::ImportInstructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => 20,
         })
     }
 
@@ -93,13 +96,17 @@ impl ComputerRequest {
             let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
             return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"enabled": enabled}), seen) }, grant: None };
         }
-        if let Self::ImportSubagents { agents } = self {
+        if let Self::ImportSubagents { agents, joined } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "import".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents}) }, grant: None };
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents, "joined":joined}) }, grant: None };
         }
         if let Self::Subagents { before, after, seen } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "library".into());
             return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"before":before,"after":after}), seen) }, grant: None };
+        }
+        if let Self::ImportInstructions { text, more } = self {
+            let (area, method, item) = (super::instructions::IMPORT.into(), "PUT".into(), "text".into());
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"text": text, "more": more}) }, grant: None };
         }
         if let Self::Instructions { text, seen } = self {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
@@ -149,7 +156,7 @@ impl ComputerRequest {
                 ("POST", "code".into(), Some(input))
             }
             Self::AddPage => ("GET", "add".into(), None),
-            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::ImportInstructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -177,7 +184,7 @@ impl ComputerRequest {
         match self {
             Self::Checklist | Self::AddPage => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => false,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::ImportInstructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => false,
         }
     }
 }
@@ -370,7 +377,8 @@ impl SetupHandle {
     pub async fn rental_revoke(&self, peer: [u8; 32], expected: &str) -> Result<bool, Error> {
         if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }
         let key = encode(&peer);
-        let request = Unlink::wiping(false);
+        // (Nobody decides about files here, and the provider erases it either way.)
+        let request = Unlink::wiping(false).whatever_it_has();
         if let Some(answer) = self.unlink_main(&key, &request, Submitter::Computer).await.map_err(|_| Error::Conflict)? {
             return Ok(answer.status == 200 || answer.status == 202);
         }
@@ -595,6 +603,7 @@ impl Owner {
                 | ComputerRequest::Rename { .. }
                 | ComputerRequest::Analytics { .. }
                 | ComputerRequest::Instructions { .. }
+                | ComputerRequest::ImportInstructions { .. }
                 | ComputerRequest::Subagents { .. }
                 | ComputerRequest::ImportSubagents { .. }
                 | ComputerRequest::QueueUse { .. } => {
@@ -704,7 +713,7 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents") && act.method == "PUT" && act.valid_id());
+        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | super::instructions::IMPORT | "queueUse" | "subagents") && act.method == "PUT" && act.valid_id());
         let mut last = None;
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
@@ -767,9 +776,16 @@ impl Owner {
             }
             return (answer, last);
         }
+        if act.area == super::instructions::IMPORT {
+            let answer = match act.body["text"].as_str() {
+                Some(text) => self.take_instructions(from, act.at, text, act.body["more"] == true).await.unwrap_or_else(|error| refused(503, &error.to_string())),
+                None => refused(400, "Send the instructions' text."),
+            };
+            return (answer, None);
+        }
         if act.area == "subagents" && act.item == "import" {
             let answer = match act.body["agents"].as_object() {
-                Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
+                Some(agents) => self.keep_subagent_import(from, agents.clone(), act.body["joined"] == true).await.unwrap_or_else(|error| refused(503, &error.to_string())),
                 None => refused(400, "Send the subagents to import."),
             };
             return (answer, None);
@@ -977,6 +993,12 @@ impl Owner {
                 },
                 _ => refused(503, NO_MAIN),
             };
+            if pending.outgoing.act.area == super::instructions::IMPORT
+                && answer.status == 200
+                && let Err(error) = self.instructions_brought(pending.outgoing.act.body["more"] == true).await
+            {
+                eprintln!("letting go of the instructions the setup has: {error}");
+            }
             pending.finish(&self.files, answer);
         }
     }

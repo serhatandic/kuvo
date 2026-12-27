@@ -823,6 +823,7 @@ fn computers(
         manage,
         ssh_connections,
         joining,
+        files,
     } = listing;
     use GetKuvoComputersStatus200ComputersItemReach as Reach;
     let here = view.roster.local();
@@ -954,7 +955,16 @@ fn computers(
         rows.push(row);
     }
     let setup_facts = manage.setup.as_ref();
-    let manage = crate::manage::Manage::new(&manage, view, &here.name, now);
+    for row in &mut rows {
+        let Some(kept) = files.kept.get(&row.key) else { continue };
+        let words = kept.kept(&row.name);
+        let with = |said: &str| if said.is_empty() { words.clone() } else { format!("{words} {said}") };
+        row.detail = Some(with(row.detail.as_deref().unwrap_or_default()));
+        for notice in [&mut row.notice, &mut row.settings_notice].into_iter().flatten() {
+            notice.detail = with(&notice.detail);
+        }
+    }
+    let manage = crate::manage::Manage::new(&manage, &files, view, &here.name, now);
     for row in &mut rows {
         let plans = if row.here.is_some() { services.get("here").or_else(|| services.get(&row.key)) } else { services.get(&row.key) };
         if let Some(plans) = plans {

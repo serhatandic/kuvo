@@ -56,6 +56,8 @@ pub enum Kind {
     Record,
     File {
         name: String,
+        /// Only part of it, by what the file is. (An earlier version sends all of what has the name.)
+        piece: Option<Piece>,
     },
     /// Explicit project removal, never a queued operation.
     ProjectRemoval,
@@ -65,6 +67,18 @@ pub enum Kind {
     /// later. `area` and `item` say what: to a coding agent's account there, or installing or
     /// updating its agent (`accounts`), or looking for updates there (`updates`).
     SettingsChange,
+}
+
+/// A part of an item's file: the file as the item's entry names it, and where the part begins.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Piece {
+    pub from: u64,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// What it was called before two copies' meeting gave it another name, for one without a digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<String>,
 }
 
 impl Kind {
@@ -122,6 +136,8 @@ struct Act {
     action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<Piece>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<Map<String, Value>>,
 }
@@ -457,11 +473,11 @@ impl Read {
 
 impl Act {
     fn new(id: String, at: i64, read: Read) -> Self {
-        let (method, action, name) = match read.kind {
-            Kind::Record => ("GET", None, None),
-            Kind::File { name } => ("GET", Some("file".to_owned()), Some(name)),
-            Kind::ProjectRemoval => ("DELETE", None, None),
-            Kind::MarketplaceSignIn | Kind::SettingsChange => ("POST", None, None),
+        let (method, action, name, piece) = match read.kind {
+            Kind::Record => ("GET", None, None, None),
+            Kind::File { name, piece } => ("GET", Some("file".to_owned()), Some(name), piece),
+            Kind::ProjectRemoval => ("DELETE", None, None, None),
+            Kind::MarketplaceSignIn | Kind::SettingsChange => ("POST", None, None, None),
         };
         Self {
             id,
@@ -471,6 +487,7 @@ impl Act {
             area: read.area,
             action,
             name,
+            piece,
             body: read.body,
         }
     }
@@ -516,6 +533,7 @@ impl Act {
         } else if self.action.as_deref() == Some("file") {
             Kind::File {
                 name: self.name.unwrap_or_default(),
+                piece: self.piece,
             }
         } else {
             Kind::Record

@@ -606,6 +606,9 @@ pub struct AwayRemoval {
     pub line: String,
     pub note: String,
     pub button: String,
+    /// How many files the words say would be lost.
+    #[serde(default)]
+    pub files: usize,
 }
 
 impl Removals {
@@ -1660,9 +1663,10 @@ impl BoxClient {
         self.value(&Request::post("kuvo/removal", body))
     }
 
-    pub fn unlink_computer(&self, key: &str, wipe: bool) -> Result<ComputerRemoval> {
+    /// `files`: how many files the person was told would be lost with it.
+    pub fn unlink_computer(&self, key: &str, wipe: bool, files: usize) -> Result<ComputerRemoval> {
         let route = if wipe { "unlink-and-wipe" } else { "unlink" };
-        self.value(&Request::post(format!("kuvo/computers/{}/{route}", segment(key)), serde_json::json!({})))
+        self.value(&Request::post(format!("kuvo/computers/{}/{route}", segment(key)), if files > 0 { serde_json::json!({ "files": files }) } else { serde_json::json!({}) }))
     }
 
     /// Reaches one of your computers that's away again, from the box asked.

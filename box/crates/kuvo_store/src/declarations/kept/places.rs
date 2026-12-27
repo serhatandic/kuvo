@@ -215,7 +215,7 @@ pub const KEPT: &[Kept] = &[
     whole("box/projects.json", 512, "The project is removed"),
     whole("box/asks-counted.json", 256, "8 days"),
     whole("box/{conversation-compaction,conversation-compaction-bots,conversation-compaction-sessions}.json", 256, "The choice is taken back"),
-    whole("box/{folders,git,instructions,kuvo-updates,model-names,models,opencode,opencode-projected-mcp-v1,pages,permissions,permissions-later,time-zone,whats-new,work-queue-preferences,bring-backs}.json", 256, ONE),
+    whole("box/{folders,git,instructions,instructions-unreadable,kuvo-updates,model-names,models,opencode,opencode-projected-mcp-v1,pages,permissions,permissions-later,time-zone,whats-new,work-queue-preferences,bring-backs}.json", 256, ONE),
     whole("box/{agents-update-themselves,approval,work}.json", 256, OLD),
     each("box/{projects-tidied,defaults-added,global-adopted,opencode-projected-v1,opencode-subagents-archived-v1,rehome}", 64, ONE),
     theirs("config/", "The person's own"),

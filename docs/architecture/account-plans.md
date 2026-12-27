@@ -63,7 +63,7 @@ still a 503.
 | GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). One that was charged is `paid` even while its sandbox waits for sales to reopen; unpaid ones, a licence's too, end after an hour. Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off |
 | DELETE holds/:id | hold id or licence requestId | 204 |
 | GET subscriptions | — | 200: subscriptions[] (see below) |
-| POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence | 200: updated subscription |
+| POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence; `sandboxes[]`, the ids of all that go on, where it bills several (an older main computer refuses the field) | 200: updated subscription. 409 `several_sandboxes` where several go on and not all are named |
 | POST subscriptions/:id/cancel | — | 200: updated subscription; a scheduled cancellation remains until period end. 409 `several_sandboxes` while several it bills still run, also ones cancelled by themselves: an older app offers it on those too, and would end the others |
 | POST subscriptions/:id/sandboxes/:sandbox/cancel | — | 200: updated subscription, that sandbox with `endsAt` and the others going on; the last one cancels the subscription |
 | POST billing/portal | — | 200: url |

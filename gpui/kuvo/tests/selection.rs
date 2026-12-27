@@ -92,7 +92,7 @@ fn clicks(position: Point<Pixels>, count: usize, cx: &mut VisualTestContext) {
 }
 
 fn copied(cx: &mut VisualTestContext) -> String {
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
 }
 
@@ -151,9 +151,9 @@ fn cmd_a_selects_the_message_youre_in_then_the_whole_conversation(cx: &mut TestA
         cx,
     );
     clicks(at(&view, "m2", &[0, 0], "Done", false, cx), 1, cx);
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     assert_eq!(copied(cx), "Done:\n\n- kept what was typed\n- the error shows under the field");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     assert_eq!(copied(cx), "Fix the form\n\nDone:\n\n- kept what was typed\n- the error shows under the field");
 }
 
@@ -315,7 +315,7 @@ fn cmd_a_twice_while_the_agent_works_still_copies_once_the_turn_ends(cx: &mut Te
     ]);
     show_running(&view, messages.clone(), true, cx);
     clicks(at(&view, "m2", &[0, 0], "On", false, cx), 1, cx);
-    cx.simulate_keystrokes("cmd-a cmd-a");
+    cx.simulate_keystrokes("secondary-a secondary-a");
     // The turn ends: "Working…" goes.
     show_running(&view, messages, false, cx);
     assert_eq!(copied(cx), "Fix the form\n\nOn it.");
@@ -421,7 +421,7 @@ fn a_reply_to_two_quotes_shows_each_answer_under_its_quote_in_the_order_written(
     drag(at(&view, "m1", &[2], "run", false, cx), at(&view, "m1", &[2], "tests", true, cx), cx);
     assert_eq!(copied(cx), "run the tests");
     clicks(at(&view, "m1", &[0], "keep", false, cx), 1, cx);
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     assert_eq!(copied(cx), "Yes, keep it\n\nok\n\nThen run the tests");
 }
 
@@ -566,7 +566,7 @@ fn selection_find_counts_each_hit_wraps_and_closes(cx: &mut TestAppContext) {
     let first = || UnitId::new("r0", &[0]);
     assert!(view.read_with(cx, |view, _| view.selection().point_for(&first(), 6).is_none()));
     clicks(at(&view, "r79", &[0], "Last", false, cx), 1, cx);
-    cx.simulate_keystrokes("cmd-f h i t");
+    cx.simulate_keystrokes("secondary-f h i t");
     cx.run_until_parked();
     // The newest first; ↵ goes further back and round, ⇧↵ to a newer one and round.
     assert!(cx.debug_bounds("find-3-of-3").is_some());
@@ -598,7 +598,7 @@ fn selection_scrolls_wide_code_while_dragging_and_finding(cx: &mut TestAppContex
     }
     cx.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
     assert_eq!(copied(cx), code);
-    cx.simulate_keystrokes("cmd-f s t a r t");
+    cx.simulate_keystrokes("secondary-f s t a r t");
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     assert!(at(&view, "wide", &[0, 0], "start", false, cx).x >= start.x);
@@ -610,7 +610,7 @@ fn selection_find_unfolds_and_reaches_the_matching_line_in_a_tall_message(cx: &m
     let words = format!("{}target\n{}", "before\n".repeat(80), "after\n".repeat(60));
     show(&view, json!([{"type":"user","id":"long","time":{"created":1000},"text":words}]), cx);
     clicks(at(&view, "long", &[0], "before", false, cx), 1, cx);
-    cx.simulate_keystrokes("cmd-f t a r g e t");
+    cx.simulate_keystrokes("secondary-f t a r g e t");
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     let y = at(&view, "long", &[0], "target", false, cx).y;
@@ -646,17 +646,17 @@ fn selection_find_reveals_a_folded_commands_earlier_lines_and_clears_on_escape(c
     cx.update(|_, cx| Theme::init(Appearance::Dark, cx));
     clicks(at(&view, "msg_s1", &[0], "completely", false, cx), 1, cx);
     assert!(view.read_with(cx, |view, _| view.units().iter().flat_map(|(_, units)| units).all(|unit| !unit.text.contains("vitest"))), "closed");
-    cx.simulate_keystrokes("cmd-f v i t e s t");
+    cx.simulate_keystrokes("secondary-f v i t e s t");
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("find-1-of-1").is_some());
     let (row, command) = opened(&view, "$ npm test", cx);
     let y = at(&view, &row, &[command[0], 1], "vitest", false, cx).y;
     assert!(y > cx.debug_bounds("conversation-find").unwrap().bottom());
-    cx.simulate_keystrokes("cmd-f z z z z z");
+    cx.simulate_keystrokes("secondary-f z z z z z");
     assert!(cx.debug_bounds("find-0-of-0").is_some());
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("conversation-find").is_none());
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     assert!(!copied(cx).is_empty());
 }

@@ -90,6 +90,8 @@ pub mod state {
     pub const TAKEN: &str = "taken";
     pub const OPENED: &str = "opened";
     pub const HANDED: &str = "handed";
+    /// The computers this main asked for the files of open items it hadn't got, in its term.
+    pub const FILES: &str = "files";
     /// What's known of issues and pull requests on GitHub.
     pub const GITHUB: &str = "github";
     pub const GITHUB_ACCOUNT: &str = "github-account";

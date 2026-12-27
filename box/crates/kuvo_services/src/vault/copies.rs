@@ -1488,7 +1488,14 @@ impl Fleet {
 
     async fn reconcile_locked(&self, resident: &Arc<Resident>) -> Result<bool> {
         let setup = self.current();
-        self.forget_left(setup.as_ref().map(|setup| setup.id.clone())).await?;
+        // (Until then the lists they were in stay, and nothing here is taken for another setup's.)
+        let brought = match &setup {
+            Some(setup) => self.bring_led(resident, setup).await?,
+            None => true,
+        };
+        if brought {
+            self.forget_left(setup.as_ref().map(|setup| setup.id.clone())).await?;
+        }
         let Some(setup) = setup else {
             return Ok(false);
         };
@@ -1498,6 +1505,9 @@ impl Fleet {
         }
         if blocking(resident, |vault| Ok(vault.locked())).await? {
             return Ok(false);
+        }
+        if !brought {
+            return Ok(true);
         }
         self.keep_left(resident, &setup.id).await?;
         if !self.managed() {

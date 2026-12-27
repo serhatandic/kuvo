@@ -2,7 +2,7 @@
 import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { createHash, verify } from "node:crypto";
+import { createHash, randomBytes, verify } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import path from "node:path";
@@ -1390,10 +1390,11 @@ const toMain = computer => savedChanges(queueRoot(computer), "to-main");
 
 /** Studio, the main, and Lab, joined to it; each has heard the other keeps the Work Queue on the
  * main, and Lab holds its copy of Studio's queue. */
-async function mainAndMember(t, { agents = false, handover = false, sessions = [], environment = {} } = {}) {
+async function mainAndMember(t, { agents = false, handover = false, sessions = [], studioSessions = [], environment = {} } = {}) {
   const { computer, leases, relay } = await bench(t, { agents, handover });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
+  seedSessions(studio, ...studioSessions);
   const primary = studio.start(undefined, environment);
   const main = await connectQueue(studio, await primary.ready());
   const setup = await main("GET", "kuvo/setup");
@@ -1913,7 +1914,7 @@ test("an attachment opens after the main changes, and goes from every computer w
   await until(() => savedState(queueRoot(lab), "main")?.ready === true, "Lab did not take over the Work Queue.", 60000, 100);
   await until(() => ownRows(studio).length === 0 && copyRows(studio).some(row => row.id === id),
     "Studio did not make its queue a copy of Lab's.", 60000, 100);
-  assert.equal(existsSync(folder(lab)), false, "a file goes only as someone opens it");
+  assert.equal(existsSync(folder(lab)), false, "a file goes at once as the main changes");
   // (A request for a file and its answer have no name of their own among what's said of the queue.)
   const said = { Studio: [], Lab: [] };
   for (const [name, run] of [["Studio", primary], ["Lab", labProcess]]) createInterface({ input: run.child.stderr }).on("line", line => {
@@ -1962,6 +1963,181 @@ test("an attachment opens after the main changes, and goes from every computer w
   back = studio.start();
   await back.ready();
   await until(() => !existsSync(folder(studio)), "Studio kept what a power cut left of it.", 60000, 100);
+});
+
+/** Makes another computer the main one, and waits until both have settled into it. */
+async function handOver(ask, from, to, key, setup, item) {
+  await until(() => readSetup(path.join(to.home, "run", "link.json")).leadership?.[setup.epoch],
+    "The next main did not receive the current leadership certificate.", 20000, 100);
+  const answer = await ask("POST", "kuvo/setup/handover", { primary: key, epoch: setup.epoch }, { "x-kuvo-from": "mac" }, 30000);
+  assert.equal(answer.status, 202, answer.text);
+  await until(() => savedState(queueRoot(to), "main")?.ready === true, "The next main did not take over the Work Queue.", 60000, 100);
+  await until(() => ownRows(from).length === 0 && copyRows(from).some(row => row.id === item),
+    "The main before did not make its queue a copy.", 60000, 100);
+}
+
+/** What each computer says of the queue from now on: [kind, bytes]. (A file's request and answer have no name of their own.) */
+function frames(runs) {
+  return Object.fromEntries(Object.entries(runs).map(([name, run]) => {
+    const said = [];
+    createInterface({ input: run.child.stderr }).on("line", line => {
+      const [, kind, bytes] = line.match(/^relay-frame workQueue(\.\S+)? (\d+)/) ?? [];
+      if (bytes) said.push([kind ?? "file", Number(bytes)]);
+    });
+    return [name, said];
+  }));
+}
+
+/** An open item with a small file and a Done one with a large one, both attached on the main. */
+async function withFiles({ studio, main }, session) {
+  const app = { "x-kuvo-from": "app" }, items = "kuvo/work-queue/items";
+  const small = randomBytes(100_000), large = randomBytes(5_000_000), source = path.join(studio.home, "..", `film-${path.basename(studio.home)}.bin`);
+  const open = await main("POST", items, { operation: "open", title: "Open",
+    files: [{ name: "photo.bin", uri: "data:application/octet-stream;base64," + small.toString("base64") }] }, app);
+  assert.equal(open.status, 200, open.text);
+  write(source, large);
+  const args = { title: "Finished", status: "done", files: [source] };
+  await studio.agents.holdTurn(session, { name: "queue_add", args });
+  const done = await main("POST", "kuvo/work-queue/tools", { name: "queue_add", session, arguments: args });
+  rmSync(source);
+  assert.equal(done.json?.isError, false, done.text);
+  await studio.agents.finishTurn(session);
+  const finished = ownRows(studio).find(row => row.title === "Finished");
+  return { small: { id: open.json.item.id, name: "photo.bin", bytes: small }, large: { id: finished.id, name: finished.files[0].name, bytes: large } };
+}
+
+const fileAt = (box, { id, name }) => path.join(queueRoot(box), "files", id, name);
+const holdsFile = (box, file) => existsSync(fileAt(box, file)) && readFileSync(fileAt(box, file)).equals(file.bytes);
+const sessionOnStudio = { id: "ses_StudioFiles", title: "Studio worker", time: { created: 1, updated: 2 } };
+
+// (The answers to a request go in parts, and the request and a short answer without a name.)
+const ofFiles = said => said.filter(([kind]) => ["file", ".part"].includes(kind)).reduce((sum, [, bytes]) => sum + bytes, 0);
+
+test("the files of open items follow the main once, and a removal brings the others first", { timeout: 400000 }, async t => {
+  const setups = await mainAndMember(t, { agents: true, handover: true, studioSessions: [sessionOnStudio], environment: { KUVO_TEST_RELAY_TRAFFIC: "1" } });
+  const { studio, lab, primary, main, member, labProcess, studioKey, labKey, setup } = setups;
+  const app = { "x-kuvo-from": "app" }, items = "kuvo/work-queue/items";
+  const { small, large } = await withFiles(setups, sessionOnStudio.id);
+  const said = frames({ Studio: primary, Lab: labProcess });
+  const bytes = () => ({ Studio: ofFiles(said.Studio.splice(0)), Lab: ofFiles(said.Lab.splice(0)) });
+  await handOver(main, studio, lab, labKey, setup, small.id);
+  await until(() => holdsFile(lab, small), "Lab never brought the file of the open item.", 60000, 100);
+  await until(() => savedState(queueRoot(lab), "files")?.computers?.length === 1, "Lab never finished with Studio.", 20000, 100);
+  assert.equal(existsSync(fileAt(lab, large)), false, "the file of a Done item came without anyone asking");
+  const there = bytes();
+  t.diagnostic(`A change of main, ${small.bytes.length} bytes on an open item: ${JSON.stringify(there)}`);
+  assert.ok(there.Studio + there.Lab < small.bytes.length * 1.03 + 1000, JSON.stringify(there));
+
+  await handOver(member, lab, studio, studioKey, (await member("GET", "kuvo/setup")).json, small.id);
+  await new Promise(resolve => setTimeout(resolve, 13000));
+  const back = bytes();
+  await handOver(main, studio, lab, labKey, (await main("GET", "kuvo/setup")).json, small.id);
+  await new Promise(resolve => setTimeout(resolve, 13000));
+  const again = bytes();
+  t.diagnostic(`Back, and there again: ${JSON.stringify([back, again])}`);
+  // (A hand-over says one short thing without a name itself, 192 bytes of it.)
+  for (const { Studio, Lab } of [back, again]) assert.ok(Studio + Lab < 250, JSON.stringify([back, again]));
+
+  await new Promise(resolve => setTimeout(resolve, 60000));
+  t.diagnostic(`A minute with nothing changed, all that's said of the queue: ${JSON.stringify(said)}`);
+  assert.deepEqual(bytes(), { Studio: 0, Lab: 0 });
+
+  const removed = await member("POST", `kuvo/computers/${studioKey}/unlink`, {}, { "x-kuvo-from": "mac" }, 60000);
+  assert.equal(removed.status, 200, removed.text);
+  assert.deepEqual([removed.json.removal.state, removed.json.message],
+    ["handing-over", "Files of Work Queue items that only Studio has are copied to Lab first. Then it’s removed."]);
+  await until(async () => (await member("GET", "kuvo/computers")).json.computers.length === 1, "Lab never took Studio out.", 90000, 100);
+  assert.ok(holdsFile(lab, large), "Studio was taken out before its file was here");
+  const taken = bytes();
+  t.diagnostic(`A removal, ${large.bytes.length} bytes only on Studio: ${JSON.stringify(taken)}`);
+  assert.ok(taken.Studio + taken.Lab < large.bytes.length * 1.04, JSON.stringify(taken));
+  await primary.stop();
+  for (const file of [small, large]) {
+    const opened = await member("GET", `${items}/${file.id}/files/${file.name}`, undefined, app);
+    assert.equal(opened.status, 200, opened.text);
+  }
+});
+
+test("the main computer that's removed leaves the files only it has with the next one", { timeout: 300000 }, async t => {
+  const setups = await mainAndMember(t, { agents: true, handover: true, studioSessions: [sessionOnStudio] });
+  const { studio, lab, main, member, studioKey, setup } = setups;
+  const { small, large } = await withFiles(setups, sessionOnStudio.id);
+  await until(() => readSetup(path.join(lab.home, "run", "link.json")).leadership?.[setup.epoch],
+    "Lab did not receive the current leadership certificate.", 20000, 100);
+  const removed = await main("POST", `kuvo/computers/${studioKey}/unlink`, {}, { "x-kuvo-from": "mac" }, 60000);
+  assert.equal(removed.status, 202, removed.text);
+  await until(async () => (await member("GET", "kuvo/computers")).json.computers.length === 1, "Lab never took Studio out.", 120000, 100);
+  assert.deepEqual([small, large].map(file => holdsFile(lab, file)), [true, true]);
+});
+
+test("removing a computer that's off says which files may be only there, and goes on once asked again", { timeout: 300000 }, async t => {
+  const setups = await mainAndMember(t, { agents: true, handover: true, studioSessions: [sessionOnStudio] });
+  const { studio, lab, primary, main, member, studioKey, labKey, setup } = setups;
+  const { small, large } = await withFiles(setups, sessionOnStudio.id);
+  await handOver(main, studio, lab, labKey, setup, small.id);
+  await until(() => holdsFile(lab, small), "Lab never brought the file of the open item.", 60000, 100);
+  await primary.stop();
+  const row = async () => (await member("GET", "kuvo/computers")).json.computers.find(row => row.key === studioKey);
+  await until(async () => (await row()).reach === "away", "Lab never noticed that Studio is off.", 120000, 100);
+  const away = (await row()).actions.find(action => action.id === "remove").removal.away;
+  assert.deepEqual([away.files, away.line], [1, "Your other computers stop trusting it at once. Its files stay as they are. "
+    + "A file of a Work Queue item (#2) may be only on Studio. Your other computers can’t open it once Studio is removed."]);
+  const remove = body => member("POST", `kuvo/computers/${studioKey}/unlink`, body, { "x-kuvo-from": "mac" }, 60000);
+  const asked = await remove({});
+  assert.equal(asked.status, 409, asked.text);
+  assert.equal(asked.json.message, "A file of a Work Queue item (#2) may be only on Studio. It couldn’t be copied from there, "
+    + "and can’t be opened on your other computers once Studio is removed. Choose Remove again to go on without it.");
+  assert.ok((await row()).detail.startsWith("Studio wasn’t removed."), (await row()).detail);
+  const removed = await remove({});
+  assert.equal(removed.status, 200, removed.text);
+  assert.equal(removed.json.removal.state, "unlinked");
+  assert.equal(existsSync(fileAt(lab, large)), false);
+});
+
+test("a file cut off part way goes on where it stopped", { timeout: 300000 }, async t => {
+  const environment = { KUVO_TEST_RELAY_TRAFFIC: "1" };
+  const setups = await mainAndMember(t, { agents: true, handover: true, studioSessions: [sessionOnStudio], environment });
+  const { studio, lab, primary, main, member, labKey, setup } = setups;
+  const { small, large } = await withFiles(setups, sessionOnStudio.id);
+  const said = frames({ first: primary });
+  await handOver(main, studio, lab, labKey, setup, small.id);
+  const opened = await member("PATCH", `kuvo/work-queue/items/${large.id}`, { status: "todo" }, { "x-kuvo-from": "app" });
+  assert.equal(opened.status, 200, opened.text);
+  await until(() => ofFiles(said.first) > 1_500_000, "Studio never began to send the large file.", 60000, 5);
+  primary.child.kill("SIGKILL");
+  await primary.stop();
+  assert.equal(existsSync(fileAt(lab, large)), false, "it was all there already");
+  const again = studio.start(undefined, environment);
+  Object.assign(said, frames({ second: again }));
+  await again.ready();
+  await until(() => holdsFile(lab, large), "The file never came whole.", 150000, 100);
+  const sent = [ofFiles(said.first), ofFiles(said.second)];
+  t.diagnostic(`${large.bytes.length} bytes, cut off once: ${JSON.stringify(sent)}`);
+  // (At most the part under way goes again.)
+  assert.ok(sent[1] < (large.bytes.length + small.bytes.length - sent[0]) * 1.04 + 600_000, JSON.stringify(sent));
+});
+
+test("a file taken off an item goes from every computer that had it, and its name is free again", { timeout: 300000 }, async t => {
+  const session = { id: "ses_LabFileEditor", title: "Lab editor", time: { created: 1, updated: 2 } };
+  const { studio, lab, main, member, studioKey, labKey, setup } = await mainAndMember(t, { agents: true, handover: true, sessions: [session] });
+  const app = { "x-kuvo-from": "app" }, items = "kuvo/work-queue/items";
+  const file = text => ({ name: "spec.txt", uri: "data:text/plain;base64," + Buffer.from(text).toString("base64") });
+  const added = await main("POST", items, { operation: "attached", title: "With a file", files: [file("The first one.")] }, app);
+  assert.equal(added.status, 200, added.text);
+  const { id } = added.json.item, folder = box => path.join(queueRoot(box), "files", id);
+  await handOver(main, studio, lab, labKey, setup, id);
+  const args = { item: id, remove: ["spec.txt"] };
+  await lab.agents.holdTurn(session.id, { name: "queue_update", args });
+  const taken = await member("POST", "kuvo/work-queue/tools", { name: "queue_update", session: session.id, arguments: args });
+  assert.equal(taken.json?.isError, false, taken.text);
+  await until(() => copyRows(studio).find(row => row.id === id)?.files?.length !== 1, "Studio never heard that the file was taken off.", 30000, 100);
+  const now = (await member("GET", "kuvo/setup")).json;
+  await handOver(member, lab, studio, studioKey, now, id);
+  const again = await main("PATCH", `${items}/${id}`, { operation: "attached-again", files: [file("The second one.")] }, app);
+  assert.equal(again.status, 200, again.text);
+  assert.deepEqual(ownRows(studio).find(row => row.id === id).files.map(each => each.name), ["spec.txt"]);
+  assert.equal((await main("GET", `${items}/${id}/files/spec.txt`, undefined, app)).text, "The second one.");
+  assert.deepEqual(readdirSync(folder(studio)), ["spec.txt"]);
 });
 
 test("a new main shows the files both copies attached under one name, each as it is", { timeout: 120000 }, async t => {

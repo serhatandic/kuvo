@@ -212,7 +212,7 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
         assert!(!shown(cx, &format!("settings-tab-{gone}")), "no {gone} tab");
     }
     // Back goes to the tab before; the Settings button keeps where it was.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     park(cx);
     assert!(shown(cx, "row-logs-folder"));
     cx.dispatch_action(kuvo::area::ShowSessions);
@@ -394,7 +394,7 @@ fn a_computer_removed_while_its_settings_show_gives_way_to_the_windows(cx: &mut 
     assert_eq!(stand_in.seen_at("PATCH", "kuvo/settings/worktrees").len(), 1);
     assert!(stand_in.peer_box("key_devbox").expect("devbox").seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
     // Back, to the place kept from when it was there, is the window's too: nothing waits forever.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     park(cx);
     assert!(!shown(cx, "settings-away") && !shown(cx, "note-sections"));
 }
@@ -679,13 +679,13 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     assert!(last(&stand_in)["was"].as_str().is_some_and(|was| !was.is_empty()));
     // A number's field takes a number: words that aren't one are said, and not sent.
     click(cx, "row-keep-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("soon");
     cx.simulate_keystrokes("enter");
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("Keep sessions for takes a number."));
     click(cx, "row-keep-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("14");
     cx.simulate_keystrokes("enter");
     park(cx);
@@ -756,26 +756,26 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
         assert!(view.read_with(cx, |view, _| view.page_words()).contains(&format!("{name} didn’t answer.")));
     }
     // What counts on every computer is found once, on its topic, however many computers say it.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("search engine");
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["General".to_owned()]);
     assert!(shown(cx, "found-here-browser-search-engine") && !shown(cx, "found-key_devbox-browser-search-engine"));
     // Your own topics are found here, each under its own name, before the computers.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("dark");
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("General"));
     assert!(shown(cx, "found-row-theme"));
     // Full Access is a choice under Permissions alone, found once; what each system allows (Full
     // Disk Access) is said on its computer's Overview.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("full access");
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["Permissions".to_owned(), "This Mac › Overview".to_owned(), "devbox › Overview".to_owned()]);
     // A computer that couldn't answer says so; the others still show what they found.
     devbox.settings_readable(false);
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("recent kuvo");
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned()]);
@@ -786,7 +786,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&"devbox › Advanced".to_owned()));
     // Nothing anywhere says so.
     click(cx, "settings-search");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("zzzz");
     park(cx);
     assert!(shown(cx, "settings-nothing-found"));
@@ -908,7 +908,7 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     assert_eq!(step(&view, cx), Some(Step::Choose));
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.title()), "Sign In to OpenCode");
     // One with several ways: its ways, then Back to them, then to choosing.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("anthropic");
     park(cx);
     click(cx, "sign-in-choice-0");
@@ -922,7 +922,7 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     assert!(shown(cx, "sign-in-search") && !shown(cx, "sign-in-way-0"));
     assert!(stand_in.seen_at("POST", "kuvo/sign-in/action").is_empty(), "nothing sent while choosing");
     // One that didn't go through: Back to choosing another.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("poe");
     park(cx);
     click(cx, "sign-in-choice-0");
@@ -1227,7 +1227,7 @@ fn a_code_pasted_back_finishes_an_agents_sign_in(cx: &mut TestAppContext) {
     assert!(shown(cx, "sign-in-code-error"), "turned down, in the box's words");
     assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
     click(cx, "sign-in-code");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("stand-in-code");
     cx.simulate_keystrokes("enter");
     park(cx);
@@ -1294,7 +1294,7 @@ fn an_added_account_can_be_renamed(cx: &mut TestAppContext) {
     click(cx, &format!("{key}-menu"));
     click(cx, "menu-item-Rename…");
     click(cx, "settings-form-label-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("Studio");
     park(cx);
     click(cx, "settings-form-submit");
@@ -1508,7 +1508,7 @@ fn a_number_with_a_question_asks_before_sending_and_cancel_sends_nothing(cx: &mu
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "storage");
     click(cx, "row-budget-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("0.5");
     cx.simulate_keystrokes("enter");
     park(cx);
@@ -1567,11 +1567,11 @@ fn a_described_list_search_filters_items_without_sending_a_change(cx: &mut TestA
     cx.simulate_input("Second");
     park(cx);
     assert!(!shown(cx,"row-alpha") && shown(cx,"row-beta"));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("archived");
     park(cx);
     assert!(shown(cx,"row-alpha") && shown(cx,"row-beta"));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("missing");
     park(cx);
     assert!(!shown(cx,"row-alpha") && !shown(cx,"row-beta") && shown(cx,"row-sessions-empty"));
@@ -1599,7 +1599,7 @@ fn a_rounded_unit_field_sends_nothing_untouched_and_ordinary_confirmation_has_no
     assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none());
     assert!(bodies(&stand_in,"PATCH","kuvo/settings/storage").is_empty());
     click(cx,"row-budget-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("2");
     cx.simulate_keystrokes("enter");
     park(cx);
@@ -1664,12 +1664,12 @@ fn new_folder_in_the_folder_chooser_makes_it_and_opens_it(cx: &mut TestAppContex
     cx.simulate_keystrokes("enter");
     park(cx);
     assert!(problem(cx) && shown(cx,"settings-folder-picker"), "said in place, the chooser still open");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     assert!(!problem(cx), "gone as the name changes");
     cx.simulate_input("api");
     click(cx,"settings-new-folder-make");
     assert!(problem(cx));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("trees");
     cx.simulate_keystrokes("enter");
     park(cx);
@@ -1716,7 +1716,7 @@ fn single_line_text_trims_whitespace_and_refreshes_canonical_value(cx: &mut Test
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "git");
     click(cx, "row-prefix-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("  release/  ");
     cx.simulate_keystrokes("enter");
     park(cx);
@@ -2084,7 +2084,8 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     let asks = view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-ask-")).collect::<Vec<_>>());
     assert_eq!(asks.len(), 2);
     assert!(shown(cx, &format!("{}-allow-once", asks[0])) && shown(cx, &format!("{}-always-allow", asks[0])));
-    assert!(view.read_with(cx, |view, _| view.row_why(&asks[0])).is_some_and(|why| why.starts_with("Always Allow needs Touch ID") && !why.contains("iPhone")));
+    let check = if cfg!(target_os = "macos") { "Touch ID or your computer’s password" } else { "your computer’s password" };
+    assert_eq!(view.read_with(cx, |view, _| view.row_why(&asks[0])).as_deref(), Some(format!("Always Allow needs {check}, which this app can’t ask for here yet.").as_str()));
     click(cx, &format!("{}-always-allow", asks[0]));
     assert!(vault_sent(&stand_in).is_empty(), "Always Allow sends nothing from here");
     click(cx, &format!("{}-allow-once", asks[0]));
@@ -2421,7 +2422,7 @@ fn a_kept_value_shows_after_its_you_and_goes_with_the_sheet(cx: &mut TestAppCont
     assert_eq!(form_text(&view, cx, "password").as_deref(), Some(secret.as_str()));
     // Another section while it's open (Back, from the keyboard: the dimmed sidebar takes no press):
     // the sheet and its value are gone; opened again, empty, nothing read.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     park(cx);
     assert!(view.read_with(cx, |view, _| view.form().is_none()));
     section(&workspace, cx, "vault");
@@ -2863,7 +2864,7 @@ fn fields_save_as_theyre_left_and_instructions_are_full_width(cx: &mut TestAppCo
     assert!(bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions").is_empty());
     // Typed and left: saved, from the row's revision.
     click(cx, "row-branch-prefix-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("sam/");
     click(cx, "row-instructions-field");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");

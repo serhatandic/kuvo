@@ -756,9 +756,14 @@ impl BoxClient {
         Ok(self.get::<Answer>("kuvo/account/subscriptions")?.subscriptions.into_iter().filter_map(|subscription| serde_json::from_value(subscription).ok()).collect())
     }
 
-    /// Changes a subscription: a sandbox's plan and billing, or (no plan) the licence's billing.
-    pub fn change_subscription(&self, id: &str, plan: Option<&str>, billing: Billing) -> Result<Subscription> {
+    /// Changes a subscription: a sandbox's plan and billing, or (no plan) the licence's billing. It's for
+    /// all `sandboxes` billed with it, as whoever asked was shown.
+    pub fn change_subscription(&self, id: &str, plan: Option<&str>, billing: Billing, sandboxes: &[String]) -> Result<Subscription> {
         let mut body = json!({ "billing": billing.id() });
+        // (Only where it's several: an older main computer refuses what it doesn't know.)
+        if sandboxes.len() > 1 {
+            body["sandboxes"] = json!(sandboxes);
+        }
         if let Some(plan) = plan {
             body["plan"] = plan.into();
         }

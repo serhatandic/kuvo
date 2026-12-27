@@ -291,7 +291,8 @@ impl ComputersView {
             Sheet::UnlinkAway { key } => {
                 let name = self.setup_name(&key);
                 let asked = key.clone();
-                let work = move || client.unlink_computer(&asked, false);
+                let files = self.removals(&key).and_then(|removals| removals.away).map_or(0, |away| away.files);
+                let work = move || client.unlink_computer(&asked, false, files);
                 self.run_sheet(work, move |this, removal: ComputerRemoval, cx| {
                     this.sheet = None;
                     let (title, words, tone, _) = removal_words(&name, &removal);
@@ -306,7 +307,7 @@ impl ComputersView {
                 let key = key.clone();
                 let name = self.setup_name(&key);
                 let asked = key.clone();
-                let work = move || client.unlink_computer(&asked, wipe);
+                let work = move || client.unlink_computer(&asked, wipe, 0);
                 self.run_sheet(work, move |this, removal: ComputerRemoval, cx| {
                     this.sheet = None;
                     let (title, words, tone, again) = removal_words(&name, &removal);
@@ -445,6 +446,7 @@ impl ComputersView {
             line: "Your other computers stop trusting it at once. Its files stay as they are.".into(),
             note: "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.".into(),
             button: "Remove".into(),
+            files: 0,
         });
         let keep = kuvo_ui::OptionCard::new("unlink-away-keep", "Keep its sessions and bots").description(words.line.clone()).selected(true);
         let delete = kuvo_ui::OptionCard::new("unlink-away-delete", "Delete everything").description(words.note.clone()).disabled(true);

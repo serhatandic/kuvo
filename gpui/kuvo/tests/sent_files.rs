@@ -151,7 +151,7 @@ fn a_sent_pdfs_tile_says_what_the_composers_did(cx: &mut TestAppContext) {
     let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths([pdf.clone()].into_iter().collect()))] });
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     assert!(bounds(cx, "attached-0").is_some() && bounds(cx, "attached-detail-0-PDF · 2 pages").is_some(), "the composer's tile");
     assert!(bounds(cx, &format!("attached-detail-{}-PDF · 2 pages", (ix + 1) * 1000)).is_some(), "the sent tile's kind and pages, as the composer's");
@@ -294,7 +294,7 @@ fn nine_pictures_alike_keep_their_names_beside_their_comments_when_opened_again(
     cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
     cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::default());
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     cx.run_until_parked();
     let clipboard = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
     assert_eq!(clipboard, format!("[{}] {}\n", names[3], comments[3]), "the name and its comment, selected");
@@ -326,7 +326,7 @@ fn names_alike_stay_where_written_while_its_on_its_way(cx: &mut TestAppContext) 
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     for (path, said) in [(&first, "the first one"), (&second, "the second one, see [todo]")] {
         cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths([path.clone()].into_iter().collect()))] });
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes("secondary-v");
         cx.run_until_parked();
         cx.simulate_input(said);
         if path == &first {

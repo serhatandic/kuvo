@@ -106,6 +106,8 @@ pub struct SetupHandle {
     pub(crate) peers: Option<kuvo_peers::setup_lists::Reader>,
     /// The same, for the owner itself: set once the peers start, after the setup does.
     pub(crate) heard: Arc<std::sync::OnceLock<kuvo_peers::setup_lists::Reader>>,
+    /// What only a computer being removed has comes here before it's taken out.
+    pub(crate) files_first: Arc<removal::files_first::FilesFirst>,
     /// The owner's restarts after a panic: a request whose answer was lost then says to try again.
     pub(crate) restarts: kuvo_server::supervised::Restarts,
 }
@@ -473,6 +475,7 @@ impl SetupHandle {
             manage,
             ssh_connections: crate::saved_over_ssh::saved_connections(&self.files).unwrap_or_default(),
             joining: joining(&self.files),
+            files: self.files_first.listing(),
         }
     }
 
@@ -614,6 +617,8 @@ pub(crate) enum Command {
     PeersHeard,
     /// Somebody looks at the computers.
     ComputersShown,
+    /// Files that only a computer being removed had are here, or won't come.
+    FilesSettled,
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
     Analytics {
         set: Option<bool>,
@@ -1386,6 +1391,10 @@ impl Owner {
             Command::MarketplaceSave { expected, value } => {
                 self.save_marketplace_installations(expected, value).await
             }
+            Command::FilesSettled => {
+                self.unlink_previous_main().await?;
+                Ok(Response::ok(json!({})))
+            }
             Command::ComputersShown => {
                 self.look_at_removals().await?;
                 Ok(Response::ok(json!({})))
@@ -1486,4 +1495,15 @@ fn joining(
             (id, Joining { reason, since: since.into(), state: State::Waiting, tries, next })
         })
         .collect()
+}
+
+/// Before this computer leaves the setup it leads alone for another: what's kept of it.
+pub(crate) fn leave_alone(link: &mut Link) {
+    vault_catalog::note_led(link);
+    removal::left::forget(link);
+}
+
+/// The computer whose removal only this one can still tell it.
+pub(crate) fn removal_untold(link: &Link) -> Option<String> {
+    removal::left::untold(link)
 }

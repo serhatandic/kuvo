@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Signing in on another computer can now finish when the agent listens only on IPv6 and Linux or Windows lists only IPv4 for localhost.
 - Changing several settings in a row uses less data between computers. Each computer gets the changes since its last confirmed copy.
 - The first minutes with Kuvo are new. It opens close to Chief, who moves back and shows in an example what he does, while Kuvo sets itself up behind it. Then come your plans, and the app closes around him with three things to do first. Answer the example or press Skip whenever you like: nobody waits for it to end.
 - If setting up Kuvo takes long or fails, the first screen says why and what you can do. Close Kuvo halfway, and it goes on where you were.
@@ -20,6 +21,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Chief’s list of first steps is gone.
 - A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
 
+- Removing a computer says it’s done only once that computer can no longer become the main one. If Kuvo can’t reach the internet just then, it says so and goes on trying by itself. If the removed computer did take over meanwhile, it lets go, and the computer that removed it leads again.
+- A computer you add keeps its own subagents, skills and integrations, also where you once deleted one of the same name on your other computers. Before, those were left out without a word.
 - When a computer’s disk is full, Kuvo goes on answering there, says what it couldn’t save, and works again once there’s room, without a restart. Before, parts of it could stop until it was started again. A full disk no longer closes the app either, where what it says goes into a file.
 - The Files panel refreshes when a bot’s computer connects or restarts. Following a link back to a conversation brings back suggestions and checks the project’s current questions.
 - Watching commands on another computer uses less data. Kuvo gets each label without downloading the conversation again and skips extra updates that Activity already receives.
@@ -34,6 +37,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
 - A file on a Work Queue item opens after another computer became the main one: Kuvo gets it from the computer that has it. If that one is off, Kuvo says which.
+- After another computer becomes the main one, the files of Work Queue items that aren’t done come along by themselves. Nothing comes twice.
+- Removing a computer no longer loses files of Work Queue items that only it had: they’re copied to your main computer first. If it’s off, Kuvo says how many files may be only there and on which items, and you decide.
+- A file taken off a Work Queue item goes from every computer that had it. Before, one could keep it, and later call a new file of that name “spec 2.txt”.
 - If two computers each added a file with the same name to a Work Queue item, both stay, and each opens as the right one.
 - The files of a permanently deleted Work Queue item go from every computer, also from one that was the main computer before.
 - An item deleted on beta 104 no longer comes back because an older copy of it was edited.
@@ -51,6 +57,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes. It holds also when the one that removed it went to sleep right after.
 - A Mac you removed from your computers can join them again with a code, also after it was off, and while another computer leads that hasn’t heard of the removal. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
 - Subagents you made on a computer come along when it joins your others with a code. One with the same name as another of yours is added beside it, like reviewer-2. Before, a Mac with subagents couldn’t join.
+- Your instructions for every session come along when a computer joins your others with a code: what your setup’s text doesn’t have yet goes below it, once. Before, a computer with instructions of its own couldn’t join.
+- A computer with passwords or keys in its Vault can join your others with a code, and brings all of them, with who may use each and what you paused, also when its Vault was locked just then and opens later. Before, it was refused.
+- A computer that’s alone again after you removed your others can join another setup with a code. Before, Kuvo went on saying it had a setup with other devices.
 - If the computer or Kuvo stops while Kuvo makes one of its databases, as right after an update, Kuvo starts again and goes on with everything it had. Before, it could fail at every start after that.
 - A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
 - Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.
@@ -129,6 +138,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you’ve bought several sandboxes together, you can cancel just one: it works until the end of what you paid for, and the others go on and renew without it. Before, cancelling one ended all of them. An older version of Kuvo cancels none of them, and says it couldn’t.
 - When Kuvo asks whether to cancel a sandbox or your licence, the other button says Keep Sandbox or Keep Licence.
 - Changing the plan of sandboxes you bought together names every one that changes and what they cost together.
+- Plans offers no other size for a sandbox while Kuvo can’t read what its plan covers. It says so and lets you try again.
 - You can switch a sandbox between monthly and yearly billing without changing its size. Plans says when the change starts and that you’re charged then, and lets you take back a change that’s waiting for the renewal.
 - An email that waited to be sent no longer says your sandbox or licence stopped once you’ve renewed it.
 - A cancelled sandbox says until when it works, not that it renews.

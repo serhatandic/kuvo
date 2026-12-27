@@ -42,6 +42,14 @@ pub(super) async fn computer_title(ctx: &Context) -> String {
     }
 }
 
+/// What a refused removal says of files that would be lost, if that's why (`files`).
+pub(super) async fn lost_files(error: Refusal) -> Option<String> {
+    let body = error.reply().body.collect().await.ok()?.to_bytes();
+    let value = serde_json::from_slice::<Value>(&body).ok()?;
+    value["files"].as_u64()?;
+    value["message"].as_str().map(str::to_owned)
+}
+
 pub(super) async fn said(error: Refusal, fallback: &str) -> String {
     error
         .reply()

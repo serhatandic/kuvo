@@ -240,9 +240,14 @@ impl PlansView {
         if let Some(subscription) = self.changing.clone() {
             let Choice::Plan(plan) = choice else { return };
             let billing = self.billing;
+            // (Nothing's changed while it isn't known what that's for.)
+            let sandboxes: Vec<String> = self.account.read(cx).subscription(&subscription).into_iter().flat_map(|subscription| subscription.renewing()).map(|sandbox| sandbox.id.clone()).collect();
+            if sandboxes.is_empty() {
+                return;
+            }
             self.changing_busy = true;
             cx.notify();
-            return self.run(move |client| client.change_subscription(&subscription, Some(&plan), billing), |this, done, cx| {
+            return self.run(move |client| client.change_subscription(&subscription, Some(&plan), billing, &sandboxes), |this, done, cx| {
                 this.changing_busy = false;
                 match done {
                     Ok(_) => {
@@ -597,6 +602,7 @@ impl Render for PlansView {
             match account.availability.clone() {
                 Reading::NotYet => div().size_full().flex().flex_col().child(kuvo_ui::LoadingLabel::new("plans-loading", "Loading plans…").fill()).into_any_element(),
                 Reading::Failed(why) => kuvo_ui::CouldntLoad::new("plans-failed", "Couldn’t Read the Plans").then(why).quiet().into_any_element(),
+                Reading::Ready(_) if self.changing.is_some() && self.changed_with(cx).is_empty() => self.unknown_plan(cx),
                 Reading::Ready(availability) => {
                     let page = if self.changing.is_some() { self.change_page(&availability, cx) } else { self.storefront(&availability, cx) };
                     div()
