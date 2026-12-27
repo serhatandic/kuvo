@@ -455,14 +455,6 @@ impl Settings {
         }
     }
 
-    /// More coding agents listed (each id and name), installed and signed out, as one more kind
-    /// of agent would be.
-    pub fn more_coding_agents(&mut self, more: &[(&str, &str)]) {
-        for (id, name) in more {
-            self.agents.push(integration(id, name, json!([]), json!({ "addedAccounts": true, "agent": id, "installed": true, "version": "1.0.0", "remoteSignIn": true })));
-        }
-    }
-
     /// Each coding agent ready (installed and signed in), signed out (installed) or not installed,
     /// by its own account's id (one not named isn't installed); the accounts added beside them go.
     /// OpenCode is ready by its providers: they're signed out where it isn't ready.
@@ -490,56 +482,11 @@ impl Settings {
         }
     }
 
-    /// The plans that need you, as a box says them in `kuvo/setup/ready` (`needsYou`): those
-    /// Accounts lists, not added beside an agent's own, whose sign-in ended or says something's
-    /// wrong, the coding agents' first; none where a side can't say.
-    pub fn needs_you(&mut self) -> Option<Vec<String>> {
-        let mut needing = Vec::new();
-        for agents in [true, false] {
-            let query = move |name: &str| (agents && name == "agents").then(|| "1".to_owned());
-            // (Accounts say nothing by the computer's name or where the app runs.)
-            let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &query, &Value::Null, super::NAME, true)?;
-            if status != 200 {
-                return None;
-            }
-            for account in said["accounts"].as_array().into_iter().flatten() {
-                if account["listed"] == true && account["plan"] == true && account["added"] != true && (account["state"] == "ended" || account["state"] == "problem") {
-                    needing.extend(account["id"].as_str().map(str::to_owned));
-                }
-            }
-        }
-        Some(needing)
-    }
-
-    /// The coding agents' accounts as the welcome's rows are made from (each with its name, and
-    /// `removed` where it was taken out here), and whether one of OpenCode's providers is signed in
-    /// (none where they can't be read); none where the agents can't be read.
-    pub fn welcome_agents(&mut self) -> Option<(Vec<Value>, Option<bool>)> {
-        let agents_query = |name: &str| (name == "agents").then(|| "1".to_owned());
-        let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &agents_query, &Value::Null, super::NAME, true)?;
-        if status != 200 {
-            return None;
-        }
-        let agents = said["accounts"]
-            .as_array()?
-            .iter()
-            .filter(|row| row["listed"] == true)
-            .filter_map(|row| {
-                let account = self.agents.iter().find(|each| each["id"] == row["id"])?;
-                let mut row = row.clone();
-                row["name"] = account["name"].clone();
-                if account["metadata"]["removed"] == true {
-                    row["removed"] = json!(true);
-                }
-                Some(row)
-            })
-            .collect();
-        let engine_ready = match self.answer("GET", "kuvo/sign-in/accounts", &|_| None, &Value::Null, super::NAME, true) {
-            Some((200, said)) => Some(said["accounts"].as_array().is_some_and(|accounts| accounts.iter().any(|row| row["listed"] == true && row["kind"] == "provider" && row["id"] != "github-work-queue" && row["state"] == "signedIn"))),
-            // (OpenCode's providers can't be read just now.)
-            _ => None,
-        };
-        Some((agents, engine_ready))
+    /// The coding agents' accounts, as Accounts lists them; none where they can't be read.
+    pub fn coding_agents(&mut self) -> Option<Vec<Value>> {
+        let agents = |name: &str| (name == "agents").then(|| "1".to_owned());
+        let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &agents, &Value::Null, super::NAME, true)?;
+        (status == 200).then(|| said["accounts"].as_array().cloned())?
     }
 
     /// Every sign-in there is works: none has ended.

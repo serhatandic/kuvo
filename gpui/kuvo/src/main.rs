@@ -557,7 +557,7 @@ fn stand_in_opens() -> Opens {
     let scenario = match name.as_str() {
         "moving" | "stopped" => Scenario::Nothing,
         name => Scenario::named(name).unwrap_or_else(|| {
-            eprintln!("There's no first run “{name}”. Use nothing, crowded, running, moving or stopped.");
+            eprintln!("There's no first run “{name}”. Use nothing, mixed, all-ready, crowded, running, moving or stopped.");
             std::process::exit(2);
         }),
     };

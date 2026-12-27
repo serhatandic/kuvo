@@ -39,8 +39,7 @@ pub struct BoxInfo {
     pub running: Option<bool>,
     #[serde(default)]
     pub stopped: Option<bool>,
-    /// This computer as its own app's first run names it, and the words of its row while its Kuvo
-    /// starts or if it couldn't (#5629).
+    /// This computer as its own app names it.
     #[serde(default, rename = "thisComputer")]
     pub this_computer: Option<ThisComputer>,
     /// What's offered on a message of yours on its way, before a list has it; none from a box
@@ -52,16 +51,11 @@ pub struct BoxInfo {
     pub answer_failed: Option<String>,
 }
 
-/// This computer in the box's words (`kuvo/info`'s `thisComputer`): kept by a client, as the box
-/// can't say them while it's down.
+/// This computer in the box's words (`kuvo/info`'s `thisComputer`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ThisComputer {
     /// Its kind in a sentence: "this Mac", "this PC".
     pub called: String,
-    /// While its Kuvo starts: "Setting up this Mac…".
-    pub starting: String,
-    /// If its Kuvo couldn't start: "Couldn’t start".
-    pub failed: String,
 }
 
 impl BoxInfo {

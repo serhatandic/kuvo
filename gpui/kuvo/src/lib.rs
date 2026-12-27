@@ -18,7 +18,6 @@ pub mod bot_face;
 pub mod bot_import;
 pub mod bots;
 pub mod browser_view;
-pub mod checklist;
 pub mod chief;
 pub mod composer;
 pub mod confirm_you;

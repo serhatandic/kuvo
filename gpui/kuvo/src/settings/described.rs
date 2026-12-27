@@ -629,9 +629,9 @@ pub(super) fn account_act(account: &kuvo_box::settings_pages::AccountAction, tit
     }
 }
 
-/// The sheet that signs in to `account` on `computer` (none: the window's), as Accounts offers it:
-/// on a row that has it there, in one's menu, or by Add Account….
-pub(super) fn sign_in_sheet(page: &Page, account: &str, computer: Option<&str>) -> Option<Act> {
+/// The sheet that signs in to `account` on the window's computer, as Accounts offers it: on a row
+/// that has it there, in one's menu, or by Add Account….
+pub(super) fn sign_in_sheet(page: &Page, account: &str) -> Option<Act> {
     let actions = || page.rows().flat_map(|row| &row.actions).flat_map(|action| std::iter::once(action).chain(&action.menu));
     let own = actions().filter_map(|action| action.account_action.as_ref().map(|sheet| (sheet, action.title.as_str())));
     let choices = actions().flat_map(|action| {
@@ -639,7 +639,7 @@ pub(super) fn sign_in_sheet(page: &Page, account: &str, computer: Option<&str>) 
         fields.flat_map(|field| &field.choices).filter_map(|choice| choice.account_action.as_ref()).map(|sheet| (sheet, action.title.as_str()))
     });
     own.chain(choices)
-        .find(|(sheet, _)| sheet.kind == "signIn" && sheet.account == account && sheet.computer.as_deref() == computer)
+        .find(|(sheet, _)| sheet.kind == "signIn" && sheet.account == account && sheet.computer.is_none())
         .map(|(sheet, title)| account_act(sheet, title))
 }
 

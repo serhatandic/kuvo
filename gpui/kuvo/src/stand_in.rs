@@ -777,7 +777,7 @@ impl StandIn {
         StandIn { inner: Arc::new(Inner { state: Mutex::new(State { at: 1, next: 1, areas, queue: queue::Queue::none(), ..State::default() }), replies, gate: Default::default() }) }
     }
 
-    /// A box whose first run hasn't been had (`welcomed: false`), standing as `scenario` says: a
+    /// A box whose first minutes weren't had (`welcomed: false`), standing as `scenario` says: a
     /// computer that's new to Kuvo, or the sample box with its sessions and your computers.
     pub fn first_run(replies: Replies, now: f64, scenario: first_run::Scenario) -> StandIn {
         use first_run::Scenario;
@@ -800,22 +800,17 @@ impl StandIn {
                 Scenario::Running => state.settings.all_well(),
                 Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
                 Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent"], &[]),
-                Scenario::FourReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor"], &[]),
-                Scenario::EightReady => {
-                    state.settings.more_coding_agents(&[("qwen-code", "Qwen Code"), ("amp-cli", "Amp")]);
-                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent", "qwen-code", "amp-cli"], &[]);
-                }
             }
         }
         stand_in
     }
 
-    /// Whether its first run's been had, as it says now.
+    /// Whether its first minutes were had, as it says now.
     pub fn welcomed(&self) -> bool {
         self.state().first_run.welcomed
     }
 
-    /// Changes what it says for a first run.
+    /// Changes what it says for them.
     pub fn set_first_run(&self, change: impl FnOnce(&mut first_run::FirstRun)) {
         change(&mut self.state().first_run);
     }
@@ -5056,27 +5051,10 @@ impl StandIn {
             {
                 return answer(status, value);
             }
-            // Whether a first run has anything to ask, as a box decides it (`kuvo/setup/ready`).
-            if !state.older && (method, route) == ("GET", "kuvo/setup/ready") {
-                if state.first_run.ready_fails {
-                    return answer(503, json!({ "message": "Kuvo on this computer isn’t answering." }));
-                }
-                let runs = !state.first_run.only_free && !state.nothing_runs;
-                let needing = state.settings.needs_you();
-                let ready = state.first_run.ready_says.unwrap_or(runs && needing.as_ref().is_some_and(Vec::is_empty));
-                let pending: &[&str] = if needing.is_none() { &["agents"] } else { &[] };
-                let mut said = json!({ "ready": ready, "runs": runs, "needsYou": needing.unwrap_or_default(), "pending": pending });
-                // The welcome's coding agents, as a box words them (#5629).
-                let welcome = state.settings.welcome_agents();
-                if let Some(welcome) = welcome.map(|(agents, engine_ready)| first_run::welcome(&agents, engine_ready)).filter(|welcome| welcome["agents"].as_array().is_some_and(|rows| !rows.is_empty())) {
-                    said["welcome"] = welcome;
-                }
-                return answer(200, said);
-            }
             // What to do first, for the agents signed in now.
             if !state.older && (method, route) == ("GET", "kuvo/first-jobs") {
                 let Some(found) = state.first_run.jobs else { return answer(503, json!({ "message": "Kuvo on this computer isn’t answering." })) };
-                let agents = state.settings.welcome_agents().map(|(agents, _)| agents).unwrap_or_default();
+                let agents = state.settings.coding_agents().unwrap_or_default();
                 return answer(200, first_jobs::answer(found, &agents, made));
             }
             // (A folder its git lists is git's to answer, with its files; the home's are these.)
