@@ -340,6 +340,8 @@ pub struct Workspace {
     /// in another.
     composers: HashMap<String, (Entity<Composer>, Subscription)>,
     recent_composers: Vec<String>,
+    /// Only the last dismissed answer of a session whose editor was released.
+    dismissed_suggestions: HashMap<String, String>,
     /// Where the landing view starts a new session: the newest project's, set as the list is first
     /// read and again as the landing view opens (so it doesn't move while you write), unless one's
     /// been picked.
@@ -801,6 +803,7 @@ impl Workspace {
             landing,
             composers: HashMap::new(),
             recent_composers: Vec::new(),
+            dismissed_suggestions: HashMap::new(),
             landing_place: None,
             landing_picked: false,
             landing_before: None,

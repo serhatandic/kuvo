@@ -619,7 +619,7 @@ impl Composer {
     /// Only a resting session editor can be rebuilt. An empty field alone doesn't
     /// rule out a file chooser, an edit, a queued send or an undelivered receipt.
     pub(crate) fn idle(&self, cx: &App) -> bool {
-        !self.shown && !self.field.read(cx).has_edits()
+        !self.shown && self.note.is_none() && !self.field.read(cx).has_edits()
             && self.attached.is_empty() && self.quotes.is_empty() && self.reply.is_none()
             && self.editing.is_none() && self.next_edit.is_none() && self.browsing.is_none()
             && !self.sending && self.starting.is_none() && self.send_when_back.is_none()

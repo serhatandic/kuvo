@@ -210,9 +210,14 @@ impl Flight {
     }
 }
 
-/// The row owns its read, including one still waiting on another computer.
+/// A folded tool can move from the working line to its turn's count.
+enum PictureOwner {
+    Row(String),
+    Step(String),
+}
+
 struct PictureRead {
-    row: String,
+    owner: PictureOwner,
     source: kuvo_box::pictures::Source,
     _task: Task<()>,
 }
@@ -379,6 +384,8 @@ pub struct ConversationView {
     printing: bool,
     /// Its pictures as read, by their ids (each read once).
     pictures: HashMap<String, Read>,
+    /// Measurements of pictures on unloaded pages. No files or pixels.
+    picture_sizes: HashMap<String, (u32, u32)>,
     /// Where each picture was read from: one whose place changes (yours on its way, read from this
     /// Mac, then its box's copy) is read again from there.
     read_from: HashMap<String, PictureRead>,
@@ -561,6 +568,7 @@ impl ConversationView {
             running: false,
             printing: false,
             pictures: HashMap::new(),
+            picture_sizes: HashMap::new(),
             read_from: HashMap::new(),
             row_pictures: HashMap::new(),
             sent_pictures: HashMap::new(),
@@ -2606,13 +2614,24 @@ impl ConversationView {
         if !self.row_pictures.is_empty() && !self.read_from.is_empty() {
             for (row, (_, _, pictures)) in &found {
                 for picture in pictures {
-                    if let Some(read) = self.read_from.get_mut(&picture.id) && read.row != *row {
-                        read.row.clone_from(row);
+                    if let Some(PictureRead { owner: PictureOwner::Row(was), .. }) = self.read_from.get_mut(&picture.id) && was != row {
+                        was.clone_from(row);
                     }
                 }
             }
-            self.read_from.retain(|_, read| found.contains_key(&read.row));
-            self.pictures.retain(|id, _| self.read_from.contains_key(id));
+            self.read_from.retain(|_, read| match &read.owner {
+                PictureOwner::Row(row) => found.contains_key(row),
+                PictureOwner::Step(step) => self.message_ids.contains(step),
+            });
+            self.pictures.retain(|id, read| {
+                if self.read_from.contains_key(id) {
+                    return true;
+                }
+                if let Read::Shown { width, height, .. } | Read::Rereading { width, height } = read {
+                    self.picture_sizes.insert(id.clone(), (*width, *height));
+                }
+                false
+            });
         }
         self.row_pictures = found;
     }
@@ -2649,7 +2668,7 @@ impl ConversationView {
             self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
         };
         let rows = self.entries.iter().filter_map(|entry| self.row_pictures.get_key_value(entry.key()));
-        for (row, picture) in rows.flat_map(|(row, (_, _, pictures))| pictures.iter().map(move |picture| (row, picture))) {
+        for (row, opened, picture) in rows.flat_map(|(row, (_, opened, pictures))| pictures.iter().map(move |picture| (row, opened, picture))) {
             let key = &picture.id;
             if small.contains(key) {
                 continue;
@@ -2661,7 +2680,11 @@ impl ConversationView {
             // One read from elsewhere stays shown until the new read succeeds. Replacing
             // the task cancels the old read, so it cannot put an old picture back.
             if !moved {
-                self.pictures.insert(key.clone(), Read::Reading);
+                let reading = match self.picture_sizes.remove(key) {
+                    Some((width, height)) => Read::Rereading { width, height },
+                    None => Read::Reading,
+                };
+                self.pictures.insert(key.clone(), reading);
             }
             let (client, source) = (self.client.clone(), picture.source.clone());
             let task = cx.background_executor().spawn(async move { pictures::read(&client, &source) });
@@ -2678,7 +2701,12 @@ impl ConversationView {
                 })
                 .ok();
             });
-            self.read_from.insert(key.clone(), PictureRead { row: row.clone(), source: picture.source.clone(), _task: task });
+            // of_step_own numbers its pictures after the step and content index.
+            let owner = match opened.iter().find(|(step, n)| *n != usize::MAX && key.starts_with(&format!("{step}:{n}-"))) {
+                Some((step, _)) => PictureOwner::Step(step.clone()),
+                None => PictureOwner::Row(row.clone()),
+            };
+            self.read_from.insert(key.clone(), PictureRead { owner, source: picture.source.clone(), _task: task });
         }
     }
 

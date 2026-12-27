@@ -360,11 +360,15 @@ impl Workspace {
             _ => None,
         };
         self.composers.retain(|id, (editor, _)| {
-            self.recent_composers.contains(id)
+            let keep = self.recent_composers.contains(id)
                 || open == Some(id)
                 || self.bot_chat.as_ref().is_some_and(|chat| chat.session == *id)
                 || self.moved_chat.as_ref().is_some_and(|moved| moved.chat.session == *id)
-                || !editor.read(cx).idle(cx)
+                || !editor.read(cx).idle(cx);
+            if !keep && let Some(answer) = editor.read(cx).dismissed_suggestion() {
+                self.dismissed_suggestions.insert(id.clone(), answer.to_owned());
+            }
+            keep
         });
     }
 
@@ -392,6 +396,7 @@ impl Workspace {
         // Not on screen until its conversation opens.
         let asked = self.computer_asked();
         composer.update(cx, |composer, cx| {
+            composer.restore_dismissal(self.dismissed_suggestions.remove(session));
             composer.set_delivery_box(delivery);
             composer.set_shown(false, cx);
             composer.set_computer(asked, cx);

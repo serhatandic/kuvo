@@ -21,6 +21,8 @@ use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme
 #[derive(Clone, Debug, PartialEq)]
 pub enum Read {
     Reading,
+    /// Back on a page whose pixels were released. Keep its previous layout.
+    Rereading { width: u32, height: u32 },
     /// `thumb`: the same, made small once as it was read (where it's large), for drawing it in the
     /// conversation; `image` whole, for the viewer.
     Shown { image: Arc<Image>, thumb: Arc<Image>, width: u32, height: u32 },
@@ -263,6 +265,10 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
                 .child(drawn(thumb.clone(), cx))
                 .into_any_element()
         }
+        Some(Read::Rereading { width, height }) => {
+            let (w, h) = fitted(*width, *height, most_w, most_h);
+            div().debug_selector(move || selector).w(px(w)).h(px(h)).child(kuvo_ui::picture::decoding(cx)).into_any_element()
+        }
         read => {
             let (w, h) = (most_w.min(240.), most_h.min(140.));
             let named = |words: &str| picture.name.as_ref().map_or_else(|| words.to_owned(), |name| format!("{name}\n{words}"));
@@ -326,6 +332,14 @@ pub fn in_flow(id: &str, thumb: Arc<Image>, width: u32, height: u32, open: impl 
     Flowed { key: id.to_owned(), shape: Shape::Picture { width, height }, body, caption: None }
 }
 
+/// Use the same row width and aspect ratio as the picture being fetched again.
+pub(crate) fn rereading(id: &str, width: u32, height: u32, cx: &App) -> Flowed {
+    let selector = format!("picture-{id}");
+    let body = div().debug_selector(move || selector).w_full().aspect_ratio(width as f32 / height as f32)
+        .child(kuvo_ui::picture::decoding(cx)).into_any_element();
+    Flowed { key: id.to_owned(), shape: Shape::Picture { width, height }, body, caption: None }
+}
+
 /// How a piece of the flow takes its room.
 pub enum Shape {
     /// A picture: its width shared with the others in its row by its shape, so they're all as tall.
@@ -380,6 +394,11 @@ pub fn pictures(list: &[Picture], one: (f32, f32), many: (f32, f32), looks: &Loo
         Some(Read::Shown { thumb, width, height, .. }) => {
             let (id, open) = (each.id.clone(), looks.open.clone());
             let mut piece = in_flow(&each.id, thumb.clone(), *width, *height, move |window, cx| open(&id, window, cx), cx);
+            piece.caption = each.caption.clone();
+            piece
+        }
+        Some(Read::Rereading { width, height }) => {
+            let mut piece = rereading(&each.id, *width, *height, cx);
             piece.caption = each.caption.clone();
             piece
         }
