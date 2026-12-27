@@ -7,7 +7,7 @@ use crate::shape::{Compound, Literal, Primitive, Shape};
 mod names;
 use names::{Names, pascal, snake};
 
-pub fn routes(answers: Answers) -> Result<String, String> {
+pub fn routes(answers: Answers, docs: &serde_json::Value) -> Result<String, String> {
     let mut generator = Generator::default();
     let refusal = generator.intern(&answers.error, "Refusal");
     let mut modules = String::new();
@@ -26,10 +26,18 @@ pub fn routes(answers: Answers) -> Result<String, String> {
                 route.route
             ));
         }
+        let size = &docs[&route.route]["relayBytes"];
+        let relay = if size == "file" {
+            "File".to_owned()
+        } else if let Some(bytes) = size.as_u64().filter(|&n| n > 0) {
+            format!("Bytes({bytes})")
+        } else {
+            "Missing".to_owned()
+        };
         writeln!(modules, "pub mod {module} {{").unwrap();
         writeln!(
             table,
-            "crate::Route {{ method: {method:?}, path: {path:?}, feature: {:?}, answers: &[",
+            "crate::Route {{ method: {method:?}, path: {path:?}, feature: {:?}, relay: crate::RelaySize::{relay}, answers: &[",
             route.feature
         )
         .unwrap();

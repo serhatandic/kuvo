@@ -3,6 +3,7 @@
 #[macro_use]
 extern crate kuvo_log;
 
+pub mod answers;
 mod dispatch;
 mod line;
 mod local;

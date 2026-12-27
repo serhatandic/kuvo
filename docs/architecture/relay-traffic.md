@@ -571,3 +571,99 @@ new conversation. With `outputs=folded`, a command sends its label, the first in
 that there's output and its end. Opening it reads one tail (32,115 bytes with 2,000 escaped
 line ends). Another 100 lines took 3,327 bytes in nine updates over two seconds. The
 test checks the resulting words, the cadence, closure and reopening after completion.
+
+## What replies cost by route
+
+The same answer counter covers dispatched remote requests, socket messages,
+line topics (including replay) and the owner's replies to another resident's
+conversation reads. Measure after dropping unneeded fields and substituting row
+references, before compression, encryption and transport headers. A stream has
+a budget per update. Ordinary responses accumulate across body frames. A line
+topic is charged once, when sent, under the pattern that actually handled it.
+Greetings, heartbeats and gaps belong to `kuvo/line`.
+
+A busy minute includes fields such as
+`answer.kuvo/agents/api/event.conversation=2/2287`. The first number counts
+frames, the second bytes. The fixed event labels distinguish conversation,
+models, step output and unfiltered events. Only the route pattern or a fixed
+label can reach this log. No peer, session, query, command or result is recorded.
+For an undeclared or oversized answer the release also writes
+`Relay answer <route> bytes=<size>` and continues sending. A debug build fails
+the check. The two-computer fixture treats a violation on a writer task as a
+test failure. A unit test checks every generated route even if it isn't called.
+
+The inventory is the `relayBytes` field of each of the 592 method/path entries
+in [route-docs.json](../../box/crates/kuvo_protocol/schema/route-docs.json).
+Handwritten routes give the same declaration in their Rust `Route`. The engine
+and terminal mounts are in `kuvo_server/src/answers.rs`. These ceilings are
+diagnostics. They don't imply a measurement of every possible payload.
+
+| Generated routes | Bytes per answer | Basis |
+| ---: | ---: | --- |
+| 1 | 4,096 | Line control, one small JSON envelope |
+| 163 | 32,768 | An action receipt with up to eight 4 KiB sections |
+| 291 | 409,600 | A page of 100 rows at 4 KiB each |
+| 92 | 2,048,000 | An initial inventory of 2,000 one-KiB summaries |
+| 19 | 475,136 | A Work Queue page plus 64 KiB for counts, filters and owners |
+| 10 | 4,194,304 | A requested preview or diff within a 4 MiB read buffer |
+| 3 | 12,409,600 | 100 legacy rows with 30,000 four-byte characters and 4 KiB each |
+| 3 | 184,096 | One 30,000-character result escaped to JSON plus 4 KiB |
+| 3 | 249,856 | Activity, two lots of 60 two-KiB rows plus 4 KiB |
+| 2 | 272,768 | A legacy event with two 30,000-character copies and a 32 KiB envelope |
+| 5 | file | A requested file, library file, artifact version, queue attachment or rental export |
+
+### An hour at the window
+
+`an_hour_reading_a_large_remote_bot_counts_each_route` replays an hour's actions,
+skipping the gaps between them. Two real residents have a bot with 100,000
+messages (240 MB), 60 earlier jobs, 2,000 other sessions and 2,000 Work Queue
+items. The client uses its nearest box for pages and its paired connection for
+Activity and individual steps. A scripted turn gives 60 progress lines. The
+separate one-minute tests keep real time. No real relay or agent account is needed.
+
+| Action | Owner's relay bytes in one run | Main answer before framing, bytes |
+| --- | ---: | ---: |
+| Open | 33,556 | Messages 47,888 and Activity 23,114 |
+| Scroll back | 11,104 | Messages 48,680 |
+| Open a completed step | 2,036 | Step 1,756 |
+| Find the single match | 1,895 | Search 262 |
+| Jump to it | 5,038 | Messages 23,946 |
+| Switch chats | 1,386 | Messages 57 |
+| Insights | 3,078 | Local summary, other traffic in flight |
+| Work Queue | 0 | Local copy |
+| Restore the app connection | 10,348 | Info 7,526 |
+| Restart the relay connection | 11,449 | Info 7,526 |
+| Send, follow work and finish | 20,689 | Events 45,700 and final page 349 |
+
+Small asynchronous messages can fall on either side of a boundary. Route
+limits span the run. Three distinct 100-row screens have 4 KiB per projected
+row plus 64 KiB for the last turn. The output allowance is one 30,000-character
+tail plus 512 bytes. Activity may resume its 60-row page once. Each short
+progress line has 1 KiB including its event and 16 KiB together for the turn
+boundaries. Location, presence and receipts each have 16 small 4 KiB answers.
+
+### Other large replies
+
+Separate requests in the same fixture measure the following exposures.
+
+- A request for all 100,000 rows returned 500 folded rows in 241,487 bytes
+  and the next 500 in 241,683 bytes, with no overlap. The body budget can
+  end a page sooner. A row remains indivisible. Older readers still receive
+  full command results, so one exceptionally large row can exceed the budget.
+- The direct session list was 394,247 bytes. Clients need a first inventory
+  to merge lists and can use revisions after it. The active-session list
+  and running work list were 11 and 15 bytes with no work running.
+- A direct 100-row Work Queue page took 52,019 bytes. Asking for all
+  2,000 rows in the legacy view would take 1,009,698 bytes, measured at
+  the owner. Older readers without cursors expect the whole list. The
+  desktop uses a local shared copy and explicitly requests rows.
+- The direct Insights summary took 1,460 bytes. Peer usage mail has its
+  own counters and cursor. It doesn't pass through the paired connection.
+- The separate Process tab can still read a changed 24,000-byte tail once
+  per second, up to 1,440,000 raw bytes per minute before escaping. It is
+  requested only for the selected process. The command-step protocol
+  doesn't change the background process reader.
+- A large queue item's notes, repository file lists, diffs, previews and
+  engine responses depend on data outside the message count. The fixture
+  has no large repository or attachments. Their declarations catch large
+  answers without truncating an older reader's data.

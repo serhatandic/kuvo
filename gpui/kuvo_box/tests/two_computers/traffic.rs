@@ -681,3 +681,151 @@ fn opening_a_printing_step_reads_one_tail_then_only_new_words() {
     assert!(matches!(last, Followed::Now((text,true)) if text == prose(9000,1300)));
     two.agents("B", "agents.go", json!(["finish"]));
 }
+
+/// Replay the actions of an hour, skipping idle time between actions. The
+/// separate minute tests above keep real clock and command cadence.
+#[test]
+fn an_hour_reading_a_large_remote_bot_counts_each_route() {
+    use std::collections::BTreeMap;
+    let two = TwoComputers::start();
+    let wait = Duration::from_secs(150);
+    two.between(wait);
+    two.stop_box("B");
+    let id = past_work(&two, 60, "archivist", false);
+    let bot = "bot_archivist";
+    archive(&two, &id, bot, 2000);
+    let stamp = |n| json!({"at":1_760_000_000_000u64+n, "by":{"user":true}});
+    let items: Vec<_> = (0..2000u64).map(|n| json!({
+        "id":format!("wqi_{n:020}"),"owner":"usr_you","number":5001+n,
+        "title":format!("Review the release on computer {n}"),"order":n,
+        "priority":"normal","labels":[],"status":"todo","created":stamp(n),"updated":stamp(n)
+    })).collect();
+    two.saved_queue("B","queue.saveItems",json!(["usr_you",items]));
+    two.command("B", "box.start", json!(["count"]), wait);
+    let app = two.app().folded_commands();
+    let direct = two.b_from_a();
+    until("queue copied", wait, || (app.work_queue_view().ok()?.counts.open == 2000).then_some(()));
+    let _sidebar = watched_on_a(&two, bot, &id);
+    let _usage = app.follow_usage();
+    let mut before = two.carried("B");
+    let mut totals = BTreeMap::<String,u64>::new();
+    let mut bill = |action: &str| {
+        let bytes = two.carried("B");
+        let routes = two.command("B", "relay.answers", json!([]), WITHIN);
+        eprintln!("{action}: relay {} B, answers {routes}", bytes-before);
+        before = bytes;
+        for (route, n) in routes.as_object().unwrap() {
+            *totals.entry(route.clone()).or_default() += n.as_u64().unwrap();
+        }
+    };
+    bill("setup");
+    let follow = app.follow_conversation_on(&id, Some(&two.b.key), FollowTiming::default());
+    let bars = direct.follow_session_background(&id);
+    until("activity",wait,|| bars.updates().try_recv().ok());
+    let latest = |what: &str, accepts: &dyn Fn(&Conversation)->bool| until(what,wait,|| {
+        let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+        (!c.cached && accepts(&c)).then_some(c)
+    });
+    let first = latest("newest", &|c| !c.messages.is_empty());
+    let reader = follow.reader().unwrap();
+    bill("open");
+    follow.load_earlier();
+    let earlier = latest("older page", &|c| c.messages.len() > first.messages.len());
+    bill("scroll");
+    let (row,call) = earlier.messages.iter().find_map(|m| {
+        let Message::Assistant(step) = m else { return None };
+        step.content.iter().find_map(|part| match part {
+            Content::Tool { id, state, .. } if state["metadata"]["outputDeferred"] == true => Some((&step.id,id)),
+            _ => None
+        })
+    }).expect("a closed step with no printed words in the page");
+    let output = direct.follow_step_output(&id,row,call);
+    until("one old step",wait,|| match output.updates().try_recv().ok()? {
+        Followed::Now((text,true)) if !text.is_empty() => Some(()),
+        _ => None
+    });
+    drop(output);
+    bill("open step");
+    let found = reader.find("Zanzibar lighthouse", "hour", 0).unwrap().unwrap();
+    assert_eq!(found.matches,1);
+    bill("find");
+    assert!(reader.round(&found.places[0].id).unwrap().is_some());
+    bill("jump");
+    follow.set_visible(false);
+    let other = app.follow_conversation_on("ses_previous1",Some(&two.b.key),FollowTiming::default());
+    until("another conversation",wait,|| other.updates().try_recv().ok());
+    drop(other);
+    follow.set_visible(true);
+    bill("switch");
+    let _: serde_json::Value = app.get("kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC").unwrap();
+    bill("Insights");
+    assert_eq!(app.work_queue_view().unwrap().counts.open, 2000);
+    bill("Work Queue");
+    two.relay_down();
+    two.relay_up();
+    until("awake",wait,||direct.where_is(&id).ok());
+    bill("wake");
+    two.command("B","relay.restart",json!([]),WITHIN);
+    until("relay back",wait,||direct.where_is(&id).ok());
+    bill("relay restart");
+    // One turn, a minute of work per progress line. The running commands
+    // and the older activity page are still present while it writes.
+    let mut turns = vec![words("Starting the review. ")];
+    for n in 0..60 { turns.push(words(&format!("Checked part {n}. "))); }
+    turns.push(words("Review complete."));
+    two.agents("B","agents.script",json!(["Review today",turns]));
+    direct.send_draft(&id,&Draft::new(BoxClient::new_id(),"Review today"),None).unwrap();
+    latest("finished on A", &|c| !c.running && c.messages.iter().rev().take(10).any(|m| {
+        matches!(m, Message::Assistant(step) if step.content.iter().any(|part| matches!(part, Content::Text(t) if t.contains("Review complete."))))
+    }));
+    bill("send, work and finish");
+    // 100 displayed rows of up to 4 KiB per page for this fixture, three
+    // distinct pages and the final turn. Reconnect reuses the latest page.
+    let mut pages = 0;
+    for (route,bytes) in totals {
+        let max = if route.ends_with("/messages") || route.ends_with("/open") {
+            pages += bytes;
+            3*100*4096 + 64*1024
+        } else if route.ends_with("/event.step") {
+            30_000*4 + 512 // one tail plus its envelope
+        } else if route.contains("/background/") {
+            2*(60*1024 + 4096) // first and resumed 60-row pages
+        } else if route.ends_with("/events") {
+            60*1024 + 16*1024 // 60 short updates plus turn boundaries
+        } else {
+            16*4096 // location, presence and action receipts
+        };
+        assert!(bytes <= max, "{route} sent {bytes} bytes, budget {max}");
+    }
+    assert!(pages > 0, "no page was measured");
+
+    // Check a caller asking for the whole archive outside the screen bill.
+    // A cursor must step past the last row even when the byte cap cuts a page short.
+    let route = format!("kuvo/agents/api/session/{id}/message?limit=100000&order=desc&outputs=folded");
+    let read = |path: &str| direct.get::<serde_json::Value>(path).unwrap();
+    let page = read(&route);
+    let rows = page["data"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() <= 500);
+    assert!(page["data"].to_string().len() <= 100 * 4096 + 2);
+    let next = page["cursor"]["next"].as_str().unwrap();
+    let older = read(&format!("{route}&cursor={next}"));
+    let older = older["data"].as_array().unwrap();
+    assert!(!older.is_empty() && older.len() <= 500);
+    assert!(older.iter().all(|old| rows.iter().all(|row| row["id"] != old["id"])));
+    eprintln!("archive lookup: {} rows, {} B, next {} rows", rows.len(), page.to_string().len(), older.len());
+
+    // Direct reads that predate the nearest computer's shared lists. Include
+    // the largest views in the route audit, separate from normal usage above.
+    for route in [
+        "kuvo/sessions/list", "kuvo/agents/api/session/active",
+        "kuvo/work-queue?owner=all&counts=1&rows=100",
+        "kuvo/work/background", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC"
+    ] {
+        let answer = read(route);
+        eprintln!("direct {route}: {} B", answer.to_string().len());
+    }
+    // Earlier clients could also ask for all statuses without a page. Size
+    // that legacy projection locally so the test doesn't request it over the wire.
+    let legacy: serde_json::Value = two.on_b().get("kuvo/work-queue?owner=all&counts=1").unwrap();
+    eprintln!("unpaged Work Queue: {} rows, {} B", legacy["items"].as_array().unwrap().len(), legacy.to_string().len());
+}

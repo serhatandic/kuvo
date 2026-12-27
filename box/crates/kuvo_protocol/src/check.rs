@@ -6,12 +6,21 @@ use serde_json::Value;
 use crate::routes::{PASSED_ON, REFUSAL_SHAPE, ROUTES};
 use crate::shape::{Child, Compound, Literal, Primitive, Shape};
 
+/// Advisory on a released box. A stream answers once per logical update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelaySize {
+    Bytes(usize),
+    File,
+    Missing,
+}
+
 /// One exported route pattern. A segment beginning with `:` accepts one nonempty path segment.
 #[derive(Debug)]
 pub struct Route {
     pub method: &'static str,
     pub path: &'static str,
     pub feature: &'static str,
+    pub relay: RelaySize,
     pub answers: &'static [(u16, &'static Shape)],
     pub body: Option<&'static Shape>,
 }

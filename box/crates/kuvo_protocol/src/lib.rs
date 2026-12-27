@@ -39,7 +39,7 @@ pub mod version;
 pub mod welcome;
 
 pub use check::{
-    AnswerError, Lenient, Route, ShapeError, check_answer, check_shape, conform_answer, conform_shape,
+    AnswerError, Lenient, RelaySize, Route, ShapeError, check_answer, check_shape, conform_answer, conform_shape,
     route,
 };
 pub use routes::Refusal;

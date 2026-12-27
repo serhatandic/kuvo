@@ -201,6 +201,16 @@ try {
   const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
   const held = [];
   let resume;
+  const answers = new Map();
+  const count = line => {
+    // A panic in a detached writer must fail the scenario as well.
+    if (/Relay answer .* bytes=/.test(line)) throw new Error(line);
+    const match = line.match(/relay-answer (\S+) (\d+)$/);
+    if (match) {
+      const [, route, bytes] = match;
+      answers.set(route, (answers.get(route) ?? 0) + Number(bytes));
+    }
+  };
   console.log(JSON.stringify({ relay: relay.url, A: { home: a.home, key: key.A }, B: { home: b.home, key: key.B } }));
   for (;;) {
     if (!commands.length) await new Promise((resolve) => { heard = resolve; });
@@ -211,7 +221,12 @@ try {
       assert.ok(computers[on], `There's no computer ${on}.`);
       if (object === "relay") {
         // Only B's mail to A. The app on A can still reach B over its own paired connection.
-        if (method === "carried") {
+        if (method === "answers") {
+          result = Object.fromEntries(answers);
+          answers.clear();
+        } else if (method === "restart") {
+          relay.drop();
+        } else if (method === "carried") {
           result = relay.carried(address(computers[on]));
         } else if (method === "pause") {
           resume = relay.intercept(address(b), address(a), packet => { held.push(packet); return true; });
@@ -225,7 +240,9 @@ try {
         if (method === "stop") { await running[on]?.stop(); running[on] = null; }
         else {
           assert.equal(running[on], null, `${on}'s box is running already.`);
-          running[on] = computers[on].start();
+          const countAnswers = args[0] === "count";
+          running[on] = computers[on].start(undefined, countAnswers ? { KUVO_TEST_ANSWERS: "1" } : {});
+          if (countAnswers) createInterface({ input: running[on].child.stderr }).on("line", count);
           await running[on].ready();
         }
       } else if (call === "agents.archive") {

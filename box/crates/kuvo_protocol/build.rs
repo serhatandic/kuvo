@@ -421,7 +421,8 @@ fn build() -> Result<(), Box<dyn Error>> {
         }]}]
     });
     fs::write(output.join("feature-vector.json"), serde_json::to_string_pretty(&feature_vector)? + "\n")?;
-    let mut routes = generate::routes(answers)?;
+    let docs: serde_json::Value = json(&crate_root.join("schema/route-docs.json"))?;
+    let mut routes = generate::routes(answers, &docs["routes"])?;
     let mut hash = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&routes, &mut hash);
     let knows = format!("{:016x}", std::hash::Hasher::finish(&hash));

@@ -17,6 +17,7 @@ pub(super) struct Reset;
 impl RouteSpec for Reset {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
         method: "POST",
         path: "kuvo/agents/api/kuvo/limits/reset",
         feature: "",
@@ -31,6 +32,7 @@ pub(super) struct Always;
 impl RouteSpec for Always {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
         method: "PUT",
         path: "kuvo/agents/api/kuvo/limits/reset/always",
         feature: "",

@@ -136,11 +136,16 @@ impl Traffic {
             return None;
         }
         let minute = std::mem::replace(self, Self::new());
+        let answers = kuvo_server::answers::take_minute();
         (minute.bytes > LIMIT).then(|| {
             let mut line = format!("Relay minute (frames/bytes) total={}", minute.bytes);
             for ((direction, kind), (frames, bytes)) in minute.kinds {
                 use std::fmt::Write;
                 let _ = write!(line, " {direction}.{kind}={frames}/{bytes}");
+            }
+            for (route, (updates, bytes)) in answers {
+                use std::fmt::Write;
+                let _ = write!(line, " answer.{route}={updates}/{bytes}");
             }
             line
         })
@@ -170,11 +175,13 @@ mod tests {
             traffic.record("out", kind(&lists), 49_983);
         }
         traffic.record("in", kind(&unknown), 83);
+        kuvo_server::answers::Answer::route("GET", "kuvo/sessions/private/open?find=private").update(321);
         assert!(traffic.report().is_none());
         tokio::time::advance(MINUTE).await;
         let line = traffic.report().unwrap();
         assert!(line.contains("out.setupLists=100/5000000"));
         assert!(line.contains("in.other=1/100"));
+        assert!(line.contains("answer.kuvo/sessions/:session/open=1/321"));
         assert!(!line.contains("private"));
         assert!(traffic.report().is_none());
     }

@@ -1440,6 +1440,10 @@ impl Answer {
             },
             None => reply,
         };
+        // A resident may have replaced most rows with references. Count
+        // that answer, never the full local page used to prepare it.
+        let path = format!("kuvo/peer-session/:computer/:session/{}", resource.path());
+        let reply = kuvo_server::answers::Answer::route("GET", &path).measure(reply);
         let kind = reply
             .headers
             .get(CONTENT_TYPE)

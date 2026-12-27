@@ -27,6 +27,7 @@ struct Inbox;
 impl RouteSpec for Inbox {
     type Body = ();
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "GET",
         path: "kuvo/agents/api/session/:id/inbox",
         feature: "",
@@ -42,6 +43,7 @@ struct SyntheticNote;
 impl RouteSpec for SyntheticNote {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "POST",
         path: "kuvo/agents/api/session/:id/synthetic",
         feature: "",
@@ -57,6 +59,7 @@ struct RevertStatus;
 impl RouteSpec for RevertStatus {
     type Body = ();
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "GET",
         path: "kuvo/agents/api/session/:id/revert/status/:message",
         feature: "agents.undo.status",
@@ -83,6 +86,7 @@ struct StageRevert;
 impl RouteSpec for StageRevert {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "POST",
         path: "kuvo/agents/api/session/:id/revert/stage",
         feature: "",
@@ -97,6 +101,7 @@ struct ClearRevert;
 impl RouteSpec for ClearRevert {
     type Body = ();
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "DELETE",
         path: "kuvo/agents/api/session/:id/revert",
         feature: "",
@@ -112,6 +117,7 @@ struct Branch;
 impl RouteSpec for Branch {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "POST",
         path: "kuvo/agents/api/kuvo/branch/:id",
         feature: "",
