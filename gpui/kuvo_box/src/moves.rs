@@ -90,6 +90,18 @@ pub struct EnvFiles {
     pub files: Vec<String>,
 }
 
+/// The files of a session's project that stayed on the computer it left: links, a repository inside
+/// it, local edits hidden from Git, `.env` files without a yes.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Stays {
+    /// The first of them, at most 20.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// How many there are in all.
+    #[serde(default)]
+    pub count: usize,
+}
+
 /// What a project's session takes along, as the person chose it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Along {
@@ -194,6 +206,8 @@ pub enum Receipt {
         title: Option<String>,
         message: String,
         note: Option<String>,
+        /// What of its project didn't go along (none: everything did).
+        stays: Option<Stays>,
     },
     Failed {
         title: Option<String>,
@@ -305,5 +319,8 @@ mod tests {
             "trip":"trp_1","phase":"copying","title":"Keep this Mac open","percent":45,"progress":"Website is going to Sandbox… 45%"})).unwrap();
         assert_eq!(moving.fraction(), Some(0.45));
         assert!(moving.can_cancel() && moving.trip.as_deref() == Some("trp_1"));
+        let there: Receipt = serde_json::from_value(json!({"state":"done","move":{"id":"mov_1","kind":"chat","thing":"ses_a","to":"sb","stage":"done"},
+            "title":"You can close your laptop","message":"It keeps working.","stays":{"files":[".env"],"count":24}})).unwrap();
+        assert!(matches!(there, Receipt::Done { stays: Some(stays), .. } if stays == Stays { files: vec![".env".into()], count: 24 }));
     }
 }

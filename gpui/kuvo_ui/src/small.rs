@@ -173,7 +173,8 @@ impl RenderOnce for Checkbox {
             });
         let label = self.label.map(|label| {
             let selector = format!("{selector}-label");
-            div().debug_selector(move || selector).when(disabled, |d| d.text_color(c.text_faint)).child(label)
+            // (A long one wraps beside its box rather than running out of what holds it.)
+            div().debug_selector(move || selector).min_w_0().when(disabled, |d| d.text_color(c.text_faint)).child(label)
         });
         let mut root = div()
             .debug_selector(move || selector)

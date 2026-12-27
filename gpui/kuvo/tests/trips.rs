@@ -264,16 +264,8 @@ fn a_trip_that_failed_says_so_and_tries_again_with_the_same_choices(cx: &mut Tes
     assert_eq!(went[0], went[1]);
 }
 
-/// What a session away from home says of it, as its page carries it.
-fn away(state: &str, can: bool) -> Value {
-    json!({ "home": {
-        "computer": "key_stand_in", "name": "Studio Mac", "trip": "trp_1", "state": state, "files": 4, "commits": 0, "sessions": [],
-        "words": "devbox changed 4 files in Website", "can": can, "why": if can { None } else { Some("Studio Mac isn’t connected.") },
-    } })
-}
-
 /// The session taken to devbox, this window's app opened afterwards: the next morning.
-fn next_morning(cx: &mut TestAppContext, others: Value, said: Value) -> (StandIn, Entity<Workspace>, &'static mut VisualTestContext) {
+fn next_morning(cx: &mut TestAppContext, others: Value) -> (StandIn, Entity<Workspace>, &'static mut VisualTestContext) {
     let stand_in = stand_in(Some(alone()));
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let client = BoxClient::new(stand_in.clone());
@@ -281,27 +273,46 @@ fn next_morning(cx: &mut TestAppContext, others: Value, said: Value) -> (StandIn
     client.begin_move(&Target::new(Kind::Chat, SESSION), "key_devbox", Some(&Default::default())).unwrap();
     stand_in.trip_ends(json!({ "state": "done", "message": "It’s there." }));
     devbox.set_trip_project(json!({ "name": "Website", "sessions": others, "stops": [] }));
-    stand_in.set_project(SESSION, Some(said.clone()));
-    devbox.set_project(SESSION, Some(said));
+    let away = json!({ "home": { "computer": "key_stand_in", "name": "Studio Mac", "trip": "trp_1" } });
+    stand_in.set_project(SESSION, Some(away.clone()));
+    devbox.set_project(SESSION, Some(away));
     let (workspace, cx) = open(cx, &stand_in);
     (stand_in, workspace, cx)
 }
 
-/// Away it's listed in its place with the computer's name; what it did there waits with one way to
-/// have it here.
+/// Home again is picking that computer in Runs on.
+fn pick_home(cx: &mut VisualTestContext) {
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-This Mac");
+}
+
+/// Away, its row says where it is and nothing else is said of it, at work there or done.
 #[gpui::test]
-fn in_the_morning_it_says_what_changed_and_brings_it_home(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = next_morning(cx, json!([{ "id": "ses_dark", "title": "Dark mode", "working": false }]), away("changed", true));
+fn away_only_its_row_says_where_it_is(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = next_morning(cx, json!([]));
     let devbox = stand_in.peer_box("key_devbox").unwrap();
-    assert!(shown(cx, "session-said-ses_signup-devbox"), "its row says where it is");
-    assert!(shown(cx, "trip-home"));
-    click(cx, "trip-bring-home");
+    for running in [true, false] {
+        devbox.set_running(SESSION, running);
+        read_again(&workspace, cx);
+        assert!(shown(cx, "session-said-ses_signup-devbox"));
+        for card in ["trip-home", "trip-ask", "trip-going", "trip-there", "project-place"] {
+            assert!(!shown(cx, card), "{card}, running: {running}");
+        }
+    }
+}
+
+/// Picking home in Runs on brings it home, and what came with it is said there.
+#[gpui::test]
+fn picking_home_in_runs_on_brings_it_home(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = next_morning(cx, json!([{ "id": "ses_dark", "title": "Dark mode", "working": false }]));
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    pick_home(cx);
     assert_eq!(
         moves(&devbox),
         [json!({ "kind": "chat", "id": SESSION, "to": "key_stand_in", "receipt": true, "project": true, "with": ["ses_dark"] })],
         "asked of the computer it's on; the one that rests in that folder comes too, unasked",
     );
-    assert!(shown(cx, "trip-going") && !shown(cx, "trip-home"));
+    assert!(shown(cx, "trip-going"));
 
     stand_in.set_project(SESSION, None);
     stand_in.set_landing(SESSION, Some(landed()));
@@ -318,39 +329,86 @@ fn landed() -> Value {
 
 /// Another session at work there: it's asked about, as when leaving.
 #[gpui::test]
-fn bringing_home_asks_about_another_at_work_there(cx: &mut TestAppContext) {
-    let (stand_in, _, cx) = next_morning(cx, json!([{ "id": "ses_dark", "title": "Dark mode", "working": true }]), away("changed", true));
+fn coming_home_asks_about_another_at_work_there(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = next_morning(cx, json!([{ "id": "ses_dark", "title": "Dark mode", "working": true }]));
     let devbox = stand_in.peer_box("key_devbox").unwrap();
-    click(cx, "trip-bring-home");
+    pick_home(cx);
     assert!(shown(cx, "trip-ask") && moves(&devbox).is_empty());
     click(cx, "trip-others");
     click(cx, "trip-go");
     assert_eq!(moves(&devbox)[0]["with"], json!([]));
 }
 
-/// Home doesn't answer, it still works, or nothing's known yet: no way home is offered that isn't one.
+/// Home doesn't answer: Runs on says so under it, and it can't be picked.
 #[gpui::test]
-fn bring_home_is_offered_only_where_it_can_come(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = next_morning(cx, json!([]), away("changed", false));
+fn home_that_cant_be_reached_says_so_in_runs_on(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = next_morning(cx, json!([]));
     let devbox = stand_in.peer_box("key_devbox").unwrap();
-    assert!(shown(cx, "trip-home"));
-    click(cx, "trip-bring-home");
-    assert!(moves(&devbox).is_empty() && devbox.seen_at("GET", "kuvo/moves/places").is_empty());
-    for state in ["working", "unknown", "same"] {
-        says(&workspace, &stand_in, away(state, true), cx);
-        assert!(!shown(cx, "trip-home"), "{state}");
+    let why = "Studio Mac isn’t connected.";
+    devbox.trip_refused("key_stand_in", why);
+    pick_home(cx);
+    assert!(shown(cx, &format!("menu-failed-{why}")));
+    assert!(moves(&devbox).is_empty() && !shown(cx, "trip-going"));
+}
+
+/// Files that stayed behind are named once it's there, only where there are any.
+#[gpui::test]
+fn what_stayed_behind_is_named_once_it_is_there(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(alone()));
+    let (workspace, cx) = open(cx, &stand_in);
+    for (stays, named) in [(json!({ "files": [".env", "assets/latest"], "count": 2 }), true), (Value::Null, false), (json!({ "files": [], "count": 0 }), false)] {
+        // (Each time it leaves from here, as the first time.)
+        stand_in.set_facts(SESSION, |facts| {
+            let facts = facts.as_object_mut().unwrap();
+            facts.remove("on");
+            facts.remove("home");
+        });
+        workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+        cx.run_until_parked();
+        read_again(&workspace, cx);
+        click(cx, "runs-on-chip");
+        click(cx, "menu-item-devbox");
+        stand_in.trip_ends(json!({ "state": "done", "title": "You can close your laptop", "message": "Claude Code keeps working on devbox.", "stays": stays }));
+        read_receipt(&workspace, cx);
+        assert!(shown(cx, "trip-there"));
+        assert_eq!(shown(cx, "trip-stays"), named, "{stays}");
+    }
+}
+
+/// The others are counted with their names under it; one is named in the words themselves. However
+/// long a name is, it stays inside the card.
+#[gpui::test]
+fn the_question_says_which_other_sessions_go(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    let (_, cx) = open(cx, &stand_in);
+    let ask = |cx: &mut VisualTestContext| {
+        click(cx, "runs-on-chip");
+        click(cx, "menu-item-devbox");
+    };
+    ask(cx);
+    assert!(shown(cx, "trip-names") && !shown(cx, "trip-more-names"));
+    click(cx, "trip-no");
+    let long = "Rework the settings page so that every section can be found by its own words, in light and in dark, and on a narrow window as well";
+    let others = |count: usize| {
+        let sessions: Vec<Value> = (0..count).map(|at| json!({ "id": format!("ses_{at}"), "title": long, "working": true })).collect();
+        json!({ "name": "Website", "sessions": sessions, "stops": [] })
+    };
+    cx.simulate_resize(size(px(720.), px(900.)));
+    for (count, names, more) in [(1, false, false), (4, true, false), (9, true, true)] {
+        stand_in.set_trip_project(others(count));
+        ask(cx);
+        assert_eq!((shown(cx, "trip-names"), shown(cx, "trip-more-names")), (names, more), "{count}");
+        let card = bounds(cx, "trip-ask").unwrap();
+        for part in ["trip-others-label", "trip-names"] {
+            assert!(bounds(cx, part).is_none_or(|part| part.right() <= card.right() && part.bottom() <= card.bottom()), "{part} of {count}");
+        }
+        click(cx, "trip-no");
     }
 }
 
 fn read_again(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |workspace, cx| workspace.read_open_at_once(SESSION, cx));
     cx.run_until_parked();
-}
-
-fn says(workspace: &Entity<Workspace>, stand_in: &StandIn, project: Value, cx: &mut VisualTestContext) {
-    stand_in.set_project(SESSION, Some(project.clone()));
-    stand_in.peer_box("key_devbox").unwrap().set_project(SESSION, Some(project));
-    read_again(workspace, cx);
 }
 
 /// Home with Undo, which takes it out of the folder again, and Put Back.

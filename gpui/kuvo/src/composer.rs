@@ -1127,7 +1127,9 @@ impl Composer {
         let goes = self.goes.clone()?;
         let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id.clone());
         let computer = self.session_runs_on();
-        let here = self.runs_on.iter().find(|row| row.here && self.home.here()).map(|row| row.computer.id.clone());
+        // (Whether this window's own box is this computer's is the moves' to say: in a session that's
+        // away, `home` is the box it's on.)
+        let here = self.runs_on.iter().find(|row| row.here).map(|row| row.computer.id.clone());
         Some(move |window: &mut Window, cx: &mut App| {
             crate::moves::MovesView::runs_on_menu(&goes.moves, target.clone(), goes.source.clone(), computer.clone(), here.clone(), window, cx)
         })
