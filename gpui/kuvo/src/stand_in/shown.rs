@@ -51,6 +51,7 @@ pub(super) fn complete(session: &str, at: usize, mut ask: Value) -> Value {
         _ => {
             fill("about", if proposal["destructive"] == true { json!("delete") } else if proposal.is_object() { proposal["kind"].clone() } else { json!("other") });
             fill("line", if proposal.is_object() { proposal["line"].clone() } else { ask["message"].clone() });
+            fill("why", proposal["reason"].clone());
         }
     }
     fill("title", ask["title"].clone());

@@ -296,7 +296,7 @@ impl AskCard {
         let mut says = self.says();
         // One of several, opened: it's drawn as a card of its own, with the answers to all of them.
         let one = self.proposing.as_ref()?.row.as_ref().and_then(|row| all.of_row(row));
-        if one.is_some() { (says.line, says.note) = (None, None); }
+        if one.is_some() { (says.line, says.why, says.note) = (None, None, None); }
         let opened = one.is_some();
         let proposal = one.unwrap_or_else(|| Proposal { changes: if all.rows.is_empty() { all.changes.clone() } else { Vec::new() }, ..all.clone() });
         // (Its own name, where no field of it is that.)

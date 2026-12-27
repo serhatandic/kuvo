@@ -2,7 +2,7 @@
 //! for the Vault, a page's code, an integration's form, and what an agent proposes. Four parts,
 //! always in this order:
 //!
-//! - the head: who or what asks ([`AskLead`]), the ask, a line under it, and at its end "Waits for
+//! - the head: who or what asks ([`AskLead`]), the ask, a line under it, the asker's own reason, and at its end "Waits for
 //!   you" where something stands still until it's answered, which of several it is, and the fold;
 //! - what it's about: a command, the lines that differ, a text, facts ([`AskFact`]) or rows
 //!   ([`AskRow`]);
@@ -181,6 +181,8 @@ pub struct AskFrame {
     lead: AskLead,
     title: AnyElement,
     line: Option<SharedString>,
+    /// The asker's own words, and the same with whose they are.
+    reason: Option<(SharedString, SharedString)>,
     waits: bool,
     end: Vec<AnyElement>,
     parts: Vec<Part>,
@@ -202,7 +204,7 @@ impl AskFrame {
     /// ([`crate::TextField::inline`]).
     pub fn new(id: impl Into<SharedString>, lead: impl Into<AskLead>, title: impl IntoElement) -> Self {
         Self {
-            id: id.into(), lead: lead.into(), title: title.into_any_element(), line: None, waits: false, end: Vec::new(),
+            id: id.into(), lead: lead.into(), title: title.into_any_element(), line: None, reason: None, waits: false, end: Vec::new(),
             parts: Vec::new(), said: Vec::new(), technical: None, working: None, aside: None, actions: Vec::new(), most: None, long: false, scroll: None, lifted: false, focused: false,
         }
     }
@@ -210,6 +212,13 @@ impl AskFrame {
     /// Who asks and why, or what it is ("New skill"), under its title.
     pub fn line(mut self, line: Option<impl Into<SharedString>>) -> Self {
         self.line = line.map(Into::into).filter(|line| !line.trim().is_empty());
+        self
+    }
+
+    /// Why `asker` asks, in its own words: two quiet lines at most, apart from the card's own line
+    /// over them. All of it, and whose words they are, shows on hover and is read out.
+    pub fn reason(mut self, asker: &str, why: Option<&str>) -> Self {
+        self.reason = why.map(|why| (why.to_owned().into(), format!("{asker} says: {why}").into()));
         self
     }
 
@@ -349,11 +358,27 @@ impl RenderOnce for AskFrame {
                     .min_w_0()
                     .when(gives, |d| d.self_stretch().min_h_0().flex().flex_col())
                     // (One line alone sits at the middle of its tile.)
-                    .when(self.line.is_none(), |d| d.pt(space::S1))
+                    .when(self.line.is_none() && self.reason.is_none(), |d| d.pt(space::S1))
                     .child(div().w_full().min_w_0().when(gives, |d| d.min_h_0().flex().flex_col()).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
                     .children(self.line.map(|line| {
                         let selector = named("line");
                         div().flex_none().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)
+                    }))
+                    .children(self.reason.map(|(why, said)| {
+                        let selector = named("reason");
+                        div()
+                            .id(SharedString::from(selector.clone()))
+                            .debug_selector(move || selector)
+                            .role(Role::Label)
+                            .aria_label(said.clone())
+                            .flex_none()
+                            .mt(space::S1_5)
+                            .text_ui(TypeSize::Small)
+                            .text_color(c.text_muted)
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(why)
+                            .tooltip(move |_, cx| crate::menu::Tooltip::label(said.clone()).build(cx))
                     })),
             )
             .when(waits.is_some() || !self.end.is_empty(), |d| {

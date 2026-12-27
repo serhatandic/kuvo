@@ -81,6 +81,8 @@ mod everywhere;
 mod every_updates;
 #[path = "shots/project_starts.rs"]
 mod project_starts;
+#[path = "shots/reasons.rs"]
+mod reasons;
 #[path = "shots/permissions.rs"]
 mod every_permission;
 #[path = "shots/own.rs"]
@@ -7112,13 +7114,13 @@ macro_rules! setup_screens {
 }
 
 fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
-    SCREENS.iter().chain(project_starts::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
+    SCREENS.iter().chain(project_starts::SCREENS).chain(reasons::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
 }
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), SCREENS.len() + project_starts::SCREENS.len());
-    for screen in SCREENS.iter().chain(project_starts::SCREENS) {
+    assert_eq!(screens(&[]).count(), SCREENS.len() + project_starts::SCREENS.len() + reasons::SCREENS.len());
+    for screen in SCREENS.iter().chain(project_starts::SCREENS).chain(reasons::SCREENS) {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
         assert!(std::ptr::eq(found.next().unwrap(), screen), "{}", screen.slug);
@@ -7931,6 +7933,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
             },
+            _ if screen.slug.starts_with("reason-") => reasons::stage(&stand_in, screen.slug),
             _ if screen.slug.starts_with("asking-over-") => stage_over(&stand_in, screen.slug),
             "question-low" | "question-long" | "question-long-low" | "question-title-low" => stage_question(&stand_in, screen.slug),
             "asking-folded" => {
