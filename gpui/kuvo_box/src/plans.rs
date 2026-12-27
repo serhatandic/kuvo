@@ -645,8 +645,11 @@ pub const EXPORT_FILE: &str = "rental.export.file";
 impl BoxClient {
     /// Streams rental `id`'s export into `into` as its box sends it (every chunk checked there, the
     /// archive's end last); `hold` gets what stops it. How many bytes came.
-    pub fn export_rental(&self, id: &str, into: &mut dyn std::io::Write, hold: &dyn Fn(crate::transport::Closer) -> bool) -> Result<u64> {
-        let mut stream = self.open(&Request::get(format!("kuvo/account/rentals/{}/export/file", crate::paths::segment(id))), hold)?;
+    pub fn export_rental(&self, id: &str, folder: &std::path::Path, into: &mut dyn std::io::Write, hold: &dyn Fn(crate::transport::Closer) -> bool) -> Result<u64> {
+        let free = kuvo_os::platform::available_space(folder).map_err(|error| Error::Unreachable(error.to_string()))?;
+        let request = Request::get(format!("kuvo/account/rentals/{}/export/file", crate::paths::segment(id)))
+            .header("x-kuvo-export-space", free.to_string());
+        let mut stream = self.open(&request, hold)?;
         if !(200..300).contains(&stream.status) {
             let mut body = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut stream.reader, 64 * 1024), &mut body);
