@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo checks the final write and file size before keeping a local sandbox export.
+
 - A temporary “not found” answer no longer makes a sandbox disappear during export.
 
 - A sandbox that failed to start can no longer join your setup while it’s being removed.

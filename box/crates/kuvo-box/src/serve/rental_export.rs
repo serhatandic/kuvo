@@ -215,32 +215,35 @@ impl Download {
         let job = async {
             if layered {
                 let rebuilt = self.rebuild(home, cancel.clone(), None, |_, _| {}).await?;
-                layers::room(home, rebuilt.size)?;
+                let expected = rebuilt.size;
+                layers::room(home, expected)?;
                 let (file, staged) = tempfile::NamedTempFile::new_in(folder.path())?.into_parts();
                 let mut file = tokio::fs::File::from_std(file);
                 use futures_util::StreamExt;
                 let mut data = std::pin::pin!(rebuilt.stream());
                 while let Some(part) = data.next().await { file.write_all(&part?).await?; }
                 file.write_all(&[0; 1024]).await?;
-                file.sync_all().await?;
+                sync_export(&mut file, expected).await?;
                 drop(file);
                 return staged.persist(folder.path().join("Sandbox.tar")).map_err(|error| error.error);
             }
             for i in 0..self.manifest.entries.len() {
                 let entry = &self.manifest.entries[i];
+                let expected = entry.size;
                 let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(folder.path().join(&entry.name)).await?;
                 for j in 0..entry.chunks.len() {
                     let (response, chunk) = self.open(i, j).await?;
                     let (bytes, digest) = transfer(response, &mut file, chunk.size).await?;
                     if bytes != chunk.size || digest != chunk.sha256 { return Err(invalid()); }
                 }
-                file.sync_all().await?;
+                sync_export(&mut file, expected).await?;
             }
             // Do not retain signed URLs. The verified files are exported data, not backups.
             tokio::fs::write(folder.path().join("README.txt"), README).await?;
             Ok::<_, io::Error>(())
         };
         tokio::select! { result = job => result?, () = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted,"Export cancelled")) }
+        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
         Ok((folder.keep(), files))
     }
 }
@@ -757,4 +760,20 @@ mod tests {
         assert_eq!(size(880_000_000), "880 MB");
         assert_eq!(size(512), "512 bytes");
     }
+}
+
+async fn sync_export(file: &mut tokio::fs::File, expected: u64) -> io::Result<()> {
+    file.flush().await?;
+    file.sync_all().await?;
+    if file.metadata().await?.len() != expected { return Err(invalid()); }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deferred_write_error_prevents_publication() {
+    // The last write is buffered by Tokio. A sync of the descriptor alone can succeed.
+    let staged = tempfile::NamedTempFile::new().unwrap();
+    let mut file = tokio::fs::File::open(staged.path()).await.unwrap();
+    let written = file.write_all(&[0; 1024]).await;
+    assert!(written.is_err() || sync_export(&mut file, 1024).await.is_err());
 }
