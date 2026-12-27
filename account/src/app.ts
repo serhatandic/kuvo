@@ -22,6 +22,7 @@ import {
 } from "./billing.ts";
 import { SANDBOX_PAID_PATH } from "./config.ts";
 import { mainComputerSeen, Rentals } from "./rentals.ts";
+import { alertOverdue } from "./rental-checks.ts";
 import { refundFailedRentals, undoDoubledLicences } from "./refunds.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
@@ -603,6 +604,7 @@ export async function createService(deps: Deps): Promise<Service> {
       notifyWaitlist(deps);
       await renewGrants(deps);
       await endCancelledSandboxes(deps);
+      alertOverdue(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
       if (rentals) await refundFailedRentals(deps);

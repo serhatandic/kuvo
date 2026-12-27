@@ -76,19 +76,27 @@ once Creem confirms it); a granted one is tried again when the account service r
 call boat refuses for good pauses boat too, and the admin is mailed what was refused. Paid ones that can't be made for two different accounts within a day pause every provider until the admin ends it (a run of failures: `checkFailureRun` in `account/src/pauses.ts`). Keep the machine and account keys separate
 (`BOAT_API_KEY` and `BOAT_ACCOUNT_KEY`). See [rental settings](../../account/README.md#rented-computers-on-boatdev).
 
-For a sandbox, `subscriptions.period_end` tracks confirmed paid time. The rules in
-`account/src/rental-term.ts` distinguish a lapse in confirmation from a plan
-ending. A lapse stops work while the account service checks again. The three
-export days start once the service knows the plan ended and the disk has stopped.
-Before requesting deletion for expiry, `confirmRentalEnd` checks the subscription,
-its payments and any outstanding replacement checkouts. An uncertain answer
-keeps the disk. Grants and a single canceled unit have local end dates. After
-a delete request, a machine read must show that ID canceled, or a missing-ID
-response must agree with a complete machine list.
+For a rental, `subscriptions.period_end` is the latest end confirmed by a settled
+payment or an active subscription. Only a reversal cuts it short. The dates
+on an unpaid invoice or a scheduled cancellation cannot extend it. Work stops
+at the last confirmed boundary while the account service checks again.
 
-If the last heartbeat still says this computer
-is main, erasure can wait up to seven more days for handover. A chargeback or explicit
-erase bypasses that hold. See `account/src/rentals.ts` before changing expiry.
+`diskDecision` in `account/src/rental-term.ts` controls retention. The three
+export days start at the first observed end with a known machine, a confirmed
+stop and a usable export manifest. Only that instant goes in `rentals.ended_at`.
+A renewal withdraws the offer. After the window there is a further day before
+a fresh billing check can authorize deletion. A main computer can be held for
+handover for up to seven days after the window. Neither a refund nor an
+administrative revoke bypasses retention.
+
+`confirmRentalEnd` reads the subscription, settled transactions and outstanding
+replacement checkouts. Grants have local billing records. Canceling one unit
+requires evidence that the remaining bill covers only its siblings or has ended.
+A queued read vetoes the decision. Rechecking the disk and writing the removal
+intent happen in the same transaction on the billing queue. A machine read
+must show that ID canceled, or a missing-ID response must agree with a complete,
+consistent list. Unresolved checks survive restart in `rental_checks`. Retries
+back off to six hours, with one operator alert after 14 days per unresolved case.
 
 **Export Data.** The service asks for the latest completed snapshot of the stopped
 machine. Only the signed-in holder of the buying setup gets the sealed download's

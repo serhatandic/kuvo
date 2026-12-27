@@ -17,10 +17,11 @@ import { ApiError, type ErrorCode } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLAN_IDS, PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, renewingSandboxes, requestErase, reservationOf, resumable, salesState, upgradeRoom, type HoldView, type ReservationView } from "./sales.ts";
+import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, renewingSandboxes, reservationOf, resumable, salesState, upgradeRoom, type HoldView, type ReservationView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSandbox, cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
-import { subscriptionTerm, rentalTerm } from "./rental-term.ts";
+import { resolved } from "./rental-checks.ts";
+import { ledger, subscriptionTerm, rentalTerm } from "./rental-term.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
 import { afterCheckout, afterDispute, raiseAlert } from "./spikes.ts";
 import { post } from "./outbox.ts";
@@ -222,7 +223,7 @@ export function checkoutState(deps: Deps, who: Signedin, id: string): { id: stri
 
 /** Whether a checkout was ever paid, by its request id. */
 function charged(deps: Deps, requestId: string): boolean {
-  return !!deps.db.get("SELECT 1 FROM subscriptions WHERE request_id = ?1 AND paid = 1", requestId);
+  return !!deps.db.get("SELECT 1 FROM subscriptions WHERE request_id = ?1 AND CASE WHEN kind='sandbox' THEN period_end IS NOT NULL ELSE paid=1 END", requestId);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -277,7 +278,7 @@ const RENEWAL_SLACK_MS = HOUR;
  * checkout when the caller already matched it (a completed checkout read back). Returns what to do
  * once committed; a subscription that isn't ours is logged and left alone.
  */
-function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string | null, verifiedUntil: number | null = null): Effect[] {
+function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string | null, verifiedUntil: number | null = null, reversed = false): Effect[] {
   const now = deps.clock.now();
   const effects: Effect[] = [];
   deps.db.transaction(() => {
@@ -304,7 +305,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       return;
     }
 
-    const rental = product.kind === "sandbox" ? subscriptionTerm(sub, known?.period_end ?? verifiedUntil, now) : null;
+    const rental = product.kind === "sandbox" ? subscriptionTerm(sub, known?.period_end ?? null, now, verifiedUntil, reversed) : null;
     deps.db.run(
       `INSERT INTO subscriptions (id, account_id, request_id, kind, product_id, status, period_start, period_end, checked_at, created_at, paid, units)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)
@@ -319,18 +320,17 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       sub.periodStart,
       rental ? rental.periodEnd : sub.periodEnd,
       now,
-      // (Kept once it's so. A trial, or a first payment that failed, has paid nothing, also once it's canceled.
-      // One first heard of as canceled may have been charged, so it counts as paid.)
-      sub.status === "active" || sub.status === "scheduled_cancel" || (sub.status === "canceled" && !known) ? 1 : 0,
+      // Only licences still use the legacy paid flag for checkout display.
+      rental ? Number(rental.periodEnd !== null) : sub.status === "active" || sub.status === "scheduled_cancel" || (sub.status === "canceled" && !known) ? 1 : 0,
       sub.units,
     );
     deps.db.run("UPDATE accounts SET creem_customer_id = ?2 WHERE id = ?1 AND creem_customer_id IS NULL", checkout.account_id, sub.customerId);
 
     const wasRunning = known ? runs({ status: known.status, periodEnd: known.period_end }, now) : false;
     const isRunning = rental ? rental.state !== "ended" : runs(sub, now);
-    const isPaidUp = rental ? rental.confirmed : paidUp(sub, now);
+    const isPaidUp = rental ? rental.state === "paid" : paidUp(sub, now);
     // Paid for the first time, or for another period, by what we knew.
-    const newlyPaid = !known || !paidUp({ status: known.status, periodEnd: known.period_end }, now) || known.period_end !== sub.periodEnd;
+    const newlyPaid = rental?.renewed ?? false;
     // A change Creem was being asked for has happened, whoever finds out.
     const change = changeOf(deps, sub.id);
     if (change && (happened(change, sub) || !isRunning)) endChange(deps, change, sub);
@@ -358,7 +358,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
           }
           return;
         }
-        recordSale(deps, checkout.hold_id, sub.periodStart);
+        recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
         // (None: what it was to bring back is gone, which the owner hears of below.)
@@ -367,7 +367,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       // A sold hold can lose its sandbox to a later subscription, or be paid
       // too late to restore its disk. A renewal after erasure has the same problem.
       const checkCoverage = () => {
-        if (!isPaidUp || !hold || deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
+        if (!isPaidUp || sub.status === "canceled" || !hold || deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
         const live = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes WHERE subscription_id = ? AND state = 'live'", sub.id)!.n;
         const renewing = renewingSandboxes(deps, sub.id).length;
         const billed = sub.units ?? known?.units ?? hold.quantity;
@@ -398,7 +398,8 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         // One cancelled by itself keeps its plan to its own end, and isn't part of what the others renew.
         if (sandbox.ends_at === null) plan = applyPlan(deps, sandbox, product, sub, known?.period_end ?? null);
         else plan ??= sandbox.plan;
-        const goesOn = isRunning && (sandbox.ends_at === null || sandbox.ends_at > now);
+        const failed = deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND refund IN ('due','done','nothing')", sandbox.id);
+        const goesOn = isRunning && !failed && (sandbox.ends_at === null || sandbox.ends_at > now);
         if (sandbox.ends_at === null && PLANS[plan].units < PLANS[sandbox.plan].units) freed = true;
 
         if (sandbox.ended_reason === "chargeback") {
@@ -411,10 +412,15 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
           deps.db.run("UPDATE sandboxes SET state = 'live', ended_at = NULL, ended_reason = NULL WHERE id = ?1", sandbox.id);
         } else if (!goesOn && sandbox.state === "live") {
           endSandbox(deps, sandbox.id, "plan_ended");
+          resolved(deps, sandbox.id, "disk");
           freed = true;
           ended ??= sandbox.id;
         }
-        if (goesOn && isPaidUp) {
+        // A newly discovered paid period invalidates the old offer even
+        // if this read came so late that the period itself is already over.
+        if (sandbox.ended_reason !== "chargeback" && ((goesOn && isPaidUp) ||
+            (newlyPaid && sandbox.ends_at === null))) {
+          resolved(deps, sandbox.id, "disk");
           deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at IS NOT NULL",
             sandbox.id);
         }
@@ -649,11 +655,14 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
 
   // Read back first (Creem is the truth, and the signature has no timestamp); a failure here
   // answers 503 and Creem tries again later.
-  const effects = await oneAtATime(deps, subscriptionId, async (): Promise<Effect[] | null> => {
+  const read = () => oneAtATime(deps, subscriptionId, async (): Promise<Effect[] | null> => {
     let sub: CreemSubscription;
     let requestId: string | null = null;
+    let until: number | null = null;
     try {
       sub = await deps.creem.subscription(subscriptionId);
+      if (sub.id !== subscriptionId) throw new Error("Subscription mismatch");
+      if (eventType !== "refund.created" && eventType !== "dispute.created") until = await transactionEnd(deps, sub);
       if (checkoutId) {
         const checkout = await deps.creem.checkout(checkoutId);
         const ours = deps.db.get<{ request_id: string }>("SELECT request_id FROM checkouts WHERE creem_checkout_id = ?1", checkout.id);
@@ -667,19 +676,26 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
     }
     return deps.db.transaction(() => {
       if (!record()) return null;
-      const applied = applySubscription(deps, sub, requestId);
-      if (eventType === "dispute.created" && disputeId) applied.push(...applyDispute(deps, disputeId, sub.id));
       const refund = object as Json;
       const transaction = refund.transaction as Json | undefined;
-      if (eventType === "refund.created" && sub.status === "canceled" && refund.status === "succeeded" &&
+      const fullRefund = eventType === "refund.created" && sub.status === "canceled" && refund.status === "succeeded" &&
           transaction?.subscription === sub.id && transaction.status === "refunded" &&
           typeof transaction.amount_paid === "number" && transaction.amount_paid > 0 &&
-          typeof transaction.refunded_amount === "number" && transaction.refunded_amount >= transaction.amount_paid) {
-        for (const { id } of deps.db.all<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", sub.id)) requestErase(deps, id);
-      }
+          typeof transaction.refunded_amount === "number" && transaction.refunded_amount >= transaction.amount_paid;
+      const applied = applySubscription(deps, sub, requestId, until, fullRefund || eventType === "dispute.created");
+      if (eventType === "dispute.created" && disputeId) applied.push(...applyDispute(deps, disputeId, sub.id));
       return applied;
     });
   });
+  // A replacement has a new subscription ID, but it still owns the old
+  // disk. Join that queue first, before any network read. The event only
+  // selects a queue. The checkout and subscription are still read back.
+  const request = ((object as Json).metadata as Json | undefined)?.kuvoRequestId;
+  const original = deps.db.get<{id:string}>(`SELECT s.subscription_id AS id FROM checkouts c
+    JOIN holds h ON h.id=c.hold_id JOIN sandboxes s ON s.id=h.resumes
+    WHERE h.state<>'sold' AND (c.creem_checkout_id=? OR c.request_id=?)`,
+    checkoutId ?? null, typeof request === "string" ? request : null)?.id;
+  const effects = await (original && original !== subscriptionId ? oneAtATime(deps, original, read) : read());
   if (effects === null) return "repeat";
   await runEffects(deps, effects);
   return "applied";
@@ -694,10 +710,10 @@ const readBacks = new WeakMap<Deps, Map<string, Promise<void>>>();
  * last applied is the newest Creem gave, whatever order events and answers arrive in: a slow
  * answer from before a cancel can't land after it and bring the sandbox back.
  */
-async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: () => Promise<T>): Promise<T> {
+async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: (last: () => boolean) => Promise<T>): Promise<T> {
   let lines = readBacks.get(deps);
   if (!lines) readBacks.set(deps, (lines = new Map()));
-  const mine = (lines.get(subscriptionId) ?? Promise.resolve()).then(work);
+  const mine: Promise<T> = (lines.get(subscriptionId) ?? Promise.resolve()).then(() => work(() => lines.get(subscriptionId) === done));
   const done = mine.then(
     () => {},
     () => {},
@@ -775,11 +791,11 @@ export async function endSubscriptionNow(deps: Deps, subscriptionId: string): Pr
 type Apply = (sub: CreemSubscription, requestId?: string, verifiedUntil?: number | null) => void;
 
 /** `work` on a subscription, in turn. What it applied is followed up, even if it fails after. */
-async function inTurn<T>(deps: Deps, subscriptionId: string, work: (apply: Apply) => Promise<T>): Promise<T> {
+async function inTurn<T>(deps: Deps, subscriptionId: string, work: (apply: Apply, last: () => boolean) => Promise<T>): Promise<T> {
   const effects: Effect[] = [];
   try {
-    return await oneAtATime(deps, subscriptionId, () =>
-      work((sub, requestId, verifiedUntil) => { effects.push(...applySubscription(deps, sub, requestId ?? null, verifiedUntil)); }));
+    return await oneAtATime(deps, subscriptionId, last =>
+      work((sub, requestId, verifiedUntil) => { effects.push(...applySubscription(deps, sub, requestId ?? null, verifiedUntil)); }, last));
   } finally {
     await runEffects(deps, effects);
   }
@@ -1293,55 +1309,57 @@ export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
 // ---------------------------------------------------------------------------------------------
 // The minute job
 
-/**
- * Last check before requesting irreversible deletion, independent of hourly
- * polling. A payment can be on this subscription or a replacement checkout.
- * Apply fresh answers on the same serial queue as the webhook. The caller
- * rechecks the disk, owner subscription and window after all awaits.
- */
-export async function confirmRentalEnd(deps: Deps, sandboxId: string, subscriptionId: string): Promise<boolean> {
-  const plan = deps.db.get<{ grant_id: string | null; ends_at: number | null; account_id: string }>(
-    `SELECT sub.grant_id, s.ends_at, s.account_id FROM sandboxes s JOIN subscriptions sub ON sub.id = s.subscription_id
-     WHERE s.id = ? AND sub.id = ? AND s.state='ended'`, sandboxId, subscriptionId);
-  if (!plan || (plan.ends_at !== null && plan.ends_at > deps.clock.now())) return false;
+async function transactionEnd(deps: Deps, sub: CreemSubscription) {
+  if ((sub.status === "active" && sub.periodEnd !== null) || productFor(deps.config, sub.productId)?.kind !== "sandbox") return null;
+  return ledger(await deps.creem.payments(sub.customerId), sub.id).until;
+}
 
-  const check = (id: string, request?: string) => inTurn(deps, id, async apply => {
-    const current = await deps.creem.subscription(id);
-    if (current.id !== id || productFor(deps.config, current.productId)?.kind !== "sandbox" ||
-        (current.metadata.kuvoAccountId !== undefined && current.metadata.kuvoAccountId !== plan.account_id)) return false;
-    apply(current, request);
-    if (subscriptionTerm(current, null, deps.clock.now()).state !== "ended") return false;
-    // The transaction can become visible before the subscription advances.
-    // That discrepancy holds the disk, but only a confirmed plan allows work.
-    const known = deps.db.get<{ period_end: number | null }>(
-      "SELECT period_end FROM subscriptions WHERE id=? AND account_id=?", id, plan.account_id);
-    if (!known) return false;
-    const payments = (await deps.creem.payments(current.customerId)).filter(p => p.subscriptionId === id);
-    if (!payments.length) return false;
-    return !payments.some(payment => payment.status === "pending" ||
-      ((payment.status === "paid" || payment.status === "partialRefund") &&
-        (payment.periodEnd === null || payment.periodEnd > (known.period_end ?? deps.clock.now()))));
-  });
-
-  // Grants and a single unit removed from a shared subscription end locally.
-  if (plan.grant_id === null && plan.ends_at === null && !await check(subscriptionId)) return false;
-  const replacements = deps.db.all<{ id: string; checkout: string | null; created_at: number }>(
-    `SELECT h.id, c.creem_checkout_id AS checkout, h.created_at FROM holds h LEFT JOIN checkouts c ON c.request_id=h.id
-     WHERE h.resumes=? AND h.state<>'sold' AND h.grant_id IS NULL`, sandboxId);
-  for (const row of replacements) {
-    // The checkout request itself may still be in flight.
-    if (!row.checkout) {
-      if (row.created_at + CHECKOUT_WAIT > deps.clock.now()) return false;
-      continue;
+// An expired reservation says nothing about the checkout. Even a very old
+// checkout must have a final answer. After 14 days the operator is alerted.
+async function checkReplacements(deps: Deps, sandbox: string, original: string) {
+  const rows = deps.db.all<{id:string; checkout:string|null}>(
+    `SELECT h.id,c.creem_checkout_id AS checkout FROM holds h LEFT JOIN checkouts c ON c.request_id=h.id
+     WHERE h.resumes=? AND h.state<>'sold' AND h.grant_id IS NULL`, sandbox);
+  let clear = true;
+  for (const row of rows) {
+    const checkout = row.checkout && await deps.creem.checkout(row.checkout).catch(() => null);
+    if (!checkout || checkout.id !== row.checkout || checkout.requestId !== row.id) { clear = false; continue; }
+    if (checkout.status === "expired" && !checkout.subscriptionId) continue;
+    clear = false;
+    const id = checkout.subscriptionId;
+    if (checkout.status === "completed" && id && id !== original) {
+      await inTurn(deps, id, async apply => {
+        const current = await deps.creem.subscription(id);
+        if (current.id === id) apply(current, row.id, await transactionEnd(deps, current));
+      });
     }
-    const checkout = await deps.creem.checkout(row.checkout);
-    if (checkout.id !== row.checkout || checkout.requestId !== row.id || checkout.status === "processing") return false;
-    if (checkout.status === "pending" && row.created_at + CHECKOUT_WAIT > deps.clock.now()) return false;
-    if (checkout.status === "completed") {
-      if (!checkout.subscriptionId || !await check(checkout.subscriptionId, row.id)) return false;
-    } else if (checkout.subscriptionId) return false;
   }
-  return true;
+  return clear;
+}
+
+// No permission escapes the queue. The last-reader test, disk check and
+// durable decision are synchronous inside one SQLite transaction.
+export async function confirmRentalEnd(deps: Deps, sandbox: string, id: string, decide: (started: number) => boolean) {
+  return inTurn(deps, id, async (apply, last) => {
+    const started = deps.clock.now();
+    const plan = deps.db.get<{grant_id:string|null; ends_at:number|null; account_id:string; status:CreemStatus; period_end:number|null}>(
+      `SELECT sub.grant_id,s.ends_at,s.account_id,sub.status,sub.period_end FROM sandboxes s
+       JOIN subscriptions sub ON sub.id=s.subscription_id WHERE s.id=? AND sub.id=? AND s.state='ended'`, sandbox, id);
+    if (!plan || !await checkReplacements(deps, sandbox, id)) return false;
+    if (plan.grant_id === null) {
+      const current = await deps.creem.subscription(id);
+      if (current.id !== id || productFor(deps.config, current.productId)?.kind !== "sandbox" ||
+          (current.metadata.kuvoAccountId !== undefined && current.metadata.kuvoAccountId !== plan.account_id)) return false;
+      const charges = ledger(await deps.creem.payments(current.customerId), id);
+      apply(current, undefined, charges.until);
+      if (!charges.complete) return false;
+      const term = subscriptionTerm(current, plan.period_end, deps.clock.now(), charges.until);
+      // A continuing shared subscription only covers the remaining units.
+      if (term.state !== "ended" && (plan.ends_at === null || plan.ends_at > started ||
+          current.units === null || current.units !== renewingSandboxes(deps, id).length)) return false;
+    } else if (rentalTerm(plan.status, plan.period_end, started, plan.ends_at) !== "ended") return false;
+    return deps.db.transaction(() => last() && decide(started));
+  });
 }
 
 /** Check renewing sandboxes at the end of their paid period, then retry hourly, a few per minute. */
@@ -1359,9 +1377,14 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
   await runEffects(deps, disputed.map(({ id }) => ({ kind: "end_disputed", subscriptionId: id, again: true })));
   const due = deps.db.all<{ id: string }>(
     `SELECT s.id FROM subscriptions s
-     WHERE s.grant_id IS NULL AND s.status <> 'canceled' AND (
+     WHERE s.grant_id IS NULL AND (s.kind='sandbox' OR s.status<>'canceled')
+       AND NOT EXISTS (SELECT 1 FROM sandboxes b JOIN rental_checks c ON c.sandbox_id=b.id
+         WHERE b.subscription_id=s.id AND c.task='disk' AND c.next_at>?4)
+       AND (s.status<>'canceled' OR s.period_end IS NULL OR EXISTS
+         (SELECT 1 FROM sandboxes b WHERE b.subscription_id=s.id AND b.state='live'))
+       AND (
        (s.period_end < ?1 AND s.checked_at < ?1) OR
-       (s.kind = 'sandbox' AND s.status IN ('active','past_due','scheduled_cancel') AND ((s.period_end <= ?4 AND s.checked_at < s.period_end) OR (s.period_end IS NULL AND s.checked_at < ?1))) OR
+       (s.kind = 'sandbox' AND ((s.period_end <= ?4 AND s.checked_at < s.period_end) OR (s.period_end IS NULL AND s.checked_at < ?1))) OR
        (s.kind = 'sandbox' AND (s.status = 'active' OR (s.status = 'scheduled_cancel' AND s.period_end > ?4)) AND (?3 = 'all' OR s.account_id = ?3)
         AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state <> 'sold')
         AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)) OR
@@ -1380,20 +1403,7 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
       await inTurn(deps, id, async apply => {
         const current = await deps.creem.subscription(id);
         if (current.id !== id) throw new Error("Subscription mismatch");
-        let verifiedUntil: number | null = null;
-        // Migration 35 discarded untrustworthy invoice dates. Recover any
-        // remaining paid time from settled transactions on this plan alone.
-        if (current.status === "past_due" && deps.db.get(
-          "SELECT 1 FROM subscriptions WHERE id=? AND kind='sandbox' AND paid=1 AND period_end IS NULL", id)) {
-          for (const payment of await deps.creem.payments(current.customerId)) {
-            if (payment.subscriptionId === id && payment.status === "paid" && payment.amountPaid > 0 &&
-                payment.periodStart !== null && payment.periodStart <= now && payment.periodEnd !== null &&
-                payment.periodEnd > payment.periodStart && payment.periodEnd > (verifiedUntil ?? 0)) {
-              verifiedUntil = payment.periodEnd;
-            }
-          }
-        }
-        apply(current, undefined, verifiedUntil);
+        apply(current, undefined, await transactionEnd(deps, current));
       });
     } catch (error) {
       deps.db.run("UPDATE subscriptions SET checked_at = ?2 WHERE id = ?1", id, now);

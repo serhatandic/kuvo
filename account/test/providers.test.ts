@@ -1,6 +1,6 @@
 // A second provider beside boat, through the seam alone: a stand-in in memory that can't sleep,
 // resize or export (like a dedicated machine from a pool). New rentals go to whichever provider
-// isn't paused; its machine is made, kept through the export window and released at its end.
+// isn't paused. A provider that cannot offer an export keeps the disk for review.
 import assert from "node:assert/strict";
 import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from "node:crypto";
 import { it } from "node:test";
@@ -9,7 +9,7 @@ import type {
   MachineState, ProviderAlarm, ProviderCapabilities, ProviderMachine, ProvisionRequest, ReleaseReason, SandboxProvider,
 } from "../src/providers.ts";
 import type { ExportManifest } from "../src/export-manifest.ts";
-import { admin, boat, buy, call, clock, creem, DAY, db, deliver, hold, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { admin, boat, buy, call, clock, creem, endPeriod, DAY, db, deliver, hold, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
 
 class PoolProvider implements SandboxProvider {
   readonly id = "pool";
@@ -46,7 +46,7 @@ useService({}, true, true, () => [pool = new PoolProvider()]);
 
 const providerOf = (holdId: string) => db().get<{ provider: string }>("SELECT provider FROM holds WHERE id = ?", holdId)?.provider;
 
-it("with boat paused a new rental goes to the other provider, which makes it, keeps it and releases it at its end", async () => {
+it("with boat paused a new rental goes to the other provider, which makes it, keeps it until export is possible", async () => {
   await setCapacity(20);
   const paused = await admin("POST", "/providers/boat/pauses", { reason: "moving to the pool" });
   assert.equal(paused.status, 201, paused.text);
@@ -84,15 +84,15 @@ it("with boat paused a new rental goes to the other provider, which makes it, ke
   assert.deepEqual([change.status, change.json.error], [409, "plan_change_unsupported"]);
   assert.equal(creem().calls.length, calls);
 
-  // Ended: a machine that can't sleep is kept as it is through the window, then released.
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  // Without a usable snapshot there is no export window yet.
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
-  assert.equal((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "export");
+  assert.notEqual((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "export");
   assert.deepEqual(pool.released, []);
   clock.advance(3 * DAY);
   await minuteJob();
-  assert.deepEqual(pool.released, [[machineId, "expired"]]);
-  assert.equal((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "deleted");
+  assert.deepEqual(pool.released, []);
+  assert.equal((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.exportUntil, null);
 });
 
 it("with every provider paused no sandbox is sold, but a grant and the licence still are; ending a pause opens sales again", async () => {
@@ -124,7 +124,7 @@ it("with every provider paused no sandbox is sold, but a grant and the licence s
   assert.equal(providerOf(open.json.id), "boat");
 });
 
-it("a full refund and a revoke with erase mark the machine for erasing, under the sale's provider, before any rental row exists", async () => {
+it("a full refund and a revoke with erase cannot mark the machine for erasing before any rental row exists", async () => {
   await setCapacity(20);
   const rental = (sandboxId: string) => db().get<{ provider: string; erase_requested: number }>("SELECT provider, erase_requested FROM rentals WHERE sandbox_id = ?", sandboxId);
 
@@ -134,9 +134,10 @@ it("a full refund and a revoke with erase mark the machine for erasing, under th
   const { holdId, sandboxId, subscriptionId } = await buy(token, "pro");
   assert.equal(providerOf(holdId), "pool");
   assert.equal(rental(sandboxId), undefined);
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   assert.equal((await deliver(creem().refund(subscriptionId))).status, 200);
-  assert.deepEqual({ ...rental(sandboxId) }, { provider: "pool", erase_requested: 1 });
+  await minuteJob();
+  assert.equal(rental(sandboxId)?.erase_requested, 0);
 
   // A grant (placed with boat, past its pause), revoked with erase before its rental row exists.
   const grantId = (await admin("POST", "/grants", { email: "revoked@example.com", plan: "starter" })).json.id;
@@ -147,7 +148,8 @@ it("a full refund and a revoke with erase mark the machine for erasing, under th
   const grantedSandbox: string = (await call("GET", "/v1/subscriptions", { token: granted })).json.subscriptions[0].sandbox.id;
   assert.equal(rental(grantedSandbox), undefined);
   assert.equal((await admin("POST", `/grants/${grantId}/revoke`, { erase: true })).status, 200);
-  assert.deepEqual({ ...rental(grantedSandbox) }, { provider: "boat", erase_requested: 1 });
+  await minuteJob();
+  assert.equal(rental(grantedSandbox)?.erase_requested, 0);
 });
 
 it("another provider's export reaches the box in the same shape, checked, with nothing of the provider's own", async () => {
@@ -157,9 +159,9 @@ it("another provider's export reaches the box in the same shape, checked, with n
   const { sandboxId, subscriptionId } = await buy(token, "pro");
   assert.equal((await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-pool-export" } })).status, 200);
   await minuteJob();
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
-  assert.equal((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "export");
+  assert.notEqual((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "export");
   const path = `/v1/rentals/${sandboxId}/export?format=chunks-v1`;
   assert.equal((await call("GET", path, { token })).json.error, "subscription_ended", "a provider that can't export exports nothing");
 
@@ -171,6 +173,8 @@ it("another provider's export reaches the box in the same shape, checked, with n
     { name: "notes.txt", size: 1, chunks: [{ size: 1, sha256: sha("c"), url: "https://files.example/3?sig=x" }] },
   ];
   pool.manifest = { format: "chunks-v1", entries: files.map((file) => ({ ...file, poolDisk: "disk-7" })), poolRegion: "eu" };
+  clock.advance(DAY);
+  await minuteJob();
   const exported = await call("GET", path, { token });
   assert.equal(exported.status, 200, exported.text);
   assert.deepEqual(exported.json, { format: "chunks-v1", entries: files }, "only the shape's own fields");

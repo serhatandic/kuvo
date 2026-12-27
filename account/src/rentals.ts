@@ -4,7 +4,8 @@ import { promisedMode, salesOpen, salesAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, randomId, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { CreemStatus } from "./creem.ts";
-import { rentalTerm } from "./rental-term.ts";
+import { resolved, uncertain } from "./rental-checks.ts";
+import { diskDecision, EXPORT_WINDOW, MAIN_HOLD, rentalTerm } from "./rental-term.ts";
 import type { Deps } from "./deps.ts";
 import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { checkFailureRun, pauseProvider } from "./pauses.ts";
@@ -31,14 +32,8 @@ const LEASE = 2 * HOUR;
  * heartbeat reply. Null: never (its provider can't sleep). A box that doesn't read it keeps its own.
  */
 export const IDLE_SLEEP_SECONDS = 3600;
-/** How long an ended plan's data is kept for export, from the plan's end. */
-export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
+export { EXPORT_WINDOW, MAIN_HOLD };
 const EXPORT = EXPORT_WINDOW;
-/**
- * How much longer than the export window a rental is kept while its last heartbeat says it's its
- * owner's main computer, for main to move to another of their computers; then it's erased anyway.
- */
-export const MAIN_HOLD = 7 * DAY;
 /**
  * How long a kept rental whose plan ended while it was main runs when it's started to hand main to
  * one of its owner's computers, and how long before another such start may be asked for.
@@ -135,21 +130,10 @@ export class Rentals {
   private readonly drainRefusals = new Map<string, string>();
   private readonly deps: Deps;
   private readonly providers: ProviderRegistry;
-  private readonly confirmEnd: (deps: Deps, id: string, subscription: string) => Promise<boolean>;
+  private readonly confirmEnd: (deps: Deps, id: string, subscription: string, decide: (started: number) => boolean) => Promise<boolean>;
   constructor(deps: Deps, confirmEnd: Rentals["confirmEnd"]) {
     this.confirmEnd = confirmEnd;
     this.deps = deps; this.providers = deps.providers;
-    // Earlier services started an export window even while a renewing subscription
-    // was waiting for renewal confirmation. It was never an instruction to erase.
-    deps.db.run(`UPDATE rentals SET ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0,
-        erase_requested=0, phase=CASE WHEN phase IN ('export','deleting') THEN 'sleeping' ELSE phase END
-      WHERE ended_at IS NOT NULL AND deleted_at IS NULL AND sandbox_id IN
-        (SELECT s.id FROM sandboxes s JOIN subscriptions sub ON sub.id=s.subscription_id
-         WHERE s.state='live' AND s.ends_at IS NULL AND sub.status IN ('active','past_due','scheduled_cancel'))`);
-    // Older builds counted a failed first attempt as paid. A sold hold
-    // proves a previous successful checkout even if a later renewal failed.
-    deps.db.run(`UPDATE subscriptions SET paid=0 WHERE kind='sandbox' AND paid=1 AND status IN ('past_due','unpaid','trialing')
-      AND request_id IN (SELECT id FROM holds WHERE state<>'sold')`);
     // A stop is fenced before the request goes out. On restart its outcome is
     // uncertain. Inspect first, and retry only if the machine still reads running.
     deps.db.run("UPDATE rentals SET retry_at=? WHERE phase='stopping' AND retry_at=0 AND deleted_at IS NULL", deps.clock.now());
@@ -350,7 +334,7 @@ export class Rentals {
   /** The ended rental's export, checked whole, in the format the buyer understands. */
   async exportManifest(who: Signedin, id: string, format: string | null): Promise<ExportManifest> {
     const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
-      this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
+      this.deps.clock.now() < row.ended_at + EXPORT && !row.erase_requested && row.deleted_at === null;
     const row = this.own(who, id);
     if (format !== EXPORT_FORMAT && format !== LEGACY_EXPORT_FORMAT) throw new ApiError("invalid_request");
     if (!eligible(row) || row.machine_id === null) throw new ApiError("subscription_ended");
@@ -446,6 +430,8 @@ export class Rentals {
     const existing = this.inFlight.get(id);
     if (existing) return existing;
     const job = this.step(id).catch(async error => {
+      const row = this.row(id);
+      if (!this.paid(row)) uncertain(this.deps, id, "disk", row.erase_requested ? "confirmation of removal" : "a stopped, exportable disk");
       const provided = error instanceof ProviderError ? error : null;
       const retry = provided?.lasting ? LASTING_RETRY : provided ? provided.retrySeconds : 30;
       this.update(id, "retry_at=?", this.deps.clock.now() + Math.min(600, Math.max(5, retry)) * 1000);
@@ -569,14 +555,15 @@ export class Rentals {
     this.update(id, "machine_id=?, phase='getting_ready'", machine.id);
   }
   /** With no current lease, keep the disk stopped both during an export and while billing catches up. */
-  private async keepStopped(row: Row, provider: SandboxProvider, now: number, phase: "export" | "sleeping") {
+  private async keepStopped(row: Row, provider: SandboxProvider, now: number) {
     const id = row.id;
+    const phase = row.ended_at !== null ? "export" : row.state === "ended" ? "stopping" : "sleeping";
     if (!row.machine_id) return;
     const info = await provider.inspect(row.machine_id);
     // An answer about an old period may arrive after payment.
     if (this.paid(this.row(id))) return;
     if (info.state === "gone") {
-      if (phase !== "export") throw new Error("Missing machine during renewal");
+      if (row.state !== "ended") throw new Error("Missing machine during renewal");
       // The provider deleted it already: nothing is left to keep or export.
       this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
       this.drainRefusals.delete(id);
@@ -596,127 +583,129 @@ export class Rentals {
       this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL, retry_at=0");
       if ((await provider.inspect(row.machine_id)).state !== "stopped") return;
       this.update(id, "stopped_at=?, phase=?", now, phase);
-      return;
+      return true;
     } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
       await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
       this.update(id, "stopped_at=NULL");
     } else if (info.state === "stopped") {
       if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
-      // Refresh stopped disk mid-export window too, so a full window is actually retained.
+      // Maintenance uses only the provider minimum and never authorizes guest work.
       else if (now - row.stopped_at >= this.refreshAfter(provider)) {
         await provider.wake!(row.machine_id, row.plan, 60);
         this.update(id, "stopped_at=NULL, refreshed=1");
+        return;
       }
     }
     if ((!provider.capabilities.sleep || info.state === "stopped") && !this.paid(this.row(id))) this.update(id, "phase=?", phase);
+    return info.state === "stopped";
   }
+  private tellOwner(row: Row, ended: number, now: number, held: boolean) {
+    const id = row.id;
+    if (held) {
+      if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
+      if (row.erase_hold_mailed === 0) {
+        const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
+        if (account) this.deps.db.transaction(() => {
+          post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD), { tells: { of: "rental_ended", sandbox: id, ended, held: true } });
+          this.update(id, "erase_hold_mailed=1");
+        });
+      }
+    }
+    // Two mails: when it ends, and on its last day.
+    const lastDay = EXPORT_DAYS - 1;
+    const day = now >= ended + lastDay * DAY ? lastDay : 0;
+    if (now < ended + EXPORT && day > row.reminder_day) {
+      const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
+      // (Worth having only while there's something left to export.)
+      if (account) this.deps.db.transaction(() => {
+        post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
+          { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
+        this.update(id, "reminder_day=?", day);
+      });
+    }
+  }
+
+  private decision(row: Row, ready = false, started: number | null = null) {
+    return diskDecision({
+      paid: this.paid(row), ended: row.state === "ended" && row.period_end !== null, machine: !!row.machine_id,
+      stopped: row.stopped_at !== null, ready, offered: row.ended_at, main: !!row.is_main,
+    }, this.deps.clock.now(), started);
+  }
+
+  private async retain(row: Row, provider: SandboxProvider, now: number) {
+    const { id } = row;
+    const wait = (reason: string) => {
+      const current = this.row(id);
+      if (!this.paid(current) && current.deleted_at === null) uncertain(this.deps, id, "disk", reason);
+    };
+    if (!row.machine_id) {
+      // A refused create is different from a lost creation reply. No
+      // provider delete is needed for a machine known never to have existed.
+      if (row.failure && !row.create_body && row.refund && row.refund !== "manual") {
+        this.update(id, "deleted_at=?, phase='deleted'", now);
+        resolved(this.deps, id, "disk");
+        return;
+      }
+      const found = await provider.findByRental(id);
+      if (!found) return wait("the machine ID");
+      this.update(id, "machine_id=?", found.id);
+      row = this.row(id);
+      if (this.paid(row)) return;
+    }
+
+    let action = this.decision(row);
+    if (action === "check") {
+      const confirmed = await this.confirmEnd(this.deps, id, row.subscription_id, started => {
+        const current = this.row(id);
+        if (current.subscription_id !== row.subscription_id || current.machine_id !== row.machine_id ||
+            current.deleted_at !== null || current.ended_at !== row.ended_at ||
+            this.decision(current, false, started) !== "delete") return false;
+        this.update(id, "erase_requested=1, phase='deleting'");
+        return true;
+      }).catch(() => false);
+      if (confirmed) {
+        const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
+        await provider.release(row.machine_id!, reason);
+        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", this.deps.clock.now());
+        resolved(this.deps, id, "disk");
+        this.drainRefusals.delete(id);
+        return;
+      }
+      row = this.row(id);
+      if (this.paid(row)) return;
+    }
+
+    const stopped = await this.keepStopped(row, provider, now);
+    row = this.row(id);
+    if (row.deleted_at !== null) return resolved(this.deps, id, "disk");
+    if (this.paid(row)) return;
+    if (action === "check" || action === "billing") return wait("billing or checkout confirmation");
+    if (row.ended_at === null) {
+      if (!stopped || !row.machine_id || !provider.capabilities.export || !provider.exportManifest) return wait("a stopped, exportable disk");
+      // Validate the same manifest a buyer would receive. Keep no URLs or keys.
+      checkExportManifest(await provider.exportManifest(row.machine_id));
+      row = this.row(id);
+      if (this.decision(row, true) !== "offer") return;
+      this.update(id, "ended_at=?, phase='export'", this.deps.clock.now());
+      row = this.row(id);
+      action = this.decision(row);
+    }
+    resolved(this.deps, id, "disk");
+    this.tellOwner(row, row.ended_at!, this.deps.clock.now(), action === "main");
+  }
+
   private async step(id: string) {
     let row = this.row(id);
     const now = this.deps.clock.now();
-    const paid = this.paid(row, now);
-    if (row.deleted_at !== null || (row.retry_at > now && (paid || (row.phase === "deleting" && row.machine_id !== null)))) return;
+    if (row.deleted_at !== null || (row.erase_requested && row.retry_at > now)) return;
+    if (this.decision(row) !== "work") {
+      if (this.deps.db.get("SELECT 1 FROM rental_checks WHERE sandbox_id=? AND task='disk' AND next_at>?", id, now)) return;
+      return this.retain(row, this.provider(row), now);
+    }
+    if (row.retry_at > now) return;
     const provider = this.provider(row);
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
-    if (paid && row.ended_at !== null) {
-      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase IN ('failed','stopping') THEN phase ELSE 'sleeping' END");
-      row = this.row(id);
-    }
-    // A renewing plan past its last known period may already have renewed.
-    // Fence work, but only an actual end can start the export and erase clock.
-    if (!paid && row.state === "live" && !row.erase_requested) {
-      await this.keepStopped(row, provider, now, "sleeping");
-      return;
-    }
-    if (!paid) {
-      // Never backdate to an invoice boundary. Until a stop is confirmed
-      // the owner cannot export, so no export time can have elapsed.
-      const firstStop = row.ended_at === null && row.machine_id !== null && !row.erase_requested && row.ended_reason !== "chargeback" && can.sleep;
-      if (firstStop) {
-        await this.keepStopped(row, provider, now, "export");
-        row = this.row(id);
-        if (row.state === "live" || row.deleted_at !== null || row.phase !== "export" || row.stopped_at === null) return;
-      }
-      const ended = row.ended_at ?? this.deps.clock.now();
-      if (row.ended_at === null) this.update(id, "ended_at=?", ended);
-      // At the window's end it's erased, unless its last heartbeat says it's still its owner's main
-      // computer: then it waits, at most MAIN_HOLD more, for main to move. A chargeback or an asked-for
-      // erase never waits.
-      const held = row.ended_reason !== "chargeback" && row.erase_requested === 0 && row.is_main === 1 &&
-        now >= ended + EXPORT && now < ended + EXPORT + MAIN_HOLD;
-      // One that couldn't be made has nothing to export: it ends at once, without the export mails.
-      const neverMade = row.failure !== null && row.machine_id === null && row.create_body === null;
-      // Grants and shared plans may renew after a short gap and still need their restart retry.
-      const finalFailure = neverMade && row.refund !== null && row.refund !== "manual";
-      const erase = finalFailure || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
-      if (held) {
-        if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
-        if (row.erase_hold_mailed === 0) {
-          const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
-          if (account) this.deps.db.transaction(() => {
-            post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD), { tells: { of: "rental_ended", sandbox: id, ended, held: true } });
-            this.update(id, "erase_hold_mailed=1");
-          });
-        }
-        row = this.row(id);
-      }
-      // Two mails: when it ends, and on its last day.
-      const lastDay = EXPORT_DAYS - 1;
-      const day = now >= ended + lastDay * DAY ? lastDay : 0;
-      if (!erase && !neverMade && day > row.reminder_day) {
-        const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
-        // (Worth having only while there's something left to export.)
-        if (account) this.deps.db.transaction(() => {
-          post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
-            { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
-          this.update(id, "reminder_day=?", day);
-        });
-        row = this.row(id);
-      }
-      // A create request can have committed remotely even if its response was lost.
-      if (!row.machine_id && row.create_body) {
-        const machine = await provider.findByRental(id);
-        if (machine) this.update(id, "machine_id=?", machine.id);
-        row = this.row(id);
-        if (!machine && row.create_started && now < (row.claim_until ?? 0) + GIVE_UP) {
-          // The provider may still be finishing the create whose reply was lost. Keep this
-          // tombstone reconciling; absence from one list is not proof of no remote machine.
-          // An hour past its claim, nothing that create could have made is coming.
-          this.update(id, "phase='deleting'");
-          return;
-        }
-      }
-      if (erase) {
-        row = this.row(id);
-        if (row.state === "live" || row.deleted_at !== null || row.ended_at !== ended) return;
-        if (!finalFailure && !row.erase_requested && row.ended_reason !== "chargeback") {
-          const subscription = row.subscription_id;
-          const confirmed = await this.confirmEnd(this.deps, id, subscription).catch(() => {
-            console.error(`Rental ${id}: could not confirm the plan ended. Keeping the disk.`);
-            return false;
-          });
-          row = this.row(id);
-          if (!confirmed) {
-            // Even an extended payment outage must not lose the stopped
-            // disk to the provider's retention limit.
-            if (row.state === "ended" && row.machine_id && row.deleted_at === null) {
-              await this.keepStopped(row, provider, now, "export");
-            }
-            return;
-          }
-          if (row.subscription_id !== subscription || row.state !== "ended" || row.ended_at !== ended ||
-              row.deleted_at !== null || (row.is_main && now < ended + EXPORT + MAIN_HOLD)) return;
-        }
-        this.update(id, "erase_requested=1, phase='deleting'");
-        const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
-        if (row.machine_id) await provider.release(row.machine_id, reason);
-        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
-        this.drainRefusals.delete(id);
-      } else if (row.machine_id) {
-        if (!firstStop) await this.keepStopped(row, provider, now, "export");
-      } else if (!neverMade) this.update(id, "phase='export'");
-      return;
-    }
     if (!row.machine_id) {
       // It couldn't be made: nothing more is tried until the service restarts.
       if (!row.setup_id || row.phase === "failed" || !this.canStart(row)) return;

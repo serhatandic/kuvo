@@ -137,7 +137,7 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   }
   assert.deepEqual(heard(),['First held rental send','Second held rental send']);
   // Expiry fences new work on a still-alive fixture; provider stop preserves disk for export.
-  await deliver(creem().setStatus(subscription,'canceled'));await minuteJob();
+  await deliver(creem().refund(subscription));await minuteJob();
   await until(async()=> (await guestAsk('POST','api/pty',{})).status===402,'the guest refused work after entitlement ended',30000,200);
   assert.equal(machine.state,'archived');
   await guestBox.stop();
@@ -311,7 +311,7 @@ test('a checkout lets in the one computer it is for: neither another key the ser
     const earlier=await invited(second.id);
     assert.deepEqual({another,earlier},{another:false,earlier:false},'invited without a place: a second key for a checkout for one, or one for an earlier version’s checkout');
     // Taking the plan of one that never joined again, once it ended, opens a place for it.
-    await deliver(creem().setStatus(second.subscription,'canceled'));await minuteJob();
+    await deliver(creem().refund(second.subscription));await minuteJob();
     const again=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly',resubscribe:second.id});assert.equal(again.status,201,again.text);
     await pay(again.json.checkoutUrl);
     await until(async()=>{await minuteJob();return invitation(second.id)!==null;},'the sandbox paid again is invited',30000,200);

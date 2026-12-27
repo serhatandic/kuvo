@@ -7,6 +7,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- An early payment failure no longer cuts short a paid sandbox month. Scheduling cancellation can’t turn a failed renewal into another paid month.
+- The three export days start when the stopped disk has a usable file list. A payment still being checked keeps the disk safe.
+
 - Export Data lists a hard link as skipped if its target disagrees with the final file list.
 
 - A late renewal can keep the same sandbox even if its confirmation arrives after the deadline. Kuvo checks payment again before deleting the disk and gives you three full export days once the plan has ended and the sandbox has stopped.

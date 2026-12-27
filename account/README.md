@@ -187,7 +187,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
   at the end of the paid period and retries hourly. While a renewal is unconfirmed
   or payment is being retried, compute stops at the paid boundary and the disk stays.
-  A final payment failure starts the three days for export. A missing renewal
+  A confirmed end, stop and usable export manifest start the three days for export. A missing renewal
   event alone starts neither an export deadline nor deletion. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
@@ -680,10 +680,9 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
   sandbox back on it. After confirmed deletion the place becomes available on a standing grant again.
   A granted Medium or Large includes the work licence, as a paid one does.
-- `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
-  the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
-(up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a
-  revoke) deletes it at the next minute instead.
+- `POST /v1/admin/grants/:id/revoke` ends the plan. The machine stops and the owner
+  gets three days to export once the export is available. Older callers may still
+  send `{"erase": true}`. This cannot shorten retention.
 - `GET /v1/admin/grants` lists grants, how much of each is used, and their sandboxes' states.
 
 ### The template
@@ -876,8 +875,8 @@ unless it says root):
     lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
     is `completed` and every download host matches `BOAT_EXPORT_HOSTS`; a refused host is named in
-    the account log). Then revoke
-    again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
+    the account log). Once retention and the final checks finish, verify that
+    boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
 
 **The image with each release** (only real boat can show these):
@@ -938,18 +937,20 @@ secret and carries the guest's next wake deadline and whether it has drained. A 
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's
 array; an older box sends neither, and what was last said stays. While the last heartbeat says
 it's main, the erase at the export window's end waits, at most 7 more days, and the owner is
-mailed once to open Kuvo. A heartbeat saying it isn't lets the next minute erase it,
+mailed once to open Kuvo. A heartbeat saying it isn't ends the hold,
 but a stopped rental can't send one, so the owner's computers end the hold instead (see
-`Kuvo-Main-Computer` below). A chargeback or an asked-for erase (a full refund, a revoke with
-erase) never waits.
+`Kuvo-Main-Computer` below). All plans have the same deletion checks, including refunds and
+revocations. A fresh billing read can authorize removal only after a further day
+following the export window. An open checkout or a queued renewal blocks it.
+An unresolved disk check backs off to six hours and alerts the admin after 14 days.
+See [retention](../docs/architecture/sandboxes-boat.md).
 
 `Kuvo-Main-Computer: <setupId> <computerKey>` (the key base64url, as `computerKey`) may go on any
 signed-in call. It names the computer holding that setup's main now, and the owner's own computers
 send it on their account calls (they hold the account's sign-in; a rental never does, and the
 bearer authenticates the claim). A rental of this account and that setup whose plan has ended
 (inside its export window, or held past it) and that isn't that computer is no longer main: it's
-stopped and can't take main back, so it's erased at its window's end with no hold, or at the next
-minute if its hold has started. It never changes a live rental, even asleep, or another setup's;
+stopped and can't take main back, so the hold ends and the usual deletion checks apply. It never changes a live rental, even asleep, or another setup's;
 after a resubscribe only the rental's own signed heartbeat says it's main again. A malformed value
 is ignored. A computer sends it only on the relay's word (the holder of a lease that hasn't lapsed),
 never from its own records, as one back from away may still take itself for main.
@@ -958,7 +959,7 @@ never from its own records, as one back from away may still take itself for main
 over: one of the owner's computers asks when it can't take main back because this rental took it
 while it was away and stopped since (only the rental has what it wrote as main). It's started only
 while its last heartbeat said it's main and it's still kept (its export window, or its erase held),
-never after a chargeback or an asked-for erase; one start at a time (asked again meanwhile, nothing
+never after a chargeback or a committed deletion; one start at a time (asked again meanwhile, nothing
 more), at most one every 30 minutes (429), each for at most 10 minutes, and it's stopped at the next
 minute once its own heartbeat says it's main no more (a computer's header naming the new main
 doesn't stop it sooner: it runs on until it has heard that one took over). It may do no work, export waits for it to stop again

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { boat, buy, call, creem, deliver, mail, minuteJob, setCapacity, signIn, startSignIn, useService } from "./http.ts";
+import { boat, buy, call, creem, endPeriod, deliver, mail, minuteJob, setCapacity, signIn, startSignIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -17,7 +17,7 @@ it("only the purchasing setup gets a sealed export and old boxes receive an expl
   const path = "/v1/rentals/" + sandboxId;
   assert.equal((await call("POST", path + "/bind", { token, body: { setupId } })).status, 200);
   await minuteJob();
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
   boat().exportSealed = true;
   boat().exportGenerations = 7;

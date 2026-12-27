@@ -160,23 +160,22 @@ export interface Resume { sandboxId: string; provider: string; grantId: string |
  * and the same plan unless that provider can change the machine's size.
  */
 export function resumable(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): Resume {
-  const row = deps.db.get<{ plan: PlanId; state: string; ended_reason: string | null; billing_end: number | null; grant_id: string | null;
+  const row = deps.db.get<{ plan: PlanId; state: string; ended_reason: string | null; grant_id: string | null;
     provider: string | null; machine_id: string | null; erase_requested: number | null; deleted_at: number | null; rental_end: number | null;
     billed_by: string | null; ends_at: number | null }>(
-    `SELECT s.plan, s.state, s.ended_reason, s.ends_at, s.ended_at AS billing_end, h.grant_id, r.provider, r.machine_id, r.erase_requested,
+    `SELECT s.plan, s.state, s.ended_reason, s.ends_at, h.grant_id, r.provider, r.machine_id, r.erase_requested,
        r.deleted_at, r.ended_at AS rental_end, sub.status AS billed_by
      FROM sandboxes s JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id
        LEFT JOIN subscriptions sub ON sub.id = s.subscription_id
      WHERE s.id = ?1 AND s.account_id = ?2`, sandboxId, accountId);
   if (!row) throw new ApiError("not_found");
-  const ended = row.rental_end ?? row.billing_end;
   const provider = row.provider === null ? undefined : deps.providers.get(row.provider);
   // Its old subscription must be over for good: one unpaid or paused can still be collected and
   // come back, and then two subscriptions would bill one sandbox. (One cancelled by itself is no
   // longer billed by it, however long the others go on.)
   if (row.state !== "ended" || row.ended_reason === "chargeback" || (row.billed_by !== null && row.billed_by !== "canceled" && row.ends_at === null) ||
       !provider || row.machine_id === null || row.erase_requested !== 0 ||
-      row.deleted_at !== null || ended === null || deps.clock.now() >= ended + EXPORT_WINDOW) throw new ApiError("not_resumable");
+      row.deleted_at !== null || (row.rental_end !== null && deps.clock.now() >= row.rental_end + EXPORT_WINDOW)) throw new ApiError("not_resumable");
   if (plan !== row.plan && !provider.capabilities.resize) throw new ApiError("plan_change_unsupported");
   return { sandboxId, provider: provider.id, grantId: row.grant_id };
 }
@@ -269,11 +268,9 @@ export interface Sale {
  * goes through the capacity check (a payment always gets its sandboxes) and is safe to repeat. A
  * hold that names an ended sandbox brings that one back if its machine is still kept and its old
  * subscription is cancelled. It never substitutes a new disk. The caller links the subscription in the same transaction, so a rental reads
- * paid the moment it's live. Use the paid period's start for a late confirmation.
- * A checkout with no start date could only have been opened while the disk was
- * eligible. In doubt keep the surviving disk with its confirmed buyer.
+ * paid the moment it's live. A checkout opened in time can settle later, up to the deletion decision.
  */
-export function recordSale(deps: Deps, holdId: string, paidAt: number | null = deps.clock.now()): Sale {
+export function recordSale(deps: Deps, holdId: string): Sale {
   const now = deps.clock.now();
   return deps.db.transaction(() => {
     const revived = deps.db.get<{ id: string; over_capacity: number }>(
@@ -286,12 +283,10 @@ export function recordSale(deps: Deps, holdId: string, paidAt: number | null = d
          AND sandboxes.state = 'ended' AND COALESCE(sandboxes.ended_reason, '') <> 'chargeback'
          AND (sandboxes.ends_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.id = sandboxes.subscription_id AND sub.status <> 'canceled'))
          AND EXISTS (SELECT 1 FROM rentals r WHERE r.sandbox_id = sandboxes.id AND r.machine_id IS NOT NULL
-           AND r.erase_requested = 0 AND r.deleted_at IS NULL AND COALESCE(r.ended_at, sandboxes.ended_at) + ?3 > COALESCE(?4, h.created_at))
+           AND r.erase_requested = 0 AND r.deleted_at IS NULL)
        RETURNING id, over_capacity`,
       holdId,
       now,
-      EXPORT_WINDOW,
-      paidAt,
     );
     if (revived) {
       // Its export window is over: the rental is paid again, and its next look wakes it on demand.
@@ -336,21 +331,6 @@ export function recordSale(deps: Deps, holdId: string, paidAt: number | null = d
 }
 
 export type EndReason = "plan_ended" | "chargeback";
-
-/**
- * Skip the rest of a sandbox's export window and delete its machine at once (a full refund, or a
- * revoke asked to erase). Writes the rental row if there isn't one yet, under the provider the
- * sale was placed with (the column's default when it was placed with none), so the mark is kept.
- */
-export function requestErase(deps: Deps, sandboxId: string): void {
-  deps.db.run(
-    `INSERT OR IGNORE INTO rentals (sandbox_id, provider)
-     SELECT s.id, h.provider FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE s.id = ?1 AND h.provider IS NOT NULL`,
-    sandboxId,
-  );
-  deps.db.run("INSERT OR IGNORE INTO rentals (sandbox_id) SELECT id FROM sandboxes WHERE id = ?1", sandboxId);
-  deps.db.run("UPDATE rentals SET erase_requested = 1 WHERE sandbox_id = ?1", sandboxId);
-}
 
 /** A sandbox stops for good (its plan ended, or a chargeback): its units free up. True if it was live. */
 export function endSandbox(deps: Deps, sandboxId: string, reason: EndReason = "plan_ended"): boolean {

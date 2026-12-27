@@ -30,7 +30,7 @@ interface Checkout {
   email: string;
   units: number;
   metadata: Json;
-  status: "pending" | "completed";
+  status: "pending" | "processing" | "completed" | "expired";
   subscriptionId: string | null;
   customerId: string | null;
 }
@@ -80,6 +80,7 @@ export class FakeCreem {
   refundAnswers: ("error" | "pending" | "failed" | "lost")[] = [];
   /** Payments per page of the search (Creem's default is 10). */
   paymentsPageSize = 10;
+  incompletePayments = false;
   #slowRead: { received: () => void; released: Promise<void> } | null = null;
   #server: Server | null = null;
   #base = "";
@@ -148,10 +149,12 @@ export class FakeCreem {
   }
 
   /** The merchant refunds the last payment in full: Creem ends the subscription and says so. */
-  refund(id: string): Json {
+  refund(id: string, partial = false): Json {
     const sub = this.sub(id);
     sub.status = "canceled";
     sub.canceledAt = this.#clock.now();
+    const last = [...this.payments.values()].findLast(p => p.subscription === id);
+    if (last) last.status = partial ? "partialRefund" : "refunded";
     const object = sample("refund.created").object;
     object.id = rid("ref");
     object.transaction.subscription = sub.id;
@@ -243,7 +246,7 @@ export class FakeCreem {
       const size = Math.min(Number(url.searchParams.get("page_size") ?? 10), this.paymentsPageSize);
       const pages = Math.max(1, Math.ceil(all.length / size));
       return { items: all.slice((page - 1) * size, page * size).map(({ refundPending, ...payment }) => payment),
-        pagination: { total_records: all.length, total_pages: pages, current_page: page, next_page: page < pages ? page + 1 : null, prev_page: page > 1 ? page - 1 : null } };
+        pagination: { total_records: all.length + Number(this.incompletePayments), total_pages: pages, current_page: page, next_page: page < pages ? page + 1 : null, prev_page: page > 1 ? page - 1 : null } };
     }
     if (method === "POST" && path === "/v1/refunds") {
       const payment = this.payments.get(body?.transaction_id);

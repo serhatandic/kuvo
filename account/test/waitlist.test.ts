@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MailRefused } from "../src/mail.ts";
-import { admin, buy, call, clock, creem, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { admin, buy, call, clock, creem, endPeriod, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
 
@@ -58,7 +58,7 @@ describe("the waitlist", () => {
     // A sandbox whose plan ends (cancelled, then its period runs out) frees its units too.
     clock.advance(60 * MINUTE);
     const sold = await buy(ana, "pro");
-    await deliver(creem().setStatus(sold.subscriptionId, "canceled"));
+    await deliver(endPeriod(sold.subscriptionId));
     assert.deepEqual(roomMails(), ["w1@example.com", "w2@example.com", "w3@example.com"]);
   });
 
