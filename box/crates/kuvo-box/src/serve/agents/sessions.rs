@@ -1272,6 +1272,20 @@ impl AgentSessionSource for Inventory {
         }
     }
 
+    fn use_part_gate(&self, gate: kuvo_engine::PartGate) {
+        if let Some(runs) = &self.running {
+            runs.use_part_gate(gate);
+        }
+    }
+
+    fn look_again<'a>(&'a self, id: Option<&'a str>) -> AgentCall<'a, ()> {
+        Box::pin(async move { self.runs()?.look_again(id).await })
+    }
+
+    fn waiting_since<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(self.store.waiting_since(id, message))
+    }
+
     fn use_folders(&self, folders: kuvo_store::folders::Folders) {
         if let Some(runs) = &self.running {
             runs.use_folders(folders);

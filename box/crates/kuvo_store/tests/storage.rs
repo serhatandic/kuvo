@@ -617,6 +617,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("agreedChoices", "choices for every computer came after the TypeScript box was frozen"),
     ("pinnedBots", "pinned bots and group chats came after the TypeScript box was frozen"),
     ("marketplaceWaits", "links GitHub made this computer wait for came after the TypeScript box was frozen"),
+    ("groupChatAway", "Asking whether a group chat's part is still this computer's is in the Rust box only."),
     ("skillUpdateCheck", "the daily skill update check came after the TypeScript box was frozen"),
     ("waitingProposals", "what agents propose for the person to approve came after the TypeScript box was frozen"),
     ("vaultList", "the Vault's list beside the setup document came after the TypeScript box was frozen"),
@@ -655,7 +656,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 71);
+    assert_eq!(families.len(), 72);
 
     for (kind, family) in [
         ("group_chats", "Group chats"),
