@@ -97,6 +97,19 @@ struct Shown {
     size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<bool>,
+    #[serde(default, flatten)]
+    trip: Option<TripShown>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TripShown {
+    trip: String,
+    phase: String,
+    going: String,
+    keep_open: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -211,6 +224,22 @@ impl Journal {
         self.live() && (self.role == Role::From) == self.stage.switched()
     }
 
+    fn cancelled(&self, run: &Path) -> bool {
+        self.extra.contains_key("trip")
+            && run
+                .join("moves")
+                .join(format!("{}.cancel", self.id))
+                .exists()
+    }
+
+    fn set_phase(&mut self, run: &Path, phase: &str) -> io::Result<()> {
+        if self.cancelled(run) {
+            return Err(io::Error::other("The session stayed here."));
+        }
+        self.extra.insert("phase".into(), phase.into());
+        self.save(run)
+    }
+
     fn shown(&self) -> Option<Shown> {
         Some(Shown {
             id: self.id.clone(),
@@ -225,6 +254,36 @@ impl Journal {
             sent: self.sent,
             size: self.size,
             waiting: None,
+            trip: self.extra.get("trip").and_then(|t| {
+                let phase = match self.stage {
+                    Stage::Holding => self
+                        .extra
+                        .get("phase")
+                        .and_then(Value::as_str)
+                        .unwrap_or("copying"),
+                    Stage::Copying => "sending",
+                    Stage::Switching => "starting",
+                    Stage::Finishing => "done",
+                };
+                let keep_open = phase != "done";
+                let computer = if cfg!(target_os = "macos") {
+                    "Mac"
+                } else {
+                    "PC"
+                };
+                let state = if kuvo_os::power::laptop() {
+                    "open"
+                } else {
+                    "on"
+                };
+                Some(TripShown {
+                    trip: t["id"].as_str()?.into(),
+                    phase: phase.into(),
+                    keep_open,
+                    going: if t["home"] == true { "home" } else { "away" }.into(),
+                    title: keep_open.then(|| format!("Keep this {computer} {state}")),
+                })
+            }),
         })
     }
 
@@ -617,3 +676,10 @@ pub(crate) const STARTING: &str = "moves.starting";
 pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 /// A computer that takes a conversation's side chats with it (`kuvo.sideOf`) as part of its move.
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
+/// Kept private to the two-resident fixtures until a trip can come home.
+pub fn project_moves() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("KUVO_TEST_PROJECT_MOVES").is_some_and(|switch| switch == "1")
+}
+
+pub const PROJECT_MOVES: &str = "moves.projects";

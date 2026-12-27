@@ -101,6 +101,9 @@ pub(super) fn remove_completed(run: &Path, record: &Journal) -> io::Result<()> {
     // Remove the staged bytes first. A restart can proceed from the receipt
     // even if durable retirement of the move journal itself was interrupted.
     files::remove_tree_synced(&run.join("moves").join(&record.id))?;
+    if record.extra.contains_key("trip") {
+        files::remove_file_synced(&run.join("moves").join(format!("{}.cancel", record.id)))?;
+    }
     files::remove_file_synced(&journal_file(run, &record.id))
 }
 

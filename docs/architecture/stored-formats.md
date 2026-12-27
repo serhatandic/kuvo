@@ -714,6 +714,18 @@ Daily backups and paired restores are retired. Keep the checks for removals alre
 
 ### Publishing a moved conversation
 
+Every project session travels with a v4 move manifest carrying a trip id.
+The copy is admitted only against a completed transfer from that computer.
+Existing manifest versions still describe chats and bots. Older readers
+refuse v4. The additive trip id in a move journal does not alter ownership.
+
+The local v1 trip record under `run/trips/mov_*.json` identifies the peer,
+sessions and local folder. Its directory holds immutable first and final
+snapshots, pack receipts and staged data. The move can resume from these
+records after a restart. Older versions ignore the directory. A new version
+stops when the record is newer. A move cancellation is an empty marker.
+A partial copy expires after one day.
+
 Home prepares a landing in `run/trips/<trip>/landing/`. A v1 `state.json`
 points at a v2 plan for Land, Undo or Put Back. The plan describes only the
 paths to change, any unresolved paths and the Git ref and index tree before

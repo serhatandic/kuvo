@@ -90,7 +90,7 @@ pub async fn facts(box_home: &Path, directory: &str) -> Option<Facts> {
 }
 
 /// `.env`-style files in a folder that isn't a repository: its top and one level down.
-fn plain_env(folder: &Path) -> Vec<String> {
+pub(super) fn plain_env(folder: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut look = |dir: &Path, prefix: &str| {
         let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };

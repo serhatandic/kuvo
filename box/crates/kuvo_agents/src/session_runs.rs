@@ -505,6 +505,7 @@ pub struct SessionRuns {
     parents: watch::Receiver<Arc<BTreeSet<String>>>,
     turns: watch::Receiver<Arc<BTreeMap<String, String>>>,
     events: broadcast::Sender<InboxEvent>,
+    boundaries: broadcast::Sender<(String, String)>,
     restoring: Arc<update::Restorings>,
     said_before: u64,
     turn_ends: crate::sequence::NotedEnds,
@@ -665,7 +666,9 @@ impl SessionRuns {
         let part_gate = Arc::new(std::sync::OnceLock::new());
         let folders = Arc::new(std::sync::OnceLock::new());
         let person = Arc::new(std::sync::OnceLock::new());
+        let (boundaries, _) = broadcast::channel(64);
         let service = Service {
+            boundaries: boundaries.clone(),
             computer,
             limits,
             hold_old_line,
@@ -693,6 +696,7 @@ impl SessionRuns {
             tokio::spawn(service.run(requests, update, asks));
         };
         let runs = Self {
+            boundaries,
             agents,
             stop_grace: STOP_GRACE,
             asks,
@@ -1592,6 +1596,41 @@ impl SessionRuns {
             .await
     }
 
+    /// Watch only the attempt that was in flight when the copy finished.
+    /// A natural completion never needs a continuation on the other computer.
+    pub async fn finish_move_step(&self, session: &str) -> io::Result<Option<String>> {
+        let mut boundaries = self.boundaries.subscribe();
+        let mut turns = self.turns.clone();
+        let Some(turn) = turns.borrow_and_update().get(session).cloned() else {
+            return Ok(None);
+        };
+        let duration =
+            if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(120)
+            };
+        let deadline = tokio::time::sleep(duration);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _=&mut deadline=>break,
+                event=boundaries.recv()=>match event {
+                    Ok((id,current)) if id==session && current==turn=>break,
+                    Err(broadcast::error::RecvError::Closed)=>return Err(io::ErrorKind::BrokenPipe.into()),
+                    _=>{}
+                },
+                done=turns.changed()=>{
+                    if done.is_err(){return Err(io::ErrorKind::BrokenPipe.into())}
+                    if turns.borrow_and_update().get(session)!=Some(&turn){return Ok(None)}
+                }
+            }
+        }
+        // The move queues the continuation durably before it interrupts
+        // this particular turn. A new turn must never be interrupted.
+        Ok((turns.borrow().get(session) == Some(&turn)).then_some(turn))
+    }
+
     pub async fn interrupt(&self, session: String) -> io::Result<bool> {
         self.interrupt_and(session, false).await
     }
@@ -1841,6 +1880,7 @@ struct Service {
     turn_ids: watch::Sender<Arc<BTreeMap<String, String>>>,
     settings: Settings,
     events: broadcast::Sender<InboxEvent>,
+    boundaries: broadcast::Sender<(String, String)>,
     /// The turns' ends, in order: each noted, then said (by this actor only, one at a time).
     ends: Arc<tokio::sync::Mutex<crate::sequence::TurnEnds>>,
     commands: mpsc::WeakSender<Command>,
@@ -2810,6 +2850,9 @@ impl Service {
                 }
             }
             Command::StepBoundary { session, turn } => {
+                if self.boundaries.receiver_count() > 0 {
+                    let _ = self.boundaries.send((session.clone(), turn.clone()));
+                }
                 self.step_boundary(state, &session, &turn).await
             }
             Command::WaitsForPerson { session } => self.waits_for_person(state, &session).await,

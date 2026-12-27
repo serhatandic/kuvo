@@ -176,7 +176,7 @@ impl<'a> Git<'a> {
         };
         let (staged, work) = Self::roots(trees, prior);
         Ok(Changes {
-            setup: if prior.is_none_or(|p| p.branch != trees.branch) {
+            setup: if prior.is_none_or(|p|p.branch.is_none() || p.branch != trees.branch) {
                 Some(Setup::read(self, trees)?)
             } else {
                 None

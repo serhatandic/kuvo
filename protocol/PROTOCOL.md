@@ -967,7 +967,18 @@ agent's `settings_read` and `settings_change` of the page `app`.
 
 ## Moves
 
-Only a top-level chat without a project or a bot working in its own folder can move.
+A top-level chat without a project or a bot working in its own folder can move.
+When both computers support `moves.projects`, a project session can travel with a private
+copy of its folder. Places supplies `project` with the project name, other sessions,
+commands to stop and any unanswered settings question. Start with `project:true`,
+optional `with` session ids and the person's optional `env` answer. A project move
+reports `trip`, `going`, `phase`, `keepOpen` and a title while the source needs to stay on.
+The phases are copying, step, sending, starting and done. `POST kuvo/moves/:id/cancel`
+stops a trip until starting, after which it answers 409. Local settings outside Git
+require a separate yes. A done receipt can include stays with files
+(up to 20 relative paths) and count for everything left at the source.
+Other moves retain their existing contract.
+
 Side chats and wake-ups go with it. A background command or subagent in any of the
 conversations blocks the move. Sessions it started, unanswered asks, Vault items,
 integrations and browser sign-ins stay on the source.

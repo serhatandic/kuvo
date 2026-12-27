@@ -510,10 +510,12 @@ impl Carrying {
         rewritten: BTreeMap<String, Vec<Value>>,
         queued: BTreeSet<String>,
         chat: bool,
+        project: bool,
     ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
         let mut verified = tokio::task::spawn_blocking(move || manifest(&path, &id)).await??;
+        verified.project = project;
         let manifest = &mut verified.manifest;
         if manifest
             .sessions
@@ -1051,6 +1053,7 @@ fn digest_of(records: &[FileProof], lanes: &[Lane], said: &[String]) -> String {
 }
 
 struct Verified {
+    project: bool,
     manifest: Manifest,
     headers: BTreeMap<String, Map<String, Value>>,
 }
@@ -1163,7 +1166,11 @@ fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
     if digest_of(&manifest.records, &manifest.lanes, &said) != manifest.digest {
         return Err(invalid("Its conversation didn't come whole."));
     }
-    Ok(Verified { manifest, headers })
+    Ok(Verified {
+        manifest,
+        headers,
+        project: false,
+    })
 }
 
 fn checked(from: &Path, proof: &FileProof) -> io::Result<()> {
@@ -1214,6 +1221,38 @@ impl Placed {
     fn save(&self, keep: &Path) -> io::Result<()> {
         files::write_atomic(&keep.join("placed.json"), &serde_json::to_vec(self)?)
     }
+}
+
+/// Read paths in the syntax of the computer the conversation came from.
+/// An unrelated folder, missing subdirectory or link maps to the project root.
+fn in_project(root: &str, old: &str, here: &Path) -> Option<PathBuf> {
+    let root = root.replace('\\', "/");
+    let old = old.replace('\\', "/");
+    let tail = old
+        .strip_prefix(root.trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    let mut folder = here.to_owned();
+    for name in tail.split('/') {
+        if matches!(name, "" | "." | "..")
+            || name.contains(':')
+            || name.eq_ignore_ascii_case(".git")
+        {
+            return None;
+        }
+        folder.push(name);
+        if !fs::symlink_metadata(&folder).ok()?.is_dir() {
+            return None;
+        }
+    }
+    Some(folder)
+}
+
+fn location(header: &Map<String, Value>) -> Option<&str> {
+    header
+        .get("location")
+        .and_then(|l| l.get("directory"))
+        .or_else(|| header.get("directory"))?
+        .as_str()
 }
 
 fn place_now(
@@ -1267,6 +1306,17 @@ fn place_now(
         if session.id == manifest.root {
             came = selected_model(&header);
         }
+        let subfolder = if verified.project && session.id != manifest.root {
+            verified
+                .headers
+                .get(&manifest.root)
+                .and_then(location)
+                .zip(location(&header))
+                .and_then(|(root, old)| in_project(root, old, directory))
+        } else {
+            None
+        };
+        let directory = subfolder.as_deref().unwrap_or(directory);
         place_header(&mut header, directory, chat);
         kuvo_store::session_rules::arrive(&mut header, here);
         let mut agent = read_agent(&source)?;
@@ -1652,6 +1702,27 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
 pub(super) mod tests {
     use super::*;
     use crate::session_store::MessageOrder;
+
+    #[test]
+    fn a_project_family_keeps_its_relative_folders_between_systems() {
+        let here = tempfile::tempdir().unwrap();
+        let child = here.path().join("api");
+        fs::create_dir(&child).unwrap();
+        for (root, away) in [
+            (r"C:\Users\test\site", r"C:\Users\test\site\api"),
+            ("/Users/test/site", "/Users/test/site/api"),
+        ] {
+            assert_eq!(in_project(root, away, here.path()), Some(child.clone()));
+        }
+        for path in [
+            "/site/../api",
+            "/site-backup/api",
+            "/site/.git",
+            "/site/absent",
+        ] {
+            assert!(in_project("/site", path, here.path()).is_none());
+        }
+    }
 
     const CUT: &str = "KUVO_TEST_PLACEMENT_STEP";
 

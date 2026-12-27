@@ -4,6 +4,7 @@ mod git;
 pub mod landing;
 #[cfg(test)]
 mod tests;
+pub(super) mod transfer;
 use super::{pack, source};
 use git::Git;
 use serde::{Deserialize, Serialize};
@@ -483,4 +484,67 @@ pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs
         }
     }
     kuvo_os::files::open_plain(&folder.join(name)).map(Some)
+}
+
+/// A sparse checkout can have hundreds of thousands of protected names.
+/// Only actual local edits belong in the message. Compare them through
+/// Git's clean filters without writing the local contents as objects.
+impl Snapshot {
+    pub fn left_behind(&self, folder: &Path, cache: &Path) -> io::Result<(Vec<String>, usize)> {
+        let mut present = BTreeSet::new();
+        for name in &self.left {
+            if valid(name)
+                && !super::live::behind_link(folder, name)
+                && fs::symlink_metadata(folder.join(name)).is_ok()
+            {
+                present.insert(name.clone());
+            }
+        }
+        if let Some(trees) = &self.git
+            && let Some(head) = &trees.head
+            && !present.is_empty()
+        {
+            let git = Git::scratch(folder, cache)?;
+            let committed = git.tree(head)?;
+            git.run(&["read-tree", head])?;
+            for name in present.clone() {
+                if let Some(before) = committed.get(&name) {
+                    let path = folder.join(&name);
+                    let meta = fs::symlink_metadata(&path)?;
+                    if meta.is_file() && before.mode != "120000" {
+                        let mut data = Vec::new();
+                        use std::io::Read;
+                        kuvo_os::files::open_plain(&path)?.read_to_end(&mut data)?;
+                        let hashed = git.pipe(
+                            &["hash-object", "--stdin", &format!("--path={name}")],
+                            &data,
+                            None,
+                        )?;
+                        if utf8(&hashed.stdout)?.trim() == before.digest
+                            || git.run(&["cat-file", "blob", &before.digest])? == data
+                        {
+                            present.remove(&name);
+                        }
+                    } else if meta.is_symlink()
+                        && before.mode == "120000"
+                        && fs::read_link(&path)?.to_str().map(str::as_bytes)
+                            == Some(git.run(&["cat-file", "blob", &before.digest])?.as_slice())
+                    {
+                        present.remove(&name);
+                    }
+                }
+            }
+        }
+        let count = present.len();
+        let mut names = Vec::new();
+        let mut budget = 600usize;
+        for name in present.into_iter().take(20) {
+            let len = serde_json::to_vec(&name)?.len() + 1;
+            if len <= budget {
+                budget -= len;
+                names.push(name);
+            }
+        }
+        Ok((names, count))
+    }
 }

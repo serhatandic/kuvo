@@ -37,7 +37,15 @@ impl Shown {
             Role::From => &place,
             Role::To => destination.unwrap_or("this computer"),
         };
-        let progress = if self.waiting == Some(true) {
+        let progress = if let Some(t) = &self.trip {
+            match t.phase.as_str() {
+                "copying" => format!("Copying the project to {to}…"),
+                "step" => "Finishing the current step…".into(),
+                "sending" => format!("Sending the last changes and conversation to {to}…"),
+                "starting" => format!("Starting the session on {to}…"),
+                _ => format!("The session is on {to}."),
+            }
+        } else if self.waiting == Some(true) {
             format!("Waiting for {place}…")
         } else {
             match self.stage {
@@ -195,33 +203,58 @@ struct Outcome {
     note: Option<String>,
     message: Option<String>,
     status: Option<u16>,
+    stays: Option<Value>,
+    #[serde(default)]
+    project: bool,
 }
 
 enum Report {
     Moving(WithWords),
-    Done(WithWords, Option<String>),
-    Failed(StatusCode, String),
+    Done(WithWords, Option<String>, Option<Value>),
+    Failed(StatusCode, String, bool),
 }
 
 impl Report {
-    fn failed(message: String, status: Option<u16>) -> Self {
+    fn failed(message: String, status: Option<u16>, project: bool) -> Self {
         let status = status
             .and_then(|status| StatusCode::from_u16(status).ok())
             .unwrap_or(StatusCode::CONFLICT);
-        Self::Failed(status, message)
+        Self::Failed(status, message, project)
     }
 
     fn public(self) -> Value {
         match self {
             Self::Moving(shown) => json!({ "state": "moving", "move": shown }),
-            Self::Done(shown, note) => {
+            Self::Done(shown, note, stays) => {
                 let mut result = json!({ "state": "done", "message": format!("Moved to {}.", shown.place), "move": shown });
+                if let Some(stays) = stays {
+                    result["stays"] = stays;
+                }
+                if shown.movement.trip.is_some() {
+                    result["title"] = if kuvo_os::power::laptop() {
+                        json!("You can close your laptop.")
+                    } else {
+                        json!(format!("It’s on {} now.", shown.place))
+                    };
+                    result["message"] = json!(format!("The session is on {}.", shown.place));
+                }
                 if let Some(note) = note {
                     result["note"] = note.into();
                 }
                 result
             }
-            Self::Failed(_, message) => json!({ "state": "failed", "message": message }),
+            Self::Failed(_, message, project) => {
+                let mut answer = json!({ "state": "failed", "message": message });
+                if project {
+                    let computer = if cfg!(target_os = "macos") {
+                        "This Mac"
+                    } else {
+                        "This PC"
+                    };
+                    answer["title"] = format!("The session is still on {computer}.").into();
+                }
+                answer
+            }
         }
     }
 }
@@ -239,7 +272,11 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
             .get("failedStatus")
             .and_then(Value::as_u64)
             .and_then(|status| u16::try_from(status).ok());
-        return Ok(Report::failed(message.clone(), status));
+        return Ok(Report::failed(
+            message.clone(),
+            status,
+            record.extra.contains_key("trip"),
+        ));
     }
     let kept = match move_id(id) {
         Some(_) => match OUTCOME.read(&run.join("moves").join(format!("{id}.outcome.json"))) {
@@ -249,14 +286,14 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
         },
         None => None,
     };
-    let (movement, done, note) = if let Some(outcome) = kept {
+    let (movement, done, note, stays) = if let Some(outcome) = kept {
         if !outcome.ok {
             if let Some(message) = outcome.message {
-                return Ok(Report::failed(message, outcome.status));
+                return Ok(Report::failed(message, outcome.status, outcome.project));
             }
             return Err(result_unavailable());
         }
-        (outcome.movement, true, outcome.note)
+        (outcome.movement, true, outcome.note, outcome.stays)
     } else if let Some(record) = record {
         let done = record.role == Role::From && record.stage == Stage::Finishing;
         let note = if done && record.cleanup_pending != Some(false) {
@@ -274,7 +311,7 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
         } else {
             record.shown_waiting(&view.move_waiting)
         };
-        (movement, done, note)
+        (movement, done, note, stayed(&record))
     } else {
         return Err(result_unavailable());
     };
@@ -284,7 +321,11 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
     let peer = name_of(&view.roster, &movement.to);
     let shown = movement.with_words(peer, None);
     if done {
-        Ok(Report::Done(shown, note.filter(|note| !note.is_empty())))
+        Ok(Report::Done(
+            shown,
+            note.filter(|note| !note.is_empty()),
+            stays,
+        ))
     } else {
         Ok(Report::Moving(shown))
     }
@@ -306,6 +347,14 @@ fn route_shape<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusa
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
+fn stayed(row: &Journal) -> Option<Value> {
+    let left = row.extra.get("left")?;
+    let count = left.get("leftCount")?.as_u64()?;
+    (count != 0).then(
+        || json!({"files":left.get("left").cloned().unwrap_or_else(||json!([])), "count":count}),
+    )
+}
+
 pub(super) fn save_outcome(
     run: &Path,
     row: &Journal,
@@ -313,9 +362,16 @@ pub(super) fn save_outcome(
     failure: Option<(u16, &str)>,
 ) -> io::Result<()> {
     let value = if let Some((status, message)) = failure {
-        json!({"ok":false, "status":status, "message":message})
+        let mut result = json!({"ok":false, "status":status, "message":message});
+        if row.extra.contains_key("trip") {
+            result["project"] = true.into();
+        }
+        result
     } else {
         let mut value = json!({"ok":true,"move":row.shown()});
+        if let Some(stays) = stayed(row) {
+            value["stays"] = stays;
+        }
         if row.extra.get("verifiedPayloads") == Some(&Value::Bool(true)) {
             value["verifiedPayloads"] = true.into();
         }
@@ -428,6 +484,41 @@ pub(crate) fn register_start(
     driver: super::Handle,
     engine: kuvo_engine::Engine,
 ) {
+    let run = peers.run.clone();
+    registry.register::<kuvo_protocol::routes::post_kuvo_moves_id_cancel::Spec, _, _>(
+        Access::Any,
+        move |call| {
+            let run = run.clone();
+            async move {
+                let id = call.param("id").unwrap_or_default();
+                let _lock =
+                    kuvo_store::locks::try_file_lock(&run.join("moves/.admission-edit.lock"))
+                        .map_err(|_| result_unavailable())?;
+                let row = Journal::read(&run, id)
+                    .map_err(|_| result_unavailable())?
+                    .ok_or_else(result_unavailable)?;
+                let Some(leader) = row.extra.get("trip").and_then(|t| t["id"].as_str()) else {
+                    return Err(result_unavailable());
+                };
+                let first = Journal::read(&run, leader).map_err(|_| result_unavailable())?;
+                if row.role != Role::From
+                    || row.stage.switched()
+                    || first.is_none_or(|r| r.stage.switched() || r.role != Role::From)
+                {
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "The session has already switched computers.",
+                    ));
+                }
+                kuvo_store::files::write_atomic(
+                    &run.join("moves").join(format!("{leader}.cancel")),
+                    b"1",
+                )
+                .map_err(|_| result_unavailable())?;
+                Ok(RouteReply::json::<200>(route_shape(json!({}))?))
+            }
+        },
+    );
     let look = peers.clone();
     let mover = driver.clone();
     registry.register::<get_kuvo_moves_places::Spec, _, _>(Access::Any, move |call| {
@@ -441,14 +532,14 @@ pub(crate) fn register_start(
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what: ?kind=bot|chat&id=…"));
             };
             let super::driver::Subject {
-                root, name: what, lane, model, sides, in_project: project, folder_refusal,
+                root, name: what, lane, model, sides, in_project: project, folder_refusal,folder,
             } = mover.subject(&engine, &look.run, kind, &id).await?;
             let view = look.view();
             let source = plain_name(&view.roster.name);
             let moving = journals(&look.run).map_err(format_refusal)?.iter().any(|row| row.live() && row.covers(&id));
             // (Its side chats go with it: what keeps one here keeps it here.)
             let family: Vec<&str> = std::iter::once(root.as_str()).chain(sides.iter().map(|side| side.id.as_str())).collect();
-            let background = super::background::refusal(&look.run, family.iter().copied(), &what, look.now());
+            let background = if folder.is_none(){super::background::refusal(&look.run, family.iter().copied(), &what, look.now())}else{None};
             let mut stays = stays_here(&view, &look.run, &root);
             if lane {
                 let provider=model.as_ref().map(|model|model.provider.as_str()).unwrap_or_default();
@@ -459,7 +550,43 @@ pub(crate) fn register_start(
             let waits = if busy { super::TURN_RUNS } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo’s trash folder" };
             let accepted = checkpointed(&look.run);
-            let places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {
+            let mut details=None;
+            let mut preview=kuvo_engine::TripPreview::default();
+            let mut issue=None;
+            if let Some(folder)=&folder {
+                let peers=view.roster.members.iter().filter(|peer|Some(peer.key)!=view.roster.here && view.advertises(&peer.key,super::PROJECT_MOVES)).map(|p|kuvo_wire::keys::encode(&p.key)).collect();
+                let places=engine.project_places().ok_or_else(result_unavailable)?;
+                match places.trips().inspect(folder,peers).await {
+                    Ok(value)=>preview=value,
+                    Err(e)=>{issue=Some(e.to_string());preview.name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
+                }
+                let others=engine.agent_move().ok_or_else(result_unavailable)?.project_sessions().await.map_err(|_| result_unavailable())?;
+                let mut sessions=Vec::new();
+                let mut ids=vec![root.clone()];
+                for row in others {
+                    let header=Value::Object(row.header);
+                    let Some(id)=header["id"].as_str() else {continue};
+                    if id==root || header["parentID"].is_string() || header.pointer("/metadata/kuvo/sideOf").is_some() || header.pointer("/metadata/kuvo/bot").is_some(){continue}
+                    if header.pointer("/location/directory").or_else(||header.get("directory")).and_then(Value::as_str).map(Path::new)!=Some(folder.as_path()){continue}
+                    ids.push(id.to_owned());
+                    sessions.push(json!({"id":id,"title":header["title"].as_str().unwrap_or("New session"),"working":row.running}));
+                }
+                sessions.sort_by_key(|v|v["working"]!=true);
+                let count=sessions.len();
+                sessions.truncate(20);
+                let (stops, stop_count)=super::background::commands(&look.run,&ids,look.now());
+                let mut about=json!({"name":preview.name,"sessions":sessions,"stops":stops});
+                if stop_count>20 {about["stopCount"]=json!(stop_count)}
+                if count>20 {about["sessionCount"]=json!(count)}
+                if !preview.env.is_empty(){about["env"]=json!({"files":preview.env})}
+                if busy {
+                    let agent=model.as_ref().and_then(|m|kuvo_agents::accounts::Provider::of_model(&m.provider)).map(|p|p.kind.display_name()).unwrap_or("The agent");
+                    about["words"]=format!("{agent} finishes its current step, then goes on there.").into();
+                }
+                fit_project(&mut about,count);
+                details=Some(about);
+            }
+            let mut places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {
                 let key = kuvo_wire::keys::encode(&peer.key);
                 let entry = view.announced.get(&key);
                 let shown = plain_name(&peer.name);
@@ -467,6 +594,12 @@ pub(crate) fn register_start(
                 // (A rented computer on standby isn't away: a move there wakes it first.)
                 let standby = mover.sleeping_rental(&key);
                 let why = if let Some(name)=&project {Some((super::driver::in_project(name),"Works in a project"))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
+                    else if folder.is_some() && !starting_moves(&view, &key, accepted, lane) && !view.advertises(&peer.key,super::PROJECT_MOVES) {
+                        Some((format!("{name} needs a newer version of Kuvo. It updates by itself."),"Needs a Kuvo update"))
+                    }
+                    else if let Some(why)=issue.as_ref().or_else(||preview.refusals.get(&key)) {
+                        Some((why.clone(),"Check the project"))
+                    }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
                     else if let Some(odd)=&folder_refusal {Some((odd.why(&what),odd.note()))}
                     else if starting_moves(&view, &key, accepted, lane) && !standby {
@@ -509,11 +642,26 @@ pub(crate) fn register_start(
                     }})
                 }
             }).collect();
-            let answer = if stays.sessions != 0 || stays.asks != 0 || stays.agent.is_some() || stays.starts_over.is_some() {
+            if let Some(info)=&details {
+                for place in &mut places {
+                    let Some(key)=place["key"].as_str() else {continue};
+                    if preview.home.as_deref()==Some(key){place["home"]=true.into();}
+                    if place["ok"]!=true {continue}
+                    let name=place["name"].as_str().unwrap_or("the other computer");
+                    let others=info["sessionCount"].as_u64().map_or_else(||info["sessions"].as_array().map_or(0,Vec::len),|n|n as usize);
+                    let mut message=format!("The conversation and a copy of {} go to {name}. Local .env files stay here.",preview.name);
+                    if others!=0 {message.push_str(&format!(" Other sessions working here stay here ({others})."));}
+                    if info["stopCount"].is_number() || info["stops"].as_array().is_some_and(|v|!v.is_empty()) {message.push_str(" Its running commands stop.");}
+                    let confirm=json!({"title":format!("Take this session to {name}?"),"label":"Take Along","message":message});
+                    place["confirm"]=confirm;
+                }
+            }
+            let mut answer = if stays.sessions != 0 || stays.asks != 0 || stays.agent.is_some() || stays.starts_over.is_some() {
                 json!({"places":places, "stays":stays})
             } else {
                 json!({"places":places})
             };
+            if let Some(project)=details{answer["project"]=project;}
             Ok(RouteReply::json::<200>(route_shape(answer)?))
         }
     });
@@ -537,12 +685,12 @@ pub(crate) fn register_start(
             journals.set_targets(Vec::new(), vec![(peers.run.join("moves"), false)]);
             loop {
                 match report(&peers.view(), &peers.run, &row.id)? {
-                    Report::Done(shown, note) => {
+                    Report::Done(shown, note, _) => {
                         let mut reply = json!({"move":shown.movement});
                         if let Some(note) = note { reply["note"] = note.into(); }
                         return Ok(RouteReply::json::<200>(route_shape(reply)?));
                     }
-                    Report::Failed(status, message) => return Err(Refusal::new(status, message)),
+                    Report::Failed(status, message, _) => return Err(Refusal::new(status, message)),
                     Report::Moving(_) => tokio::select! {
                         _ = journals.changed() => {},
                         changed = peers.changed() => if changed.is_err() { return Err(result_unavailable()); },
@@ -584,4 +732,47 @@ pub(crate) fn register(registry: &mut Registry, peers: &Reader) {
                 .map(RouteReply::json::<200>),
         )
     });
+}
+
+/// Keep the choice small even in a folder shared by many conversations.
+/// The totals always refer to the unabridged inventory.
+fn fit_project(project: &mut Value, sessions: usize) {
+    let bytes = |p: &Value| serde_json::to_vec(p).map_or(usize::MAX, |v| v.len());
+    if bytes(project) < 1024 {return;}
+    let stops = project["stopCount"].as_u64().map_or_else(||project["stops"].as_array().map_or(0, Vec::len), |n| n as usize);
+    for (path, key, total) in [
+        ("/sessions", "sessionCount", sessions),
+        ("/stops", "stopCount", stops),
+    ] {
+        while bytes(project) >= 1024 {
+            if project.pointer_mut(path).and_then(Value::as_array_mut).and_then(Vec::pop).is_none() {break}
+            project[key] = total.into();
+        }
+    }
+    // Consent must name the entire set. Keep local settings here if
+    // the full question doesn't fit, even after dropping list rows.
+    if bytes(project) >= 1024 {
+        project.as_object_mut().unwrap().remove("env");
+    }
+    if bytes(project) >= 1024 {
+        project["name"]="project".into();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_project_menu_never_sends_the_whole_session_list() {
+    let mut about = json!({"name":"website","sessions":[],"stops":[]});
+    for n in 0..2500 {
+        about["sessions"].as_array_mut().unwrap().push(json!({"id":format!("ses_{n}"),"title":"Working on the site","working":true}));
+    }
+    about["sessions"].as_array_mut().unwrap().truncate(20);
+    fit_project(&mut about,2500);
+    let bytes=serde_json::to_vec(&about).unwrap().len();
+    eprintln!("project choices, 2500 conversations: {bytes} bytes");
+    assert!(bytes<1024);
+    assert_eq!(about["sessionCount"],2500);
+    about["env"]=json!({"files":vec!["x".repeat(200);20]});
+    fit_project(&mut about,2500);
+    assert!(about.get("env").is_none());
 }

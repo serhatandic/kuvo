@@ -152,6 +152,7 @@ pub struct Placements {
     home: PathBuf,
     settings: WorkSettings,
     link: Arc<OnceLock<Link>>,
+    overlays: trip::transfer::Overlays,
     kept: Arc<Mutex<Kept>>,
     /// The kept file is newer or damaged: it's left as it is, and nothing is placed.
     unreadable: bool,
@@ -239,6 +240,7 @@ impl Placements {
             home: home.to_owned(),
             settings,
             link: Arc::default(),
+            overlays: Default::default(),
             kept: Arc::new(Mutex::new(kept)),
             unreadable,
             told: watch::channel(0).0,
@@ -267,7 +269,12 @@ impl Placements {
     /// than a day ago go too (a `.env` in one never stays for want of another copy being made).
     fn look_again(&self) {
         pack::forget_old(&self.home);
-        let again: Vec<String> = self.all().into_iter()
+        if kuvo_peers::moves::project_moves() {
+            self.sweep_trips();
+        }
+        let again: Vec<String> = self
+            .all()
+            .into_iter()
             .filter(|p| looks_again(p, || self.reachable(&p.from)))
             .map(|p| p.id).collect();
         for id in again { self.run(&id); }
@@ -1633,6 +1640,15 @@ impl Placements {
 
     /// What another computer asks of this one's projects, or of a placement here.
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
+        if ask.get("tripDisk").is_some()
+            || ask.get("tripPack").is_some()
+            || ask.get("tripEnv").is_some()
+        {
+            return self
+                .trip_answer(from, &ask)
+                .await
+                .map_err(|e| e.to_string());
+        }
         let from = encode(&from);
         if let Some(asked) = ask.get("facts") {
             let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
@@ -1765,6 +1781,9 @@ pub(crate) enum NotBrought {
 /// Sessions started here in another computer's project (`POST kuvo/sessions` with `project`
 /// `{from, source, remote?}`).
 impl kuvo_engine::ProjectPlaces for Placements {
+    fn trips(&self) -> &dyn kuvo_engine::ProjectTrips {
+        self
+    }
     fn place(&self, project: &Value) -> Result<kuvo_engine::Placed, kuvo_server::Refusal> {
         use http::StatusCode;
         let refusal = |status: StatusCode, why: &str| kuvo_server::Refusal::new(status, why.to_owned());

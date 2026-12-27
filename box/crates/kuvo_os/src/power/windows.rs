@@ -99,3 +99,11 @@ pub fn subscribe(events: mpsc::Sender<()>) -> Option<impl Send> {
         context: Some(context),
     })
 }
+
+pub(super) fn laptop() -> bool {
+    use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
+    let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: the OS fills this structure for the duration of the call.
+    let known = unsafe { GetPwrCapabilities(&mut caps) } != 0;
+    known && caps.SystemBatteriesPresent != 0 && caps.LidPresent != 0
+}

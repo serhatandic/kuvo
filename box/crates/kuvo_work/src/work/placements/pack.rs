@@ -227,7 +227,7 @@ fn packs(home: &Path) -> PathBuf { home.join("box/packs") }
 
 pub fn pack_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.tgz")) }
 
-fn owner_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.for")) }
+pub(super) fn owner_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.for")) }
 
 /// A relative path git or a pack may name, never out of its folder or into `.git`.
 pub fn safe_path(path: &str) -> bool {

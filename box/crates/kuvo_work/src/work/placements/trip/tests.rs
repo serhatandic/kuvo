@@ -532,3 +532,50 @@ fn replacing_a_file_with_a_directory_never_expands_the_private_inventory() {
     assert!(!away.join("page/.env").exists());
     assert_eq!(fs::read(away.join("page/public")).unwrap(), b"take");
 }
+
+#[test]
+fn sparse_names_are_protected_locally_but_only_present_edits_are_named() {
+    let root = tempdir().unwrap();
+    let folder = repo(root.path());
+    for i in 0..2500 {
+        fs::write(folder.join(format!("entry-{i}")), "unchanged").unwrap();
+    }
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-qm", "many"]);
+    for i in 0..2500 {
+        if i < 30 {
+            fs::write(folder.join(format!("entry-{i}")), "edited").unwrap();
+        } else if i >= 32 {
+            fs::remove_file(folder.join(format!("entry-{i}"))).unwrap();
+        }
+    }
+    let mut child = Command::new(kuvo_os::git::program())
+        .current_dir(&folder)
+        .args(["update-index", "--skip-worktree", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut input = child.stdin.take().unwrap();
+        for i in 0..2500 {
+            writeln!(&mut input, "entry-{i}").unwrap();
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    let cache = root.path().join("cache");
+    let shot = capture(&folder, &cache, &Disk::default()).unwrap();
+    assert_eq!(shot.left.len(), 2500);
+    let (names, count) = shot.left_behind(&folder, &cache).unwrap();
+    assert_eq!((names.len(), count), (20, 30));
+    assert!(
+        names
+            .iter()
+            .all(|name| fs::read(folder.join(name)).unwrap() == b"edited")
+    );
+    let n = serde_json::to_vec(&serde_json::json!({"left":names,"leftCount":count}))
+        .unwrap()
+        .len();
+    eprintln!("2500 protected names, 30 edits: {n} B");
+    assert!(n < 700);
+}

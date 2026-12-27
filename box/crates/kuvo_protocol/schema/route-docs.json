@@ -1471,6 +1471,11 @@
       "area": "moves",
       "description": "Move it to another computer: answers once it ends, or at once (202) with `receipt: true`."
     },
+    "POST kuvo/moves/:id/cancel": {
+      "relayBytes": 1024,
+      "area": "moves",
+      "description": "Cancel a project session move before the computers switch."
+    },
     "GET kuvo/sessions/:session/notes": {
       "relayBytes": 409600,
       "area": "ownership",

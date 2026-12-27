@@ -19,6 +19,7 @@ pub struct Placed {
 
 /// What puts projects here from your other computers (the box's work).
 pub trait ProjectPlaces: Send + Sync {
+    fn trips(&self) -> &dyn ProjectTrips;
     /// `project` (`{from, source, remote?}`) put here, or the one asked for already, brought up to
     /// date where nothing of its own here would be lost.
     fn place(&self, project: &Value) -> Result<Placed, Refusal>;
@@ -40,7 +41,7 @@ impl Engine {
         let _ = self.project_places.set(places);
     }
 
-    pub(crate) fn project_places(&self) -> Option<&Arc<dyn ProjectPlaces>> {
+    pub fn project_places(&self) -> Option<&Arc<dyn ProjectPlaces>> {
         self.project_places.get()
     }
 
@@ -136,4 +137,47 @@ impl Engine {
         queue::drain(self, place.target(), session, &saved, &entries).await?;
         Ok(true)
     }
+}
+
+/// Only the local resident provides a source path. The receiving resident
+/// resolves the move id against the transfer it accepted from that peer.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ProjectTrip {
+    pub id: String,
+    pub folder: PathBuf,
+    pub peer: String,
+    pub sessions: Vec<String>,
+    pub env: Option<bool>,
+    #[serde(default)]
+    pub home: bool,
+}
+
+pub trait ProjectTrips: Send + Sync {
+    fn inspect<'a>(
+        &'a self,
+        folder: &'a std::path::Path,
+        peers: Vec<String>,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<TripPreview>>;
+    fn send<'a>(
+        &'a self,
+        trip: &'a ProjectTrip,
+        final_copy: bool,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<LeftBehind>>;
+    fn receive(&self, peer: &str, trip: &str, session: &str) -> io::Result<PathBuf>;
+}
+
+#[derive(Default)]
+pub struct TripPreview {
+    pub name: String,
+    pub env: Vec<String>,
+    pub home: Option<String>,
+    pub refusals: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftBehind {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    pub left_count: usize,
 }
