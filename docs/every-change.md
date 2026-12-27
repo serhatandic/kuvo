@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Signing out in Accounts waits for the computer with the account to finish checking it. If it’s already signed out, the row goes away without an error.
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
 - On a new computer, Insights shows totals and rankings from your other computers without waiting for every call to copy. It says when figures are partial.
