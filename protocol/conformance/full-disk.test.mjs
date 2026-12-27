@@ -1,5 +1,6 @@
 // The disk with everything Kuvo keeps, its logs too, is full: Kuvo goes on answering, says what couldn't
-// be saved, loses nothing it said was saved, and works again once there's room, without a restart.
+// be saved, loses nothing it said was saved, and works again once there's room, without a restart. An
+// update that finds no room leaves the Kuvo that runs as it is.
 //
 // Real: the box, its keeper and the starter, each with its log where a computer has it, and a small disk
 // that's really full. Stand-ins: the agent (`scriptedAcp`) and the relay. Linux only, where a test may
@@ -43,6 +44,8 @@ function smallDisk(home, room) {
       fill(filler, Buffer.alloc(1, "x"));
       for (const log of logs) fill(log, Buffer.from("\n"));
     },
+    /** `size` MB of it again. */
+    some: size => fs.truncateSync(filler, fs.statSync(filler).size - size * 1024 * 1024),
     room: () => fs.rmSync(filler, { force: true }),
     away: () => sudo("umount", "-l", home),
   };
@@ -80,7 +83,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
       for (const words of said) {
         // (One taken as the disk filled up may have had no turn: the agent then hears it with the next one.)
         assert.equal(rows.filter(row => row.type === "user" && JSON.stringify(row).includes(`"${words}"`)).length, 1, `“${words}” is there once: ${JSON.stringify(rows)}`);
-assert.ok(agy.sent("session/prompt").some(({ params }) => params.prompt.some(part => part.text?.includes(words))), `the agent was told “${words}”`);
+        assert.ok(agy.sent("session/prompt").some(({ params }) => params.prompt.some(part => part.text?.includes(words))), `the agent was told “${words}”`);
       }
     };
     await opens();
@@ -149,23 +152,14 @@ assert.ok(agy.sent("session/prompt").some(({ params }) => params.prompt.some(par
   }
 });
 
-test("on a full disk the keeper stays, and starts Kuvo again once there's room", { skip: skip || (!process.env.KUVO_CONFORMANCE_KEEPER_BIN && "Supply the keeper in KUVO_CONFORMANCE_KEEPER_BIN."), timeout: 240000 }, async t => {
-  const pc = await computer(t, { starts: true, deferStart: true }), log = path.join(pc.run, "keeper.log");
-  const disk = smallDisk(pc.home, 100);
+const keeperSkip = skip || (!process.env.KUVO_CONFORMANCE_KEEPER_BIN && "Supply the keeper in KUVO_CONFORMANCE_KEEPER_BIN.");
+/** A computer whose Kuvo, with its keeper, is on a small disk, for `scenario`. */
+async function onSmallDisk(t, room, scenario) {
+  const pc = await computer(t, { starts: true, deferStart: true });
+  const disk = smallDisk(pc.home, room);
   try {
     pc.start();
-    const before = await pc.on("0.8.0"), keeper = pc.updater();
-    const lives = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    disk.fill(log, path.join(pc.run, "serve.log"));
-    process.kill(before.pid, "SIGKILL");
-    for (let second = 0; second < 15; second += 1) {
-      await wait(1000);
-      assert.ok(lives(keeper), `the keeper ended after ${second} s on a full disk\n${pc.log()}`);
-    }
-    disk.room();
-    const after = await pc.on("0.8.0");
-    assert.notEqual(after.pid, before.pid);
-    assert.equal(pc.updater(), keeper, "the same keeper");
+    await scenario(pc, disk, await pc.on("0.8.0"));
   } finally {
     disk.room();
     await pc.powerGoes();
@@ -174,4 +168,39 @@ test("on a full disk the keeper stays, and starts Kuvo again once there's room",
     // (The bench stops what's left of its computer in there.)
     fs.mkdirSync(pc.run, { recursive: true });
   }
-});
+}
+
+test("on a full disk the keeper stays, and starts Kuvo again once there's room", { skip: keeperSkip, timeout: 240000 }, t => onSmallDisk(t, 100, async (pc, disk, before) => {
+  const keeper = pc.updater();
+  const lives = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  disk.fill(path.join(pc.run, "keeper.log"), path.join(pc.run, "serve.log"));
+  process.kill(before.pid, "SIGKILL");
+  for (let second = 0; second < 15; second += 1) {
+    await wait(1000);
+    assert.ok(lives(keeper), `the keeper ended after ${second} s on a full disk\n${pc.log()}`);
+  }
+  disk.room();
+  const after = await pc.on("0.8.0");
+  assert.notEqual(after.pid, before.pid);
+  assert.equal(pc.updater(), keeper, "the same keeper");
+}));
+
+for (const [where, left] of [["is downloaded", 1], ["is unpacked", 40]]) {
+  test(`a disk that fills up while an update ${where} leaves the Kuvo that runs as it is, and the update goes on once there's room`, { skip: keeperSkip, timeout: 300000 }, t => onSmallDisk(t, 700, async (pc, disk, before) => {
+    const active = () => fs.readFileSync(path.join(pc.home, "active-release"), "utf8"), was = active();
+    disk.fill(path.join(pc.run, "keeper.log"), path.join(pc.run, "serve.log"));
+    disk.some(left);
+    pc.offer("0.8.1");
+    pc.look();
+    for (let second = 0; second < 20; second += 1) {
+      await wait(1000);
+      const answer = await request(before, "GET", "kuvo/update");
+      assert.deepEqual([answer.status, answer.json.version, active()], [200, "0.8.0", was]);
+    }
+    assert.deepEqual(fs.readdirSync(path.join(pc.home, "versions")).filter(name => name.startsWith("0.8.1")), []);
+    disk.room();
+    // (Asked again, as Check Now does.)
+    const asks = setInterval(() => pc.look(), 5000);
+    try { await pc.on("0.8.1"); } finally { clearInterval(asks); }
+  }));
+}
