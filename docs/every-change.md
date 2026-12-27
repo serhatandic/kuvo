@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- Your computers ask each other for usage history when you look at it. Closing Insights stops the next page from loading until you look again.
+- Closing Insights stops fast updates. Your computers still save each other’s new usage once a day in case you lose a computer or a rental ends.
 
 - Reading a conversation on another computer uses less data. A command sends its output while you have its step open and stops when you close it.
 

@@ -681,12 +681,21 @@ page immediately asked for the next, paced to one 100-record page per two
 seconds per reader. Several readers can therefore generate about 90 to 120
 pulls a minute together. The aggregate log can't assign those to one laptop.
 
-With screen-driven reads both computers sent zero frames and zero bytes for
+With the first daily check due in 24 hours, both computers sent zero frames and zero bytes for
 that minute. Opening the screen on Studio transferred the 3,001 calls in 31
 pages, one request per page (6,790 bytes out and 28,115 back). The test
-also closes the screen after the first
-page and checks that the cursor stops until it opens again. A one-row lookahead
+also closes the screen after the first page and checks that the cursor stops
+until it opens again. A one-row lookahead
 lets even a full final page finish without a request for an empty answer.
 The index test exercises that boundary with exactly 200 records and the
 same saved cursor after reconnecting. With 12,000 prior records, 60 new
 calls sent 60 records in 60 frames (54,060 bytes with the unpacked codec).
+
+The daily copy test advances the saved time on a stopped reader without
+touching its cursor. Neither computer opens Insights. Lab's first 101 calls
+arrive in two pages a minute apart. The next day Studio asks at the cursor
+it committed, even though Lab last saw the start of that final page. Only
+the new call comes back (225 bytes out, 533 back). A day with no change costs
+one cursor and one empty answer (227 out, 248 back). Even uncompressed,
+that answer fits 250 bytes of JSON in this fixture
+plus 48 bytes for the seal, five for the frame and 17 for the address.

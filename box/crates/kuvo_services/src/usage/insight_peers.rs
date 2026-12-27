@@ -349,7 +349,7 @@ impl Service {
         // waited for: who names the computers takes it.)
         loop {
             let Some(id) = due().1.first().cloned() else { break };
-            db.execute("DELETE FROM state WHERE key=?", [format!("peer-whole/{id}")])?;
+            db.execute("DELETE FROM state WHERE key IN (?,?)", [format!("peer-whole/{id}"), format!("peer-copy/{id}")])?;
             due().1.remove(&id);
         }
         loop {
@@ -458,6 +458,31 @@ impl Service {
         let _gate = self.hold();
         let db = self.open()?;
         Ok(Some(Self::peer_cursor_from(&db, sender, &scope)?))
+    }
+    /// The first copy is due a day after meeting, even across short runs.
+    /// Reserve the next day before asking so a lost answer or restart can't
+    /// start a loop. Only a committed page with more can bring it forward.
+    pub fn daily_copy(&self, sender: &str, now: i64) -> Result<(i64, Option<Cursor>)> {
+        let scope = self.scope();
+        let tomorrow = now.saturating_add(DAY);
+        if !valid_sender(&scope, sender) {
+            return Ok((tomorrow, None));
+        }
+        let _gate = self.hold();
+        let db = self.open()?;
+        let key = format!("peer-copy/{sender}");
+        let due = match get(&db, &key)?.and_then(|at| at.as_i64()) {
+            Some(at) => Some(at),
+            None => get(&db, &format!("peer-whole/{sender}"))?
+                .and_then(|at| at.as_i64())
+                .map(|at| at.saturating_add(DAY)),
+        };
+        if let Some(at) = due.filter(|at| now < *at && *at <= tomorrow) {
+            return Ok((at, None));
+        }
+        let cursor = due.map(|_| Self::peer_cursor_from(&db, sender, &scope)).transpose()?;
+        set(&db, &key, &json!(tomorrow))?;
+        Ok((tomorrow, cursor))
     }
     pub fn served_cursor(&self, sender: &str) -> Result<Option<Cursor>> {
         let scope = self.scope();
@@ -608,6 +633,10 @@ impl Service {
         }))
     }
     pub fn take_page(&self, sender: &str, mail: Mail) -> Result<Option<Cursor>> {
+        self.take_page_for_copy(sender, mail, None)
+    }
+    /// A daily continuation and the cursor it needs survive a restart together.
+    pub fn take_page_for_copy(&self, sender: &str, mail: Mail, continue_at: Option<i64>) -> Result<Option<Cursor>> {
         let scope = self.scope();
         let Mail::Page {
             after,
@@ -690,6 +719,11 @@ impl Service {
         let at = format!("peer-whole/{sender}");
         if whole && get(&tx, &at)?.and_then(|at| at.as_i64()).is_none_or(|at| (now - at).abs() >= 60_000) {
             set(&tx, &at, &json!(now))?;
+        }
+        if whole {
+            tx.execute("DELETE FROM state WHERE key=?", [format!("peer-copy/{sender}")])?;
+        } else if more && (reset || next > after) && let Some(at) = continue_at {
+            set(&tx, &format!("peer-copy/{sender}"), &json!(at))?;
         }
         tx.commit()?;
         if whole {

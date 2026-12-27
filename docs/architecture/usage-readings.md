@@ -131,8 +131,15 @@ doesn't request Insights. A read of one of the Insights views, account hours or
 A manual refresh can ask immediately. An ordinary read can ask again after
 15 seconds, or after two seconds if the previous page says there's more.
 The app reads every two seconds while waiting and every twenty seconds once
-caught up. Closing the view stops those reads. Starting, reconnecting and the
-age of the saved copy never start a catch-up on their own.
+caught up. Closing the view stops those reads.
+
+To keep a copy if a computer is lost or a rental ends, a reader checks once
+its last complete copy is a day old. On first contact the first check is due
+in a day. It waits for the other computer to be in reach and sends the ordinary
+cursor without asking for account hours or a recount. An unchanged index answers
+with freshness alone. If there is more, each committed page schedules the next
+one a minute later, at most 100 records per minute per computer. A restart keeps
+the deadline. A lost answer waits until the next day or the next screen read.
 
 Each computer keeps the cursor it has committed. The sender looks one row
 past the hundredth record to tell whether another page is needed. The next
@@ -140,7 +147,7 @@ read continues at the saved cursor, even after a restart. If the last page
 was full, the reader still stops there. A later check with no new records
 can confirm freshness without sending the records again. The 45-second
 freshness window controls how the saved numbers are described. A computer
-that goes away before the next read can leave its latest activity uncopied.
+that goes away before the next page can leave its latest activity uncopied.
 
 What's here is shown at once. `updatingComputers` are the ones being asked, for 30 seconds at most;
 `behindComputers` are those whose latest isn't here (offline, silent or on an older version), each
