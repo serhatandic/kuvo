@@ -66,8 +66,9 @@ These are the Mac defaults. On Windows and Linux, use Ctrl for ⌘ and ⌃, Alt 
 |---|---|
 | ⌘N | New session |
 | ⌘O | New project |
-| Return | Send, or steer while the agent works |
-| ⌘Return | Queue for after this run |
+| Return | Send, or add a line if you chose ⌘Return to send |
+| ⌘Return | Queue for after this run, or send if you chose ⌘Return in **Settings › General › Send with** |
+| ⇧⌘Return | Queue for after this run when ⌘Return sends |
 | ⇧⌘M | Choose a model |
 | ⌘K | Search everything |
 | ⌘B | Show or hide the sidebar |

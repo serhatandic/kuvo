@@ -59,6 +59,7 @@ pub mod open_shown;
 pub mod opening;
 mod older;
 pub mod pictures;
+pub mod plan_list;
 pub mod plans;
 pub mod permissions;
 pub mod queue;
@@ -88,6 +89,7 @@ pub mod this_app;
 pub mod this_kuvo;
 pub mod time;
 pub mod title_bar;
+mod trip;
 pub mod tool_step;
 #[cfg(windows)]
 pub mod uninstall;

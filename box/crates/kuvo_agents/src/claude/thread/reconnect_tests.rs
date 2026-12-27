@@ -180,7 +180,7 @@ async fn turn_under_way(
             completion_inbox: None,
         },
         // (Under this resident's Claude Code: it isn't retired as outdated.)
-        Some(Recovery::new(controller, Some(note.clone()), Some(0))),
+        Some(Recovery::new(controller, Some(note.clone()), Some(0), None)),
     );
     let turn = conversation
         .start(

@@ -23,7 +23,7 @@ use kuvo_ui::{
 
 /// A tile's width, and its preview's height.
 pub const TILE: f32 = 88.;
-const PREVIEW: f32 = 60.;
+pub(crate) const PREVIEW: f32 = 60.;
 const TILE_GAP: gpui::Pixels = px(3.);
 const NAME_INSET: gpui::Pixels = px(1.);
 

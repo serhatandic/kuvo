@@ -112,3 +112,39 @@ fn create_project_on_b_makes_a_new_folder_there_and_the_project_in_it(cx: &mut T
     click(cx, "create-project-create");
     until(cx, "the project made", |cx| bounds(cx, "create-project").is_none());
 }
+
+/// Folding a project on B is a choice made in A's window. It stays there
+/// while B is unreachable and takes effect before the list is read again.
+#[gpui::test]
+fn a_project_on_b_stays_folded_when_a_reopens(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let two = TwoComputers::start();
+    let (_, b) = work_on_each(&two);
+    two.app().set_welcomed(true).unwrap();
+    two.on_b().make_project(b.to_str().unwrap(), Some("Garden"), &[]).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(kuvo::yours::FILE);
+    let key = {
+        cx.update(|cx| kuvo::yours::init(Some(path.clone()), cx));
+        let (view, cx) = window(cx, two.app());
+        view.update_in(cx, |w, window, cx| w.restore(kuvo::yours::NEAREST.into(), window, cx));
+        until(cx, "B's project on A", |cx| bounds(cx, "project-Garden").is_some());
+        let key = view.read_with(cx, |w, _| {
+            w.listing().projects().iter().find(|(_, p)| p.on.as_ref().is_some_and(|on| on.id == two.b.key) && p.name.as_deref() == Some("Garden")).unwrap().0.clone()
+        });
+        two.relay_down();
+        click(cx, "project-Garden");
+        assert!(view.read_with(cx, |w, _| w.is_collapsed(&key)));
+        cx.update(|window, _| window.remove_window());
+        key
+    };
+    cx.update(|cx| kuvo::yours::init(Some(path), cx));
+    let (view, cx) = window(cx, two.app());
+    view.update_in(cx, |w, window, cx| {
+        w.restore(kuvo::yours::NEAREST.into(), window, cx);
+        assert!(w.is_collapsed(&key));
+    });
+    two.relay_up();
+    until(cx, "B's project back on A", |cx| bounds(cx, "project-Garden").is_some());
+    assert!(view.read_with(cx, |w, _| w.is_collapsed(&key)));
+}

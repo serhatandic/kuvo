@@ -98,7 +98,7 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, context: SessionContext) -> Self {
+    pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, holder: Holder, context: SessionContext) -> Self {
         let (commands, receiver) = mpsc::channel(16);
         let (events_in, events) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
@@ -125,7 +125,7 @@ impl Conversation {
         tokio::spawn(
             Actor {
                 shared,
-                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+                holder,
                 relay,
                 session: context.session_id,
                 directory: context.directory,
@@ -361,9 +361,9 @@ fn recovered_requests(note: &TurnNote) -> (Option<Value>, Vec<Value>) {
 }
 
 /// A turn that ends before its prompt is sent, failed with `error`'s words.
-async fn unsent(sink: &dyn TurnSink, error: io::Error) -> io::Result<()> {
-    let outcome = Outcome::Failed(error.get_ref().and_then(|cause| cause.downcast_ref::<TurnError>())
-        .cloned().unwrap_or_else(|| failure(error.to_string())));
+async fn unsent(sink: &dyn TurnSink, provider: &str, error: io::Error) -> io::Result<()> {
+    eprintln!("Kuvo could not start {provider}: {error}");
+    let outcome = Outcome::Failed(TurnError::starting(provider, &error));
     let result = TurnResult {
         outcome,
         took_prompt: false,
@@ -907,7 +907,7 @@ impl Actor {
             if input.start_cancel.is_cancelled() {
                 return Err(error);
             }
-            return unsent(sink.as_ref(), error).await;
+            return unsent(sink.as_ref(), &input.model.provider, error).await;
         }
         let process = self
             .process
@@ -930,7 +930,7 @@ impl Actor {
             .select_mode(&process.rpc, &native, &mode, &mut self.setup)
             .await
         {
-            return unsent(sink.as_ref(), error).await;
+            return unsent(sink.as_ref(), &input.model.provider, error).await;
         }
         let compact = matches!(input.kind, TurnKind::Compact { .. });
         let (content, instructed) = match &input.kind {
@@ -1240,6 +1240,9 @@ impl Actor {
             return;
         };
         self.setup = Setup::read(&note["setup"]);
+        if let Some(relay) = &self.relay {
+            relay.resume(&self.session, self.holder);
+        }
         self.shared
             .opened(&process, &self.session, Some(&native), false);
         self.process = Some(process.clone());
@@ -1954,10 +1957,11 @@ impl Actor {
             active.start_cancel.clone(),
         );
         let name = self.shared.name();
+        let provider = active.provider.clone();
         let sink = active.sink.clone();
         match self.ensure_open(&model, &mode, &cancel, sink.as_ref()).await {
             Err(_) if cancel.is_cancelled() => return self.end(Outcome::Interrupted).await,
-            Err(error) => return self.end(Outcome::Failed(failure(error.to_string()))).await,
+            Err(error) => return self.end(Outcome::Failed(TurnError::starting(&provider, &error))).await,
             Ok(true) => return self.end(Outcome::Failed(failure(format!("{name} started again and couldn't take up this conversation. Send your message again.")))).await,
             Ok(false) => {}
         }
@@ -1980,7 +1984,7 @@ impl Actor {
             .select_mode(&process.rpc, &native, &mode, &mut self.setup)
             .await
         {
-            return self.end(Outcome::Failed(failure(error.to_string()))).await;
+            return self.end(Outcome::Failed(TurnError::starting(&provider, &error))).await;
         }
         if let Some(active) = self.active.as_mut() {
             active.process = process;

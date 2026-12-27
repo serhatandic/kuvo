@@ -69,6 +69,13 @@ impl ProcessEvidence {
 }
 
 impl AgentProcess {
+    pub(crate) fn child(&self) -> Option<kuvo_os::process::ProcessIdentity> {
+        match &self.child {
+            ProcessEvidence::Known(identity) => Some(identity.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn capture(welcome: &Welcome) -> Self {
         Self {
             holder: ProcessEvidence::capture(Some(welcome.pid)),

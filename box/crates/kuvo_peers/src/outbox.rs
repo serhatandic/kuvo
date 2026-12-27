@@ -934,7 +934,9 @@ fn letter_fields(id: &Id, letter: &Letter, now: u64) -> Map<String, Value> {
         fields.insert("answers".into(), json!(answers));
     }
     if let Some(read) = &letter.read {
-        let read = if read.get("stopped") == Some(&Value::Bool(true)) {
+        let read = if letter.answers.is_some() && read.get("askTurn") == Some(&Value::Bool(true)) {
+            json!({ "askTurn": true })
+        } else if read.get("stopped") == Some(&Value::Bool(true)) {
             json!({ "stopped": true })
         } else {
             read.get("query")
@@ -1123,6 +1125,39 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_turn_mail_cost() {
+        let now = 1_800_000_000_000;
+        let id = Id::try_from(format!("ltr_{}", "a".repeat(22))).unwrap();
+        let session = format!("ses_{}", "b".repeat(26));
+        let to = format!("ses_{}", "c".repeat(26));
+        let history = "Earlier work. ".repeat(10_000);
+        let rows: Vec<_> = (0..2_000).map(|i| json!({"session":format!("ses_{i}"),"state":"working"})).collect();
+        let sent = |letter: Value| {
+            let mut letter: Letter = serde_json::from_value(letter).unwrap();
+            // None of the sender's local state can ride along with a turn receipt.
+            letter.other.insert("history".into(), json!(history));
+            letter.other.insert("sessions".into(), json!(rows));
+            let fields = letter_fields(&id, &letter, now);
+            let mail = Outgoing { id: id.clone(), fields, now }.mails(true).unwrap();
+            assert_eq!(mail.len(), 1);
+            mail[0].encode().len()
+        };
+        let news = |ask: &str, tracked: bool| {
+            let line = "Pick asks something";
+            let text = format!("[Session asks] \"Pick\" (address {session}) asks (ask {ask}): Which size?\n- Small\n- Large\nAnswer with answer_ask.");
+            let mut letter = json!({"to":to,"text":text,"note":{"from":"Its sessions","line":line,"words":line,"delivery":"steer"}});
+            if tracked { letter["note"]["askTurn"] = json!(session); }
+            sent(letter)
+        };
+        let before = news(&"f".repeat(170), false);
+        let after = news("ab123456", true);
+        let reply = sent(json!({"to":session, "answers":id, "read":{"askTurn":true}, "text":"ended"}));
+        let ack = Delivered { id, ok: true, why: None, retry: None, answer: None, lives: None }.envelope(now).encode().len();
+        println!("news {before} -> {after}, turn receipt {reply}, delivery acknowledgement {ack}");
+        assert_eq!((before, after, reply, ack), (595, 476, 231, 96));
+    }
 
     #[test]
     fn a_received_answer_survives_the_cut_and_is_not_filed_again_after_consumption() {

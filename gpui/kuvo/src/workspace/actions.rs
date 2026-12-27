@@ -637,6 +637,7 @@ impl Workspace {
         self.archive.forget(session);
         self.session_menu.remove_actions(session);
         self.composers.remove(session);
+        self.dismissed_suggestions.remove(session);
         self.started.remove(session);
         self.begun.remove(session);
         self.unsent.remove(session);

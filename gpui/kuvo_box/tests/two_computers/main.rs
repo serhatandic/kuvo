@@ -301,7 +301,7 @@ fn following_a_busy_conversation_on_b_costs_about_what_is_new_in_it() {
             for message in &mut ours {
                 if let Message::User(user) = message {
                     assert!(user.read_parts.is_some() || !user.text.starts_with("Do part"), "{:?} lost its parts", user.text);
-                    user.read_parts = None;
+                    std::sync::Arc::make_mut(user).read_parts = None;
                 }
             }
             if ours.ends_with(&theirs) {

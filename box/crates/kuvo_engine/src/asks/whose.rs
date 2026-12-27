@@ -30,8 +30,8 @@ impl Whose {
 
     /// Whether `ask` of `session` (the conversation, for a subagent's) is its starter's now, so the
     /// person isn't asked. `notes`: the session's own. `here`: whether the starter is on this
-    /// computer, and then whether it's archived. One on another computer is its own while that
-    /// computer lists it as a bot (`elsewhere`).
+    /// computer, and then whether it's archived. On restart the letter already sent to
+    /// another computer still counts while its list of conversations is coming in.
     pub(crate) fn is_starters(
         &self,
         session: &str,
@@ -46,6 +46,9 @@ impl Whose {
         if noted("askHandedOn") || noted("askNewsSuppressed") {
             return false;
         }
-        here(starter).map_or_else(|| elsewhere(starter), |archived| !archived)
+        here(starter).map_or_else(
+            || self.of(session)["askLetters"][ask].is_object() || elsewhere(starter),
+            |archived| !archived,
+        )
     }
 }

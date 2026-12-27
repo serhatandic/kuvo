@@ -532,29 +532,58 @@ impl Work {
         Ok(id)
     }
 
+    /// A read reply to a specific news letter. On rollback a reader that doesn't
+    /// know this field discards the unsolicited read reply, never waking an agent.
+    pub(in crate::work) fn return_ask_turn(&self, peer: &str, session: &str, letter: &str, blocked: bool) -> bool {
+        let id = Sha256::digest(format!("turn {letter}"));
+        self.leave_letter_as(format!("ltr_{}", kuvo_wire::keys::encode(&id[..16])), json!({
+            "to": session, "peer": peer, "text": if blocked { "blocked" } else { "ended" },
+            "answers": letter, "read": { "askTurn": true },
+        })).is_ok()
+    }
+
     /// News of its sessions here, for a conversation on another of your computers: `news`, shown
     /// there as `line`, left as a note under an id `message` gives, so the same news left again is
     /// the same note. None where no computer is known to have the conversation.
-    pub(in crate::work) fn news_elsewhere(
+    pub(in crate::work) async fn news_elsewhere(
         &self,
         starter: &str,
         message: &str,
         news: &[kuvo_store::session_news::Line],
         line: &str,
         steer: bool,
+        asks: Vec<crate::work::watch::told::AskLine>,
     ) -> Option<std::io::Result<()>> {
         let peer = self.box_of(starter, &self.peers.view())?;
         let id = Sha256::digest(message.as_bytes());
         let text = news.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n\n");
         // (`news` stays here: what it says as it's sent, however long that takes, is made of it.)
-        let letter = json!({
+        let mut letter = json!({
             "to": starter, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "text": text, "news": news,
             "note": {
                 "from": kuvo_engine::SESSION_NEWS_FROM, "line": line, "words": line,
                 "delivery": if steer { "steer" } else { "queue" },
             }
         });
-        let left = self.leave_letter_as(format!("ltr_{}", kuvo_wire::keys::encode(&id[..16])), letter);
+        let id = format!("ltr_{}", kuvo_wire::keys::encode(&id[..16]));
+        if let Some(first) = asks.first() {
+            let view = self.peers.view();
+            let tracked = view.advertises(&peer.key, kuvo_peers::calls::ASK_TURN);
+            if tracked {
+                letter["note"]["askTurn"] = json!(first.session);
+            }
+            let before = view.peer_sessions(&peer.key)
+                .and_then(|rows| rows.iter().find(|row| row.id == starter))
+                .map(|row| json!(row.facts.updated)).unwrap_or(json!(0));
+            let delivery = crate::work::watch::told::AskLetter {
+                peer: kuvo_wire::keys::encode(&peer.key), starter: starter.to_owned(), id: id.clone(),
+                before, receipt: None, reminder: false, legacy: !tracked,
+            };
+            if let Err(error) = self.note_ask_letters(asks, delivery).await {
+                return Some(Err(error));
+            }
+        }
+        let left = self.leave_letter_as(id, letter);
         Some(left.map(drop).map_err(|error| match error {
             LetterSaveError::Before(error) | LetterSaveError::Uncertain(error) => error,
         }))

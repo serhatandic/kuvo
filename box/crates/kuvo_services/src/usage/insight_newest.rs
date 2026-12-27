@@ -21,6 +21,26 @@ pub(super) fn titles<'a>(
     computers: &[String],
     rollups: bool,
 ) -> Result<BTreeMap<String, String>> {
+    read_titles(db, sessions, computers, rollups, true)
+}
+
+/// A peer may see only the title a usage record would carry.
+pub(super) fn record_titles<'a>(
+    db: &Connection,
+    sessions: impl Iterator<Item = &'a str>,
+    computers: &[String],
+    rollups: bool,
+) -> Result<BTreeMap<String, String>> {
+    read_titles(db, sessions, computers, rollups, false)
+}
+
+fn read_titles<'a>(
+    db: &Connection,
+    sessions: impl Iterator<Item = &'a str>,
+    computers: &[String],
+    rollups: bool,
+    local: bool,
+) -> Result<BTreeMap<String, String>> {
     let within = "AND title IS NOT NULL AND computer IN (SELECT value FROM json_each(?2))";
     let record = newest("e.title", "asked.value", within);
     let rollup = if rollups {
@@ -34,13 +54,13 @@ pub(super) fn titles<'a>(
     let mut query = db.prepare(&format!(
         "SELECT asked.value,COALESCE(
             (SELECT CASE WHEN json_valid(body) THEN json_extract(body,'$.title') END
-             FROM state WHERE key=?3 || asked.value),({record}),{rollup})
+             FROM state WHERE ?4 AND key=?3 || asked.value),({record}),{rollup})
          FROM json_each(?1) AS asked"
     ))?;
     let asked = params![
         serde_json::to_string(&sessions.collect::<Vec<_>>())?,
         serde_json::to_string(computers)?,
-        scan::CHECKPOINTS
+        scan::CHECKPOINTS, local
     ];
     let rows = query.query_map(asked, |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
     let mut titles = BTreeMap::new();

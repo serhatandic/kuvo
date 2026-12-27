@@ -279,7 +279,7 @@ impl Work {
 
     /// The computer a session not here lives on, as this one knows it: where its rows came from
     /// or where it went, else a computer that lists it.
-    pub(super) fn box_of(&self, session: &str, view: &kuvo_peers::setup_lists::View) -> Option<Member> {
+    pub(in crate::work) fn box_of(&self, session: &str, view: &kuvo_peers::setup_lists::View) -> Option<Member> {
         let own = view.roster.here;
         let known = known_home(&self.home.join("run"), session).filter(|key| Some(*key) != own);
         let key = known.or_else(|| {
@@ -339,6 +339,10 @@ impl Work {
         session: &str,
     ) -> Said {
         let verb = verb_of(tool);
+        // Only an answer bound to an ID can wait for another computer. By the
+        // time it returns, the session may have a different single ask.
+        let unbound = tool == "answer_ask" && !args.contains_key("ask");
+        let live_only = || refused("Couldn't check the open ask. Use its ID from [Session asks] or list_sessions.");
         let here = self.settings.here();
         let offline = format!(
             "Your other computers can't be reached through the relay now: your {verb} goes once {here}'s back on it, and you'll hear how it went as a message."
@@ -348,7 +352,7 @@ impl Work {
         if let Some(peer) = self.box_of(session, &self.peers.view()) {
             let name = name_of(&peer);
             return match self
-                .call_peer(&peer, tool, args, caller, Keep::Yes, None)
+                .call_peer(&peer, tool, args, caller, if unbound { Keep::No } else { Keep::Yes }, None)
                 .await
             {
                 Went::Answer(answer) => answer,
@@ -356,6 +360,7 @@ impl Work {
                 Went::Older => refused(format!(
                     "\"{session}\" is on {name}, which needs a newer version of Kuvo before its sessions can be reached from here. It updates by itself: try again once it has."
                 )),
+                Went::Offline { .. } | Went::Away { .. } if unbound => live_only(),
                 Went::Offline { .. } => said(offline),
                 Went::Away {
                     why, kept: false, ..
@@ -378,7 +383,7 @@ impl Work {
         }
         let asked = peers
             .iter()
-            .map(|peer| self.call_peer(peer, tool, args.clone(), caller, Keep::Quietly, None));
+            .map(|peer| self.call_peer(peer, tool, args.clone(), caller, if unbound { Keep::No } else { Keep::Quietly }, None));
         let outcomes = futures_util::future::join_all(asked).await;
         let mut away = Vec::new();
         let mut offline_any = false;
@@ -393,6 +398,9 @@ impl Work {
                 }
                 _ => {}
             }
+        }
+        if unbound && (offline_any || !away.is_empty()) {
+            return live_only();
         }
         if offline_any {
             return said(offline);

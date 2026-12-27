@@ -2,12 +2,17 @@
 
 use crate::platform::{Platform, is_wsl_windows_drive};
 use crate::timer_fires::{self, Timer};
-use notify::{Config, Event, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(target_os = "linux")]
+mod mounts;
+#[cfg(target_os = "linux")]
+pub(crate) use mounts::MountChanges;
+mod poll;
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -46,17 +51,20 @@ struct Entry {
     backend: state_watch::Sender<Backend>,
     recursive: bool,
     subscribers: usize,
+    interests: Vec<Arc<Targets>>,
+    polling: Option<poll::Poll>,
     expiry: u64,
 }
 
 enum Command {
     Open {
         folder: PathBuf,
-        recursive: bool,
+        targets: Arc<Targets>,
         reply: oneshot::Sender<io::Result<Subscription>>,
     },
     Close {
         folder: PathBuf,
+        targets: Arc<Targets>,
         id: u64,
         at: Instant,
     },
@@ -69,6 +77,8 @@ enum Command {
     Event(Backend, notify::Result<Event>),
     /// A stream handed over to a newer one ends (`Worker::hand_over`).
     Retire(u64),
+    #[cfg(target_os = "linux")]
+    Mounts(BTreeSet<PathBuf>),
 }
 
 /// How long a native stream handed over to a newer one keeps reporting, so that nothing that
@@ -121,9 +131,7 @@ impl WatchHub {
             poll_interval,
             force_poll,
             native: None,
-            poll: None,
             native_roots: BTreeMap::new(),
-            poll_roots: BTreeMap::new(),
             retiring: BTreeMap::new(),
             handovers: 0,
         };
@@ -143,9 +151,14 @@ impl WatchHub {
         folder: impl AsRef<Path>,
         options: Options,
     ) -> io::Result<Subscription> {
-        let folder = folder.as_ref().to_owned();
+        let targets = Targets { recursive: options.recursive, all: true, ..Targets::default() };
+        self.subscribe_to(folder.as_ref(), options.create, targets).await
+    }
+
+    async fn subscribe_to(&self, folder: &Path, create: bool, targets: Targets) -> io::Result<Subscription> {
+        let folder = folder.to_owned();
         let folder = tokio::task::spawn_blocking(move || {
-            if options.create {
+            if create {
                 std::fs::create_dir_all(&folder)?;
             }
             let folder = folder.canonicalize()?;
@@ -162,7 +175,7 @@ impl WatchHub {
         let (reply, response) = oneshot::channel();
         self.send(Command::Open {
             folder,
-            recursive: options.recursive,
+            targets: Arc::new(targets),
             reply,
         })?;
         response.await.map_err(|_| worker_stopped())?
@@ -186,9 +199,7 @@ struct Worker {
     poll_interval: Duration,
     force_poll: bool,
     native: Option<RecommendedWatcher>,
-    poll: Option<PollWatcher>,
     native_roots: BTreeMap<PathBuf, bool>,
-    poll_roots: BTreeMap<PathBuf, bool>,
     /// Streams handed over to a newer one, still reporting until they're retired.
     retiring: BTreeMap<u64, RecommendedWatcher>,
     handovers: u64,
@@ -196,6 +207,8 @@ struct Worker {
 
 impl Worker {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
+        #[cfg(target_os = "linux")]
+        let _mounts = mounts::listen(self.commands.clone()).await;
         let mut next = None;
         while let Some(command) = match next.take() {
             Some(command) => Some(command),
@@ -204,27 +217,24 @@ impl Worker {
             let configure = match command {
                 Command::Open {
                     folder,
-                    recursive,
+                    targets,
                     reply,
                 } => {
                     // (Those asked for together, as while Kuvo starts, share one new stream.)
-                    let mut asked = vec![(folder, recursive, reply)];
+                    let mut asked = vec![(folder, targets, reply)];
                     while let Ok(command) = inbox.try_recv() {
-                        let Command::Open { folder, recursive, reply } = command else {
+                        let Command::Open { folder, targets, reply } = command else {
                             next = Some(command);
                             break;
                         };
-                        asked.push((folder, recursive, reply));
+                        asked.push((folder, targets, reply));
                     }
                     asked.retain(|(_, _, reply)| !reply.is_closed());
                     let Some(worker) = self.off_the_runtime(|worker| worker.open(asked)).await else { return };
                     self = worker;
                     false
                 }
-                Command::Close { folder, id, at } => {
-                    self.close(folder, id, at);
-                    false
-                }
+                Command::Close { folder, id, at, targets } => self.close(folder, id, at, &targets),
                 Command::Expire { folder, id, expiry } => {
                     if self.entries.get(&folder).is_some_and(|entry| {
                         entry.id == id && entry.subscribers == 0 && entry.expiry == expiry
@@ -240,6 +250,12 @@ impl Worker {
                     false
                 }
                 Command::Event(backend, event) => self.report(backend, event),
+                #[cfg(target_os = "linux")]
+                Command::Mounts(changes) => {
+                    let Some(worker) = self.off_the_runtime(|worker| worker.remount(changes)).await else { return };
+                    self = worker;
+                    false
+                }
                 Command::Retire(handover) => {
                     if let Some(stream) = self.retiring.remove(&handover) {
                         end(stream);
@@ -270,12 +286,17 @@ impl Worker {
     }
 
     /// Watch each folder asked for, the streams configured once for them all, and answer.
-    fn open(&mut self, asked: Vec<(PathBuf, bool, oneshot::Sender<io::Result<Subscription>>)>) {
+    fn open(&mut self, asked: Vec<(PathBuf, Arc<Targets>, oneshot::Sender<io::Result<Subscription>>)>) {
         let mut needs_setup = false;
-        for (folder, recursive, _) in &asked {
+        for (folder, targets, _) in &asked {
             match self.entries.get_mut(folder) {
-                Some(entry) if *recursive && !entry.recursive => entry.recursive = true,
-                Some(_) => continue,
+                Some(entry) => {
+                    entry.interests.push(targets.clone());
+                    if entry.polling.is_none() && (entry.recursive || !targets.recursive) {
+                        continue;
+                    }
+                    entry.recursive |= targets.recursive;
+                }
                 None => {
                     self.next_id += 1;
                     let (notices, _) = broadcast::channel(128);
@@ -287,7 +308,9 @@ impl Worker {
                             notices,
                             backend,
                             prefer_native: !self.force_poll && !requires_polling(folder),
-                            recursive: *recursive,
+                            recursive: targets.recursive,
+                            interests: vec![targets.clone()],
+                            polling: None,
                             subscribers: 0,
                             expiry: 0,
                         },
@@ -299,12 +322,12 @@ impl Worker {
         if needs_setup {
             self.configure();
         }
-        for (folder, recursive, reply) in asked {
-            let _ = reply.send(self.subscription(folder, recursive));
+        for (folder, targets, reply) in asked {
+            let _ = reply.send(self.subscription(folder, targets));
         }
     }
 
-    fn subscription(&mut self, folder: PathBuf, recursive: bool) -> io::Result<Subscription> {
+    fn subscription(&mut self, folder: PathBuf, targets: Arc<Targets>) -> io::Result<Subscription> {
         let commands = self.commands.upgrade().ok_or_else(worker_stopped)?;
         let entry = self
             .entries
@@ -317,7 +340,7 @@ impl Worker {
             id: entry.id,
             rx: entry.notices.subscribe(),
             backend: entry.backend.subscribe(),
-            recursive,
+            targets,
             initial: true,
         })
     }
@@ -354,9 +377,9 @@ impl Worker {
             .map(|(path, entry)| (path.clone(), entry.recursive))
             .collect();
         candidates.sort_by_key(|(path, _)| path.components().count());
-        for (path, recursive) in candidates {
-            if !covered(&native, &path, recursive) {
-                native.insert(path, recursive);
+        for (path, recursive) in &candidates {
+            if !covered(&native, path, *recursive) {
+                native.insert(path.clone(), *recursive);
             }
         }
 
@@ -388,15 +411,20 @@ impl Worker {
                     false
                 }
             });
-            for (path, recursive) in native {
-                if self.native_roots.get(&path) == Some(&recursive) {
+            // Only a successfully registered ancestor covers a child. If a
+            // recursive root failed partway through, try each child in turn.
+            for (path, recursive) in candidates {
+                if covered(&self.native_roots, &path, recursive) {
                     continue;
                 }
-                if paths.add(&path, mode(recursive)).is_ok() {
-                    self.native_roots.insert(path, recursive);
-                } else {
-                    // Recursive registration can fail partway through.
-                    let _ = paths.remove(&path);
+                match paths.add(&path, mode(recursive)) {
+                    Ok(()) => { self.native_roots.insert(path, recursive); }
+                    Err(error) => {
+                        if self.entries[&path].polling.is_none() {
+                            eprintln!("Kuvo couldn't watch a folder natively, checking for changes instead: {:?}", error.kind);
+                        }
+                        let _ = paths.remove(&path);
+                    }
                 }
             }
             if paths.commit().is_err() {
@@ -407,52 +435,25 @@ impl Worker {
         if self.native_roots.is_empty() {
             self.native = None;
         }
-        let wanted_poll: BTreeMap<_, _> = self
-            .entries
-            .iter()
-            .filter(|(path, entry)| {
-                !entry.prefer_native || !covered(&self.native_roots, path, entry.recursive)
-            })
-            .map(|(path, entry)| (path.clone(), entry.recursive))
-            .collect();
-        if self.poll.is_none() && !wanted_poll.is_empty() {
-            let config = Config::default()
-                .with_poll_interval(self.poll_interval)
-                .with_compare_contents(true);
-            self.poll = PollWatcher::new(self.callback(Backend::Poll), config).ok();
-        }
-        if let Some(watcher) = &mut self.poll {
-            self.poll_roots.retain(|path, recursive| {
-                if wanted_poll.get(path) == Some(recursive) {
-                    true
-                } else {
-                    let _ = watcher.unwatch(path);
-                    false
-                }
-            });
-            for (path, recursive) in wanted_poll {
-                if self.poll_roots.get(&path) != Some(&recursive)
-                    && watcher.watch(&path, mode(recursive)).is_ok()
-                {
-                    self.poll_roots.insert(path, recursive);
-                }
-            }
-        }
-        if self.poll_roots.is_empty() {
-            self.poll = None;
-        }
         self.entries.retain(|path, entry| {
-            let backend =
-                if entry.prefer_native && covered(&self.native_roots, path, entry.recursive) {
-                    Backend::Native
-                } else if self.poll_roots.contains_key(path) {
-                    Backend::Poll
-                } else {
-                    let _ = entry
-                        .notices
-                        .send(Notice::Failed("could not register folder watch".into()));
-                    return false;
-                };
+            let mut rearmed = false;
+            let backend = if entry.prefer_native && covered(&self.native_roots, path, entry.recursive) {
+                entry.polling = None;
+                Backend::Native
+            } else {
+                let mut targets = Targets::default();
+                for wanted in &entry.interests {
+                    targets.all |= wanted.all;
+                    targets.recursive |= wanted.all && wanted.recursive;
+                    targets.names.extend(wanted.names.iter().cloned());
+                    targets.child_names.extend(wanted.child_names.iter().cloned());
+                }
+                if entry.polling.as_ref().is_none_or(|poll| !poll.watches(&targets)) {
+                    entry.polling = Some(poll::Poll::start(path.clone(), targets, entry.notices.clone(), self.poll_interval));
+                    rearmed = true;
+                }
+                Backend::Poll
+            };
             let changed = entry.backend.send_if_modified(|current| {
                 if *current == backend {
                     false
@@ -464,7 +465,7 @@ impl Worker {
             // Reconfiguration can lose notifications. On macOS changing any
             // root restarts the FSEvents stream; elsewhere only overlapping
             // roots lose coverage.
-            if changed
+            if changed || rearmed
                 || (backend == Backend::Native
                     && previous != self.native_roots
                     && ((cfg!(target_os = "macos") && !handed_over)
@@ -655,13 +656,14 @@ impl Worker {
             .collect()
     }
 
-    fn close(&mut self, folder: PathBuf, id: u64, at: Instant) {
+    fn close(&mut self, folder: PathBuf, id: u64, at: Instant, targets: &Arc<Targets>) -> bool {
         let Some(entry) = self.entries.get_mut(&folder).filter(|entry| entry.id == id) else {
-            return;
+            return false;
         };
+        entry.interests.retain(|target| !Arc::ptr_eq(target, targets));
         entry.subscribers -= 1;
         if entry.subscribers != 0 {
-            return;
+            return entry.polling.is_some();
         }
         entry.expiry += 1;
         let expiry = entry.expiry;
@@ -673,6 +675,7 @@ impl Worker {
                 let _ = commands.send(Command::Expire { folder, id, expiry });
             }
         });
+        false
     }
 }
 
@@ -720,7 +723,7 @@ pub struct Subscription {
     id: u64,
     rx: broadcast::Receiver<Notice>,
     backend: state_watch::Receiver<Backend>,
-    recursive: bool,
+    targets: Arc<Targets>,
     initial: bool,
 }
 
@@ -737,7 +740,7 @@ impl Subscription {
         }
         loop {
             match self.rx.try_recv() {
-                Ok(Notice::Changed { mut paths }) if !self.recursive => {
+                Ok(Notice::Changed { mut paths }) if !self.targets.recursive => {
                     paths.retain(|path| path.components().count() <= 1);
                     if !paths.is_empty() {
                         return Some(Notice::Changed { paths });
@@ -759,7 +762,7 @@ impl Subscription {
         }
         loop {
             match self.rx.recv().await {
-                Ok(Notice::Changed { mut paths }) if !self.recursive => {
+                Ok(Notice::Changed { mut paths }) if !self.targets.recursive => {
                     paths.retain(|path| path.components().count() <= 1);
                     if !paths.is_empty() {
                         return Some(Notice::Changed { paths });
@@ -777,6 +780,7 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Close {
             folder: self.folder.clone(),
+            targets: self.targets.clone(),
             id: self.id,
             at: Instant::now(),
         });
@@ -1083,13 +1087,7 @@ impl FileSet {
                 let mut retry = Duration::from_secs(1);
                 loop {
                     match hub
-                        .subscribe(
-                            &target,
-                            Options {
-                                recursive: names_for_task.recursive,
-                                create: false,
-                            },
-                        )
+                        .subscribe_to(&target, false, names_for_task.clone())
                         .await
                     {
                         Ok(mut sub) => {
@@ -1159,9 +1157,7 @@ mod report_tests {
                 poll_interval: Duration::from_secs(1),
                 force_poll: false,
                 native: None,
-                poll: None,
                 native_roots: BTreeMap::new(),
-                poll_roots: BTreeMap::new(),
                 retiring: BTreeMap::new(),
                 handovers: 0,
             };
@@ -1180,6 +1176,8 @@ mod report_tests {
                     backend: state_watch::channel(backend).0,
                     recursive: true,
                     subscribers: 1,
+                    interests: Vec::new(),
+                    polling: None,
                     expiry: 0,
                 },
             );
@@ -1332,7 +1330,7 @@ mod report_tests {
                 let folder = temp.path().canonicalize().unwrap().join(format!("{round}-{n}"));
                 std::fs::create_dir(&folder).unwrap();
                 let (reply, answer) = oneshot::channel();
-                asked.push((folder, false, reply));
+                asked.push((folder, Arc::new(Targets { all: true, ..Targets::default() }), reply));
                 answers.push(answer);
             }
             registry.worker.open(asked);
@@ -1356,7 +1354,7 @@ mod report_tests {
         let running = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let folder = PathBuf::from("folder");
         let (reply, mut answer) = oneshot::channel();
-        let open = Command::Open { folder: folder.clone(), recursive: false, reply };
+        let open = Command::Open { folder: folder.clone(), targets: Arc::default(), reply };
         let expire = Command::Expire { folder, id: 1, expiry: 0 };
         for command in [open, expire] {
             let mut registry = Registry::new();

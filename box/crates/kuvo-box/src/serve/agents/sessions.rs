@@ -198,7 +198,9 @@ impl Inventory {
         let provider = Provider::of_model(model["providerID"].as_str()?)?;
         let id = model["id"].as_str()?;
         let roster = self.agents.as_ref()?.roster();
-        let models = roster.find(&provider)?.agent.models(false).await.ok()?;
+        // Send, Stop and Kuvo's tool discovery also read this header. They
+        // must never launch an agent or queue behind its current model scan.
+        let models = roster.find(&provider)?.agent.known_models().await.ok()?;
         models
             .models
             .iter()

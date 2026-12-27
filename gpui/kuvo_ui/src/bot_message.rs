@@ -1,14 +1,12 @@
-//! A message of a bot's in its own chat: its face and its time where the message starts, its words
-//! under the time, in line with those of the [`crate::WorkingLine`]; and what can be done with it, in a row
-//! under it that shows while it's pointed at or the keyboard is in it. And what it
-//! has a part in elsewhere, as one line.
+//! A bot's face beside its first line, the actions under a chat message, and the lines
+//! that show what a bot has a part in elsewhere.
 
 use gpui::{
     AnyElement, App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, canvas, prelude::FluentBuilder as _, div, px, relative,
 };
 
 use crate::{
-    IconSize, OpensMark,
+    ButtonSize, IconSize, OpensMark,
     bot::{Face, Look},
     button::line_focus,
     chat_list::{OnReach, Reached},
@@ -36,6 +34,13 @@ impl MessageFace {
         Self { worker, size: FACE }
     }
 
+    /// Beside the first line, without adding a line of its own.
+    pub fn beside(self, key: &str) -> Div {
+        let selector = format!("face-{key}");
+        div().absolute().top_0().left_0().h(TextRole::Reading.line_height()).flex().items_center()
+            .child(div().flex_none().debug_selector(move || selector).child(self))
+    }
+
     /// Over its name, in a chat with nothing in it yet.
     pub fn large(mut self) -> Self {
         self.size = LARGE;
@@ -56,30 +61,6 @@ impl RenderOnce for MessageFace {
     }
 }
 
-/// Where a bot's message starts: its face, and when it was written.
-#[derive(IntoElement)]
-pub struct MessageHead {
-    /// Its message's.
-    key: SharedString,
-    worker: Worker,
-    time: SharedString,
-}
-
-impl MessageHead {
-    pub fn new(key: impl Into<SharedString>, worker: Worker, time: impl Into<SharedString>) -> Self {
-        Self { key: key.into(), worker, time: time.into() }
-    }
-}
-
-impl RenderOnce for MessageHead {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (face, time) = (format!("face-{}", self.key), format!("message-time-{}", self.key));
-        div().h(TextRole::Reading.line_height()).min_w_0().flex().items_center().gap(scaled(px(FACE_GAP)))
-            .child(div().flex_none().debug_selector(move || face).child(MessageFace::new(self.worker)))
-            .child(div().min_w_0().truncate().debug_selector(move || time).text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).tabular().child(self.time))
-    }
-}
-
 /// What can be done with a message, under it: there while the pointer is on its `group`, while it's
 /// `shown`, and while the keyboard is in it. It never leaves the keyboard's or VoiceOver's way.
 #[derive(IntoElement)]
@@ -96,6 +77,11 @@ impl MessageActions {
         Self { id: id.into(), group: group.into(), shown, child, on_reach: None }
     }
 
+    /// Also reserved while a reply is being written, before the buttons are available.
+    pub fn height() -> Pixels {
+        ButtonSize::Small.height().max(TypeSize::Caption.line_height()) + space::S1 * 2.
+    }
+
     /// Told where it is as the keyboard comes to it.
     pub fn on_reach(mut self, on_reach: Option<OnReach>) -> Self {
         self.on_reach = on_reach;
@@ -110,7 +96,10 @@ impl RenderOnce for MessageActions {
         div()
             .id((self.id.clone(), "actions"))
             .track_focus(&focus)
-            .size_full()
+            // Always measure the full hit area, with clear space on both sides.
+            .w_full()
+            .h(Self::height())
+            .py(space::S1)
             .flex()
             .items_center()
             .when(!shown, |d| d.opacity(0.).group_hover(self.group, |s| s.opacity(1.)))

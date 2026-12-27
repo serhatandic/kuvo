@@ -19,6 +19,10 @@ const LOOK: u32 = 2_000;
 pub struct NewsElsewhere(pub Work);
 
 impl kuvo_engine::SessionNews for NewsElsewhere {
+    fn ask_turn<'a>(&'a self, peer: String, letter: String, turn: kuvo_engine::AskTurn) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>> {
+        Box::pin(self.0.ask_turn(peer, letter, turn))
+    }
+
     fn read<'a>(&'a self, starter: &'a str, text: &'a str) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
         Box::pin(async move {
             let lines: Vec<String> = text.lines().filter(|line| line.starts_with("[Session ")).map(str::to_owned).collect();

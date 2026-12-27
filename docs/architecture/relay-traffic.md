@@ -16,6 +16,12 @@ one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
 Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
 computer (one more, only while it asks that computer something).
 
+On a repeated conversation move offer for the same generation, `ready` adds
+`received` only when the destination has a contiguous prefix. At the 1 GB
+limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
+1 GB again. Nothing changes on the first offer or at rest. The transfer test
+`a_restart_receipt_is_constant_size_even_after_a_gigabyte` holds the limit.
+
 ### Measuring idle traffic
 
 The December 24, 2026 measurements point to processor time as the limit, since
@@ -254,6 +260,26 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 `protocol/conformance/handover-removed.test.mjs` and `handover-removed-earlier.test.mjs` hold these. A computer the relay doesn't know any more asks about ten times
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
+
+## A question for the agent that started a session
+
+An ask here costs no relay mail when the starter is here. With a starter elsewhere,
+`kuvo_peers::outbox::tests::ask_turn_mail_cost` counts encoded mail envelopes for a
+two-choice question, 2,000 other sessions and 10,000 lines of history. The count
+precedes compression and link framing. It excludes retries, setup announcements,
+ordinary list changes and any tool call the agent makes.
+
+| One delivery | News | Receipt for the turn | Delivery acknowledgements | Total |
+|---|---:|---:|---:|---:|
+| Before, 170-character ask ID | 595 | 0 | 96 | 2 messages, 691 bytes |
+| Now, 8-character ask ID | 476 | 231 | 192 | 4 messages, 899 bytes |
+
+The starter's computer returns only the letter ID and the outcome. A blocked turn
+costs two more bytes. A turn that leaves the question open gets one more delivery,
+at most 8 messages and 1,798 bytes for two completed turns. With several questions
+in one letter the turn gets one receipt. An older starter gets ordinary news without
+the return address and sends no turn receipt. At rest both versions send 0 messages
+and 0 bytes for asks.
 
 ## Project questions
 
@@ -682,7 +708,7 @@ seconds per reader. Several readers can therefore generate about 90 to 120
 pulls a minute together. The aggregate log can't assign those to one laptop.
 
 With the first daily check due in 24 hours, both computers sent zero frames and zero bytes for
-that minute. Opening the screen on Studio transferred the 3,001 calls in 31
+that minute. Reading the record view on Studio transferred the 3,001 calls in 31
 pages, one request per page (6,790 bytes out and 28,115 back). The test
 also closes the screen after the first page and checks that the cursor stops
 until it opens again. A one-row lookahead
@@ -699,3 +725,31 @@ the new call comes back (225 bytes out, 533 back). A day with no change costs
 one cursor and one empty answer (227 out, 248 back). Even uncompressed,
 that answer fits 250 bytes of JSON in this fixture
 plus 48 bytes for the seal, five for the frame and 17 for the address.
+
+## Opening Insights before the daily copy
+
+The two-resident test in `usage-on-demand.test.mjs` spreads 500,000 calls
+across a year, 200 per conversation. Studio has none of Lab's records.
+It asks through the desktop summary route on the two-second update cadence.
+Counts include requests and sealed replies, including split frames.
+
+| Days | Bytes both ways | First complete screen |
+| ---: | ---: | ---: |
+| 90 | 14,926 | 4.46 s |
+| 30 | 6,100 | 2.24 s |
+| 7 | 2,227 | 2.31 s |
+| 1 | 1,182 | 2.01 s |
+
+The test holds each selection below the 100,000-byte screen budget.
+Drilling into provider, model, computer and conversation took 843 to
+2,278 bytes each. After copying a hundred calls, the same 90 days cost
+633 bytes for a request and confirmation. The test allows two 512-byte
+envelopes for the cursor, key, digest, dates, readiness and framing.
+It checks the chart and each ranking against the independently counted
+total. A separate three-page copy checks the handover to complete records.
+
+A denser replay put the same 500,000 calls inside 28 days. On the old
+reader a minute on the 30-day screen moved 171,677 bytes in both directions.
+The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
+the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
+(885 out and 56,670 back). The next minute with the screen closed cost zero.

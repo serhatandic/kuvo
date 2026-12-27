@@ -21,6 +21,8 @@ use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme
 #[derive(Clone, Debug, PartialEq)]
 pub enum Read {
     Reading,
+    /// Back on a page whose pixels were released. Keep its previous layout.
+    Rereading { width: u32, height: u32 },
     /// `thumb`: the same, made small once as it was read (where it's large), for drawing it in the
     /// conversation; `image` whole, for the viewer.
     Shown { image: Arc<Image>, thumb: Arc<Image>, width: u32, height: u32 },
@@ -88,7 +90,7 @@ impl Looks<'static> {
 /// Then what it is, and how large, for drawing it. Off the UI thread.
 pub fn read(client: &BoxClient, source: &Source) -> Read {
     let bytes = match source {
-        Source::Inline(data) => match pictures::inline_bytes(data) {
+        Source::Inline(data) => match data.encoded().and_then(pictures::inline_bytes) {
             Some(bytes) => bytes,
             None => return failed(false),
         },
@@ -105,7 +107,8 @@ pub fn read(client: &BoxClient, source: &Source) -> Read {
         },
         Source::File(uri) => return read_file_changed(client, uri, PICTURE_MOST, None).expect("the first read always has a result"),
     };
-    shown(bytes)
+    let tile = matches!(source, Source::Inline(data) if matches!(**data, pictures::Inline::Attached { .. }));
+    shown_for(bytes, tile)
 }
 
 /// A picture on its owning computer, read again while a file tab is showing it. Return nothing
@@ -138,6 +141,10 @@ pub fn same_place(a: &Source, b: &Source) -> bool {
 
 /// Bytes as a picture to draw, by what they are (whatever the name says).
 pub fn shown(bytes: Vec<u8>) -> Read {
+    shown_for(bytes, false)
+}
+
+fn shown_for(bytes: Vec<u8>, tile: bool) -> Read {
     let Some(format) = format_of(&bytes) else { return failed(false) };
     let size = if format == ImageFormat::Svg {
         Some((512, 512))
@@ -146,7 +153,16 @@ pub fn shown(bytes: Vec<u8>) -> Read {
     };
     match size {
         Some((width, height)) if width > 0 && height > 0 => {
-            let thumb = thumbnail(format, &bytes, width, height, THUMB_SIDE).map(Arc::new);
+            // A small original already doubles as the viewer's decoded image. Keep
+            // that instant open. Where we already make a preview, match its use.
+            let side = if tile && width.max(height) > THUMB_SIDE {
+                // Cover the tile at 3x even for a tall or wide crop.
+                let scale = (crate::composer::tiles::TILE / width as f32).max(crate::composer::tiles::PREVIEW / height as f32);
+                ((width.max(height) as f32 * scale * 3.).ceil() as u32).min(THUMB_SIDE)
+            } else {
+                THUMB_SIDE
+            };
+            let thumb = thumbnail(format, &bytes, width, height, side).map(Arc::new);
             let image = Arc::new(Image::from_bytes(format, bytes));
             Read::Shown { thumb: thumb.unwrap_or_else(|| image.clone()), image, width, height }
         }
@@ -249,6 +265,10 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
                 .child(drawn(thumb.clone(), cx))
                 .into_any_element()
         }
+        Some(Read::Rereading { width, height }) => {
+            let (w, h) = fitted(*width, *height, most_w, most_h);
+            div().debug_selector(move || selector).w(px(w)).h(px(h)).child(kuvo_ui::picture::decoding(cx)).into_any_element()
+        }
         read => {
             let (w, h) = (most_w.min(240.), most_h.min(140.));
             let named = |words: &str| picture.name.as_ref().map_or_else(|| words.to_owned(), |name| format!("{name}\n{words}"));
@@ -312,6 +332,14 @@ pub fn in_flow(id: &str, thumb: Arc<Image>, width: u32, height: u32, open: impl 
     Flowed { key: id.to_owned(), shape: Shape::Picture { width, height }, body, caption: None }
 }
 
+/// Use the same row width and aspect ratio as the picture being fetched again.
+pub(crate) fn rereading(id: &str, width: u32, height: u32, cx: &App) -> Flowed {
+    let selector = format!("picture-{id}");
+    let body = div().debug_selector(move || selector).w_full().aspect_ratio(width as f32 / height as f32)
+        .child(kuvo_ui::picture::decoding(cx)).into_any_element();
+    Flowed { key: id.to_owned(), shape: Shape::Picture { width, height }, body, caption: None }
+}
+
 /// How a piece of the flow takes its room.
 pub enum Shape {
     /// A picture: its width shared with the others in its row by its shape, so they're all as tall.
@@ -366,6 +394,11 @@ pub fn pictures(list: &[Picture], one: (f32, f32), many: (f32, f32), looks: &Loo
         Some(Read::Shown { thumb, width, height, .. }) => {
             let (id, open) = (each.id.clone(), looks.open.clone());
             let mut piece = in_flow(&each.id, thumb.clone(), *width, *height, move |window, cx| open(&id, window, cx), cx);
+            piece.caption = each.caption.clone();
+            piece
+        }
+        Some(Read::Rereading { width, height }) => {
+            let mut piece = rereading(&each.id, *width, *height, cx);
             piece.caption = each.caption.clone();
             piece
         }

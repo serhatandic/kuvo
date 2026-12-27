@@ -33,6 +33,13 @@ impl Files {
         work_queue::read(&self.home, read).map_err(|error| file_error(&self.path(work_queue::FILE), "read", io::Error::other(error)))
     }
 
+    pub fn ask_pending(&self) -> Result<bool, Error> {
+        use kuvo_store::work;
+        work::Database::saved(&self.home, |tables| tables.ask_pending())
+            .map(Option::unwrap_or_default)
+            .map_err(|error| file_error(&self.path("run/work/work.db"), "read", io::Error::other(error)))
+    }
+
     /// Reads the wake-ups and watches as they were last saved: each bot's and conversation's that has any.
     pub fn wakes(&self) -> Result<Vec<wakes::Contents>, Error> {
         let all = wakes::from_files::saved(&self.home).map_err(|error| file_error(&self.path(wakes::FILE), "read", io::Error::other(error)))?;

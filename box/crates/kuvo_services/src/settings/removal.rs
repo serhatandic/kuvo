@@ -199,7 +199,7 @@ pub(super) async fn remove(ctx: &Context, body: &Value) -> Result<Value, Refusal
     // after a restart says the removal stopped.)
     if let Err(error) = leaving::note_asked(&ctx.settings.home, Some(choice)) {
         ctx.settings.removal.set(None);
-        return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t start removing itself: {error}")));
+        return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t start removing itself: {}", leaving::told(&error))));
     }
     let others = setup_facts(ctx).0;
     let ctx = ctx.clone();
@@ -248,7 +248,7 @@ async fn carry_out(ctx: &Context, choice: Choice) -> Result<(), String> {
     let left_setup = setup_facts(ctx).0;
     leave_setup(ctx).await?;
     let job = Job { choice, after: std::process::id(), backup, left_setup, format_version: 1 };
-    leaving::hand_over(&home, &job).map_err(|error| format!("Kuvo couldn’t start removing itself: {error}"))
+    leaving::hand_over(&home, &job).map_err(|error| format!("Kuvo couldn’t start removing itself: {}", leaving::told(&error)))
 }
 
 /// This computer out of your setup: the main computer's role handed over first, then it's

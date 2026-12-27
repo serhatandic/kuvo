@@ -170,7 +170,7 @@ fn work_stamp(files: &Files, omit_usage: bool) -> io::Result<(String, Option<Str
 }
 
 fn pending_work(files: &Files) -> Result<bool, Error> {
-    if super::queue_work::queue_kept(files)? || files.messages_wait()? {
+    if super::queue_work::queue_kept(files)? || files.messages_wait()? || files.ask_pending()? {
         return Ok(true);
     }
     for folder in [

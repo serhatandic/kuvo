@@ -104,7 +104,7 @@ fn a_file_thats_open_is_named_and_everything_else_goes() {
 
     let report = places.finish_left().unwrap();
     assert_eq!(report.problems.len(), 1, "{report:?}");
-    assert!(report.problems[0].contains(r"gentle-otter-2\README.md stays: "), "{report:?}");
+    assert!(report.problems[0].contains(r"gentle-otter-2\README.md stays"), "{report:?}");
     assert!(open.is_file() && !aside.join("data/opencode/auth.json").exists());
     assert!(!aside.join("box").exists() && !aside.join("run").exists() && !aside.join("desktop").exists());
     assert!(!git(&project, &["worktree", "list"]).contains("gentle-otter-2"));
@@ -148,7 +148,7 @@ fn all_data_removes_nothing_while_another_program_holds_the_folder() {
     assert!(home.join("box/settings.json").is_file() && !home.join("run/off").exists());
     // (And that's what its uninstall says, once it's noted.)
     let job = leaving::Job { choice: Choice::All, after: 0, backup: None, left_setup: false, format_version: 1 };
-    assert!(leaving::give_up(&home, &job, &error.to_string()));
+    assert!(leaving::give_up(&home, &job, &error));
     let said = places.wait_ended(Choice::All, Duration::from_secs(5)).unwrap_err();
     assert_eq!(said.to_string(), error.to_string());
 }

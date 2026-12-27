@@ -13,8 +13,8 @@ use gpui::{
 };
 use kuvo::area::Area;
 use kuvo::first_jobs::FirstJobs;
-use kuvo::opening::accounts::{Now, Row};
 use kuvo::opening::{Here, Opening, Screen, Step};
+use kuvo::plan_list::sign_ins::{Now, Row};
 use kuvo::settings::sign_in::POLL;
 use kuvo::stand_in::bots::Free;
 use kuvo::stand_in::first_run::Scenario;
@@ -653,7 +653,7 @@ fn another_provider_is_found_and_given_its_key(cx: &mut TestAppContext) {
     let field = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
     cx.simulate_keystrokes(field);
     cx.simulate_input("o");
-    let listed: Vec<String> = opening.read_with(cx, |opening, cx| opening.others_found(cx));
+    let listed: Vec<String> = opening.read_with(cx, |opening, cx| opening.list().read(cx).others_found(cx));
     let openai = listed.iter().position(|key| key == "account-openai").unwrap();
     assert!(openai > 0, "{listed:?}");
     for _ in 0..openai {
@@ -674,7 +674,7 @@ fn another_provider_is_found_and_given_its_key(cx: &mut TestAppContext) {
 fn the_plans_by_keyboard(cx: &mut TestAppContext) {
     let stand_in = new_computer(Scenario::Mixed);
     let (opening, cx) = plans(cx, &stand_in);
-    let at = |cx: &mut VisualTestContext| opening.read_with(cx, |opening, _| opening.keyboard_at().map(|name| name.to_string()));
+    let at = |cx: &mut VisualTestContext| opening.read_with(cx, |opening, cx| opening.list().read(cx).keyboard_at().map(|name| name.to_string()));
     // (Codex and Claude Code are signed in to: there's nothing to press on them.)
     press(cx, "right");
     assert_eq!(at(cx).as_deref(), Some("opening-plan-agent-cursor"));

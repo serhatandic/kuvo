@@ -782,6 +782,7 @@ impl Ran {
 /// How long a program may run.
 enum Limit {
     Within(Duration),
+    Starting(&'static str),
     /// An installer: as long as it gets on, by what all it started does. Its process is told.
     WhileItMoves(Started),
 }
@@ -813,16 +814,6 @@ fn with(env: &[(String, String)]) -> kuvo_os::platform::Environment {
         environment.insert(name.into(), value.into());
     }
     environment
-}
-
-pub(crate) async fn run_in(
-    program: &Path,
-    args: &[OsString],
-    environment: kuvo_os::platform::Environment,
-    cwd: Option<&Path>,
-    timeout: Duration,
-) -> Option<Ran> {
-    run_until(program, args, environment, cwd, Limit::Within(timeout), CancellationToken::new()).await
 }
 
 /// The same, stopped with all it started once `cancel` is, or once nobody waits for this answer.
@@ -880,10 +871,19 @@ async fn run_until(
             told(child.identity());
         }
         let started = Instant::now();
-        let mut moving = Moving::new(stands_still());
+        let mut moving = Moving::new(match &limit {
+            Limit::Starting(_) => crate::moving::startup_idle(),
+            _ => stands_still(),
+        });
         while !child.has_exited().unwrap_or(true) && !stop.is_cancelled() {
             let over = match &limit {
                 Limit::Within(limit) => started.elapsed() >= *limit,
+                Limit::Starting(step) => {
+                    let stalled = started.elapsed() >= crate::turn_runtime::TURN_START
+                        || moving.stands_still(&child, printed.load(Ordering::Relaxed));
+                    if stalled { eprintln!("OpenCode timed out during {step}"); }
+                    stalled
+                }
                 Limit::WhileItMoves(_) => moving.stands_still(&child, printed.load(Ordering::Relaxed)),
             };
             if over { break; }
@@ -1649,13 +1649,20 @@ pub(crate) fn opencode_is_older(home: Option<&Path>, executable: &Path) -> bool 
 /// Check and lease the exact compatible executable from PATH. No network
 /// update check is needed to start a conversation.
 pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store::Staged)> {
+    prepare_opencode(home, &tokio_util::sync::CancellationToken::new()).await
+}
+
+pub(crate) async fn prepare_opencode(home: &Path, cancel: &tokio_util::sync::CancellationToken) -> io::Result<(String, store::Staged)> {
     let found = opencode_definition(home)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "OpenCode isn't installed on this computer."))?;
     let stamp = file_stamp(&found.executable).ok_or_else(|| io::Error::other("OpenCode disappeared."))?;
     let folder = home.join("run/agents/program-cache");
     let launch_file = check_file(&folder.join("launch"), &found.executable);
     let gate = one_at_a_time(&format!("launch:{}", launch_file.display()));
-    let _gate = gate.lock().await;
+    let _gate = tokio::select! {
+        gate = gate.lock() => gate,
+        () = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+    };
     let cached = [check_file(&folder, &found.executable), launch_file.clone()].into_iter()
         .find_map(|file| std::fs::read(file).ok()
             .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok())
@@ -1663,8 +1670,15 @@ pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store
     let (version, compatibility) = if let Some(cached) = cached {
         (cached.value.installed, cached.value.compatibility)
     } else {
-        let version = installed_version(&found.executable).await;
-        let (compatibility, retry_probe) = opencode::compatibility(&found.executable, version.as_deref(), &folder).await;
+        let read = run_until(&found.executable, &["--version".into()], with(&[]), None,
+            Limit::Starting("--version"), cancel.clone()).await;
+        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
+        if read.as_ref().is_some_and(|ran| ran.timed_out) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "OpenCode timed out reporting its version"));
+        }
+        let version = read.filter(|ran| ran.success).and_then(|ran| version_in(&format!("{} {}", ran.stdout, ran.stderr)));
+        let (compatibility, retry_probe) = opencode::check_commands(&found.executable, version.as_deref(), &folder, Some(cancel)).await;
+        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
         if !retry_probe && file_stamp(&found.executable).as_ref() == Some(&stamp) {
             let checked = Checked {
                 probe_revision: PROBE_REVISION,
@@ -1690,7 +1704,10 @@ pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store
         store::prepare_checked(&root, "opencode", &found.executable, found.npm_package.as_deref(), &stamp)
     }).await??;
     if !probed {
-        if let Err(error) = opencode::probe_api(&staged.executable, &version, home).await {
+        if let Err(error) = opencode::probe_api(&staged.executable, &version, home, cancel).await {
+            if !error.get_ref().is_some_and(|cause| cause.is::<opencode::IncompatibleApi>()) {
+                return Err(error);
+            }
             files::write_atomic(&failed, &serde_json::to_vec(&api_stamp)?)?;
             return Err(error);
         }

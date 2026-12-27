@@ -240,6 +240,31 @@ fn reader(pipe: impl Read) -> impl FnOnce() -> io::Result<Vec<u8>> {
 mod rescue_tests {
     use super::*;
 
+    /// The system's own `crontab`, only read. It runs as root (on some Linuxes with its group's rights), as
+    /// no stand-in does. Many times: how much of it can be seen changes just as it starts.
+    #[test]
+    fn the_systems_own_crontab_can_be_read() {
+        let Some(crontab) = CRONTABS.into_iter().find(|file| std::path::Path::new(file).is_file()) else {
+            assert!(!cfg!(target_os = "macos"), "every Mac has one");
+            return eprintln!("skipped: this computer has no crontab");
+        };
+        let mode = std::os::unix::fs::MetadataExt::mode(&fs::metadata(crontab).unwrap());
+        assert_ne!(mode & 0o6000, 0, "{crontab} has no rights of its own here, so this shows nothing");
+        let env = Environment::from([("LC_ALL".into(), "C".into())]);
+        let failed: Vec<_> = (0..40)
+            .filter_map(|_| {
+                let mut task = Spawn::new(crontab, env.clone());
+                (task.stdout, task.stderr) = (Stdio::Pipe, Stdio::Pipe);
+                match run(&mut task, "-l", None) {
+                    Ok(listed) if listed.status.success() || String::from_utf8_lossy(&listed.stderr).contains("no crontab") => None,
+                    Ok(listed) => Some(format!("{}: {}", listed.status, String::from_utf8_lossy(&listed.stderr))),
+                    Err(error) => Some(error.to_string()),
+                }
+            })
+            .collect();
+        assert!(failed.is_empty(), "{} of 40 failed: {}", failed.len(), failed[0]);
+    }
+
     #[test]
     fn rescue_cron_is_repaired_without_duplicating_or_removing_other_jobs() {
         let old = b"0 1 * * * backup\n@reboot sh old # kuvo-code: starts its engine again after a restart\n*/1 * * * * outdated # kuvo-code: rescue keeper\n";

@@ -178,10 +178,24 @@ describe("ask notifications", () => {
     for (const id of [owned, command]) {
       const card = (await get(`kuvo/sessions/${id}/asks`)).asks[0];
       const wake = h.wakes(id).find(line => line.startsWith("[Session asks]"));
-      assert.ok(wake.includes(`(ask ${card.id})`), wake);
+      const short = /\(ask (\w{3,8})\)/.exec(wake)?.[1];
+      assert.ok(short && short !== card.id, wake);
+      const listed = await h.tool("list_sessions", { search: id });
+      assert.ok(listed.text.includes(`(ask ${short})`), listed.text);
       assert.ok(!(await notices(card.kind)).includes(id));
     }
     assert.deepEqual(await cards(h.bot.session), []);
+  });
+
+  test("a wrong id never answers even a single ask and the refusal gives the current ask", async () => {
+    const [card] = await cards(owned);
+    const wrong = await h.tool("answer_ask", { session: owned, ask: card.id + "1", answer: "Red", reason: "Brand" });
+    assert.ok(wrong.isError);
+    assert.equal((await cards(owned))[0].id, card.id);
+    assert.doesNotMatch(wrong.text, /was answered/);
+    assert.match(wrong.text, /Which color/);
+    const id = /\(ask (\w+)\)/.exec(wrong.text)?.[1];
+    assert.ok(id && h.wakes(owned).some(text => text.includes(`(ask ${id})`)), wrong.text);
   });
 
   test("Kuvo starting again under the bot's turn leaves them with the bot", async () => {
@@ -211,9 +225,22 @@ describe("ask notifications", () => {
     assert.ok(!(await needsYou()).includes(owned));
   });
 
-  test("one the bot leaves unanswered is the user's as its turn ends, told once", async () => {
+  test("the starter hears the whole question twice before the user hears it once", async () => {
     const reported = (await notices("report")).filter(id => id === h.bot.session).length;
+    // The permission may still be in Claude's line. Only hold the color reminder.
+    const first = h.wakes(owned).find(line => line.startsWith("[Session asks]"));
+    h.claude.script(first.split("\n")[0], [{ until: "second-turn" }, result(["$UUID"])]);
     h.claude.go("bot-is-done");
+    const heard = () => h.wakes(owned).filter(line => line.startsWith("[Session asks]"));
+    await until(() => heard().length === 2, () => `Missing reminder. ${JSON.stringify(receipt(h.claude, owned))}`, 20000);
+    assert.equal(heard()[1], heard()[0]);
+    assert.ok(!(await needsYou()).includes(owned));
+    assert.ok(!(await notices("question")).includes(owned));
+    assert.deepEqual((await cards(h.bot.session)).map(each => each.shown.in?.session), [command]);
+    // Restart after the reminder was read. Its turn must still be the second.
+    await h.claude.crash();
+    h.listener = await h.claude.start();
+    h.claude.go("second-turn");
     await until(async () => (await needsYou()).includes(owned), "It never reached the sidebar.", 20000);
     await until(async () => (await notices("question")).includes(owned), "It never reached the bell.", 20000);
     assert.deepEqual((await cards(h.bot.session)).map(each => each.shown.in?.session).sort(), [owned, command].sort());
@@ -221,6 +248,7 @@ describe("ask notifications", () => {
     await new Promise(resolve => setTimeout(resolve, 3000));
     assert.deepEqual((await notices("question")).filter(id => id === owned), [owned]);
     assert.deepEqual((await notices("permission")).filter(id => id === command), [command]);
+    assert.equal(heard().length, 2);
     // What the bot says of leaving it is in its chat, and no second notice.
     assert.ok(JSON.stringify(await h.claude.rows(h.bot.session)).includes("The color is yours to pick."));
     assert.equal((await notices("report")).filter(id => id === h.bot.session).length, reported);
@@ -260,7 +288,21 @@ describe("ask notifications", () => {
     // (Other news can stand in the same message, such as its finish, and what another session asks anew.)
     const heard = h.claude.kept(h.bot.session).filter(row => row.type === "user"
       && row.text?.split("\n").some(line => line.startsWith("[Session asks]") && line.includes(`(address ${left})`)));
-    assert.equal(heard.length, 1, `The bot was told more than once: ${JSON.stringify(heard)}`);
+    assert.equal(heard.length, 2, `Expected two deliveries: ${JSON.stringify(heard)}`);
+  });
+
+  test("a starter waiting on a blocking permission cannot keep a child waiting", async () => {
+    const lead = "ses_blocked", child = "ses_waiting";
+    h.claude.seed(lead, { permissions: askFirst });
+    h.claude.seed(child, { metadata: { kuvo: { startedBy: lead, line: [lead], wake: ["asks"], depth: 1 } } });
+    h.claude.script(lead, permission("blocked"));
+    h.claude.script(child, question("waiting"));
+    await h.claude.prompt(lead, lead);
+    await until(async () => (await cards(lead)).length === 1, "Lead did not block.");
+    await h.claude.prompt(child, child);
+    await until(async () => (await notices("question")).includes(child), "The two sessions stayed blocked.", 20000);
+    assert.ok((await needsYou()).includes(child));
+    assert.equal((await cards(child)).length, 1);
   });
 
   test("what's asked while the bot is held at a usage limit is the user's", async () => {
@@ -348,7 +390,7 @@ describe("a bot and the sessions it starts", () => {
     const short = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "SQLite", 2: ["Auth"] }) });
     assert.equal(short.isError, true, short.text);
     assert.match(short.text, /Part 3 has no answer/);
-    const answer = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "sqlite", Features: ["Auth", "Billing"], 3: "Call it Lagoon" }) });
+    const answer = await tool("answer_ask", { session, reason: "From the plan", answer: JSON.stringify({ 1: "sqlite", Features: ["Auth", "Billing"], 3: "Call it Lagoon" }) });
     assert.equal(answer.isError, false, answer.text);
     claude.go("plan-answered");
     await answerReaches("ask3", { "Which database?": "SQLite", "Which features?": "Auth, Billing", "What's it called?": "Call it Lagoon" });
@@ -1869,5 +1911,31 @@ describe("idle lead routine resume", () => {
     assert.deepEqual(turns[2].metadata.kuvo.routineAliases, [watch.id]);
     assert.ok(turns[2].time.created >= wake.metadata.kuvo.routineAt);
     assert.deepEqual(h.pending(), []);
+  });
+});
+
+describe("choosing among a session's open asks", () => {
+  const h = botHarness();
+  test("no id refuses two, then answers the one left", async () => {
+    h.claude.script("[Session asks]…", [{ until: "both-answered" }, result(["$UUID"])]);
+    const question = name => canUse(name, "AskUserQuestion", { questions: [
+      { question: name + "?", header: name, options: [{ label: "Yes" }, { label: "No" }] },
+    ] }, "toolu_" + name);
+    const session = await h.start("Two decisions", [question("Publish"), question("Print"),
+      { reply: "Publish" }, { reply: "Print" }, result(["$UUID"])]);
+    const cards = async () => (await h.ask("GET", `kuvo/sessions/${session}/asks`)).json.asks;
+    await until(async () => (await cards()).length === 2, "The two questions never appeared.", 15000);
+    const args = { session, answer: "No", reason: "Draft" };
+    const ambiguous = await h.tool("answer_ask", args);
+    assert.ok(ambiguous.isError);
+    assert.equal((await cards()).length, 2);
+    const ids = [...ambiguous.text.matchAll(/\(ask (\w{3,8})\)/g)].map(match => match[1]);
+    assert.equal(new Set(ids).size, 2, ambiguous.text);
+    const listed = await h.tool("list_sessions", { search: session });
+    for (const id of ids) assert.ok(listed.text.includes(`(ask ${id})`), listed.text);
+    assert.equal((await h.tool("answer_ask", { ...args, ask: ids[0] })).isError, false);
+    await until(async () => (await cards()).length === 1, "One should still be open.");
+    assert.equal((await h.tool("answer_ask", args)).isError, false);
+    h.claude.go("both-answered");
   });
 });

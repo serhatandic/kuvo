@@ -1,6 +1,7 @@
 // What one computer used goes to another when somebody looks, and once a day for safekeeping.
 // The screen distinguishes figures being updated from those of a computer that can't be reached.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -40,7 +41,7 @@ async function pair(t, calls = 1) {
   const start = async name => {
     const run = runs[name] = boxes[name].start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
     createInterface({ input: run.child.stderr }).on("line", line => {
-      const kind = line.match(/^relay-frame (seat\.\S+)/)?.[1];
+      const kind = line.match(/^relay-frame (seat(?:Part)?\.\S+)/)?.[1]?.replace("seatPart.", "seat.");
       if (kind === "seat.insights") frames.push({ name, bytes: Number(line.split(" ").at(-1)), at: performance.now() });
       if (kind === "seat.insights" || kind === "seat.usage") said.push(`${name} ${kind}`);
     });
@@ -199,7 +200,9 @@ test("an idle minute with thirty pages of Insights waiting costs nothing", { tim
   // At 100 records a page, 3,001 records would keep a reader pulling
   // every two seconds for the whole minute, ending with one partial page.
   const calls = 3001;
-  const { frames, look, settled } = await pair(t, calls);
+  const { frames, ask } = await pair(t, calls);
+  // The call list needs the records. The summary has its own smaller answer.
+  const read = async () => (await ask.studio("GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC")).json.data;
   const count = () => {
     const sent = frames.splice(0);
     return ["studio", "lab"].map(name => {
@@ -214,14 +217,15 @@ test("an idle minute with thirty pages of Insights waiting costs nothing", { tim
 
   // Open on Studio, then close midway through catch-up. No timer or
   // incoming page should request the rest after the screen goes away.
-  await look("studio");
+  await read();
   await until(() => frames.some(frame => frame.name === "lab"), "no first page");
   await delay(4_000); // Two opportunities for the previous continuation timer.
   assert.deepEqual(frames.map(frame => frame.name).sort(), ["lab", "studio"]);
 
   // Reopen. Each full page advances the cursor. The last one needs
   // neither another pull nor an empty page.
-  await settled("studio", 100 + calls * 40, 120000);
+  await until(async () => (await read()).totals.processed === 100 + calls * 40,
+    "the record pages didn't finish", 120000, 2000);
   const open = count();
   t.diagnostic(`open, Studio and Lab [frames, bytes] ${JSON.stringify(open)}`);
   const pages = Math.ceil(calls / 100);
@@ -233,4 +237,106 @@ test("an idle minute with thirty pages of Insights waiting costs nothing", { tim
   // Wait through the former 15-second refresh. No fresh screen request.
   await delay(16_000);
   assert.deepEqual(count(), [[0, 0], [0, 0]]);
+});
+
+test("the first Insights screen counts a year of 500,000 calls before the first copy", { timeout: 300000 }, async t => {
+  const { runs, start, frames, boxes, ask } = await pair(t, 2);
+  await runs.studio.stop();
+  await runs.lab.stop();
+  const index = name => path.join(boxes[name].home, "agents/usage/insights-2.sqlite");
+  const db = new DatabaseSync(index("lab"));
+  const { computer } = db.prepare("SELECT computer FROM event WHERE session='ses_used' LIMIT 1").get();
+  const calls = 500000, day = 86400000, now = Date.now() - 1000;
+  const insert = db.prepare(`INSERT INTO event
+    (key,seq,received,at,session,computer,provider,account,model,agent,human,partial,tokens,input,cache_read,
+     cache_write,output,processed,skills,body,supersedes,title)
+    VALUES (?,?,?,?,?,?,'claude',?,'claude-fixture','build',0,0,?,?,?,0,?,?,'[]',?,?,?)`);
+  const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const daily = new Array(365).fill(0);
+  daily[0] = 100 + 2 * 40; // Studio, plus the two calls already in Lab.
+  db.exec("BEGIN");
+  for (let i = 2; i < calls; i++) {
+    const ago = Math.floor(i * 365 / calls), at = now - ago * day;
+    const number = Math.floor(i / 200), session = "ses_fixture" + number;
+    const call = "msg_" + hash(["call", i]).slice(0, 24), nativeSession = hash(["thread", number]).slice(0, 32);
+    const key = hash(["claude", nativeSession, call]), supersedes = hash(["kuvo", session, "turn_" + Math.floor(i / 8)]);
+    const account = computer + "/claude-code", title = "Fixture session " + number;
+    const input = parseInt(key.slice(0, 4), 16), output = parseInt(key.slice(4, 8), 16), cacheRead = parseInt(key.slice(8, 12), 16);
+    const body = JSON.stringify({ key, call, at, session, computer, provider: "claude", model: "claude-fixture",
+      account, title, nativeSession, supersedes, agent: "build", tokens: { input, output, cacheRead, cacheWrite5m: 0, cacheWrite1h: 0 } });
+    insert.run(key, i + 1, at, at, session, computer, account, input + output, input, cacheRead, output,
+      input + output + cacheRead, body, supersedes, title);
+    daily[ago] += input + output + cacheRead;
+  }
+  db.exec("UPDATE state SET body='500000' WHERE key='sequence'; COMMIT");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM event").get().n, calls);
+  db.close();
+  await start("lab");
+  await start("studio");
+  await until(async () => (await ask.studio("GET", "kuvo/computers", undefined, { "x-kuvo-from": "app" }))
+    .json.computers.find(row => row.name === "Lab")?.reach === "connected", "Lab never came", 60000);
+
+  const copied = () => {
+    const db = new DatabaseSync(index("studio"), { readOnly: true });
+    try { return db.prepare("SELECT count(*) AS n FROM event WHERE sender IS NOT NULL").get().n; }
+    finally { db.close(); }
+  };
+  const sum = values => values.reduce((a, b) => a + b, 0);
+  const read = async (period, filter = "", expected = sum(daily.slice(0, period))) => {
+    frames.length = 0;
+    const start = performance.now();
+    let data;
+    await until(async () => {
+      const reply = await ask.studio("GET", summary.replace("period=7", "period=" + period) + filter);
+      assert.equal(reply.status, 200);
+      data = reply.json.data;
+      if (data.totals.tokens !== expected && data.state !== "loading") {
+        assert.ok(data.asOf || data.updatingComputers, "an incomplete count looked finished");
+        assert.ok(data.computerNotes?.some(line => line.includes("partial")), "a partial figure needs words");
+      }
+      return data.totals.tokens === expected && !data.asOf && !data.updatingComputers;
+    }, () => `${period} days: got ${data?.totals.tokens} of ${expected}, ${JSON.stringify(data?.computerNotes)}`, 12000, 2000);
+    const bytes = sum(frames.map(frame => frame.bytes));
+    t.diagnostic(`${period} days ${filter} in ${Math.round(performance.now() - start)} ms, ${bytes} B both ways`);
+    assert.ok(bytes < 100000);
+    assert.equal(sum(data.trend.map(d => d.tokens)), expected);
+    for (const list of data.lists) assert.equal(sum(list.rows.map(r => r.tokens)), expected, list.key);
+    return data;
+  };
+  assert.equal(copied(), 0);
+  for (const period of [90, 30, 7, 1]) await read(period);
+  assert.equal(copied(), 0);
+  const claude = sum(daily.slice(0, 7)) - 180;
+  const filtered = await read(7, "&provider=claude", claude);
+  const id = key => encodeURIComponent(filtered.lists.find(l => l.key === key).rows[0].id);
+  await read(7, "&model=" + id("models"), claude);
+  await read(7, "&computer=" + id("computers"), claude + 80);
+  await read(7, "&session=" + id("bots"), filtered.lists[0].rows[0].tokens);
+  // Read the calls once. The first hundred are inside every period.
+  await ask.studio("GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC");
+  await until(() => copied() === 100, "no first page of calls", 20000);
+  await read(90);
+  await until(() => frames.some(frame => frame.name === "lab"), "no digest confirmation", 10000);
+  t.diagnostic(`unchanged 90 days, ${sum(frames.map(frame => frame.bytes))} B both ways`);
+  // Request and acknowledgement fit two envelopes with query key and digest.
+  assert.ok(sum(frames.map(frame => frame.bytes)) <= 2 * 512, "sent unchanged groups");
+  assert.equal(copied(), 100);
+});
+
+test("the last record page takes over without changing the screen", { timeout: 90000 }, async t => {
+  const { ask, settled, frames } = await pair(t, 201);
+  const screen = async () => {
+    const { totals, trend, lists, change } = await settled("studio", 100 + 201 * 40);
+    return { totals, trend, lists, change };
+  };
+  const before = await screen();
+  frames.length = 0;
+  const first = await ask.studio("GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC");
+  assert.equal(first.json.data.totals.calls, 1);
+  await until(async () => {
+    const calls = await ask.studio("GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC");
+    return calls.json.data.totals.calls === 202;
+  }, "the record copy did not complete", 30000, 2000);
+  assert.equal(frames.filter(f => f.name === "lab").length, 3);
+  assert.deepEqual(await screen(), before);
 });

@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::model_picker::{Catalog, ModelPicker};
 use crate::unsent::Written;
+use crate::yours::SendWith;
 
 use kuvo_box::queue::DeliveryBox;
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
@@ -38,7 +39,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, SendQueued, ChooseModel]);
+actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, CommandEnter, QueueWithShift, ChooseModel]);
 
 mod editing;
 pub mod dock;
@@ -58,9 +59,13 @@ const MENTION_PAUSE: Duration = Duration::from_millis(150);
 /// How many of the list's offers show at once (the rest scroll).
 const LIST_MOST: usize = 8;
 
-/// The keys the mention list takes while it shows, ahead of the field's own; ⌘Return, for after this run.
+/// The composer's shortcuts and the keys the mention list takes ahead of the field.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-enter", SendQueued, Some(CONTEXT)), KeyBinding::new("cmd-shift-m", ChooseModel, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-enter", CommandEnter, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-enter", QueueWithShift, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-m", ChooseModel, Some(CONTEXT)),
+    ]);
     let context = format!("{LIST} > {}", kuvo_ui::text_field::CONTEXT);
     let context = Some(context.as_str());
     cx.bind_keys([
@@ -71,6 +76,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", ListDismiss, context),
     ]);
     suggested::bind_keys(cx);
+}
+
+/// How a conversation's Runs on takes it to another computer: the moves it asks, and the computer
+/// it's on where it isn't this window's own.
+#[derive(Clone)]
+pub(crate) struct Goes {
+    pub moves: Entity<crate::moves::MovesView>,
+    pub source: Option<crate::moves::RemoteSource>,
+    /// It's in a project: only where its computer can take the files along.
+    pub project: bool,
 }
 
 /// Where what's written goes.
@@ -86,14 +101,11 @@ pub enum Target {
     GroupChat { id: String },
 }
 
-/// How a message goes while the agent works (0.7's choice on send): into the run under way, at the
-/// agent's next step (Return, the default); after the run (⌘Return); or now, the step under way
-/// stopped for it (Send Now).
+/// A new message goes to the agent at its next step or waits for the run to finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendAs {
     Steer,
     Queue,
-    Now,
 }
 
 /// The placeholder while the agent works: what Send does then (Steer, whichever key sends).
@@ -157,11 +169,23 @@ impl Unavailable {
     }
 }
 
+/// What the new conversation inherits from the composer that started it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionStart {
+    pub session: String,
+    pub folder: Option<String>,
+    pub project: Option<String>,
+    pub computer: Option<String>,
+    pub first: Draft,
+    pub files: Vec<PathBuf>,
+    pub provider: Option<String>,
+}
+
 /// What the composer tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
     /// Give the first draft to the new conversation's composer for delivery.
-    Started { session: String, folder: Option<String>, project: Option<String>, files: Vec<PathBuf>, first: Draft, computer: Option<String> },
+    Started(SessionStart),
     /// Another computer was picked in Runs on (none: this one): where a new one starts is that
     /// computer's to offer.
     RunsOn(Option<String>),
@@ -309,6 +333,8 @@ pub struct Composer {
     /// Runs on, as the nearest box says it (one computer alone: no chip), and when that was.
     runs_on: Vec<RunsOnComputer>,
     runs_on_now: f64,
+    /// How a conversation goes to another computer from here (none: it can't, a bot's say).
+    goes: Option<Goes>,
     /// The computer picked in Runs on, by its key (none: this one).
     on: Option<String>,
     runs_on_menu: PopoverMenuHandle,
@@ -332,19 +358,18 @@ pub struct Composer {
     to_go: std::collections::VecDeque<Going>,
     /// The conversation's computer isn't answering: one quiet line says so until it does.
     unanswered: bool,
-    /// Whether anything waits in the conversation's queue (as its box says): ⌘Return queues after
-    /// it even with nothing running.
+    /// New queued messages follow any already waiting, even with nothing running.
     has_queue: bool,
     /// Whether the agent takes nothing while it works, as its box says: Send queues for after it.
     only_queues: bool,
-    /// The menu beside Send while the agent works.
-    send_menu: PopoverMenuHandle,
     /// The model picker, open from its chip or ⇧⌘M.
     model_menu: PopoverMenuHandle,
     /// What the picker offers, worked out once for what the box last said.
     catalog: Option<Arc<Catalog>>,
     // The session header’s selection, when the box cannot yet say its readiness.
     header_model: Option<ModelRef>,
+    /// The provider sent with the start, for the working line until this session's model arrives.
+    first_provider: Option<String>,
     // The last name reported for that model; not part of the picker’s selectable catalog.
     last_model_name: Option<(ModelRef, String)>,
     model_unread: bool,
@@ -480,6 +505,10 @@ pub struct Composer {
     send_when_back: Option<SendAs>,
     /// The next prompt its conversation's box suggests, while it's on screen (`suggested`).
     suggested: suggested::Suggested,
+    /// Work outside this editor that can still put a message back into it.
+    pending: Rc<()>,
+    /// Model and context reads can end with an idle editor. A send or file pick cannot.
+    display_reads: Vec<Task<()>>,
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
@@ -607,6 +636,24 @@ impl Composer {
         cx.notify();
     }
 
+    /// Hold until the operation finishes, even if the view that began it is gone.
+    pub(crate) fn keep_for_result(&self) -> Rc<()> {
+        self.pending.clone()
+    }
+
+    /// Only a resting session editor can be rebuilt. An empty field alone doesn't
+    /// rule out a file chooser, an edit, a queued send or an undelivered receipt.
+    pub(crate) fn idle(&self, cx: &App) -> bool {
+        !self.shown && self.note.is_none() && !self.field.read(cx).has_edits()
+            && self.attached.is_empty() && self.quotes.is_empty() && self.reply.is_none()
+            && self.editing.is_none() && self.next_edit.is_none() && self.browsing.is_none()
+            && !self.sending && self.starting.is_none() && self.send_when_back.is_none()
+            && self.on_its_way.is_none() && self.to_go.is_empty() && self.outgoing.is_empty()
+            && self.restored_queue_receipts.is_empty() && self.files_coming.is_none()
+            && self.picking.is_none() && !self.confirming_full_access
+            && Rc::strong_count(&self.pending) == 1 && self.tasks.iter().all(Task::is_ready)
+    }
+
     /// Whether something here would be gone with the app.
     fn loses(&self, window: &Window, cx: &App) -> bool {
         if self.whose().is_some() && crate::unsent::kept(cx) {
@@ -636,6 +683,7 @@ impl Composer {
 
     fn make(client: BoxClient, target: Target, folder: Option<String>, read: bool, item: Option<(usize, &'static str)>, cx: &mut Context<Self>) -> Composer {
         let item_editor = item.is_some();
+        let mut submits = !item_editor && crate::yours::now(cx).general.send_with == SendWith::Return;
         let item_selector = if item.is_some_and(|(_, words)| words != "Add description…") { "comment-composer" } else { "item-composer" };
         let placeholder: SharedString = match &target {
             Target::Session { .. } => "Ask anything".into(),
@@ -645,7 +693,7 @@ impl Composer {
             Target::GroupChat { .. } => "Message the group…".into(),
         };
         let field = cx.new(|cx| {
-            let field = TextField::new(cx).counted_by_owner().multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
+            let field = TextField::new(cx).counted_by_owner().multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(submits).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
             // (What's pasted long is kept apart in what's sent: drawn monospaced, folded, in a
             // group chat's too, whose messages carry only words and what was pasted in them.)
             let field = if !item_editor { field.takes_files() } else { field };
@@ -663,9 +711,13 @@ impl Composer {
         }
         let previews = tiles::previews(cx);
         let watching = cx.observe(&previews, |_, _, cx| cx.notify());
-        let send_with = cx.observe_global::<crate::yours::Store>(|this: &mut Composer, cx| {
-            let submits = !this.item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return;
-            this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
+        let send_with = cx.observe_global::<crate::yours::Store>(move |this: &mut Composer, cx| {
+            let now = !this.item_editor && crate::yours::now(cx).general.send_with == SendWith::Return;
+            if now != submits {
+                submits = now;
+                this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
+                cx.notify();
+            }
         });
         let subscription = cx.subscribe(&field, |this: &mut Composer, _, event: &TextFieldEvent, cx| {
             if this.item_editor {
@@ -716,6 +768,7 @@ impl Composer {
             away_line: None,
             runs_on: Vec::new(),
             runs_on_now: 0.0,
+            goes: None,
             on: None,
             runs_on_menu: PopoverMenuHandle::default(),
             target,
@@ -731,10 +784,10 @@ impl Composer {
             unanswered: false,
             has_queue: false,
             only_queues: false,
-            send_menu: PopoverMenuHandle::default(),
             model_menu: PopoverMenuHandle::default(),
             catalog: None,
             header_model: None,
+            first_provider: None,
             last_model_name: None,
             model_unread: false,
             model_read_pending: false,
@@ -797,6 +850,8 @@ impl Composer {
             browsing: None,
             files_coming: None,
             send_when_back: None,
+            pending: Rc::new(()),
+            display_reads: Vec::new(),
             tasks: Vec::new(),
             _field: subscription,
             _pasting: pasting,
@@ -1038,8 +1093,68 @@ impl Composer {
 
     /// Opens Runs on's menu (for the shots, which press nothing).
     pub fn open_runs_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = self.runs_on_menu(cx)(cx);
+        let menu = match self.session_runs_on_menu() {
+            Some(build) => build(window, cx),
+            None => self.runs_on_menu(cx)(cx),
+        };
         self.runs_on_menu.open(menu, window, cx);
+    }
+
+    pub(crate) fn set_goes(&mut self, goes: Option<Goes>, cx: &mut Context<Self>) {
+        let same = match (&self.goes, &goes) {
+            (Some(was), Some(now)) => was.source == now.source && was.project == now.project,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.goes = goes;
+            cx.notify();
+        }
+    }
+
+    /// The computer a conversation is on, as Runs on says it.
+    fn session_runs_on(&self) -> String {
+        match (self.session_on.as_deref(), &self.session_on_name) {
+            (Some(key), _) if self.runs_on.iter().any(|row| row.computer.id == key) => self.runs_on_name(Some(key)),
+            (Some(_), Some(name)) => name.clone(),
+            _ => self.runs_on_name(None),
+        }
+    }
+
+    /// Where the session in this conversation can go: Runs on's menu under it (none in a new one).
+    fn session_runs_on_menu(&self) -> Option<impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static> {
+        let Target::Session { id, .. } = &self.target else { return None };
+        let goes = self.goes.clone()?;
+        let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id.clone());
+        let computer = self.session_runs_on();
+        let here = self.runs_on.iter().find(|row| row.here && self.home.here()).map(|row| row.computer.id.clone());
+        Some(move |window: &mut Window, cx: &mut App| {
+            crate::moves::MovesView::runs_on_menu(&goes.moves, target.clone(), goes.source.clone(), computer.clone(), here.clone(), window, cx)
+        })
+    }
+
+    /// The same control in a conversation: where it runs, and where else it can go. Its computer
+    /// can't take a project's files along yet: it only says where it runs.
+    fn session_runs_on_chip(&self) -> Option<AnyElement> {
+        let goes = self.goes.clone()?;
+        if self.runs_on.len() < 2 && self.session_on.is_none() {
+            return None;
+        }
+        let computer = self.session_runs_on();
+        let chip = Button::new("runs-on-chip", computer.clone()).ghost().size(ButtonSize::Small).icon(IconName::Computer);
+        let selected = div().debug_selector(|| "runs-on-chip".into());
+        if goes.project && !self.client.advertises(kuvo_box::moves::PROJECTS) {
+            return Some(selected.child(chip.said().tooltip(format!("Runs on {computer}"))).into_any_element());
+        }
+        let trigger = selected.child(chip.disabled(self.client.gate().is_held()).tooltip("Runs on: the computer the session works on"));
+        let build = self.session_runs_on_menu()?;
+        Some(
+            PopoverMenu::new("runs-on-menu", trigger, build)
+            .with_handle(self.runs_on_menu.clone())
+            .above()
+            .centered()
+            .into_any_element(),
+        )
     }
 
     /// "This Mac ⌄": where a new conversation runs, beside its model, and the menu of your
@@ -1099,7 +1214,7 @@ impl Composer {
         }
     }
 
-    /// Whether "Queue for After This Run" has anything to wait for: a run, or a queue.
+    /// Whether a queued message has a run or another message to wait for.
     pub fn can_queue(&self) -> bool {
         matches!(self.target, Target::Session { .. }) && (self.running || self.has_queue)
     }
@@ -1111,6 +1226,14 @@ impl Composer {
             Target::New(_) | Target::NewBot => self.picked.clone().or_else(|| self.models.offered.as_ref()?.starting.clone().flatten()),
             Target::GroupChat { .. } => None,
         }
+    }
+
+    /// The first mark is a display hint only. The picker and delivery use the session's own state.
+    pub(crate) fn working_provider(&self) -> Option<String> {
+        if self.models.state.is_none() && self.header_model.is_none() {
+            return self.first_provider.clone();
+        }
+        self.model().map(|model| model.provider_id)
     }
 
     /// What the box offers: for a conversation, its own side's models (it's put on one of those in
@@ -1228,12 +1351,21 @@ impl Composer {
 
     /// Runs `work` off the UI thread, then `then` with what it gave.
     fn spawn<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Composer, T, &mut Context<Self>) + 'static) {
-        let task = cx.background_executor().spawn(async move { work() });
         self.tasks.retain(|task| !task.is_ready());
-        self.tasks.push(cx.spawn(async move |this, cx| {
+        self.tasks.push(Self::run(cx, work, then));
+    }
+
+    fn display_read<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Composer, T, &mut Context<Self>) + 'static) {
+        self.display_reads.retain(|task| !task.is_ready());
+        self.display_reads.push(Self::run(cx, work, then));
+    }
+
+    fn run<T: Send + 'static>(cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Composer, T, &mut Context<Self>) + 'static) -> Task<()> {
+        let task = cx.background_executor().spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| then(this, result, cx)).ok();
-        }));
+        })
     }
 
     /// Reads the conversation's model and the confirmed list its box offers.
@@ -1246,7 +1378,7 @@ impl Composer {
         self.model_read_pending = true;
         let read = self.reads;
         let (client, target, picked, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.offered_in());
-        self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
+        self.display_read(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
             if this.reads == read {
                 this.took_models(offered, said_all, state, cx);
             }
@@ -1537,7 +1669,7 @@ impl Composer {
             Target::NewBot | Target::GroupChat { .. } => {}
             Target::Session { id, .. } => {
                 let (client, picks) = (self.client.clone(), self.approval_picks);
-                self.spawn(cx, move || client.session_approval(&id), move |this, read, cx| {
+                self.display_read(cx, move || client.session_approval(&id), move |this, read, cx| {
                     // (A pick since says newer than this read.)
                     if let (Ok(shown), true) = (read, this.approval_picks == picks) {
                         this.approval = Some(shown);
@@ -1547,7 +1679,7 @@ impl Composer {
             }
             Target::New(_) => {
                 let client = self.client.clone();
-                self.spawn(cx, move || client.approval_here(), |this, read, cx| {
+                self.display_read(cx, move || client.approval_here(), |this, read, cx| {
                     if let Ok(here) = read {
                         this.here = Some(here);
                         cx.notify();
@@ -1702,12 +1834,10 @@ impl Composer {
         }
         let mut draft = Draft::new(BoxClient::new_id(), text.clone());
         draft.pasted = pasted;
-        // How it goes is its box's to work out from what it asks: for after the run (its box sends
-        // it at once with nothing to wait for), or now, the step under way stopped for it.
+        // The box sends a queued message at once if there is nothing to wait for.
         draft.delivery = match how {
             SendAs::Steer => Delivery::Steer,
             SendAs::Queue => Delivery::Queue,
-            SendAs::Now => Delivery::Now,
         };
         // (Its files go with it as its box takes them, read as it goes: `go`.)
         let files = std::mem::take(&mut self.attached);
@@ -1777,23 +1907,24 @@ impl Composer {
                         // (Its files read first: one that can't go starts nothing.)
                         draft.files = message_files(&paths, &names, &handing, &there, &pasted)?;
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
-                        Ok::<_, String>((started, draft))
+                        Ok::<_, String>((started, draft, model.map(|model| model.provider_id)))
                     },
                     move |this, result, cx| {
                         this.sending = false;
                         this.starting = None;
                         match result {
-                            Ok((started, first)) => {
+                            Ok((started, first, provider)) => {
                                 // (The box keeps the mode picked as the next one's to start in.)
                                 this.picked_approval = None;
-                                cx.emit(ComposerEvent::Started {
+                                cx.emit(ComposerEvent::Started(SessionStart {
                                     session: started.session,
                                     folder: started.folder,
                                     project: started.project,
                                     files,
                                     first,
                                     computer: on,
-                                })
+                                    provider,
+                                }))
                             }
                             Err(error) => {
                                 this.attach_as(files, kept_names, cx);
@@ -1843,6 +1974,11 @@ impl Composer {
     /// The box what's offered is read from: the computer picked in Runs on's, or this window's.
     pub(crate) fn client(&self) -> &BoxClient {
         &self.client
+    }
+
+    pub(crate) fn queue_started(&mut self, start: &SessionStart, cx: &mut Context<Self>) {
+        self.first_provider = start.provider.clone();
+        self.queue_first(&start.session, start.first.clone(), start.files.clone(), cx);
     }
 
     pub(crate) fn queue_first(&mut self, session: &str, draft: Draft, files: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -3366,53 +3502,6 @@ fn ahead_of(front: &str, now: &str) -> String {
     }
 }
 
-impl Composer {
-    /// While the agent works: Send (into its run, at its next step), Queue for After This Run, and
-    /// Send Now (the step under way stopped for it), as 0.7 offered them. An agent that takes nothing
-    /// while it works has no Send: Return queues.
-    fn send_choices(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity();
-        let (only_queues, can_queue) = (self.only_queues, self.can_queue());
-        // (Kept in place while one's on its way, so Send doesn't move. It goes once that's sent: the
-        // keyboard stays in the field.)
-        let trigger = Button::icon_only("send-choices", IconName::ChevronDown, "More ways to send").ghost().size(ButtonSize::Small).keeps_focus().disabled(self.sending);
-        div()
-            .debug_selector(|| "send-choices".into())
-            .child(PopoverMenu::new("send-choices-menu", trigger, move |_, cx| Self::send_menu(this.clone(), only_queues, can_queue, cx)).with_handle(self.send_menu.clone()).align_right().above().centered())
-            .into_any_element()
-    }
-
-    fn send_menu(this: Entity<Composer>, only_queues: bool, can_queue: bool, cx: &mut App) -> Entity<Menu> {
-        let (steer, queue, now) = (this.clone(), this.clone(), this);
-        cx.new(|cx| {
-            let queued = MenuEntry::new("Queue for After This Run").disabled(!can_queue).on_select(move |_, cx| queue.update(cx, |this, cx| this.send_as(SendAs::Queue, cx)));
-            let menu = Menu::new(cx).width(px(400.));
-            let menu = if only_queues {
-                menu.entry(queued.shortcut("↩"))
-            } else {
-                menu.entry(MenuEntry::new("Send").detail("At its next step").shortcut("↩").on_select(move |_, cx| steer.update(cx, |this, cx| this.send_as(SendAs::Steer, cx))))
-                    .entry(queued.detail("Once this run ends").shortcut("⌘↩"))
-            };
-            menu.entry(MenuEntry::new("Send Now").detail("Stops its current step").on_select(move |_, cx| now.update(cx, |this, cx| this.send_as(SendAs::Now, cx))))
-        })
-    }
-
-    /// Opens the menu beside Send (for shots).
-    pub fn open_send_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Self::send_menu(cx.entity(), self.only_queues, self.can_queue(), cx);
-        self.send_menu.open(menu, window, cx);
-        cx.notify();
-    }
-
-    /// Opens the menu beside Send with its first row highlighted (for shots).
-    pub fn open_send_menu_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Self::send_menu(cx.entity(), self.only_queues, self.can_queue(), cx);
-        menu.update(cx, |menu, cx| menu.highlight_first(cx));
-        self.send_menu.open(menu, window, cx);
-        cx.notify();
-    }
-}
-
 /// The box you write in (#5269): the conversation's, a side chat's, and the card a sent message
 /// is edited in. It holds what you write and what goes with it (quotes, attachments), Send at its
 /// right; every other control is on the row under it ([`row`]).
@@ -3572,17 +3661,18 @@ impl Render for Composer {
                     .keeps_focus().disabled(self.read_only).on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
             ).into_any_element()
         } else {
-            // While the agent works, 0.7's words: Return steers it in, ⌘Return waits for the run.
             let steers = self.running && !empty && matches!(self.target, Target::Session { .. });
             Button::icon_only("send", IconName::ArrowUp, if empty { "Type to send" } else { "Send" })
                 .accent()
                 .pill()
                 .when(steers, |button| {
-                    let (send, queue) = if cfg!(target_os = "macos") { ("Return", "⌘Return") } else { ("Enter", "Ctrl+Enter") };
+                    let key = crate::yours::now(cx).general.send_with;
+                    let send = key.title();
                     button.tooltip(if self.only_queues {
                         format!("Queue for after this run ({send})")
                     } else {
-                        format!("Send: the agent reads it at its next step ({send}). {queue} queues it for after this run.")
+                        let queue = key.queue_title();
+                        format!("Send at the agent’s next step ({send}). Queue for after this run ({queue}).")
                     })
                 })
                 .loading(self.sending && self.target == Target::NewBot)
@@ -3590,8 +3680,6 @@ impl Render for Composer {
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
                 .into_any_element()
         };
-        // The other ways to send while the agent works, beside Send (none while editing: Save).
-        let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
         // The list's keys while it shows, and while a mention's suggestions are on their way.
         let waiting = self.mention_pending && mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str());
         let context = if !offers.is_empty() || waiting {
@@ -3605,7 +3693,7 @@ impl Render for Composer {
             .children(self.editing_strip(cx))
             .children(self.quote_cards(cx))
             .children(self.attachments(cx))
-            .child(field_line(self.field.clone(), choices.into_iter().chain(self.suggestion_key(suggested, cx)).chain([send])));
+            .child(field_line(self.field.clone(), self.suggestion_key(suggested, cx).into_iter().chain([send])));
         // Alone (a new conversation's), it says its own notices over itself; in a conversation,
         // its conversation says them with its own, in one slot (#5103).
         // (New Bot has a place for them under it.)
@@ -3624,9 +3712,16 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &SendQueued, _, cx| {
+            .on_action(cx.listener(|this, _: &CommandEnter, _, cx| {
                 // (Where ⌘Return is how you send, it sends as Return would.)
-                if crate::yours::now(cx).general.send_with == crate::yours::SendWith::CommandReturn { this.send(cx) } else { this.send_as(SendAs::Queue, cx) }
+                if crate::yours::now(cx).general.send_with == SendWith::CommandReturn { this.send(cx) } else { this.send_as(SendAs::Queue, cx) }
+            }))
+            .on_action(cx.listener(|this, _: &QueueWithShift, _, cx| {
+                if matches!(this.target, Target::Session { .. }) && crate::yours::now(cx).general.send_with == SendWith::CommandReturn {
+                    this.send_as(SendAs::Queue, cx);
+                } else {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &ChooseModel, window, cx| {
                 this.open_model_picker(window, cx);
@@ -3669,7 +3764,7 @@ impl Composer {
             return row_saying(left, notices, right, status_slot(self.context, cx)).into_any_element();
         }
         left.push(div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held() || (self.sending && self.target == Target::NewBot)).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element());
-        left.extend(self.runs_on_chip(cx));
+        left.extend(self.runs_on_chip(cx).or_else(|| self.session_runs_on_chip()));
         left.extend(self.worktree_chip(cx));
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
         let context = self.context;
@@ -3721,7 +3816,7 @@ impl Composer {
         self.context_reads += 1;
         self.deferred_context = None;
         let (read, client) = (self.context_reads, self.client.clone());
-        self.spawn(cx, move || client.session_context(&id, place), move |this, said, cx| {
+        self.display_read(cx, move || client.session_context(&id, place), move |this, said, cx| {
             if this.context_reads == read {
                 this.take_context_read(said, cx);
             }

@@ -1,6 +1,8 @@
 //! SQL reduces the period to grouped session, provider/model, and computer
 //! rows; opening Insights never materialises all of its calls in memory.
 use super::*;
+#[path = "insight_peer_summary.rs"]
+pub(super) mod remote;
 pub(super) use kuvo_engine::model_name::{capital, model_name};
 
 /// The days it can be asked for: today, or the last 7, 30 or 90 with today.
@@ -124,7 +126,7 @@ fn provider_name(id: &str) -> String {
     }
     .into()
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct SessionRow {
     id: String,
     bot: Option<String>,
@@ -311,6 +313,68 @@ fn where_summary(
     }
     Ok(filter)
 }
+// Both the local reader and the owner of another computer's usage run
+// these same queries. Rank and round only after combining their sums.
+#[derive(Serialize, Deserialize)]
+struct Groups {
+    sessions: Vec<SessionRow>,
+    models: Vec<(String, Option<String>, Sums)>,
+    prior: Sums,
+    calls: u64,
+    trend: Vec<(f64, u64)>,
+}
+
+fn groups(db: &Connection, filter: &Filter, bounds: &[(String, i64)], now: i64, lined: bool, rollups: bool) -> Result<Groups> {
+    let period = bounds.len() / 2;
+    let start = bounds[period].1;
+    let wh = &filter.clauses;
+    let records = rollup::records(lined, None, rollups);
+    let sessions = {
+        let records = rollup::records(true, None, rollups);
+        let mut query=db.prepare(&format!("SELECT session,MAX(bot),MAX(root),COALESCE(MAX(bot_own),0),{SUMS} FROM {records} WHERE {wh} GROUP BY session"))?;
+        let rows = query.query_map(filter.args(), |r| {
+            Ok(SessionRow {
+                id: r.get(0)?,
+                bot: r.get(1)?,
+                root: r.get(2)?,
+                own: r.get::<_, i64>(3)? != 0,
+                sums: sums(r, 4)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let models = {
+        let mut query=db.prepare(&format!("SELECT provider,model,{SUMS} FROM {records} WHERE {wh} AND human=0 GROUP BY provider,model"))?;
+        let rows = query.query_map(filter.args(), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                sums(r, 2)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let prior_filter = filter.range(bounds[0].1, start);
+    let (prior, calls) = db.query_row(
+        &format!("SELECT {SUMS},COALESCE(SUM(n) FILTER(WHERE human=0),0) FROM {records} WHERE {wh}"),
+        prior_filter.args(),
+        |r| Ok((sums(r, 0)?, r.get::<_, u64>(6)?)),
+    )?;
+    let mut trend = vec![];
+    {
+        let records = rollup::records(lined, Some("event_time"), rollups);
+        let mut query=db.prepare(&format!("SELECT COALESCE(SUM(cost),0),COALESCE(SUM(processed),0) FROM {records} WHERE {wh}"))?;
+        for (i, (_, from)) in bounds.iter().enumerate().skip(period) {
+            let until = bounds.get(i + 1).map_or(now + 1, |(_, at)| *at);
+            let range = filter.range(*from, until);
+            trend.push(query.query_row(range.args(), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?);
+        }
+    }
+    Ok(Groups { sessions, models, prior, calls, trend })
+}
+
 struct Query {
     params: BTreeMap<String, String>,
     now: i64,
@@ -325,6 +389,8 @@ struct Query {
     ready: bool,
     revision: u64,
     fresh: bool,
+    sheets: BTreeMap<String, Arc<remote::Sheet>>,
+    current: BTreeSet<String>,
 }
 /// Which computers an answer may lack the latest of, for whoever reads it to say so.
 pub(super) fn lists_late(data: &mut Value, updating: Vec<Value>, behind: Vec<Value>) {
@@ -375,7 +441,7 @@ impl Service {
             ready,
             scope.connected
         ]));
-        Ok(Query {
+        let mut q = Query {
             params,
             now,
             period,
@@ -389,7 +455,11 @@ impl Service {
             ready,
             revision,
             fresh,
-        })
+            sheets: BTreeMap::new(),
+            current: BTreeSet::new(),
+        };
+        (q.sheets, q.current) = self.sheets(&q);
+        Ok(q)
     }
 
     fn current_summary(&self, query: &Query) -> Option<Value> {
@@ -422,9 +492,14 @@ impl Service {
         let of_session = params.contains_key("session");
         let zone = params.get("zone").and_then(|zone| TimeZone::get(zone).ok()).unwrap_or_else(TimeZone::system);
         let now = kuvo_store::now_ms();
-        self.looked(now);
-        let mut answer = self.summary_answer(params)?;
-        let (updating, behind) = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], now);
+        let query = self.summary_query(params)?;
+        self.looked_at(now, Some(query.want()));
+        let current = query.current.clone();
+        let mut answer = self.summary_answer(query)?;
+        let (mut updating, mut behind) = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], now);
+        let missing = |r: &Value| !r["id"].as_str().is_some_and(|id| current.contains(id));
+        updating.retain(missing);
+        behind.retain(missing);
         let listed = |rows: &[Value], id: &Value| rows.iter().any(|row| row["id"] == *id);
         let mut silent: Vec<Value> = answer["data"]["pendingComputers"].as_array().cloned().unwrap_or_default();
         silent.retain(|row| !listed(&updating, &row["id"]) && !listed(&behind, &row["id"]));
@@ -432,7 +507,13 @@ impl Service {
         let ran: Vec<Value> = answer["data"]["lists"].as_array().into_iter().flatten().filter(|list| list["key"] == "computers")
             .flat_map(|list| list["rows"].as_array().cloned().unwrap_or_default()).collect();
         let about = |rows: &[Value]| -> Vec<Value> { rows.iter().filter(|row| !of_session || ran.is_empty() || listed(&ran, &row["id"])).cloned().collect() };
-        let notes = super::notes::notes(&about(&behind), &about(&silent), now, &zone);
+        let mut notes = super::notes::notes(&about(&behind), &about(&silent), now, &zone);
+        if answer["data"]["pendingComputers"].as_array().is_some_and(|p| !p.is_empty()) {
+            notes.push("Figures are partial. Some computers haven’t sent all their usage yet.".to_owned());
+            if answer["data"]["state"] == "empty" && !updating.is_empty() {
+                answer["data"]["state"] = json!("loading");
+            }
+        }
         if !notes.is_empty() {
             answer["data"]["computerNotes"] = json!(notes);
         }
@@ -442,12 +523,11 @@ impl Service {
 
     /// The last usable projection immediately; a dirty or expired projection is refreshed
     /// independently, once per query.
-    fn summary_answer(&self, params: BTreeMap<String, String>) -> Result<Value> {
-        let query = self.summary_query(params)?;
+    fn summary_answer(&self, query: Query) -> Result<Value> {
         if let Some(answer) = self.current_summary(&query) {
             return Ok(answer);
         }
-        if let Some(answer) = self.kept_summary(&query) {
+        if query.sheets.is_empty() && let Some(answer) = self.kept_summary(&query) {
             let key = query.cache_key.clone();
             if self
                 .summary_refreshing
@@ -492,7 +572,9 @@ impl Service {
             bounds,
             scope,
             keys,
-            selected,
+            mut selected,
+            sheets,
+            current,
             kept_key,
             cache_key,
             ready,
@@ -536,8 +618,16 @@ impl Service {
             empty_index()?
         };
         let db = db.transaction()?;
-        let pending =
+        let mut pending =
             self.pending_computers(&db, &scope, params.get("computer").map(String::as_str))?;
+        // One source per origin: a screen answer replaces even a half-copied history.
+        selected.retain(|id| !sheets.contains_key(id));
+        pending.retain(|r| !r["id"].as_str().is_some_and(|id| current.contains(id)));
+        for id in sheets.keys().filter(|id| scope.connected.contains(*id) && !current.contains(*id)) {
+            if !pending.iter().any(|p| p["id"] == **id) {
+                pending.push(json!({"id":id, "name":scope.peers[id]}));
+            }
+        }
         let named = self.computers(&scope);
 
         let start = bounds[period as usize].1;
@@ -553,20 +643,34 @@ impl Service {
         // (A record's line is read only where it's asked for: one conversation's.)
         let lined = params.contains_key("session");
         let records = &rollup::records(lined, None, rollups);
-        let rows = {
-            let records = rollup::records(true, None, rollups);
-            let mut query=db.prepare(&format!("SELECT session,MAX(bot),MAX(root),COALESCE(MAX(bot_own),0),{SUMS} FROM {records} WHERE {wh} GROUP BY session"))?;
-            let rows = query.query_map(filter.args(), |r| {
-                Ok(SessionRow {
-                    id: r.get(0)?,
-                    bot: r.get(1)?,
-                    root: r.get(2)?,
-                    own: r.get::<_, i64>(3)? != 0,
-                    sums: sums(r, 4)?,
-                })
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
+        let Groups { sessions, models: mut model_rows, mut prior, mut calls, mut trend } =
+            groups(&db, &filter, &bounds, now, lined, rollups)?;
+        let mut rows: BTreeMap<_, _> = sessions.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let mut peer_totals = BTreeMap::<String, Sums>::new();
+        let mut peer_titles = BTreeMap::new();
+        for (computer, sheet) in &sheets {
+            let other = &sheet.groups;
+            for row in &other.sessions {
+                rows.entry(row.id.clone()).and_modify(|r| {
+                    r.sums.add(&row.sums);
+                    r.own |= row.own;
+                    r.bot = r.bot.take().max(row.bot.clone());
+                    r.root = r.root.take().max(row.root.clone());
+                }).or_insert_with(|| row.clone());
+            }
+            for (_, _, sums) in &other.models {
+                peer_totals.entry(computer.clone()).or_default().add(sums);
+            }
+            model_rows.extend(other.models.iter().cloned());
+            peer_titles.extend(sheet.titles.clone());
+            prior.add(&other.prior);
+            calls += other.calls;
+            for ((cost, tokens), (c, t)) in trend.iter_mut().zip(&other.trend) {
+                *cost += c;
+                *tokens += t;
+            }
+        }
+        let rows: Vec<_> = rows.into_values().collect();
         let mut total = Sums::default();
         let mut tops = BTreeMap::<String, Top>::new();
         for row in &rows {
@@ -587,7 +691,8 @@ impl Service {
             }
         }
         let named_here = tops.keys().chain(rows.iter().filter(|_| lined).map(|row| &row.id));
-        let titles = newest::titles(&db, named_here.map(String::as_str), &keys, rollups)?;
+        let mut titles = newest::titles(&db, named_here.map(String::as_str), &keys, rollups)?;
+        titles.extend(peer_titles);
         for (id, top) in &mut tops {
             top.title = titles.get(id).cloned();
         }
@@ -686,25 +791,14 @@ impl Service {
         };
         let mut providers = BTreeMap::<String, Sums>::new();
         let mut models = BTreeMap::<String, (String, Sums, BTreeMap<String, Sums>)>::new();
-        {
-            let mut query=db.prepare(&format!("SELECT provider,model,{SUMS} FROM {records} WHERE {wh} AND human=0 GROUP BY provider,model"))?;
-            let rows = query.query_map(filter.args(), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    sums(r, 2)?,
-                ))
-            })?;
-            for row in rows {
-                let (provider, model, s) = row?;
-                providers.entry(provider.clone()).or_default().add(&s);
-                let (key, name) = model_name(model.as_deref());
-                let entry = models
-                    .entry(key)
-                    .or_insert_with(|| (name, Sums::default(), BTreeMap::new()));
-                entry.1.add(&s);
-                entry.2.entry(provider).or_default().add(&s);
-            }
+        for (provider, model, s) in model_rows {
+            providers.entry(provider.clone()).or_default().add(&s);
+            let (key, name) = model_name(model.as_deref());
+            let entry = models
+                .entry(key)
+                .or_insert_with(|| (name, Sums::default(), BTreeMap::new()));
+            entry.1.add(&s);
+            entry.2.entry(provider).or_default().add(&s);
         }
         let providers = rank_rows(
             providers
@@ -741,7 +835,7 @@ impl Service {
             ))?;
             let rows =
                 query.query_map(filter.args(), |r| Ok((r.get::<_, String>(0)?, sums(r, 1)?)))?;
-            let mut groups = BTreeMap::<String, Sums>::new();
+            let mut groups = peer_totals;
             for row in rows {
                 let (id, s) = row?;
                 groups.entry(id).or_default().add(&s);
@@ -764,25 +858,9 @@ impl Service {
                 Some(200),
             )
         };
-        let prior_filter = filter.range(bounds[0].1, start);
-        let (prior, calls) = db.query_row(
-            &format!("SELECT {SUMS},COALESCE(SUM(n) FILTER(WHERE human=0),0) FROM {records} WHERE {wh}"),
-            prior_filter.args(),
-            |r| Ok((sums(r, 0)?, r.get::<_, u64>(6)?)),
-        )?;
         let change=(calls>0).then(||json!({"cost":(prior.cost>0.).then(||(total.cost-prior.cost)/prior.cost),"tokens":(prior.tokens>0).then(||(total.tokens as f64-prior.tokens as f64)/prior.tokens as f64),"cacheRate":overall.zip(prior.rate()).map(|(a,b)|a-b)}));
-        let mut trend = vec![];
-        {
-            let records = rollup::records(lined, Some("event_time"), rollups);
-            let mut query=db.prepare(&format!("SELECT COALESCE(SUM(cost),0),COALESCE(SUM(processed),0) FROM {records} WHERE {wh}"))?;
-            for (i, (name, from)) in bounds.iter().enumerate().skip(period as usize) {
-                let until = bounds.get(i + 1).map_or(now + 1, |(_, at)| *at);
-                let range = filter.range(*from, until);
-                trend.push(query.query_row(range.args(), |r| {
-                    Ok(json!({"day":name,"cost":r.get::<_,f64>(0)?,"tokens":r.get::<_,u64>(1)?}))
-                })?);
-            }
-        }
+        let trend: Vec<_> = trend.into_iter().zip(bounds.iter().skip(period as usize))
+            .map(|((cost, tokens), (day, _))| json!({"day":day,"cost":cost,"tokens":tokens})).collect();
         let scoped = params.contains_key("session") || params.contains_key("bot");
         let counted = self.counted(&db)?;
         let complete = ready && pending.is_empty();

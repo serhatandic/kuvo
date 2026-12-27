@@ -40,7 +40,7 @@ use crate::{
     runtime::{AdapterCall, Adoption},
     session::{SessionContext, Thread},
     sign_in::{Attempt, Request},
-    tool_relay::ToolRelay,
+    tool_relay::{Holder, ToolRelay},
 };
 
 use server::Shared;
@@ -131,6 +131,7 @@ impl Factory for CodexFactory {
             shared,
             relay: self.relay.clone(),
             feed: self.feed.clone(),
+            pending_tools: self.relay.as_ref().map_or(0, ToolRelay::allocate_holder),
             threads: Mutex::default(),
         }))
     }
@@ -140,6 +141,7 @@ struct Codex {
     shared: Arc<Shared>,
     relay: Option<ToolRelay>,
     feed: Option<crate::feed::Feed>,
+    pending_tools: Holder,
     threads: Mutex<HashMap<String, thread::Conversation>>,
 }
 
@@ -152,7 +154,7 @@ impl Codex {
         let holder = match threads.get(&session) {
             Some(thread) if !thread.is_closed() => return thread.clone(),
             Some(thread) => thread.holder,
-            None => self.relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+            None => self.relay.as_ref().map_or(0, |relay| relay.thread_holder(&session, self.pending_tools)),
         };
         let thread =
             thread::Conversation::spawn(self.shared.clone(), self.relay.clone(), holder, context);
@@ -730,7 +732,7 @@ impl Adoption for Codex {
         &'a self,
         _: &'a Account,
         record: Record,
-        _turns: BTreeMap<String, TurnNote>,
+        turns: BTreeMap<String, TurnNote>,
         controller: Controller,
     ) -> AdapterCall<'a, ()> {
         Box::pin(async move {
@@ -741,6 +743,11 @@ impl Adoption for Codex {
             self.shared
                 .adopt(controller, &record.program, !record.bounded_journal())
                 .await?;
+            if let Some(relay) = &self.relay {
+                for turn in turns.values() {
+                    relay.resume(&turn.session, self.pending_tools);
+                }
+            }
             Ok(())
         })
     }
@@ -806,6 +813,9 @@ impl Adoption for Codex {
     /// for the others come.
     fn let_go<'a>(&'a self, turn: &'a TurnNote) -> AdapterCall<'a, ()> {
         Box::pin(async move {
+            if let Some(relay) = &self.relay {
+                relay.drop_relayed(&turn.session, self.pending_tools);
+            }
             let thread = self.threads.lock().await.get(&turn.session).cloned();
             match thread {
                 Some(thread) => thread.let_go(turn.clone()).await,

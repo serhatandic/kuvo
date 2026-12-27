@@ -294,7 +294,7 @@ impl ImageViewer {
         let Some(item) = session.items.get(index) else {
             return;
         };
-        if !matches!(item.read, Read::Reading) || session.loading.contains(&index) {
+        if !matches!(item.read, Read::Reading | Read::Rereading { .. }) || session.loading.contains(&index) {
             return;
         }
         let Some(loader) = item.loader.clone() else {
@@ -738,7 +738,7 @@ impl Render for ImageViewer {
                 }
             }
             // (A click on it stays on it: it doesn't close the viewer.)
-            Read::Reading => div()
+            Read::Reading | Read::Rereading { .. } => div()
                 .id("picture-stage-loading")
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(kuvo_ui::LoadingLabel::new("viewer-reading", "Loading image\u{2026}").viewer())

@@ -35,6 +35,7 @@ mod shown;
 pub mod pulls;
 pub mod git;
 pub mod moves;
+mod trips;
 pub mod insights;
 mod group_chats;
 pub mod landing;
@@ -164,6 +165,8 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// Projects' sessions can go to its other computers (`trips`).
+    trips: Option<trips::Trips>,
     /// It's from before worktrees were put away (Storage has other rows).
     before_room: bool,
     /// What its search answers beside its own sessions.
@@ -2646,6 +2649,10 @@ impl StandIn {
         self.state().browser.overview = true;
     }
 
+    pub fn browser_icon(&self, host: &str, png: Vec<u8>) {
+        self.state().browser.icons.insert(host.into(), png);
+    }
+
     /// Its browser's keeper runs (the live view's socket opens), or doesn't.
 
     pub fn browser_running(&self, running: bool) {
@@ -4953,6 +4960,12 @@ impl StandIn {
         let mut state = self.state();
         state.seen.push(Seen { method: method.into(), path: path.into(), body: request.body.clone() });
         let segments: Vec<&str> = route.split('/').collect();
+        if let Some(host) = route.strip_prefix("kuvo/browser/icons/") {
+            return match state.browser.icons.get(host) {
+                Some(png) => Ok(Response { status: 200, content_type: Some("image/png".into()), body: png.clone() }),
+                None => answer(404, json!({"message":"No icon"})),
+            };
+        }
         if route == "kuvo/project-starts" && method == "POST" {
             if let Some(status) = state.project_refusal.take() {
                 return answer(status, json!({"message":"Couldn’t save your answer."}));
@@ -5002,7 +5015,7 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if let Some((status, value)) = moves::answer(&mut state, request) {
+        if let Some((status, value)) = trips::answer(&mut state, request).or_else(|| moves::answer(&mut state, request)) {
             return answer(status, value);
         }
         if (method, route) == ("GET", "kuvo/computers/stale") {
@@ -5617,7 +5630,7 @@ impl StandIn {
                 if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
-                if state.browser.overview { features.extend([kuvo_box::browser_view::PANEL_TABS, kuvo_box::browser_view::PREVIEW_TABS, kuvo_box::browser_view::OVERVIEW]); }
+                if state.browser.overview { features.extend(["browser.data", kuvo_box::browser_view::PANEL_TABS, kuvo_box::browser_view::PREVIEW_TABS, kuvo_box::browser_view::OVERVIEW]); }
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
@@ -5634,6 +5647,7 @@ impl StandIn {
                 features.push(kuvo_box::search::NAMES);
                 features.push(kuvo_box::vault::REQUEST_KEY);
                 features.push(kuvo_box::vault::REQUEST_SAVE);
+                if state.trips.is_some() { features.push(kuvo_box::moves::PROJECTS); }
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.push(kuvo_box::plan_caps::FEATURE);
@@ -6748,6 +6762,9 @@ impl StandIn {
                 };
                 if let Some(project) = state.placed.get(*session) {
                     said["project"] = project.clone();
+                }
+                if let Some(landing) = state.trips.as_ref().and_then(|trips| trips.landing(session)) {
+                    said["landing"] = landing.clone();
                 }
                 answer(200, said)
             }

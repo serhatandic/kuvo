@@ -8,7 +8,11 @@ use tokio::net::{UnixListener, UnixStream};
 
 pub(super) struct Listener {
     listener: UnixListener,
-    path: PathBuf,
+    endpoint: Endpoint,
+    #[cfg(target_os = "linux")]
+    mounts: crate::watch::MountChanges,
+    #[cfg(target_os = "linux")]
+    folder: (u64, u64),
     inode: (u64, u64),
 }
 
@@ -77,6 +81,9 @@ fn socket_address(endpoint: &Endpoint) -> io::Result<(PathBuf, Option<tempfile::
 pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     let path = &endpoint.path;
     let parent = path.parent().expect("validated socket filename");
+    // Arm before looking up the folder. A change during bind must count too.
+    #[cfg(target_os = "linux")]
+    let mounts = crate::watch::MountChanges::new();
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -89,6 +96,8 @@ pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     if info.mode() & 0o077 != 0 {
         folder.set_permissions(Permissions::from_mode(0o700))?;
     }
+    #[cfg(target_os = "linux")]
+    let directory = (info.dev(), info.ino());
     // Serialize stale-socket recovery and unlinking among Rust listeners without a lock file.
     flock(&folder, FlockOperation::LockExclusive)?;
     let (address, _temporary) = socket_address(endpoint)?;
@@ -119,7 +128,11 @@ pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     match info {
         Ok(info) => Ok(Listener {
             listener,
-            path: path.clone(),
+            endpoint: endpoint.clone(),
+            #[cfg(target_os = "linux")]
+            mounts,
+            #[cfg(target_os = "linux")]
+            folder: directory,
             inode: (info.dev(), info.ino()),
         }),
         Err(error) => {
@@ -138,21 +151,41 @@ pub(super) async fn connect(endpoint: &Endpoint) -> io::Result<LocalStream> {
 
 impl Listener {
     pub(super) async fn accept(&mut self) -> io::Result<LocalStream> {
-        Ok(Box::new(self.listener.accept().await?.0))
+        #[cfg(not(target_os = "linux"))]
+        return Ok(Box::new(self.listener.accept().await?.0));
+
+        // Linux associates a pathname socket with the mounted inode. After
+        // the temporary filesystem retires, the name can still be there but
+        // every new connection gets ECONNREFUSED. Existing streams stay valid.
+        #[cfg(target_os = "linux")]
+        loop {
+            tokio::select! {
+                accepted = self.listener.accept() => return Ok(Box::new(accepted?.0)),
+                () = self.mounts.changed() => {
+                    let parent = self.endpoint.path.parent().expect("validated socket filename");
+                    let folder = check_folder(parent)?.metadata()?;
+                    if (folder.dev(), folder.ino()) != self.folder {
+                        // Use the same private-folder, live-owner and stale-socket
+                        // checks as at startup. Drop only unlinks our own inode.
+                        *self = bind(&self.endpoint)?;
+                    }
+                }
+            }
+        }
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let Ok(folder) = check_folder(self.path.parent().expect("validated socket filename"))
+        let Ok(folder) = check_folder(self.endpoint.path.parent().expect("validated socket filename"))
         else {
             return;
         };
         if flock(&folder, FlockOperation::LockExclusive).is_ok()
-            && fs::symlink_metadata(&self.path)
+            && fs::symlink_metadata(&self.endpoint.path)
                 .is_ok_and(|info| (info.dev(), info.ino()) == self.inode)
         {
-            let _ = fs::remove_file(&self.path);
+            let _ = fs::remove_file(&self.endpoint.path);
         }
     }
 }

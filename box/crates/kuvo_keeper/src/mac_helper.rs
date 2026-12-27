@@ -118,6 +118,30 @@ impl LaunchAgent {
         self.start_in(home, app, false)
     }
 
+    /// Starts Kuvo again where its removal stopped it and couldn't go on, whatever is left of its login
+    /// job: that's made again where it went, and where launchd refuses it the Helper is opened by itself.
+    pub fn start_again(&self, home: &Home, app: &str) -> io::Result<Started> {
+        self.wait_ended()?;
+        self.start_in(home, app, true)
+    }
+
+    /// The Helper that was told to stop has ended: launchd takes the start of a job that still ends for
+    /// done, and then nothing runs.
+    fn wait_ended(&self) -> io::Result<()> {
+        let service = format!("{}/{LABEL}", domain()?);
+        for _ in 0..100 {
+            let status = self.run(["print", &service])?;
+            if !String::from_utf8_lossy(&status.stdout)
+                .lines()
+                .any(|line| line.trim_start().starts_with("pid = "))
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
     fn automatic(home: &Home, guarded: bool) -> io::Result<()> {
         if guarded
             && ["paused", "off"]
@@ -164,16 +188,7 @@ impl LaunchAgent {
             }
         }
         if home.run().join("paused").exists() {
-            for _ in 0..100 {
-                let status = self.run(["print", &service])?;
-                if !String::from_utf8_lossy(&status.stdout)
-                    .lines()
-                    .any(|line| line.trim_start().starts_with("pid = "))
-                {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
+            self.wait_ended()?;
         }
         Self::automatic(home, automatic)?;
         let started = self.run(["kickstart", &service])?;
@@ -199,7 +214,7 @@ impl LaunchAgent {
         automatic: bool,
     ) -> io::Result<Output> {
         let service = format!("{domain}/{LABEL}");
-        if bootout && self.run(["bootout", &service])?.status.success() {
+        if bootout && going(&self.run(["bootout", &service])?) {
             for _ in 0..100 {
                 if !self.run(["print", &service])?.status.success() {
                     break;
@@ -267,9 +282,9 @@ impl LaunchAgent {
         check: bool,
     ) -> io::Result<bool> {
         let plist = self.plist.with_file_name(format!("{label}.plist"));
+        let program = home.bin().join(HELPER).join("Contents/MacOS/Kuvo Helper");
         let exists = match fs::symlink_metadata(&plist) {
             Ok(entry) => {
-                let program = home.bin().join(HELPER).join("Contents/MacOS/Kuvo Helper");
                 let matches = |key, expected| Self::job_field(&plist, key, expected);
                 if !entry.is_file()
                     || !plist.canonicalize()?.starts_with(profile)
@@ -293,7 +308,9 @@ impl LaunchAgent {
         }
         let service = format!("{}/{label}", domain()?);
         let mut status = self.run(["print", &service])?;
-        if exists && status.status.success() && self.run(["bootout", &service])?.status.success() {
+        // (Without its file, as a removal that was cut short leaves it, launchd still says whose it is.)
+        let ours = exists || String::from_utf8_lossy(&status.stdout).contains(&*program.to_string_lossy());
+        if ours && status.status.success() && going(&self.run(["bootout", &service])?) {
             for _ in 0..100 {
                 status = self.run(["print", &service])?;
                 if job_missing(&status) {
@@ -375,6 +392,13 @@ impl LaunchAgent {
             String::from_utf8_lossy(&failed.stderr).trim().to_owned(),
         ))
     }
+}
+
+/// Whether launchd takes a job out, at once or as soon as what it runs has ended ("Operation now in
+/// progress").
+fn going(bootout: &Output) -> bool {
+    const IN_PROGRESS: i32 = 36;
+    bootout.status.success() || bootout.status.code() == Some(IN_PROGRESS)
 }
 
 fn job_missing(status: &Output) -> bool {
@@ -648,4 +672,133 @@ fn launch_plist(home: &Path, program: &Path, app: &str) -> String {
 </dict></plist>
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A Mac's own Kuvo with its Helper, and a launchd of its own: a file for each job it has, with what it
+    /// says of it. A job that's told to go, or whose program is to end, takes three more looks for that.
+    struct Mac {
+        _scratch: tempfile::TempDir,
+        profile: PathBuf,
+        home: Home,
+        program: PathBuf,
+        agent: LaunchAgent,
+    }
+
+    impl Mac {
+        fn new() -> Self {
+            let scratch = tempfile::tempdir().unwrap();
+            let profile = scratch.path().canonicalize().unwrap();
+            let home = Home::new(profile.join(".kuvo-code")).unwrap();
+            let program = home.bin().join(HELPER).join("Contents/MacOS/Kuvo Helper");
+            for (file, text) in [(home.root().join("box/kind"), "mac\n"), (program.clone(), ""), (home.run().join("log"), "")] {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+            for folder in ["Library/LaunchAgents", "jobs"] {
+                fs::create_dir_all(profile.join(folder)).unwrap();
+            }
+            let launchctl = profile.join("launchctl");
+            fs::write(&launchctl, r#"#!/bin/sh
+job="${0%/*}/jobs/${2##*/}"
+case "$1" in
+  print) [ -f "$job" ] || exit 113
+    cat "$job"
+    if [ -f "$job.ends" ]; then
+      echo . >>"$job.ends"
+      if [ "$(wc -l <"$job.ends")" -gt 3 ]; then
+        if grep -q goes "$job.ends"; then rm "$job"; else sed -i '' '/pid = /d' "$job"; fi
+        rm "$job.ends"
+      fi
+    fi ;;
+  bootout) [ -f "$job" ] || exit 3; echo goes >"$job.ends"; exit 36 ;;
+  bootstrap) job="${0%/*}/jobs/$(basename "$3" .plist)"; [ ! -f "$job" ] || exit 5
+    printf 'program = %s\n\tpid = 7\n' "$(plutil -extract ProgramArguments.0 raw -o - "$3")" >"$job" ;;
+  kickstart) [ -f "$job" ] || exit 113; grep -q 'pid = ' "$job" || printf '\tpid = 8\n' >>"$job" ;;
+  *) exit 2 ;;
+esac
+"#).unwrap();
+            fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o700)).unwrap();
+            let agent = LaunchAgent { launchctl, open: profile.join("none"), plist: profile.join("Library/LaunchAgents").join(format!("{LABEL}.plist")) };
+            Self { _scratch: scratch, profile, home, program, agent }
+        }
+
+        fn job(&self, label: &str) -> PathBuf {
+            self.profile.join("jobs").join(label)
+        }
+
+        fn plist(&self, label: &str) -> PathBuf {
+            self.agent.plist.with_file_name(format!("{label}.plist"))
+        }
+
+        /// The job as it's left: its file, and launchd's own of it.
+        fn left(&self, label: &str, mode: &str, file: bool, loaded: bool) {
+            if file {
+                let text = launch_plist(self.home.root(), &self.program, "run.kuvo.test").replace(LABEL, label).replace("<string>keep</string>", &format!("<string>{mode}</string>"));
+                fs::write(self.plist(label), text).unwrap();
+            }
+            if loaded {
+                fs::write(self.job(label), format!("program = {}\n", self.program.display())).unwrap();
+            }
+        }
+    }
+
+    const STATES: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
+
+    #[test]
+    fn a_login_job_goes_from_whatever_an_earlier_removal_left_of_it() {
+        for (label, mode) in [(LABEL, "keep"), (WATCH_LABEL, "watch-machine")] {
+            for (file, loaded) in STATES {
+                let mac = Mac::new();
+                mac.left(label, mode, file, loaded);
+                let gone = mac.agent.unregister(&mac.home, &mac.profile, label, mode, false);
+                assert_eq!(gone.unwrap(), file, "{label}: its file {file}, loaded {loaded}");
+                assert!(!mac.plist(label).exists() && !mac.job(label).exists(), "{label}: its file {file}, loaded {loaded}");
+                assert!(!mac.agent.unregister(&mac.home, &mac.profile, label, mode, false).unwrap(), "asked again, there's nothing to do");
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_of_the_same_name_that_is_anothers_stays() {
+        let mac = Mac::new();
+        fs::write(mac.job(LABEL), "program = /elsewhere/Kuvo Helper\n").unwrap();
+        assert!(mac.agent.unregister(&mac.home, &mac.profile, LABEL, "keep", false).is_err());
+        assert!(mac.job(LABEL).exists());
+    }
+
+    #[test]
+    fn kuvo_starts_again_from_whatever_a_removal_left_of_its_login_job() {
+        for (file, loaded) in STATES {
+            for ending in [false, true] {
+                if ending && !loaded {
+                    continue;
+                }
+                let mac = Mac::new();
+                mac.left(LABEL, "keep", file, loaded);
+                if ending {
+                    fs::write(mac.job(LABEL), format!("program = {}\n\tpid = 6\n", mac.program.display())).unwrap();
+                    fs::write(mac.profile.join("jobs").join(format!("{LABEL}.ends")), "").unwrap();
+                }
+                mac.agent.start_again(&mac.home, "run.kuvo.test").unwrap();
+                let state = format!("its file {file}, loaded {loaded}, still ending {ending}");
+                assert!(mac.plist(LABEL).exists(), "{state}");
+                let job = fs::read_to_string(mac.job(LABEL)).unwrap();
+                assert!(job.contains("pid = ") && !job.contains("pid = 6"), "{state}: {job}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kuvo_that_was_turned_off_isnt_started_again() {
+        let mac = Mac::new();
+        mac.left(LABEL, "keep", true, true);
+        fs::write(mac.home.run().join("off"), "").unwrap();
+        assert!(mac.agent.start_again(&mac.home, "run.kuvo.test").is_err());
+        assert!(!fs::read_to_string(mac.job(LABEL)).unwrap().contains("pid = "));
+    }
 }

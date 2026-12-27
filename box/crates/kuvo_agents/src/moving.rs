@@ -35,8 +35,38 @@ pub(crate) fn stands_still() -> Duration {
     or_for_tests("KUVO_TEST_STANDS_STILL_MS", STANDS_STILL)
 }
 
+/// Loading a program from a cold disk can keep it completely silent, with
+/// no CPU time charged to it, for the first minute and a half after a wake.
+pub(crate) fn startup_idle() -> Duration {
+    or_for_tests("KUVO_TEST_STANDS_STILL_MS", Duration::from_secs(120))
+}
+
 pub(crate) fn no_bytes() -> Duration {
     or_for_tests("KUVO_TEST_NO_BYTES_MS", NO_BYTES)
+}
+
+/// The startup exchange ends on a reply, cancellation or exit. While it's
+/// pending, allow a cold program to keep working, but bound a busy loop too.
+/// Don't scan processes at all for the usual quick exchange.
+pub(crate) async fn startup_stalled(child: Option<kuvo_os::process::ProcessIdentity>) {
+    let mut moving = Moving::new(startup_idle());
+    let every = (moving.limit / 3).clamp(LOOK_EVERY, Duration::from_secs(10));
+    let watch = async {
+        loop {
+            tokio::time::sleep(every).await;
+            if let Some(child) = child.clone() {
+                let mut work = std::mem::take(&mut moving.work);
+                let Ok(sample) = tokio::task::spawn_blocking(move || {
+                    child.work(&mut work);
+                    work
+                }).await else { return };
+                moving.work = sample;
+            }
+            moving.see(Instant::now(), moving.work.written, moving.work.busy);
+            if moving.over() { return; }
+        }
+    };
+    let _ = tokio::time::timeout(crate::turn_runtime::TURN_START, watch).await;
 }
 
 /// A running program's movement, by what its whole group did since it last moved.

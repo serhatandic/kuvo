@@ -18,8 +18,17 @@ pub(crate) const WAKE_FROM: &str = "Wake-up";
 /// Who the news of a conversation's sessions is from, as its queue shows it.
 pub const SESSION_NEWS_FROM: &str = "Its sessions";
 
+/// An ask carried in session news. The acknowledgement names the letter,
+/// never the content of the turn, an answer, or a native ask ID.
+pub enum AskTurn {
+    Delivered { session: String, starter: String, message: String },
+    Ended { blocked: bool },
+}
+
 /// What the box's work knows of news of sessions that comes from another computer.
 pub trait SessionNews: Send + Sync {
+    fn ask_turn<'a>(&'a self, peer: String, letter: String, turn: AskTurn) -> std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>>;
+
     /// What `text`, for `starter` here, is: its `metadata.kuvo` as news from here has it.
     fn read<'a>(&'a self, starter: &'a str, text: &'a str) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
 }
@@ -27,6 +36,11 @@ pub trait SessionNews: Send + Sync {
 impl crate::Engine {
     pub fn attach_session_news(&self, news: std::sync::Arc<dyn SessionNews>) {
         let _ = self.session_news.set(news);
+    }
+
+    pub async fn ask_turn(&self, peer: String, letter: String, turn: AskTurn) -> std::io::Result<()> {
+        let news = self.session_news.get().ok_or_else(|| std::io::Error::other("Session news is starting"))?;
+        news.ask_turn(peer, letter, turn).await
     }
 
     /// Adds to a letter's `metadata.kuvo`, news of `starter`'s sessions, what it is.

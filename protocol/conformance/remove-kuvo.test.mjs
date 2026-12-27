@@ -11,6 +11,7 @@ import { bench } from "./bench.mjs";
 import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, readJSON, request, scratch, until, write } from "./adapter.mjs";
 import { canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids } from "./claude.mjs";
 import { digest, encode, releaseProgram } from "./install-media.mjs";
+import { mac, onMac } from "./mac-installer.mjs";
 
 const unix = { timeout: 300000, skip: process.platform === "win32" && "Windows has no shell keeper" };
 const resource = name => fs.readFileSync(new URL(`../../box/resources/${name}`, import.meta.url), "utf8");
@@ -232,4 +233,51 @@ test("a Kuvo that runs but never answers isn't removed behind its back", linux, 
   assert.ok(alive(resident.pid));
   assert.equal(fs.readFileSync(here.path("workspace/notes.md"), "utf8"), "kept work");
   assert.equal(await members(), 2);
+});
+
+/** A Mac's own Kuvo, its app opened, with a `crontab` the system doesn't let run. (Its rescue job is never
+ * there in a test's account, as after a removal that got that far.) */
+async function ownMac(t) {
+  const here = await mac(t), crontab = path.join(here.account, "tools/crontab");
+  here.open();
+  const plist = path.join(here.account, "Library/LaunchAgents/run.kuvo.code.machine.plist"), loaded = path.join(here.account, "launchd/loaded");
+  write(crontab, "#!/bin/sh\necho no crontab >&2; exit 1\n", { mode: 0o600 });
+  write(path.join(here.home, "workspace/notes.md"), "kept work");
+  // (As the app says where it is, each time it opens.)
+  write(path.join(here.bundle, "Contents/Info.plist"), `<plist version="1.0"><dict>${Object.entries({ CFBundleIdentifier: "run.kuvo.code.deleted-fixture", CFBundleShortVersionString: "0.8.0", CFBundleExecutable: "Fixture" })
+    .map(([key, value]) => `<key>${key}</key><string>${value}</string>`).join("")}</dict></plist>`);
+  write(path.join(here.home, "app/where"), here.bundle + "\n");
+  return { ...here, plist, loaded, resident: await here.answers(),
+    allow: () => fs.chmodSync(crontab, 0o700),
+    async remove(record, choice) {
+      const asked = await request(record, "POST", "kuvo/removal", { choice }, headers);
+      assert.equal(asked.status, 202, asked.text);
+      const program = path.join(here.root, "release/kuvo-install-bin");
+      const ended = launch(program, ["removal-ended", choice], here.env, here.account, "pipe");
+      let said = "";
+      ended.child.stdout.on("data", part => { said += part; });
+      await ended.exited;
+      return JSON.parse(said);
+    },
+  };
+}
+
+for (const choice of ["keep", "all"]) test(`a Mac's Kuvo runs again after a removal that can't go on, and the next one finishes: ${choice}`, onMac, async t => {
+  const here = await ownMac(t);
+  const refused = await here.remove(here.resident, choice);
+  assert.equal(refused.result, "failed", JSON.stringify(refused));
+  assert.match(refused.message, /^Kuvo’s startup entries couldn’t be removed\. Nothing was deleted\. To try again, /);
+  const again = await here.answers(here.resident.pid);
+  const sheet = (await request(again, "GET", "kuvo/removal", undefined, headers)).json;
+  assert.equal(sheet.problem, "Removing Kuvo here didn’t finish: Kuvo’s startup entries couldn’t be removed. Nothing was deleted. Choose again to go on with it.");
+  assert.ok(fs.existsSync(here.plist) && fs.existsSync(here.loaded), "it starts at login too");
+  assert.equal(fs.readFileSync(path.join(here.home, "workspace/notes.md"), "utf8"), "kept work");
+  here.allow();
+  // (With one choice, launchd has the job and its file is gone: another way a removal can have been cut short.)
+  if (choice === "keep") fs.rmSync(here.plist);
+  assert.equal((await here.remove(again, choice)).result, "done");
+  assert.equal(fs.existsSync(here.plist) || fs.existsSync(here.loaded), false, "nothing starts it any more");
+  await until(() => !here.ours().length, "nothing of it should run", 30000);
+  assert.equal(fs.existsSync(path.join(here.home, "workspace/notes.md")), choice === "keep");
+  assert.equal(fs.existsSync(here.bundle), false, "the app is in the Trash");
 });

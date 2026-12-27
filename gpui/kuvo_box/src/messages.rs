@@ -8,6 +8,7 @@
 //! type and time.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use kuvo_wire::page::{checked, restore_tool};
 use serde::Deserialize;
@@ -127,12 +128,13 @@ pub struct Time {
     pub completed: Option<f64>,
 }
 
-/// One entry of a conversation.
+/// One entry of a conversation. The live reader, recent pages and drawn rows share
+/// the same attachments and tool output. A delta writes only its own message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    User(UserMessage),
+    User(Arc<UserMessage>),
     /// One model step.
-    Assistant(Step),
+    Assistant(Arc<Step>),
     /// Words the engine or a plugin added for you, kept apart from your messages.
     Synthetic(Note),
     /// The engine's notices ("Instructions updated").
@@ -155,7 +157,7 @@ pub struct UserMessage {
     pub text: String,
     /// Files sent with it, as the engine keeps them.
     #[serde(default)]
-    pub files: Vec<Value>,
+    pub files: std::sync::Arc<[Value]>,
     #[serde(default)]
     pub metadata: Option<Value>,
     /// The parts its box read of it, for one from before that keeps none (`kuvo/messages/parts`).
@@ -618,8 +620,8 @@ impl<'de> Deserialize<'de> for Message {
         let kind = raw.get("type").and_then(Value::as_str).ok_or_else(|| D::Error::missing_field("type"))?.to_owned();
         let parse = |raw: Value| -> Result<Message, D::Error> {
             Ok(match kind.as_str() {
-                "user" => Message::User(serde_json::from_value(raw).map_err(D::Error::custom)?),
-                "assistant" => Message::Assistant(serde_json::from_value(raw).map_err(D::Error::custom)?),
+                "user" => Message::User(Arc::new(serde_json::from_value(raw).map_err(D::Error::custom)?)),
+                "assistant" => Message::Assistant(Arc::new(serde_json::from_value(raw).map_err(D::Error::custom)?)),
                 "synthetic" => Message::Synthetic(serde_json::from_value(raw).map_err(D::Error::custom)?),
                 "system" => Message::System(serde_json::from_value(raw).map_err(D::Error::custom)?),
                 "shell" => Message::Shell(serde_json::from_value(raw).map_err(D::Error::custom)?),
@@ -696,6 +698,9 @@ pub struct Page {
     /// Its project being put on the computer it runs on, as its nearest box says it (`projects.place`).
     #[serde(default)]
     pub project: Option<crate::project_place::Project>,
+    /// Its project's files coming home, and what came (`moves.projects`).
+    #[serde(default)]
+    pub landing: Option<crate::project_place::Landing>,
     /// Where the words asked for are, on a page that answers only that.
     #[serde(default)]
     pub found: Option<Found>,
@@ -765,11 +770,12 @@ impl Page {
 /// A box that opens a conversation in one answer (`kuvo/sessions/<id>/open`).
 pub const OPEN: &str = "sessions.open";
 
-/// The route that opens `session` in one answer, its page `limit` messages long.
+/// The route that opens `session` in one answer, its page `limit` messages long. (`takes`: this
+/// app brings a project's session home, so its box says that instead of Bring Changes.)
 pub(crate) fn open_route(session: &str, limit: usize, had: Option<&kuvo_wire::page::Page>) -> String {
     // (Which page it has, so only what changed since is sent; a box from before sends it whole.)
     let since = had.map_or("", |had| &had.name);
-    format!("kuvo/sessions/{}/open?limit={limit}&since={since}", paths::segment(session))
+    format!("kuvo/sessions/{}/open?limit={limit}&since={since}&takes=1", paths::segment(session))
 }
 
 /// A conversation opened in one answer (`kuvo/sessions/<id>/open`): where it is, its newest page
@@ -881,6 +887,8 @@ pub struct Conversation {
     pub wake: Option<RentalWake>,
     /// Its project being put on the computer it runs on (none: it wasn't put there).
     pub project: Option<crate::project_place::Project>,
+    /// What came home with it, or is on its way into its folder (none: nothing did).
+    pub landing: Option<crate::project_place::Landing>,
     /// Whether an earlier page has been read (the way back is then its own, not the newest's).
     paged: bool,
     /// How many times the box's accounts, models, or settings (or this
@@ -939,7 +947,7 @@ impl ReadParts {
                 && let Some((text, parts)) = self.0.get(&user.id)
                 && *text == user.text
             {
-                user.read_parts = Some(parts.clone());
+                Arc::make_mut(user).read_parts = Some(parts.clone());
             }
         }
     }
@@ -978,6 +986,7 @@ impl Conversation {
             away: None,
             wake: None,
             project: None,
+            landing: None,
             cached: false,
             paged: false,
             models_changed: 0,
@@ -1094,7 +1103,7 @@ impl Conversation {
             "session.step.started" => {
                 if self.step(&step).is_none() && !step.is_empty() {
                     let created = data.get("started").and_then(Value::as_f64).unwrap_or(0.0);
-                    self.messages.push(Message::Assistant(Step {
+                    self.messages.push(Message::Assistant(Arc::new(Step {
                         id: step,
                         time: Time { created, completed: None },
                         agent: data.get("agent").and_then(Value::as_str).map(str::to_owned),
@@ -1103,7 +1112,7 @@ impl Conversation {
                         finish: None,
                         error: None,
                         metadata: None,
-                    }));
+                    })));
                 }
                 Applied::Changed
             }
@@ -1354,7 +1363,7 @@ impl Conversation {
                 for (ordinal, shown_words) in shown_blocks.into_iter().enumerate() {
                     let Some(shown_words) = shown_words else { continue };
                     if ordinal < read_count {
-                        let Some(block) = step.content.iter_mut().filter(|c| is_kind(c)).nth(ordinal) else { continue };
+                        let Some(block) = Arc::make_mut(step).content.iter_mut().filter(|c| is_kind(c)).nth(ordinal) else { continue };
                         let Some(read_words) = words_of(block) else { continue };
                         if !shown_words.starts_with(&read_words) {
                             continue;
@@ -1364,7 +1373,7 @@ impl Conversation {
                         }
                     } else {
                         // Not in the read at all yet.
-                        step.content.push(if text { Content::Text(shown_words) } else { Content::Reasoning { text: shown_words, done: false } });
+                        Arc::make_mut(step).content.push(if text { Content::Text(shown_words) } else { Content::Reasoning { text: shown_words, done: false } });
                     }
                     kept.push((step.id.clone(), text, ordinal));
                 }
@@ -1378,14 +1387,20 @@ impl Conversation {
             if let (Message::User(user), Some(Message::User(was))) = (&mut *message, was)
                 && user.read_parts.is_none()
                 && user.text == was.text
+                && let Some(parts) = &was.read_parts
             {
-                user.read_parts = was.read_parts.clone();
+                Arc::make_mut(user).read_parts = Some(parts.clone());
             }
-            if let (Message::Assistant(step), Some(Message::Assistant(was))) = (&mut *message, was) {
-                keep_tools(step, was);
+            if let (Message::Assistant(step), Some(Message::Assistant(was))) = (&mut *message, was)
+                && !Arc::ptr_eq(step, was)
+            {
+                keep_tools(Arc::make_mut(step), was);
             }
             if was != Some(&*message) {
                 changed.push(message.id().to_owned());
+            } else if let Some(previous @ (Message::Assistant(_) | Message::User(_))) = was {
+                // An unchanged row can still be on screen after a fresh read.
+                *message = previous.clone();
             }
         }
         for id in changed {
@@ -1462,7 +1477,7 @@ impl Conversation {
 
     fn step(&mut self, id: &str) -> Option<&mut Step> {
         self.messages.iter_mut().rev().find_map(|message| match message {
-            Message::Assistant(step) if step.id == id => Some(step),
+            Message::Assistant(step) if step.id == id => Some(Arc::make_mut(step)),
             _ => None,
         })
     }

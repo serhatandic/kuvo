@@ -1047,6 +1047,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let when = match &on {
         Some(on) if on.updating => "Updating…".to_owned(),
         Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::relative(seen, workspace.now(), time::Direction::Past).short)).unwrap_or_default(),
+        // (Away from its project's computer, in its place there: where it is.)
+        Some(on) if facts.as_ref().is_some_and(|facts| facts.home.is_some()) => on.name.clone(),
         // (In Chats, where nothing else says which computer it's on. Archived chats' heading does.)
         Some(on) if section == "chat" || section == "by-bots" && facts.as_ref().is_some_and(|facts| facts.kind.is_chat()) => match still {
             Some(still) => format!("{} · {still}", on.name),

@@ -1533,7 +1533,7 @@ impl Render for BrowserView {
                     // Keep the field usable while the new page is on its way.
                     div().flex_1().into_any_element()
                 } else if self.showing_tabs() {
-                    self.overview_body(cx).into_any_element()
+                    self.overview_body(window, cx).into_any_element()
                 } else if self.pages.pages.is_empty() {
                     div()
                         .debug_selector(|| "browser-no-pages".into())

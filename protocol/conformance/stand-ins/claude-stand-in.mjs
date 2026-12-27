@@ -1,3 +1,4 @@
+import { coldStart, slowStart } from "./slow-start.mjs";
 // Claude Code, as far as the agents bridge asks it in these tests: signed in (`claude auth status`),
 // the models it has, and optional scripted turns. With `turns`, a message whose first line names a
 // script in `<root>/claude-script.json` plays that script (see `play` below); every line the stand-in
@@ -126,6 +127,7 @@ const hear = value => { if (scriptedTurns) fs.appendFileSync(heard, JSON.stringi
 // In rewind scenarios the stand-in stores native messages independent of the box's
 // portable rows, and loads precisely the CLI's requested prefix. Tool data stays native.
 const projectHistory = paths.join(credentialHome, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-"));
+if (native) (${coldStart})(paths.join(${JSON.stringify(root)}, "cold-start"), fs);
 const nativeFile = id => paths.join(projectHistory, id + ".jsonl");
 let context = [];
 if (${nativeHistory} && native) {
@@ -366,6 +368,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     send({ type: "system", subtype: "background_tasks_changed", tasks: backgroundTasks.filter(task => task.task_id !== message.request.task_id), session_id: native });
   } else if (scriptedTurns && ["set_model", "set_permission_mode", "apply_flag_settings", "interrupt", "mcp_set_servers"].includes(subtype)) {
     // A real control reply can be interleaved with unrelated conversation output.
+    const gate = require("node:path").join(require("node:path").dirname(scriptFile), "slow-start");
+    if (subtype === "mcp_set_servers" && fs.existsSync(require("node:path").join(require("node:path").dirname(scriptFile), "tools-down"))) {
+      answer(message.request_id, { subtype: "success", response: { errors: { kuvo: "Connection timed out" } } });
+      return;
+    }
+    if (subtype === "mcp_set_servers" && fs.existsSync(gate)) {
+      void (${slowStart})(gate, fs).then(() => answer(message.request_id, { subtype: "success", response: {} }));
+      return;
+    }
     const during = native && script("control:" + subtype);
     if (during) {
       void play(during, {}).then(() => answer(message.request_id, { subtype: "success", response: {} }));

@@ -21,7 +21,7 @@ pub(super) async fn stop_live(home: &Home) -> Option<Outcome> {
     stop_live_here(home)
         .await
         .err()
-        .map(|error| refusal(&error.to_string()))
+        .map(|error| refusal(&crate::leaving::told(&error)))
 }
 
 /// The resident isn't asked to stop any more, nor kept from starting.

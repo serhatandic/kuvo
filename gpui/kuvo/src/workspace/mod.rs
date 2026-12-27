@@ -106,11 +106,13 @@ struct Step {
     nav: Nav,
     /// How far down its conversation was read (none: at its latest, or no conversation).
     read: Option<crate::yours::ReadAt>,
+    /// Only the ids of the folds the reader opened, never their rows or outputs.
+    folds: Option<(String, std::rc::Rc<[crate::entries::Fold]>)>,
 }
 
 impl Step {
     fn new(nav: Nav) -> Self {
-        Self { nav, read: None }
+        Self { nav, read: None, folds: None }
     }
 }
 
@@ -333,10 +335,15 @@ pub struct Workspace {
     read_told: Option<(Option<String>, String, f64)>,
     lists: Lists,
     open: Open,
+    /// The open session's conversation on the computer it went to, until it's been read there.
+    moved_session: Option<(Entity<ConversationView>, Subscription)>,
     landing: Entity<Composer>,
     /// Each conversation's composer, kept with its draft (and any send on its way) while you're
     /// in another.
     composers: HashMap<String, (Entity<Composer>, Subscription)>,
+    recent_composers: Vec<String>,
+    /// Only the last dismissed answer of a session whose editor was released.
+    dismissed_suggestions: HashMap<String, String>,
     /// Where the landing view starts a new session: the newest project's, set as the list is first
     /// read and again as the landing view opens (so it doesn't move while you write), unless one's
     /// been picked.
@@ -367,7 +374,7 @@ pub struct Workspace {
     /// Sessions started here whose first message didn't go (or came back with why), while you were
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
-    collapsed: HashSet<String>,
+    collapsed: std::collections::BTreeSet<String>,
     /// Sessions whose sub-sessions show under them, as `collapsed` remembers the projects folded:
     /// each with whether "Show all" was pressed.
     unfolded: HashMap<String, bool>,
@@ -476,7 +483,7 @@ pub struct Workspace {
     /// The app's first minutes, or its plans again, over the window.
     opening: Option<opening::Over>,
     /// The installs and sign-ins asked for there, while any of them goes on.
-    sign_ins: Option<(Entity<crate::opening::accounts::SignIns>, Subscription)>,
+    sign_ins: Option<(Entity<crate::plan_list::sign_ins::SignIns>, Subscription)>,
     /// What Chief asks first, once it was in his chat; the view of his chat it's in; and whether he
     /// had an agent as his guide last said, or which is on its way.
     first_jobs: Option<(Entity<crate::first_jobs::FirstJobs>, Subscription)>,
@@ -795,8 +802,11 @@ impl Workspace {
             read_told: None,
             lists: Lists::Loading,
             open: Open::Landing,
+            moved_session: None,
             landing,
             composers: HashMap::new(),
+            recent_composers: Vec::new(),
+            dismissed_suggestions: HashMap::new(),
             landing_place: None,
             landing_picked: false,
             landing_before: None,
@@ -810,7 +820,7 @@ impl Workspace {
             runs_on: Vec::new(),
             _runs_on_follow: None,
             unsent: HashSet::new(),
-            collapsed: HashSet::new(),
+            collapsed: Default::default(),
             unfolded: HashMap::new(),
             all_chats: false,
             all_needs: false,

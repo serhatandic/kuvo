@@ -83,11 +83,24 @@ impl Workspace {
         self.switch_area(Area::Sessions, window, cx);
         self.record(Nav::Session(session.to_owned()), cx);
         self.unsent.remove(session);
-        let live = self.live;
         let composer = self.composer_on(session, client.clone(), computer.clone(), window, cx);
         // Only the composer on screen asks again for what the box couldn't say.
         self.show_composer(Some(&composer), cx);
-        let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer, live, cx));
+        let view = self.conversation_view(session, client, computer.as_deref(), composer, window, cx);
+        self.moved_session = None;
+        self._open_reading = Some(self.follow_reading(&view, session, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        self.open = Open::Conversation { view, session: session.to_owned() };
+        self.show_refuses(cx);
+        self.place_panel(cx);
+        self.tell_read(cx);
+        cx.notify();
+    }
+
+    /// `session`'s conversation, read from `computer` (none: this one), wired to this window.
+    fn conversation_view(&mut self, session: &str, client: BoxClient, computer: Option<&str>, composer: Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) -> Entity<ConversationView> {
+        let live = self.live;
+        let view = cx.new(|cx| ConversationView::new(client, &self.client, computer, session.to_owned(), composer, live, cx));
         // (Not a bot's own, as far as the box has said yet: a bot's opens in Bots, above.)
         self.wire_bars(&view, None, cx);
         self.wire_worker(&view, session, false, cx);
@@ -97,13 +110,61 @@ impl Workspace {
         let resubscribe: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |sandbox: &str, window: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.show_in_computers(&format!("resubscribe:{sandbox}"), window, cx)).ok();
         });
+        let moves = self.moves.clone();
         view.update(cx, |view, cx| {
             view.set_rentals(rentals, cx);
             view.set_resubscribe(resubscribe);
+            view.set_moves(moves, cx);
         });
-        self._open_reading = Some(self.follow_reading(&view, session, cx));
-        window.focus(&view.focus_handle(cx), cx);
-        self.open = Open::Conversation { view, session: session.to_owned() };
+        view
+    }
+
+    /// The open session went to another computer: read from there, with what's on screen staying
+    /// until it's come, at the same place, the message box and its words as they were.
+    pub(super) fn follow_moved_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Open::Conversation { view: before, session } = &self.open else { return };
+        let (before, session) = (before.clone(), session.clone());
+        if self.listing.facts(&session).is_none() {
+            return;
+        }
+        let computer = self.listing.computer_of(&session).map(|on| on.id.clone());
+        let read_on = |view: &Entity<ConversationView>, cx: &App| view.read(cx).computer().map(str::to_owned);
+        if read_on(&before, cx) == computer || self.moved_session.as_ref().is_some_and(|(view, _)| read_on(view, cx) == computer) {
+            return;
+        }
+        let Some(client) = self.client_for(&session) else { return };
+        let composer = self.composer_on(&session, client.clone(), computer.clone(), window, cx);
+        let view = self.conversation_view(&session, client, computer.as_deref(), composer, window, cx);
+        before.update(cx, |view, _| view.stay_as_shown());
+        let came = cx.observe_in(&view, window, |this, view, window, cx| this.moved_session_came(&view, window, cx));
+        self.moved_session = Some((view.clone(), came));
+        #[cfg(feature = "stand-in")]
+        if !self.live {
+            self.read_conversation_at_once(&view, &session, cx);
+        }
+        self.moved_session_came(&view, window, cx);
+    }
+
+    fn moved_session_came(&mut self, view: &Entity<ConversationView>, window: &mut Window, cx: &mut Context<Self>) {
+        if !view.read(cx).has_answered() || self.moved_session.as_ref().is_none_or(|(moved, _)| moved != view) {
+            return;
+        }
+        self.moved_session = None;
+        let session = view.read(cx).session().to_owned();
+        let Open::Conversation { view: before, session: open } = &self.open else { return };
+        if *open != session {
+            return;
+        }
+        let read = before.read(cx).read_at();
+        let focused = before.focus_handle(cx).contains_focused(window, cx);
+        if let Some(read) = read {
+            view.update(cx, |view, cx| view.read_from(&read, cx));
+        }
+        self._open_reading = Some(self.follow_reading(view, &session, cx));
+        self.open = Open::Conversation { view: view.clone(), session };
+        if focused {
+            window.focus(&view.focus_handle(cx), cx);
+        }
         self.show_refuses(cx);
         self.place_panel(cx);
         self.tell_read(cx);
@@ -200,6 +261,7 @@ impl Workspace {
 
     /// Open an integration or a file from a conversation in this window.
     pub(super) fn wire_conversation(&self, view: &Entity<ConversationView>, window: &mut Window, cx: &mut Context<Self>) {
+        kuvo_ui::Pictures::leaving_page(window, cx);
         cx.subscribe_in(view, window, |this, _, open: &crate::conversation::OpenIntegration, window, cx| {
             this.open_integration(&open.id, Some(&open.computer), window, cx);
         }).detach();

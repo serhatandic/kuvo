@@ -3373,7 +3373,7 @@ mod work {
                             effect: effect.into(),
                         })
                         .collect();
-                    return Ok(Admission::Permission(Permission {
+                    return Ok(Admission::Ask { id: command.into(), permission: Some(Permission {
                         title: "Billing".into(),
                         ask_first: self.ask_first.load(Ordering::Relaxed),
                         checks: vec![Resource {
@@ -3381,7 +3381,7 @@ mod work {
                             value: command.into(),
                         }],
                         local_rules,
-                    }));
+                    }) });
                 }
                 Ok(Admission::Ready)
             })
@@ -6792,8 +6792,8 @@ async fn measure_a_linked_turn_on_a_large_queue() {
     .expect("linked changes reached both computers");
 }
 
-/// Only the worker loses its connection. The main must solicit the next page
-/// even if the worker has no further edits to push.
+/// Only the worker loses its connection. The next read resumes at the
+/// committed cursor, even when the worker has no further edits to push.
 #[tokio::test]
 async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
     let _turn = beside_others().await;
@@ -6813,31 +6813,41 @@ async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
             peer.sender.mail(host(1), frame).await.unwrap();
         }
     }
+    async fn read(main: &Value, peer: &mut Relay) -> Value {
+        // The record view asks from the saved cursor. Its first read can
+        // precede the announcement that the worker is back.
+        loop {
+            let (status, reply) = request(main, "GET", "kuvo/agents/api/kuvo/insights?period=7", None, true).await;
+            assert_eq!(status, 200, "{reply}");
+            if let Ok(ask) = time::timeout(Duration::from_secs(2), pulled(peer)).await {
+                return ask;
+            }
+        }
+    }
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let (url, _relay) = stand_in().await;
         fixture(home.path(), &url, 1, Some(2));
         let mut worker = connecting_client(&url, 2, vec![host(1)]).await;
-        let (_main, _) = start(home.path()).await;
-        assert_eq!(pulled(&mut worker).await["after"], 0);
+        let (_main, main) = start(home.path()).await;
+        assert_eq!(read(&main, &mut worker).await["after"], 0);
         // A page can advance past rows which aren't exported to this reader.
-        let page = |after, next| {
+        let page = |after, next, more| {
             json!({"kind":"insights", "action":"page", "after":after,
-            "next":next, "epoch":"known", "more":false, "records":[]})
+            "next":next, "epoch":"known", "more":more, "records":[], "scanned":system_clock()})
         };
-        send(&worker, page(0, 100)).await;
-        assert_eq!(pulled(&mut worker).await["after"], 100);
+        send(&worker, page(0, 100, true)).await;
+        assert!(time::timeout(Duration::from_secs(3), pulled(&mut worker)).await.is_err());
+        assert_eq!(read(&main, &mut worker).await["after"], 100);
         drop(worker);
         time::sleep(Duration::from_secs(3)).await;
         let mut worker = connecting_client(&url, 2, vec![host(1)]).await;
         let snapshot = kuvo_services::usage::history_peers::Snapshot::new(Vec::new(), system_clock());
         send(&worker, snapshot.probe(system_clock())).await;
-        let request = pulled(&mut worker).await;
+        let request = read(&main, &mut worker).await;
         assert_eq!(request["after"], 100);
         assert_eq!(request["epoch"], "known");
-        send(&worker, page(100, 125)).await;
-        assert_eq!(pulled(&mut worker).await["after"], 125);
-        send(&worker, page(125, 125)).await;
+        send(&worker, page(100, 125, false)).await;
         let until = time::Instant::now() + Duration::from_secs(6);
         while let Ok(Some(event)) = time::timeout_at(until, worker.events.recv()).await {
             if let Event::Mail { envelope, .. } = event {
@@ -6847,6 +6857,11 @@ async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
                 }
             }
         }
+        let db = rusqlite::Connection::open_with_flags(home.path().join("agents/usage/insights-2.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let cursor: String = db.query_row("SELECT body FROM state WHERE key=?",
+            [format!("cursor/{}", encode(&public(2)))], |r| r.get(0)).unwrap();
+        assert_eq!(cursor, "125");
     })
     .await
     .expect("the main resumed the worker's history");
@@ -6903,10 +6918,8 @@ async fn start_counted(home: &Path, log: &Path, older: &str) -> (Child, Value) {
     (child, read(home, "run/serve.json"))
 }
 
-/// A computer that joins gets every usage record the others have. On the Mini that was half a
-/// million of them, each spelled out: 2.5 MB a minute for hours, with nobody watching. The pace
-/// is the same now, and so is what arrives; after it, only what's new goes out. Stopped halfway,
-/// it goes on from where it was.
+/// A new computer reads a history while Insights is open. Closing it stops the
+/// fast pages. Restarting resumes at the saved cursor, then only new calls cross.
 #[tokio::test]
 async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
     let _turn = measures().await;
@@ -6931,7 +6944,7 @@ async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
         let log = temp.path().join("worker.log");
         let (sender, _) = start_counted(&worker, &log, "KUVO_TEST_OLDER_SENDER").await;
         let reading = async || start_counted(&joined, &temp.path().join("joined.log"), "KUVO_TEST_OLDER_READER").await;
-        let (mut reader, _) = reading().await;
+        let (mut reader, first_read) = reading().await;
 
         let rows = |home: &Path| -> Vec<String> {
             let Ok(db) = rusqlite::Connection::open_with_flags(index(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
@@ -6945,53 +6958,61 @@ async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
                 .filter_map(|line| line.strip_prefix("relay-frame seat")?.split(' ').nth(1)?.parse::<u64>().ok())
                 .sum()
         };
-        let arrived = async |count: usize| while rows(&joined).len() < count {
-            time::sleep(Duration::from_millis(100)).await;
+        let arrived = async |record: &Value, count: usize| {
+            while rows(&joined).len() < count {
+                let (status, _) = request(record, "GET", "kuvo/agents/api/kuvo/insights?period=7", None, true).await;
+                assert_eq!(status, 200);
+                time::sleep(Duration::from_secs(2)).await;
+            }
         };
+        let older = ["KUVO_TEST_OLDER_SENDER", "KUVO_TEST_OLDER_READER"].iter().any(|name| std::env::var_os(name).is_some());
         let state = |home: &Path, key: String| -> Value {
             let db = rusqlite::Connection::open_with_flags(index(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
             db.busy_timeout(Duration::from_secs(10)).unwrap();
             let body: Option<String> = db.query_row("SELECT body FROM state WHERE key=?", [key], |row| row.get(0)).ok();
             body.map_or(Value::Null, |body| serde_json::from_str(&body).unwrap())
         };
-        arrived(300).await;
+        arrived(&first_read, 300).await;
+        if !older {
+            let closed = sent();
+            time::sleep(Duration::from_secs(3)).await;
+            assert_eq!(sent(), closed, "a closed screen asked for another page");
+        }
         let mut spent = cpu_seconds(reader.id().unwrap());
         reader.kill().await.unwrap();
         let place = state(&joined, format!("cursor/{}", encode(&public(1)))).as_u64().unwrap();
-        assert!((300..HELD as u64).contains(&place), "stopped halfway, at {place}");
+        assert!(older || place == 300, "stopped after three pages, at {place}");
         let (again, record) = reading().await;
         reader = again;
-        while rows(&joined).len() < HELD {
+        for after in (place as usize..HELD).step_by(100) {
+            arrived(&record, (after + 100).min(HELD)).await;
             // (Where the reader last asked from, as the sender keeps it.)
             let asked = state(&worker, format!("served/{}", encode(&public(2))))["after"].as_u64().unwrap();
-            assert!(asked + 100 >= place, "went back to {asked} from {place}");
-            time::sleep(Duration::from_millis(100)).await;
+            assert!(asked >= place, "went back to {asked} from {place}");
+            if !older { assert_eq!(asked, after as u64); }
         }
         assert_eq!(rows(&joined), rows(&worker));
         spent += cpu_seconds(reader.id().unwrap());
         eprintln!("processor time, start included: sender {:.2} s, reader {spent:.2} s (two starts)", cpu_seconds(sender.id().unwrap()));
         let copy = sent();
         // 100 records go every two seconds, so this many bytes a record is that many a minute.
-        let minute = copy / HELD as u64 * 3000;
+        let minute = copy * 3000 / HELD as u64;
         eprintln!("first copy: {copy} bytes for {HELD} records, {minute} bytes a minute");
-        let older = ["KUVO_TEST_OLDER_SENDER", "KUVO_TEST_OLDER_READER"].iter().any(|name| std::env::var_os(name).is_some());
         assert!(older || minute < 300_000, "a first copy sends {minute} bytes a minute");
+        if !older {
+            let pages = fs::read_to_string(&log).unwrap().lines()
+                .filter(|line| line.starts_with("relay-frame seat.insights ")).count();
+            assert_eq!(pages, HELD / 100, "a page was repeated or an empty page followed the last one");
+        }
 
         // Caught up, another call reaches it, alone.
         record_usage(&worker, 1, HELD, HELD + 1);
-        write(&worker, "agents/sessions/ses_new/session.json", json!({"id":"ses_new","title":"New",
-            "model":{"providerID":"codex-cli","id":"fixture"},"time":{"created":system_clock(),"updated":system_clock()},
-            "location":{"directory":"/scratch/elsewhere"}}));
-        let at = system_clock() - 1000;
-        write(&worker, "agents/sessions/ses_new/messages.json", json!([
-            {"type":"assistant","id":"step_new","time":{"created":at,"completed":at},
-             "model":{"providerID":"codex-cli","id":"fixture"},"tokens":{"input":10,"output":5},"content":[]}]));
-        arrived(HELD + 2).await;
+        arrived(&record, HELD + 1).await;
         let news = sent() - copy;
         eprintln!("one more change: {news} bytes");
         assert!(news < 8_000, "one change sent {news} bytes");
         // And each call counts once in what the new computer shows.
-        let calls = (HELD + 2) as u64;
+        let calls = (HELD + 1) as u64;
         loop {
             let (_, view) = request(&record, "GET", "kuvo/agents/api/kuvo/insights?period=7", None, true).await;
             if view["data"]["totals"]["calls"] == calls { break; }

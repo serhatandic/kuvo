@@ -20,8 +20,9 @@ To add a project, click **+** at the top of the sidebar, then **New Project…**
 
 By default, Return sends (Enter on Windows and Linux). To change it, open **Settings › General › Send with**.
 
-- Sending while the agent works steers it at its next step.
-- Open the menu beside Send and choose **Queue for After This Run** (⌘Return with the default setting). Queued messages wait above the field. **Send Now** stops the current step and gives the agent the message.
+- While the agent works, **Send** gives it your message at its next step. If the agent can only take messages when it finishes, your message waits until then.
+- To queue a message for after this run, press ⌘Return (Ctrl+Enter on Windows and Linux). If you chose ⌘Return or Ctrl+Enter to send, add Shift to queue.
+- Queued messages wait above the field. On a waiting message, **Send Now** stops the current step and gives the agent that message.
 - **Stop** stops the current step.
 
 After an agent tells or asks you something, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It stays until you write or the agent tells you something new, also while the agent works on. It's off until you turn it on: open **Settings › Sessions** and pick a model at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.

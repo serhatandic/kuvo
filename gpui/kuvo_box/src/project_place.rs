@@ -16,16 +16,22 @@ pub const STARTABLE: &str = "projects.startable";
 /// How the session's project is getting onto the computer it runs on, and what came back from it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Project {
-    /// The placement, by its id on that computer.
+    /// The placement, by its id on that computer (none: only `home` is said of it).
+    #[serde(default)]
     pub placement: String,
     /// The computer it's put on, by its key.
+    #[serde(default)]
     pub computer: String,
     /// Its folder there (none until known).
     #[serde(default)]
     pub directory: Option<String>,
     /// `waking`, `checking`, `cloning`, `copying`, `updating`, `waiting`, `ready`, `failed` or
     /// `cancelled`.
+    #[serde(default)]
     pub state: String,
+    /// Where the session's project belongs, while the session is away from it (`moves.projects`).
+    #[serde(default)]
+    pub home: Option<Home>,
     /// What's said of it now: none once there's nothing to say.
     #[serde(default)]
     pub shown: Option<Shown>,
@@ -35,6 +41,47 @@ pub struct Project {
     /// Its changes brought to this computer, as last asked.
     #[serde(default, rename = "bringBack")]
     pub bring_back: Option<BringBack>,
+}
+
+/// A session away from its project's computer, and what bringing it home would bring.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Home {
+    /// The home computer, by its key.
+    pub computer: String,
+    pub name: String,
+    pub trip: String,
+    /// `working`, `changed`, `same`, or `unknown` while it hasn't been read.
+    pub state: String,
+    /// What changed since it left, in the box's words.
+    #[serde(default)]
+    pub words: Option<String>,
+    /// Whether home answers now; `why` where it doesn't.
+    #[serde(default)]
+    pub can: bool,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// A trip's files put into the home folder (`landing` of the opened session): how that stands, and
+/// what can be done about it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Landing {
+    pub id: String,
+    /// `landing`, `combining`, `landed`, `undone`, or `waits` (it needs the person: `why`).
+    pub state: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub words: String,
+    #[serde(default)]
+    pub why: Option<String>,
+    /// How many files it changed at home.
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub actions: Vec<Action>,
+    /// Written on since: a quiet line from then on, no card.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// What's said, in the box's words: a line over the composer, or a card over it where the person
@@ -106,6 +153,11 @@ pub enum Start {
 }
 
 #[derive(Deserialize)]
+struct Landed {
+    landing: Landing,
+}
+
+#[derive(Deserialize)]
 struct StartableList {
     projects: Vec<Startable>,
 }
@@ -150,6 +202,12 @@ impl BoxClient {
         }
         let list: StartableList = self.get(&format!("kuvo/projects/startable?computer={}", query_value(computer)))?;
         Ok(Some(list.projects))
+    }
+
+    /// Undoes a landing, puts it back or tries it again: how it stands then.
+    pub fn landing_action(&self, landing: &str, action: &str) -> Result<Landing> {
+        let said: Landed = self.value(&Request::post(format!("kuvo/landings/{}/action", segment(landing)), serde_json::json!({ "action": action })))?;
+        Ok(said.landing)
     }
 
     /// Brings the changes made to `project` on its computer to this one, on a new branch.

@@ -1299,13 +1299,19 @@ impl RenderOnce for HoverPopover {
 /// capsule, shown after the pointer rests.
 pub struct Tooltip {
     text: SharedString,
+    literal: bool,
     shortcut: Option<SharedString>,
     detail: Option<SharedString>,
 }
 
 impl Tooltip {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), shortcut: None, detail: None }
+        Self { text: text.into(), literal: false, shortcut: None, detail: None }
+    }
+
+    /// Show a shortened name in full. Symbols in page titles and file names aren't shortcuts.
+    pub(crate) fn label(text: SharedString) -> Self {
+        Self { text, literal: true, shortcut: None, detail: None }
     }
 
     /// What else there is to say, under the label, on up to three lines.
@@ -1328,18 +1334,23 @@ impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.detail.clone() {
             Some(detail) => tooltip_with_detail(self.text.clone(), detail, cx).into_any_element(),
-            None => tooltip_frame(self.text.clone(), self.shortcut.clone(), cx).into_any_element(),
+            None => tooltip_line(self.text.clone(), self.shortcut.clone(), self.literal, cx).into_any_element(),
         }
     }
 }
 
 /// How a tooltip looks; also used to draw one in place (the gallery).
 pub fn tooltip_frame(text: SharedString, shortcut: Option<SharedString>, cx: &App) -> impl IntoElement {
+    tooltip_line(text, shortcut, false, cx)
+}
+
+fn tooltip_line(text: SharedString, shortcut: Option<SharedString>, literal: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let c = &theme.colors;
     let selector = text.clone();
     div().debug_selector(move || format!("tooltip-{selector}")).pl(px(4.)).pt(px(6.)).child(
         div()
+            .when(literal, |d| d.max_w(px(360.)))
             .flex()
             .items_center()
             .gap(space::S2)
@@ -1353,7 +1364,11 @@ pub fn tooltip_frame(text: SharedString, shortcut: Option<SharedString>, cx: &Ap
             .text_ui(TypeSize::Caption)
             .text_color(c.text)
             // (Keys in its words as this system writes them: "⌘⌫" is "Ctrl+Backspace" off a Mac.)
-            .child(crate::button::keys_said(text))
+            .child(if literal {
+                div().min_w_0().child(text).into_any_element()
+            } else {
+                crate::button::keys_said(text).into_any_element()
+            })
             .children(shortcut.map(crate::keys::KeyCap::new)),
     )
 }

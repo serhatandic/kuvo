@@ -308,6 +308,7 @@ impl Workspace {
                 let was_held = matches!(self.box_state, BoxState::Held);
                 let previous_listing = std::mem::replace(&mut self.listing, listing);
                 self.lists = Lists::Ready;
+                self.prune_project_folds(cx);
                 // A list "Show more" opened, read again as far as it was as its project (or Chats)
                 // changes (its order, a session come or gone); gone with its project.
                 let changed: Vec<String> = self
@@ -386,6 +387,11 @@ impl Workspace {
                 for (composer, folder) in moved {
                     composer.update(cx, |composer, cx| composer.set_folder(Some(folder), cx));
                 }
+                // (And where each can go from the computer it's on now.)
+                for (session, composer) in self.composers.iter().map(|(session, (composer, _))| (session.clone(), composer.clone())).collect::<Vec<_>>() {
+                    let goes = self.goes(&session);
+                    composer.update(cx, |composer, cx| composer.set_goes(goes, cx));
+                }
                 // The panel's folder, as the list says it now (a session opened before the list had
                 // it, a worktree's folder said later).
                 self.place_panel(cx);
@@ -399,6 +405,13 @@ impl Workspace {
                     let (this, handle) = (cx.entity().downgrade(), self.window_handle);
                     App::defer(cx, move |cx| {
                         handle.update(cx, |_, window, cx| this.update(cx, |this, cx| this.restore_session(window, cx))).ok();
+                    });
+                }
+                // (The open session is on another computer now: read from there, once this is done.)
+                if self.opened().is_some_and(|open| previous_listing.computer_of(open).map(|on| &on.id) != self.listing.computer_of(open).map(|on| &on.id)) {
+                    let (this, handle) = (cx.entity().downgrade(), self.window_handle);
+                    App::defer(cx, move |cx| {
+                        handle.update(cx, |_, window, cx| this.update(cx, |this, cx| this.follow_moved_session(window, cx))).ok();
                     });
                 }
                 self.session_menu.mark_changed_actions(&previous_listing, &self.listing);

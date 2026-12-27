@@ -182,15 +182,12 @@ impl Work {
     }
 
     /// A permission a session asks, as its lead is told it.
-    pub(super) fn permission_line(&self, session: &Value, asked: &Value) -> String {
+    pub(super) fn permission_line(&self, session: &Value, asked: &Value, id: &str) -> String {
         let what = describe_permission(asked);
         let what = what
             .strip_prefix("Wants to ")
             .map_or(what.clone(), |rest| format!("asks to {rest}"));
-        let (named, id) = (
-            self.named_of(session),
-            asked["id"].as_str().unwrap_or_default(),
-        );
+        let named = self.named_of(session);
         let what = what.strip_suffix('.').unwrap_or(&what);
         format!(
             "[Session asks] {named} {what} (ask {id}). Answer with answer_ask if it's yours to allow, or give it to the user with it (decision: user) and carry on."
@@ -199,11 +196,8 @@ impl Work {
 
     /// A question a session asks, as its lead is told it: every part, with its choices, and how
     /// to answer them.
-    pub(super) fn form_line(&self, session: &Value, form: &Value) -> String {
-        let (named, id) = (
-            self.named_of(session),
-            form["id"].as_str().unwrap_or_default(),
-        );
+    pub(super) fn form_line(&self, session: &Value, form: &Value, id: &str) -> String {
+        let named = self.named_of(session);
         let question = Question::of(form);
         let how = question.how_to_answer();
         format!(

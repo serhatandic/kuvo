@@ -587,6 +587,40 @@ impl std::fmt::Display for TurnError {
 impl std::error::Error for TurnError {}
 
 impl TurnError {
+    /// An adapter failed before it could report the turn. Keep the distinction
+    /// between an uncertain delivery and a failed start for the inbox. System
+    /// errors belong in the resident log, never in either copy of the outcome.
+    pub(crate) fn starting(provider: &str, error: &io::Error) -> Self {
+        use io::ErrorKind::*;
+        if let Some(cause) = error.get_ref() {
+            // A confirmed exit may carry the adapter's own redacted explanation.
+            let reason = cause.downcast_ref::<ProcessLost>().map_or(cause, |lost| lost.0.as_ref());
+            if let Some(reported) = reason.downcast_ref::<Self>() {
+                return reported.clone();
+            }
+        }
+        let agent = crate::accounts::Provider::of_model(provider)
+            .map_or("The agent", |provider| provider.kind.display_name());
+        let connection = error.kind() == ConnectionAborted;
+        let message = if connection {
+            format!("Kuvo lost its connection to {agent}. Check the conversation before trying again.")
+        } else if error.get_ref().is_none() || error.raw_os_error().is_some()
+            || matches!(error.kind(), TimedOut | BrokenPipe | UnexpectedEof | ConnectionReset |
+                ConnectionRefused | NotConnected | AddrInUse | AddrNotAvailable | NetworkDown |
+                NetworkUnreachable | HostUnreachable)
+            || error.get_ref().is_some_and(|source| source.is::<io::Error>())
+        {
+            format!("{agent} didn't start. Try again.")
+        } else {
+            let message = error.to_string();
+            if message.is_empty() { format!("{agent} didn't start. Try again.") } else { message }
+        };
+        Self {
+            kind: if connection { "agent-connection-lost" } else { "agent" }.into(),
+            message, status: None, limit: None,
+        }
+    }
+
     /// A plan refusal won't go away at a usage reset. Prefer the adapter's
     /// code. Older agents sometimes supply only a generic failure and prose.
     pub(crate) fn billing(code: Option<&str>, status: Option<u16>, words: &str) -> Option<Self> {
@@ -1208,6 +1242,27 @@ pub trait TurnSink: AskSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_agent_keeps_system_errors_out_of_the_conversation() {
+        for kind in crate::accounts::AgentKind::ALL {
+            for error in [
+                io::ErrorKind::TimedOut.into(),
+                io::ErrorKind::ConnectionRefused.into(),
+                io::ErrorKind::BrokenPipe.into(),
+                io::Error::from_raw_os_error(2),
+                io::Error::other(io::Error::from(io::ErrorKind::NotConnected)),
+            ] {
+                let failure = TurnError::starting(kind.provider(), &error);
+                assert_eq!(failure.message, format!("{} didn't start. Try again.", kind.display_name()));
+            }
+            let lost = TurnError::starting(kind.provider(), &io::ErrorKind::ConnectionAborted.into());
+            assert_eq!(lost.kind, "agent-connection-lost");
+            assert!(lost.message.contains(kind.display_name()));
+            let account = io::Error::new(io::ErrorKind::PermissionDenied, "Sign in again.");
+            assert_eq!(TurnError::starting(kind.provider(), &account).message, "Sign in again.");
+        }
+    }
 
     #[test]
     fn a_denial_is_capped_at_2000_chars_on_a_char_boundary_with_an_ellipsis() {

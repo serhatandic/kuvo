@@ -214,6 +214,7 @@ pub struct Service {
     manual_refresh: tokio::sync::broadcast::Sender<()>,
     rail_update: Arc<tokio::sync::Notify>,
     summary_revision: Arc<std::sync::atomic::AtomicU64>,
+    peer_summaries: Arc<Mutex<summary::remote::Book>>,
     summary_cache: Arc<Mutex<BTreeMap<String, summary::Kept>>>,
     kept_summary: Arc<Mutex<Option<summary::KeptSummaries>>>,
     summary_refreshing: Arc<Mutex<BTreeSet<String>>>,
@@ -222,8 +223,9 @@ pub struct Service {
     cursor_busy: Arc<tokio::sync::Mutex<()>>,
 }
 /// When somebody last looked (ms): at what was used, and at the accounts' hours (`kuvo/usage`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Looks {
+    summary: Option<summary::remote::Want>,
     pub insights: i64,
     pub history: i64,
 }
@@ -276,6 +278,7 @@ impl Service {
             manual_refresh: tokio::sync::broadcast::channel(4).0,
             rail_update: Arc::default(),
             summary_revision: Arc::default(),
+            peer_summaries: Arc::default(),
             summary_cache: Arc::default(),
             kept_summary: Arc::default(),
             summary_refreshing: Arc::default(),
@@ -585,7 +588,7 @@ impl Service {
 
     fn history_view(&self, params: BTreeMap<String, String>) -> Result<Value> {
         let now = kuvo_store::now_ms();
-        self.looks.send_modify(|looks| looks.history = now);
+        self.looks.send_modify(|looks| { looks.history = now; looks.summary = None; });
         let zone = params
             .get("zone")
             .and_then(|zone| TimeZone::get(zone).ok())

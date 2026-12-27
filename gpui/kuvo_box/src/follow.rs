@@ -611,6 +611,7 @@ impl ShownLately {
         copy.away = None;
         copy.wake = None;
         copy.project = None;
+        copy.landing = None;
         kept.push(copy);
     }
 
@@ -730,6 +731,7 @@ fn away_copy(session: &str, page: Page) -> Conversation {
     conversation.away = page.away.clone();
     conversation.wake = page.wake.clone();
     conversation.project = page.project.clone();
+    conversation.landing = page.landing.clone();
     conversation.catch_up(page.data, None, &[], Some(false));
     conversation
 }
@@ -751,6 +753,7 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
     let page = client.conversation_page(session, &location, place, READ)?;
     let mut conversation = Conversation::new(session, place);
     conversation.project = page.project.clone();
+    conversation.landing = page.landing.clone();
     if page.away.is_some() {
         conversation.cached = true;
         conversation.away = page.away.clone();
@@ -841,6 +844,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             now.conversation.cached = true;
             now.conversation.wake = page.wake.clone();
             now.conversation.project = page.project.clone();
+            now.conversation.landing = page.landing.clone();
             if now.live {
                 now.conversation.away = page.away;
             } else {
@@ -853,7 +857,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         }
         page => page,
     };
-    let project = page.as_ref().ok().and_then(|page| page.project.clone());
+    let (project, landing) = page.as_ref().ok().map(|page| (page.project.clone(), page.landing.clone())).unwrap_or_default();
     let read = page.map(|page| {
         let earlier = page.earlier(READ);
         (page.data, earlier)
@@ -893,6 +897,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             now.conversation.away = None;
             now.conversation.wake = None;
             now.conversation.project = project;
+            now.conversation.landing = landing;
             now.live = true;
             let Shown { conversation, parts, .. } = &mut *now;
             conversation.take_parts(parts);
@@ -1418,5 +1423,37 @@ mod tests {
         assert!(matches!(first, ConversationUpdate::Conversation(now) if !now.running));
         assert!(matches!(second, ConversationUpdate::Conversation(now) if now.running));
         assert!(taken.try_recv().is_err(), "the old refusal was superseded");
+    }
+
+    #[test]
+    fn a_recent_chat_shares_unchanged_output_and_attachments_with_its_reader() {
+        let recent = ShownLately::default();
+        let mut chat = Conversation::new("recent", Where::Agents);
+        let rows = serde_json::json!([
+            {"type":"assistant","id":"a","time":{"created":2},"content":[
+                {"type":"tool","id":"call","name":"shell","state":{"status":"completed","output":"x".repeat(32768)}},
+                {"type":"text","text":"First"}]},
+            {"type":"user","id":"u","time":{"created":1},"files":[{"mime":"image/png","data":"z".repeat(32768)}]}
+        ]);
+        chat.catch_up(serde_json::from_value(rows).unwrap(), None, &[], Some(true));
+        recent.keep(&chat);
+        let cached = recent.get("recent").unwrap();
+        let data = |chat: &Conversation| {
+            let [Message::User(user), Message::Assistant(step)] = &chat.messages[..] else { panic!("chat") };
+            let messages::Content::Tool { state, .. } = &step.content[0] else { panic!("output") };
+            (state["output"].as_str().unwrap().as_ptr(), user.files[0]["data"].as_str().unwrap().as_ptr())
+        };
+        assert_eq!(data(&chat), data(&cached), "the cache copied large message payloads");
+        chat.apply(&serde_json::json!({"type":"session.text.delta","data":{
+            "sessionID":"recent","assistantMessageID":"a","ordinal":0,"delta":" reply"}}));
+        for (page, expected) in [(&cached, "First"), (&chat, "First reply")] {
+            let Message::Assistant(step) = &page.messages[1] else { panic!("step") };
+            assert!(matches!(&step.content[1], messages::Content::Text(words) if words == expected));
+        }
+        for n in 0..SHOWN_LATELY {
+            recent.keep(&Conversation::new(format!("chat-{n}"), Where::Agents));
+        }
+        assert!(recent.get("recent").is_none());
+        assert!(recent.get("chat-0").is_some());
     }
 }

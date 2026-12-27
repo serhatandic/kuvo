@@ -9,6 +9,7 @@ use kuvo_agents::accounts::{AgentKind, Provider};
 use kuvo_agents::sign_in::keys::Keys;
 use kuvo_server::{Caller, Refusal};
 use kuvo_services::first_jobs::{Agent, FirstJobs};
+use kuvo_services::settings::CheckAccounts;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout};
@@ -74,7 +75,16 @@ impl SignIn {
         let service = self.clone();
         registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
-            async move { typed(service.catalog(&call.request, call.dispatcher()).await) }
+            async move {
+                let asking = if let Some(check) = call.extension::<CheckAccounts>() {
+                    Asking::Change(check.account.as_deref())
+                } else if query(&call.request.path, "passive").as_deref() == Some("1") {
+                    Asking::Help
+                } else {
+                    Asking::Accounts
+                };
+                typed(service.catalog_as(&call.request, call.dispatcher(), asking).await)
+            }
         });
 
         if let Some(jobs) = self.first_jobs.clone() {
@@ -386,17 +396,11 @@ impl SignIn {
         GitHubSignIn::accounts_file()
     }
 
-    async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
-        // Help must not wake OpenCode just to answer a question about the app.
-        let passive = query(&asked.path, "passive").as_deref() == Some("1");
-        self.catalog_as(asked, dispatcher, if passive { Asking::Help } else { Asking::Accounts }).await
-    }
-
     /// Every account Accounts lists here, each side read once: OpenCode's providers (with GitHub
     /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
-    async fn catalog_as(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher, asking: Asking) -> Value {
+    async fn catalog_as(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher, asking: Asking<'_>) -> Value {
         let agents_only = query(&asked.path, "agents").as_deref() == Some("1");
-        let passive = asking != Asking::Accounts;
+        let passive = matches!(asking, Asking::Help | Asking::Told);
         let (mut engine, known, agents, computer) = if passive {
             let (engine, agents) = tokio::join!(
                 async {
@@ -424,7 +428,7 @@ impl SignIn {
             );
             (engine, None, agents, self.computer(&asked.caller))
         } else {
-            self.sides(asked, dispatcher, agents_only).await
+            self.sides(asked, dispatcher, agents_only, asking).await
         };
         // (Nobody's listed where OpenCode isn't installed: who will be, once it is.)
         if query(&asked.path, "ahead").as_deref() == Some("1")
@@ -539,11 +543,23 @@ impl SignIn {
         asked: &kuvo_server::DispatchRequest,
         dispatcher: kuvo_server::Dispatcher,
         agents_only: bool,
+        asking: Asking<'_>,
     ) -> (Result<Vec<Value>, Value>, Option<Known>, Result<Vec<Value>, Value>, String) {
         let computer = self.computer(&asked.caller);
         let ((engine, known), agents) = tokio::join!(
             async {
                 if agents_only { return (Ok(Vec::new()), None); }
+                if let Asking::Change(target) = asking {
+                    // Join the same discovery as the page, without substituting its read-only rows.
+                    let mut accounts = self.engine_accounts_with_wait(CheckAccounts::WAIT).await;
+                    if let (Some(id), Some(engine), Ok(plans)) = (target, &self.engine, &mut accounts)
+                        && id != INTEGRATION
+                        && let Err(error) = engine.confirm_provider(id, plans).await
+                    {
+                        return (Err(said(error.reply()).await.1), None);
+                    }
+                    return (accounts, None);
+                }
                 if query(&asked.path, "deferVersions").as_deref() == Some("1") {
                     let service = self.clone();
                     // (Looked at meanwhile, for the rows last confirmed where OpenCode is slow.)
@@ -559,6 +575,26 @@ impl SignIn {
                 } else { (self.engine_accounts().await, None) }
             },
             async {
+                if let Asking::Change(target) = asking {
+                    let mut rows = agents_accounts(asked, dispatcher.clone()).await?;
+                    // The list leaves a slow probe running. Join only a probe we need, without
+                    // starting every other agent to check versions.
+                    for row in &mut rows {
+                        if row["metadata"]["unchecked"] != true || target.is_some_and(|id| row["id"] != id && row["metadata"]["agent"] != id) {
+                            continue;
+                        }
+                        let Some(id) = row["id"].as_str() else { continue };
+                        let request = kuvo_server::DispatchRequest {
+                            path: format!("kuvo/agents/api/integration/{}", providers::segment(id)),
+                            ..asked.clone()
+                        };
+                        let (status, mut reply) = said(dispatcher.dispatch(request, Default::default()).await).await;
+                        if status.is_success() && reply["data"]["id"] == id && reply["data"]["metadata"]["unchecked"] == false {
+                            *row = reply["data"].take();
+                        }
+                    }
+                    return Ok(rows);
+                }
                 if query(&asked.path, "deferVersions").as_deref() == Some("1") {
                     timeout(Duration::from_millis(1200), agents_accounts(asked, dispatcher)).await.unwrap_or_else(|_| Err(json!({"message":"Coding Agents couldn’t be read in time. Try again.","reason":"timedOut"})))
                 } else { agents_accounts(asked, dispatcher).await }
@@ -579,6 +615,11 @@ impl SignIn {
                 async move {
                     match engine.opencode_accounts().await {
                         Ok(accounts) => Ok(accounts),
+                        Err(refusal) if refusal.status() == StatusCode::GATEWAY_TIMEOUT => {
+                            let mut why = said(refusal.reply()).await.1;
+                            why["reason"] = "timedOut".into();
+                            Err(why)
+                        }
                         Err(refusal) => Err(said(refusal.reply()).await.1),
                     }
                 }
@@ -704,8 +745,10 @@ pub(crate) async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
 
 /// Who asks for the accounts: what may be started to read them.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Asking {
+enum Asking<'a> {
     Accounts,
+    /// A change, optionally to a single account named by another computer.
+    Change(Option<&'a str>),
     /// Help, which reads only what's known.
     Help,
     /// Your other computers: the agents' sign-ins are read, and nothing is started for the rest.

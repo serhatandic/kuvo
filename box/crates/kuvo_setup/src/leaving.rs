@@ -422,9 +422,54 @@ fn startable(home: &Path) {
     }
 }
 
+/// The error itself, where others were put around it.
+fn itself(error: &io::Error) -> &io::Error {
+    error.get_ref().and_then(|within| within.downcast_ref::<io::Error>()).map_or(error, itself)
+}
+
+/// An error in words for a person: one of Kuvo's own is in them already, whatever its kind. What the
+/// system calls one ("Operation not permitted (os error 1)") is for the log, also where Kuvo added the
+/// file it was about: its code stays in the text however it's wrapped.
+fn in_words(error: &io::Error) -> Option<String> {
+    if itself(error).get_ref().is_none() || error.to_string().contains("(os error ") {
+        eprintln!("Removing Kuvo: {error}");
+        return None;
+    }
+    let words = error.to_string();
+    Some(if words.ends_with(['.', '!', '?']) { words } else { format!("{words}.") })
+}
+
+/// Why a removal stopped, for a person.
+pub fn told(error: &io::Error) -> String {
+    use io::ErrorKind::{PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    in_words(error).unwrap_or_else(|| {
+        match itself(error).kind() {
+            StorageFull | QuotaExceeded => "This computer’s disk is full. Free up some space first.",
+            PermissionDenied | ReadOnlyFilesystem => "Kuvo isn’t allowed to change everything in its folder, .kuvo-code in your home folder. Check that you own what’s in it.",
+            _ => "Something on this computer got in the way.",
+        }
+        .into()
+    })
+}
+
+/// That something stays, and why where that's in words.
+fn stays(what: &str, error: &io::Error) -> String {
+    in_words(error).map_or_else(|| format!("{what}."), |why| format!("{what}: {why}"))
+}
+
+fn left(stay: &files::Stays) -> String {
+    format!("{} You can delete it yourself.", stays(&format!("{} stays", stay.path.display()), &stay.error))
+}
+
+/// Why nothing goes on where what starts Kuvo with this computer stays.
+pub(crate) fn startup_stays(error: &io::Error) -> io::Error {
+    io::Error::other(stays("Kuvo’s startup entries couldn’t be removed", error))
+}
+
 /// Gives a removal up: why, where the next sheet reads it, and Kuvo able to start again. Whether
 /// its folder is still there to start.
-pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
+pub fn give_up(home: &Path, job: &Job, problem: &io::Error) -> bool {
+    let problem = told(problem);
     let left = if job.left_setup { " This computer has left your setup already." } else { "" };
     let note = serde_json::json!({"choice": job.choice, "problems": [format!("{problem}{left}")]});
     if !home.join("run").is_dir() {
@@ -495,7 +540,10 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
     }
     files::write_secret(&places.home.join("run/off"), b"")?;
     let mut entries_go = || {
-        startup().map_err(|error| io::Error::other(format!("Kuvo’s startup entries couldn’t be removed: {error}")))
+        startup().map_err(|error| {
+            let what = if cfg!(windows) { "Uninstall Kuvo again to finish." } else { "Nothing was deleted." };
+            io::Error::other(format!("{} {what}", startup_stays(&error)))
+        })
     };
     // (The keys Kuvo keeps for the accounts it added go on both choices; the agents' own
     // sign-ins stay.)
@@ -505,7 +553,7 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
             AddedAccounts::read(places, &places.home).forget(places, &mut report);
             forget_integration_keys(places, &mut report);
             if let Err(error) = crate::cleanup::clear_stores(&records) {
-                report.problems.push(format!("Some sign-ins in Kuvo’s folder stay: {error}"));
+                report.problems.push(stays("Some sign-ins in Kuvo’s folder stay", &error));
             }
             report.kept.push(places.home.clone());
             records.write(KEPT, &report).map_err(io::Error::other)?;
@@ -537,7 +585,7 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
                 })
             })?;
             if cfg!(windows) {
-                again = entries_go().map_err(|error| io::Error::new(error.kind(), format!("{error}. Uninstall Kuvo again to finish.")));
+                again = entries_go();
             }
             aside::finish(places, &going, true, places.held, &mut report);
             // (A program with a folder of Kuvo's by name may have made some of it again. The app's own
@@ -546,7 +594,7 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
                 && !places.home.join("bin").exists()
                 && let Err(stays) = files::erase_tree(&places.home, Instant::now() + places.held)
             {
-                report.problems.push(stays.to_string());
+                report.problems.push(left(&stays));
             }
             if places.unfinished().unwrap_or(true) {
                 #[cfg(windows)]
@@ -559,7 +607,7 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
                 // exited: `forget_worker`.)
                 #[cfg(unix)]
                 if let Err(stays) = remove_any(&places.receipts()) {
-                    report.problems.push(stays.to_string());
+                    report.problems.push(left(&stays));
                 }
             }
         }
@@ -736,7 +784,7 @@ impl AddedAccounts {
                     Some(tool) => match run(&tool, &["clear", "application", "rust-keyring", "service", "Codex Auth", "username", account]) {
                         Ok(_) => true,
                         Err(error) => {
-                            report.problems.push(format!("A Codex account’s sign-in in the keyring stays: {error}"));
+                            report.problems.push(stays("A Codex account’s sign-in in the keyring stays", &error));
                             false
                         }
                     },
@@ -792,7 +840,7 @@ fn sign_out_vault(places: &Places, report: &mut Report) {
             if let Some(tool) = places.tool("secret-tool", &["/usr/bin/secret-tool"]) {
                 match run(&tool, &["clear", "service", "kuvo-vault", "vault", vault]) {
                     Ok(_) => report.signed_out.push("The vault’s key".into()),
-                    Err(error) => report.problems.push(format!("The vault’s key in the keyring stays: {error}")),
+                    Err(error) => report.problems.push(stays("The vault’s key in the keyring stays", &error)),
                 }
             }
         }
@@ -825,7 +873,7 @@ fn keychain_forget(places: &Places, service: &str, account: Option<&str>, report
                 return false;
             }
             Err(error) => {
-                report.problems.push(format!("The Keychain kept {service}: {error}"));
+                report.problems.push(stays(&format!("The Keychain kept {service}"), &error));
                 return false;
             }
         }
@@ -1114,6 +1162,34 @@ pub fn forget_worker(erased: bool) {
     let _ = command.spawn();
 }
 
+/// The startup entries on each system, only looked for (`check`) or removed, whichever of them are left.
+pub fn startup_entries(home: &kuvo_store::home::Home, check: bool) -> io::Result<crate::uninstall::StartupEntries> {
+    let _fence = if check { None } else { Some(kuvo_keeper::rescue::fence_uninstall(home)?) };
+    #[cfg_attr(target_os = "linux", allow(unused_variables))]
+    let rescue = kuvo_keeper::rescue::uninstall(home, check)?;
+    #[cfg(target_os = "macos")]
+    let merge = |legacy: Option<bool>| match (legacy, rescue) {
+        (Some(a), Some(b)) => Some(a || b),
+        (value, None) | (None, value) => value,
+    };
+    Ok(crate::uninstall::StartupEntries {
+        #[cfg(unix)]
+        crontab: kuvo_keeper::crontab::uninstall(home, check)?,
+        #[cfg(not(unix))]
+        crontab: None,
+        #[cfg(target_os = "macos")]
+        launch_agent: merge(kuvo_keeper::mac_helper::uninstall(home, check)?),
+        #[cfg(not(target_os = "macos"))]
+        launch_agent: None,
+        #[cfg(target_os = "linux")]
+        windows_task: kuvo_keeper::wsl_task::uninstall(home, check)?,
+        #[cfg(windows)]
+        windows_task: rescue,
+        #[cfg(target_os = "macos")]
+        windows_task: None,
+    })
+}
+
 /// The startup entries on each system, as `kuvo-box uninstall` removes them: the login and rescue
 /// LaunchAgents on a Mac, the tagged crontab lines (and WSL 2's Windows sign-in task) on Linux,
 /// the sign-in and rescue tasks on Windows. Each only for the account's own installation.
@@ -1124,30 +1200,7 @@ pub fn remove_startup(home: &kuvo_store::home::Home) -> io::Result<crate::uninst
         kuvo_keeper::windows::StartupTask::forget(home.root())?;
         return Ok(crate::uninstall::StartupEntries { crontab: None, launch_agent: None, windows_task: Some(true) });
     }
-    let _fence = kuvo_keeper::rescue::fence_uninstall(home)?;
-    #[cfg_attr(target_os = "linux", allow(unused_variables))]
-    let rescue = kuvo_keeper::rescue::uninstall(home, false)?;
-    #[cfg(target_os = "macos")]
-    let merge = |legacy: Option<bool>| match (legacy, rescue) {
-        (Some(a), Some(b)) => Some(a || b),
-        (value, None) | (None, value) => value,
-    };
-    let entries = crate::uninstall::StartupEntries {
-        #[cfg(unix)]
-        crontab: kuvo_keeper::crontab::uninstall(home, false)?,
-        #[cfg(not(unix))]
-        crontab: None,
-        #[cfg(target_os = "macos")]
-        launch_agent: merge(kuvo_keeper::mac_helper::uninstall(home, false)?),
-        #[cfg(not(target_os = "macos"))]
-        launch_agent: None,
-        #[cfg(target_os = "linux")]
-        windows_task: kuvo_keeper::wsl_task::uninstall(home, false)?,
-        #[cfg(windows)]
-        windows_task: rescue,
-        #[cfg(target_os = "macos")]
-        windows_task: None,
-    };
+    let entries = startup_entries(home, false)?;
     // (WSL 2's Windows sign-in task removes its record once it's gone.)
     #[cfg(target_os = "linux")]
     if home.run().join("wsl-task").exists() {

@@ -212,7 +212,7 @@ fn send_stays_inside_the_composer_however_narrow(cx: &mut TestAppContext) {
     click(cx, "model-chip");
     click(cx, "model-effort-xhigh");
     assert!(shown(cx, "model-chip-effort-Extra"));
-    // As the user saw it: the agent at work, more typed (Send's ⌄ beside it), the side panel open.
+    // As the user saw it: the agent at work, more typed, the side panel open.
     let field = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().read(cx).focus_handle(cx));
     cx.update(|window, cx| window.focus(&field, cx));
     cx.simulate_input("hello");
@@ -221,7 +221,7 @@ fn send_stays_inside_the_composer_however_narrow(cx: &mut TestAppContext) {
     cx.simulate_input("where is the browser option?");
     workspace.update_in(cx, |workspace, _, cx| workspace.toggle_panel(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "send-choices"), "the agent's at work");
+    assert!(shown(cx, "entry-working"), "the agent's at work");
     let mut narrowest = f32::MAX;
     for width in [1280., 1000., 860., 760., 680., 620., 560., 520., 480.] {
         cx.simulate_resize(size(px(width), px(900.)));

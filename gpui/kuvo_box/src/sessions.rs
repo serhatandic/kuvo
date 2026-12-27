@@ -136,9 +136,21 @@ pub struct Facts {
     /// none, or its computer doesn't say.
     #[serde(default, deserialize_with = "readable_pull", skip_serializing_if = "Option::is_none")]
     pub pull: Option<Pull>,
+    /// Where its project belongs, while the session is away from it (`moves.projects`): it's listed
+    /// there still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<AwayFrom>,
     /// Another of your computers' session, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<OnComputer>,
+}
+
+/// The computer a session went from with its project's files, and the trip it's on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AwayFrom {
+    pub computer: String,
+    pub name: String,
+    pub trip: String,
 }
 
 /// A stuck session's facts, as its box words them.

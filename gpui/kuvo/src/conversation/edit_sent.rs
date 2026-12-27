@@ -120,7 +120,7 @@ impl ConversationView {
         }
         let Some(user) = self.entries.iter().find_map(|entry| match entry {
             Entry::Message(message) => match &**message {
-                Message::User(user) if user.id == id && user.can_edit => Some(user.clone()),
+                Message::User(user) if user.id == id && user.can_edit => Some((**user).clone()),
                 _ => None,
             },
             _ => None,
@@ -370,11 +370,11 @@ mod tests {
 
     fn read(can_edit: bool, size: u64) -> ConversationUpdate {
         let mut conversation = Conversation::new(SESSION, Where::Engine);
-        let user = serde_json::from_value(json!({
+        let user: UserMessage = serde_json::from_value(json!({
             "id": "msg_edit", "text": "Original", "time": { "created": 1000 },
             "canEdit": can_edit, "attachments": [{ "name": "notes.txt", "size": size }]
         })).unwrap();
-        conversation.messages.push(Message::User(user));
+        conversation.messages.push(Message::User(user.into()));
         ConversationUpdate::Conversation(conversation)
     }
 

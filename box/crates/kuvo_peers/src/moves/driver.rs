@@ -49,7 +49,8 @@ use crate::{
 
 pub(super) const MOVING: &str = "It’s moving to another computer. Try again once it’s there.";
 const CHECK_WAIT: Millis = 45_000;
-const STARTING_ON_RESTART: Millis = 30_000;
+// Renew an active transfer's five-minute assertion before the OS lets it go.
+const RENEW: Duration = Duration::from_secs(4 * 60);
 const STEP_AGAIN: Millis = 60_000;
 const NO_OFFER_ANSWER: Duration = Duration::from_secs(30);
 const QUIET_BEFORE_SWITCH: Duration = Duration::from_secs(10 * 60);
@@ -148,8 +149,7 @@ pub(crate) fn start(
     let driver = Driver {
         agents: agents.clone(),
         agent_ready: ready.clone(),
-        starting: Some(reader.now()),
-        interrupted: HashSet::new(),
+        awake: None,
         reader,
         relay,
         engine,
@@ -194,8 +194,7 @@ enum RetryState {
 struct Driver {
     agents: Arc<OnceLock<AgentMoves>>,
     agent_ready: Arc<tokio::sync::Notify>,
-    starting: Option<Millis>,
-    interrupted: HashSet<String>,
+    awake: Option<(kuvo_os::power::IdleSleepHold, Instant)>,
     reader: Reader,
     relay: RelayHandle,
     relay_connected: Option<bool>,
@@ -535,16 +534,25 @@ impl Driver {
         let ticks = Instant::now();
         let mut next = None;
         let rows = journals(self.run_dir()).map_err(io::Error::other)?;
-        if let Some(started) = self.starting.take() {
-            self.interrupted.extend(
-                rows.iter()
-                    .filter(|row| {
-                        row.role == Role::From
-                            && row.stage == Stage::Holding
-                            && started.saturating_sub(row.started) >= STARTING_ON_RESTART
-                    })
-                    .map(|row| row.id.clone()),
-            );
+        // Stop renewing if a peer disappears. Its decision can stay on disk for a week.
+        let active = rows.iter().any(|row| {
+            row.listed() && row.lane && (
+                now.saturating_sub(row.started) <= QUIET_BEFORE_SWITCH.as_millis() as Millis
+                || self.heard.get(&row.id).is_some_and(|last| last.elapsed() <= QUIET_BEFORE_SWITCH)
+                || self.sending.get(&row.id).is_some_and(|sending| sending.since.elapsed() <= QUIET_BEFORE_SWITCH)
+            )
+        });
+        if active {
+            if self.awake.as_ref().is_none_or(|(_, until)| ticks >= *until) {
+                let mut hold = kuvo_os::power::IdleSleepHold::default();
+                hold.update(true);
+                self.awake = Some((hold, ticks + RENEW));
+            }
+            if let Some((_, until)) = &self.awake {
+                earlier(&mut next, *until);
+            }
+        } else {
+            self.awake = None;
         }
         if let Err(error) =
             remove_orphaned_bundles(&self.reader.run, &mut self.orphans, Instant::now())
@@ -663,11 +671,9 @@ impl Driver {
                 }
                 return next;
             }
-            if !self.owned.contains(&row.id) && row.stage == Stage::Holding {
+            if !self.owned.contains(&row.id) {
                 at(wall(
-                    stamp("holdSince")
-                        .unwrap_or(row.started)
-                        .saturating_add(PREPARE_AT_MOST.as_millis() as Millis + 1),
+                    resume_until(row).saturating_add(1),
                 ));
             }
             if row.step.as_deref() == Some("check") {
@@ -812,31 +818,27 @@ impl Driver {
             return Ok(());
         }
         if !self.owned.contains(&row.id) {
-            let just_requested = row.stage == Stage::Holding
-                && matches!(row.step.as_deref(), None | Some("check"))
-                && !self.interrupted.contains(&row.id);
-            if !just_requested {
-                return self
-                    .fail_source(
-                        view,
-                        key,
-                        row,
-                        format!("{} didn’t get there. Try again.", row.display_name()),
-                        409,
-                    )
-                    .await;
-            }
-            let holding_since = row
-                .extra
-                .get("holdSince")
-                .and_then(Value::as_i64)
-                .unwrap_or(row.started);
-            if now.saturating_sub(holding_since) > PREPARE_AT_MOST.as_millis() as Millis {
+            if !row.lane || now > resume_until(row) {
                 let reason = preparation_timeout(self.run_dir(), row);
                 return self.fail_source(view, key, row, reason, 409).await;
             }
             if !self.is_relay_connected(view) {
                 return Ok(());
+            }
+            if row.stage == Stage::Copying {
+                if let Some(sending) = self.reopen(row).await? {
+                    // Re-offer the exact generation. Only the receiver knows which
+                    // parts survived. An older receiver accepts it and asks for all.
+                    self.step(row, "offer")?;
+                    self.sending.insert(row.id.clone(), sending);
+                    self.mark_unsent(row);
+                } else {
+                    // The conversation is still fenced here. Pack it again under
+                    // a new generation so old acknowledgements cannot advance it.
+                    row.stage = Stage::Holding;
+                    row.step = None;
+                    row.save(self.run_dir())?;
+                }
             }
             self.owned.insert(row.id.clone());
             row.extra.shift_remove("sentAt");
@@ -1061,10 +1063,18 @@ impl Driver {
                         .await;
                 }
                 row.extra.insert("safeSwitch".into(), true.into());
-                self.step(&mut row, "parts")?;
-                if let Some(sending) = self.sending.get_mut(id) {
-                    sending.since = Instant::now();
+                let sending = self.sending.get_mut(id).expect("checked above");
+                sending.since = Instant::now();
+                if let Some(parts) = given["received"].as_u64() {
+                    sending.flight.resume(parts);
+                    row.sent = Some(row.size.unwrap_or_default().min(sending.flight.acknowledged() as u64 * PART_BYTES));
                 }
+                if sending.flight.complete() {
+                    self.step(&mut row, "arrive")?;
+                    self.mark_unsent(&row);
+                    return Ok(());
+                }
+                self.step(&mut row, "parts")?;
                 self.send_parts(view, key, &row).await?;
             }
             "got" if row.step.as_deref() == Some("parts") => {
@@ -1085,6 +1095,7 @@ impl Driver {
                     self.mark_retry(&row);
                 } else {
                     if sending.flight.acknowledged().is_multiple_of(32) {
+                        row.extra.insert("progressAt".into(), self.reader.now().into());
                         row.sent =
                             Some(size.min(sending.flight.acknowledged() as u64 * PART_BYTES));
                         row.save(self.run_dir())?;
@@ -1172,6 +1183,30 @@ impl Driver {
         } else {
             listing::needs_update(&place)
         })
+    }
+
+    async fn reopen(&self, row: &Journal) -> io::Result<Option<Sending>> {
+        let path = self.staged(&row.id).join("bundle.tgz");
+        let (Some(expected), Some(length), Some(_)) = (row.bundle.hash.clone(), row.size, row.bundle.generation) else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            let (size, hash) = match BundleSize::measure(&path) {
+                Ok(measured) => measured,
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::FileTooLarge) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if size != length || hash != expected {
+                return Ok(None);
+            }
+            let bytes = BundleSize::new(size, &hash)?;
+            Ok(Some(Sending {
+                manifest: archive::read_manifest(&path).map_err(io::Error::other)?,
+                bundle: OutgoingBundle::open(&path, bytes.clone())?,
+                flight: Flight::new(&bytes),
+                since: Instant::now(),
+            }))
+        }).await?
     }
 
     async fn pack(&mut self, view: &View, row: &mut Journal) -> io::Result<()> {
@@ -1871,7 +1906,6 @@ impl Driver {
     }
 
     fn retire_memory(&mut self, id: &str) {
-        self.interrupted.remove(id);
         self.logged_stuck.remove(id);
         self.retry.remove(id);
         self.owned.remove(id);
@@ -1935,12 +1969,16 @@ impl Driver {
             .await;
             return Ok(());
         }
-        let ready = || {
+        let ready = |received: u32| {
+            let mut capabilities = json!({"safeSwitch":true,"verifyPayloads":true,"typedAttachmentPaths":true});
+            if received != 0 {
+                capabilities["received"] = received.into();
+            }
             packet(
                 id,
                 &bundle,
                 "ready",
-                json!({"safeSwitch":true,"verifyPayloads":true,"typedAttachmentPaths":true}),
+                capabilities,
                 clock.now(),
             )
         };
@@ -1977,7 +2015,9 @@ impl Driver {
             .filter(|row| row.bundle.generation == bundle.generation)
         {
             if row.bundle == bundle {
-                send(&self.relay, view, key, ready()).await;
+                let size = BundleSize::new(size, bundle.hash.as_deref().unwrap_or_default())?;
+                let staged = IncomingBundle::open(&self.staged(id), size)?;
+                send(&self.relay, view, key, ready(staged.prefix())).await;
             }
             return Ok(());
         }
@@ -2076,7 +2116,7 @@ impl Driver {
             send(&self.relay, view, key, refused(&why)).await;
             return Ok(());
         }
-        send(&self.relay, view, key, ready()).await;
+        send(&self.relay, view, key, ready(0)).await;
         Ok(())
     }
 
@@ -3038,7 +3078,7 @@ pub(super) async fn chat(engine: &Engine, run: &Path, id: &str) -> Result<Value,
     let session = engine
         .letter_lookup(id)
         .await
-        .map_err(|_| gone())?
+        .map_err(|_| unavailable())?
         .ok_or_else(gone)?;
     check_chat(run, session)
 }
@@ -3055,10 +3095,10 @@ fn check_chat(run: &Path, session: Value) -> Result<Value, Refusal> {
             .pointer("/metadata/kuvo/chat")
             .and_then(Value::as_str)
             .is_some_and(|folder| same_path(Path::new(folder), &chats));
-    if !is_chat || session["parentID"].as_str().is_some() {
+    if session["parentID"].as_str().is_some() {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
-            "It isn’t a chat that moves on its own.",
+            "This session moves with the conversation that started it.",
         ));
     }
     if session
@@ -3069,6 +3109,12 @@ fn check_chat(run: &Path, session: Value) -> Result<Value, Refusal> {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "It’s a side chat: it moves with the conversation it’s beside.",
+        ));
+    }
+    if !is_chat {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "This session works in a project. It can’t move without its files.",
         ));
     }
     Ok(session)
@@ -3134,6 +3180,15 @@ fn old_copy(name: &str, place: &str) -> String {
     format!(
         "An earlier copy of {name} on {place} couldn’t be let go of yet. Try again in a moment."
     )
+}
+
+fn resume_until(row: &Journal) -> Millis {
+    let stamp = |key| row.extra.get(key).and_then(Value::as_i64);
+    if row.step.as_deref() == Some("check") {
+        return row.started.saturating_add(CHECK_WAIT);
+    }
+    let last = stamp("progressAt").into_iter().chain(stamp("sentAt")).chain(stamp("holdSince")).max().unwrap_or(row.started);
+    last.saturating_add(QUIET_BEFORE_SWITCH.as_millis() as Millis)
 }
 
 fn waiting_basis(row: &Journal) -> Option<(Millis, Duration)> {
@@ -3660,7 +3715,7 @@ async fn subject(
         (None, Kind::Bot) => engine
             .letter_lookup(&root)
             .await
-            .map_err(|_| gone())?
+            .map_err(|_| unavailable())?
             .ok_or_else(gone)?,
         (_, Kind::Group) => return Err(gone()),
     };

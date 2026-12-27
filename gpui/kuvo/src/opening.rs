@@ -13,7 +13,6 @@
 //! this knows when it has to be drawn again: on the next frame only while something moves.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -36,18 +35,15 @@ use kuvo_ui::{
 use crate::bot_face::{self, Sight};
 use crate::first_jobs::FirstJobs;
 use crate::launch::HERE_IN_WORDS;
-use crate::settings::sign_in::PutAway;
+use crate::plan_list::{Pointed, PlanList, sign_ins::SignIns};
 use crate::yours::FirstMinutes;
 
-pub mod accounts;
 mod closing;
 mod example;
-mod key;
 pub(crate) mod lay;
 pub(crate) mod plans;
 mod screens;
 
-use accounts::SignIns;
 use closing::Closing;
 use example::{ANSWERED, BACK, BACK_IN, HI, Telling, WAKES};
 use lay::Lay;
@@ -191,22 +187,16 @@ pub struct Opening {
     over: bool,
     lay: Lay,
     sign_ins: Entity<SignIns>,
+    /// The plans to sign in with, and the card one of them asks in.
+    list: Entity<PlanList>,
     /// How many plans were signed in to as last heard, once that's known.
     ready: Option<usize>,
     /// What he says at this step, and what he said last at the one before.
     said: Said,
     said_before: Said,
     announced: SharedString,
-    /// The tile the pointer is on, and the one the keyboard is at.
-    hovered: Option<SharedString>,
-    at_keyboard: Option<SharedString>,
-    /// The keyboard's place at each thing, by its name here.
-    places: HashMap<SharedString, FocusHandle>,
     answers: [FocusHandle; 2],
     asks_answer: bool,
-    /// What a sign-in asks for, beside its plan; and those whose question was shown.
-    card: Option<key::Card>,
-    asked: HashSet<String>,
     /// How it stands with a model that needs no account, as the box says it.
     free: Option<FreeModel>,
     /// Whether this computer can join others, once its box said; and whether that's being asked.
@@ -221,7 +211,7 @@ pub struct Opening {
     _lost: Option<Subscription>,
     frame: bool,
     wake: Option<(Instant, Task<()>)>,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 3],
 }
 
 impl EventEmitter<Asks> for Opening {}
@@ -240,13 +230,18 @@ impl Opening {
 
     /// The same, with the sign-ins that are under way already.
     pub fn beside(sign_ins: Entity<SignIns>, step: Step, live: bool, cx: &mut Context<Self>) -> Self {
+        let list = cx.new(|cx| PlanList::new(sign_ins.clone(), cx));
         let watch = [
             cx.observe(&sign_ins, |this, _, cx| {
                 this.tick(cx);
                 this.follow_sign_ins(cx);
                 cx.notify();
             }),
-            cx.subscribe(&sign_ins, |this, _, _: &PutAway, cx| this.put_away(true, cx)),
+            cx.observe(&list, |_, _, cx| cx.notify()),
+            cx.subscribe(&list, |this, _, _: &Pointed, cx| {
+                this.tick(cx);
+                this.tell_him(cx);
+            }),
         ];
         let focus = sign_ins.read(cx).focus().clone();
         let mut opening = Self {
@@ -275,17 +270,13 @@ impl Opening {
             over: false,
             lay: Lay::of(1240., 820., 1.),
             sign_ins,
+            list,
             ready: None,
             said: Said::default(),
             said_before: Said::default(),
             announced: SharedString::default(),
-            hovered: None,
-            at_keyboard: None,
-            places: HashMap::new(),
             answers: [cx.focus_handle(), cx.focus_handle()],
             asks_answer: false,
-            card: None,
-            asked: HashSet::new(),
             free: None,
             can_join: None,
             asks_to_join: false,
@@ -369,6 +360,11 @@ impl Opening {
     /// The sign-ins it goes by, which go on once it has closed.
     pub fn sign_ins(&self) -> &Entity<SignIns> {
         &self.sign_ins
+    }
+
+    /// The plans to sign in with, as they're listed here.
+    pub fn list(&self) -> &Entity<PlanList> {
+        &self.list
     }
 
     /// Whether the way on was pressed: the app takes its place as soon as it can.
@@ -500,7 +496,7 @@ impl Opening {
         (self.step, self.since) = (step, self.clock.now);
         self.said_before = std::mem::take(&mut self.said);
         self.looking = false;
-        (self.hovered, self.at_keyboard) = (None, None);
+        self.list.update(cx, |list, _| list.leave());
         self.wants_focus = Some(self.focus_handle(cx));
         self.follow_screen(cx);
         self.tell_him(cx);
@@ -669,7 +665,7 @@ impl Opening {
         self.see_whether_it_joins(cx);
         // (What one asks for is drawn beside the plans alone.)
         if self.step == Step::Plans && self.gone.is_none() {
-            self.follow_cards(cx);
+            self.list.update(cx, |list, cx| list.follow_cards(cx));
         }
         if self.step == Step::Plans {
             let words: SharedString = self.says(cx).words.into();
@@ -701,11 +697,6 @@ impl Opening {
     }
 
     // MARK: Drawing
-
-    /// The keyboard's place at the thing called `name`, the same each time it's drawn.
-    fn place_of(&mut self, name: &SharedString, cx: &mut Context<Self>) -> FocusHandle {
-        self.places.entry(name.clone()).or_insert_with(|| cx.focus_handle()).clone()
-    }
 
     /// What's left of the step before as this one comes. (Of the example's three, those that turn
     /// into plans are theirs to draw.)
@@ -791,8 +782,8 @@ impl Opening {
             return;
         }
         let taken = match (self.step, key) {
-            (_, "escape") if self.card.is_some() => {
-                self.close_card(window, cx);
+            (_, "escape") if self.list.read(cx).has_card() => {
+                self.list.update(cx, |list, cx| list.close_card(window, cx));
                 true
             }
             (Step::Hello, "escape") => {
@@ -803,7 +794,7 @@ impl Opening {
                 self.answer(if key == "1" { 0 } else { 1 }, cx);
                 true
             }
-            (Step::Plans, "enter") if self.card.is_none() && self.focus_handle(cx).is_focused(window) => {
+            (Step::Plans, "enter") if !self.list.read(cx).has_card() && self.focus_handle(cx).is_focused(window) => {
                 self.start(cx);
                 true
             }
@@ -813,7 +804,10 @@ impl Opening {
             }
             (Step::Screen, "enter") if self.focus_handle(cx).is_focused(window) => self.screen_key(key, cx),
             (Step::Screen, "escape") => self.screen_key(key, cx),
-            (Step::Plans, "left" | "right" | "up" | "down") => self.walk(key, window, cx),
+            (Step::Plans, "left" | "right" | "up" | "down") => {
+                let across = self.lay.across();
+                self.list.update(cx, |list, cx| list.walk(key, across, window, cx))
+            }
             _ => false,
         };
         if taken {
@@ -846,7 +840,8 @@ impl Render for Opening {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
         self.lay = Lay::of(size.width.into(), size.height.into(), TextSize::of(cx).scale());
-        if let Some(focus) = self.wants_focus.take() {
+        let lists = self.list.update(cx, |list, _| list.takes_focus());
+        if let Some(focus) = lists.or(self.wants_focus.take()) {
             window.focus(&focus, cx);
         }
         // (What had the keyboard went, a button pressed or a card's plan: no key would do anything
@@ -909,7 +904,7 @@ impl Render for Opening {
             }))
             // (Only the keyboard goes from thing to thing: after a click Return is the way on, as it says.)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                if !this.is_typed_in(window, cx) && this.card.is_none() {
+                if !this.is_typed_in(window, cx) && !this.list.read(cx).has_card() {
                     window.focus(&this.focus_handle(cx), cx);
                 }
             }))

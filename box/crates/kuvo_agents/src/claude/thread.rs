@@ -39,7 +39,7 @@ use crate::{
         TurnKind, TurnResult, TurnSink, VendorState,
     },
     told::instructions_note,
-    tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
+    tool_relay::{AgentTools, HeldTools, Holder, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -310,7 +310,9 @@ impl Pipe {
     }
 
     fn classify_loss(&self, error: io::Error) -> io::Error {
-        if self.confirmed_exit() {
+        if crate::session::is_process_lost(&error) {
+            error
+        } else if self.confirmed_exit() {
             crate::session::process_lost(error)
         } else if matches!(
             error.kind(),
@@ -365,6 +367,7 @@ impl Pipe {
 }
 
 pub(super) struct Recovery {
+    tools: Option<HeldTools>,
     pipe: Pipe,
     note: Option<TurnNote>,
     instructions: Option<String>,
@@ -376,7 +379,12 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub fn new(controller: Controller, note: Option<TurnNote>, program: Option<u64>) -> Self {
+    pub fn new(
+        controller: Controller,
+        note: Option<TurnNote>,
+        program: Option<u64>,
+        tools: Option<HeldTools>,
+    ) -> Self {
         let tasks = controller
             .welcome
             .meta
@@ -400,6 +408,7 @@ impl Recovery {
         pipe.needs_initialize = true;
         pipe.program = program;
         Self {
+            tools,
             pipe,
             note,
             instructions,
@@ -462,6 +471,9 @@ impl Recovery {
     }
 
     pub async fn stop(mut self) -> io::Result<()> {
+        if let Some(tools) = self.tools {
+            tools.stop();
+        }
         self.pipe.input.unpin().await?;
         self.pipe.stop().await
     }
@@ -561,6 +573,8 @@ impl Conversation {
             tasks: tasks.clone(),
             _handed: handed.clone(),
         };
+        let holder = recovered.as_ref().and_then(|old| old.tools.as_ref())
+            .map_or_else(|| relay.as_ref().map_or(0, ToolRelay::allocate_holder), |tools| tools.holder);
         let (pipe, recovery, instructions, children, child_tasks) =
             recovered.map_or((None, None, None, HashMap::new(), HashMap::new()), |old| {
                 tasks.restore(old.tasks);
@@ -606,7 +620,7 @@ impl Conversation {
                 program,
                 models,
                 provider,
-                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+                holder,
                 relay,
                 directory: context.directory,
                 session: context.session_id,
@@ -1053,7 +1067,14 @@ impl Actor {
     /// configuring it, project every intervening frame in holder order before
     /// acknowledging it. No raw output is kept in another unbounded buffer.
     async fn control(&mut self, request: Value) -> io::Result<wire::ReplyBody> {
-        let result = self.control_inner(request).await;
+        let child = self.pipe.as_ref().ok_or_else(stopped)?.process.child();
+        let step = request["subtype"].as_str().unwrap_or("control request").to_owned();
+        let result = tokio::select! {
+            result = self.control_inner(request) => result,
+            () = crate::moving::startup_stalled(child) => Err(io::Error::new(
+                io::ErrorKind::TimedOut, format!("Claude Code timed out waiting for {step}"),
+            )),
+        };
         result.map_err(|error| match &self.pipe {
             Some(pipe) => pipe.classify_loss(error),
             None => error,
@@ -1067,13 +1088,9 @@ impl Actor {
             .ok_or_else(stopped)?
             .send(request)
             .await?;
-        let deadline = Instant::now() + CONTROL_TIMEOUT;
         loop {
-            if Instant::now() >= deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
             let output = tokio::select! {
-                output = tokio::time::timeout_at(deadline, self.pipe.as_mut().ok_or_else(stopped)?.next()) => output??,
+                output = self.pipe.as_mut().ok_or_else(stopped)?.next() => output?,
                 Some(reply) = self.replies.join_next() => {
                     if let Ok((id, body)) = reply {
                         self.answer(id, body).await?;
@@ -1104,7 +1121,9 @@ impl Actor {
                     pipe.exited = true;
                     let reason = pipe.stopped(&exit);
                     self.output(Output::Exited { exit }).await?;
-                    return Err(crate::session::process_lost(io::Error::other(reason)));
+                    return Err(crate::session::process_lost(TurnError {
+                        kind: "agent".into(), message: reason, status: None, limit: None,
+                    }));
                 }
                 other => {
                     let error =
@@ -1138,12 +1157,18 @@ impl Actor {
             return Ok(());
         }
         let request = json!({ "subtype":"mcp_set_servers", "servers":servers });
-        if matches!(self.control(request).await?, wire::ReplyBody::Error) {
-            // (An older Claude Code goes on without them, and is asked again next turn.)
-            eprintln!("Claude Code didn't take Kuvo's tools.");
-        } else {
-            self.pipe.as_mut().ok_or_else(stopped)?.tools = Some(key);
+        // Claude can accept the request but time out connecting to one server.
+        // Never remember that as a working connection on the following turn.
+        let connected = match self.control(request).await? {
+            wire::ReplyBody::Success { response, .. } => {
+                !response["errors"].as_object().is_some_and(|errors| errors.contains_key(crate::tool_relay::TOOL_SERVER_NAME))
+            }
+            wire::ReplyBody::Error => false,
+        };
+        if !connected {
+            eprintln!("Claude Code didn't connect to Kuvo's tools during mcp_set_servers.");
         }
+        self.pipe.as_mut().ok_or_else(stopped)?.tools = connected.then_some(key);
         Ok(())
     }
 
@@ -1676,13 +1701,6 @@ impl Actor {
             ));
         }
         let state_before = self.state.clone();
-        // A first turn needs the account's context limits for compaction. It shares
-        // discovery with sign-in and the picker when they haven't finished yet.
-        tokio::select! {
-            biased;
-            () = start_cancelled(&input.start_cancel, &mut stop) => return Err(stopped()),
-            _ = self.models.refresh(self.program.clone()) => {},
-        }
         let compact_at = tokio::select! {
             biased;
             () = start_cancelled(&input.start_cancel, &mut stop) => return Err(stopped()),
@@ -1744,30 +1762,23 @@ impl Actor {
             self.instructions = Some(input.instructions.clone());
             self.configured = None;
         }
-        let pipe = self.pipe.as_ref().expect("Claude process created above");
-        if pipe.needs_initialize {
-            let request = initialize(&input.instructions, &pipe.subagents);
-            let answer = self.control(request).await?;
-            if !matches!(answer, wire::ReplyBody::Success { .. }) {
-                return Err(io::Error::other("Claude Code didn't reconnect."));
+        let ready = tokio::select! {
+            biased;
+            () = start_cancelled(&input.start_cancel, &mut stop) => Err(stopped()),
+            ready = self.prepare_turn(&input.instructions, &model, plan) => ready,
+        };
+        if let Err(error) = ready {
+            if self.keeps_working() {
+                // A previous turn owns background tasks on this pipe. The actor
+                // drains late replies by request ID. Reapply settings next turn.
+                self.configured = None;
+                if let Some(pipe) = &mut self.pipe { pipe.tools = None; }
+            } else if let Some(pipe) = self.pipe.take() {
+                let _ = pipe.stop().await;
+                self.tasks.gone();
             }
-            self.pipe.as_mut().ok_or_else(stopped)?.needs_initialize = false;
+            return Err(error);
         }
-        if self
-            .configured
-            .as_ref()
-            .is_none_or(|config| config.0 != model || config.1 != plan)
-        {
-            if let Err(error) = configure(self, &model, plan).await {
-                if let Some(pipe) = self.pipe.take() {
-                    let _ = pipe.stop().await;
-                    self.tasks.gone();
-                }
-                return Err(error);
-            }
-            self.configured = Some((model.clone(), plan));
-        }
-        self.tell_tools().await?;
         // A conversation it goes on with keeps the instructions it started with (until it's
         // summarized): what changed since is said ahead of the message, once. Not ahead of
         // Kuvo's own /compact, which goes as typed: the next message says it.
@@ -1903,6 +1914,9 @@ impl Actor {
             self.tasks.finish_completions();
             return Err(error);
         }
+        // Warm the picker once the message has gone. Starting another Claude Code
+        // before this one used to hold every cold first turn behind a full model scan.
+        self.models.discover(self.program.clone()).await;
         Ok(())
     }
 
@@ -2589,6 +2603,11 @@ impl Actor {
             .get("claudeWindow")
             .filter(|window| window["model"] == model)
             .and_then(|window| window["size"].as_u64());
+        // A fixed threshold only uses the window this conversation actually reported.
+        // Only Never needs a probe before the first message.
+        if matches!(choice, crate::session_view::Compaction::Never) && heard.is_none() {
+            let _ = self.models.refresh(self.program.clone()).await;
+        }
         let window = match heard {
             Some(size) => Some(size),
             None => match self.models.clone().heard_window(model).await {
@@ -2607,6 +2626,27 @@ impl Actor {
         // A probe of an alias can differ from the window its conversation is eventually given;
         // until that turn's own reading, let Claude apply its native window instead.
         Ok(Some(heard.map_or(chosen, |size| chosen.min(size.saturating_sub(33_000).max(1)))))
+    }
+
+    async fn prepare_turn(&mut self, instructions: &str, model: &ModelRef, plan: bool) -> io::Result<()> {
+        let pipe = self.pipe.as_ref().expect("Claude process created above");
+        if pipe.needs_initialize {
+            let request = initialize(instructions, &pipe.subagents);
+            let answer = self.control(request).await?;
+            if !matches!(answer, wire::ReplyBody::Success { .. }) {
+                return Err(io::Error::other("Claude Code didn't reconnect."));
+            }
+            self.pipe.as_mut().ok_or_else(stopped)?.needs_initialize = false;
+        }
+        if self
+            .configured
+            .as_ref()
+            .is_none_or(|config| &config.0 != model || config.1 != plan)
+        {
+            configure(self, model, plan).await?;
+            self.configured = Some((model.clone(), plan));
+        }
+        self.tell_tools().await
     }
 
     async fn launch(
@@ -2671,7 +2711,12 @@ impl Actor {
         pipe.program = Some(updates);
         let request = initialize(instructions, &pipe.subagents);
         self.pipe = Some(pipe);
-        match self.control(request).await {
+        let initialized = tokio::select! {
+            biased;
+            () = start_cancelled(cancel, stop) => Err(stopped()),
+            answer = self.control(request) => answer,
+        };
+        match initialized {
             Ok(wire::ReplyBody::Success {
                 pending_permission_requests,
                 ..

@@ -2557,7 +2557,8 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
   assert.ok(hasAgentSession(there, session));
 });
 
-test("a destination resumes a partial move after restarting", {
+for (const restart of ["destination", "source", "source with damaged staging"]) {
+test(`a ${restart} resumes a partial move after restarting`, {
   timeout: 50000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
@@ -2589,7 +2590,7 @@ test("a destination resumes a partial move after restarting", {
     return false;
   }));
   const sourceProcess = here.start(), targetProcess = there.start();
-  const [source, target] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
+  let [source, target] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await readyToMove(source, session, member);
   const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
@@ -2611,15 +2612,33 @@ test("a destination resumes a partial move after restarting", {
     assert.equal(move.stage, "copying");
     assert.ok(move.size > 0 && (move.sent ?? 0) <= move.size);
   }
-  await targetProcess.stop();
-  await until(() => !relay.has(to), "The stopped destination did not leave the relay");
-  const afterStop = relay.delivered.length;
-  const restarted = there.start();
-  await restarted.ready();
-  await until(() => announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers")
-    && toldAgain(here, member, incoming, afterStop), () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
-  release();
-  outgoing.send({ move: remaining });
+  let restarted;
+  if (restart === "destination") {
+    await targetProcess.stop();
+    await until(() => !relay.has(to), "The stopped destination did not leave the relay");
+    const afterStop = relay.delivered.length;
+    restarted = there.start();
+    await restarted.ready();
+    await until(() => announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers")
+      && toldAgain(here, member, incoming, afterStop), () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
+    release();
+    outgoing.send({ move: remaining });
+  } else {
+    await sourceProcess.stop();
+    await until(() => !relay.has(from), "The stopped source did not leave the relay");
+    if (restart !== "source") write(path.join(here.home, "run/moves", id, "bundle.tgz"), "damaged");
+    release();
+    const afterStop = relay.delivered.length;
+    restarted = here.start();
+    source = await restarted.ready();
+    await until(async () => {
+      const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
+      assert.notEqual(receipt.json?.state, "failed", receipt.text);
+      return receipt.json?.state === "done";
+    }, () => restarted.log() + targetProcess.log(), 25000);
+    const parts = outgoing.sent(afterStop).map(row => row.move).filter(move => move?.op === "part");
+    assert.deepEqual(parts.map(move => move.i), restart === "source" ? [1] : [0, 1]);
+  }
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + restarted.log());
   const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(receipt.json.state, "done", receipt.text);
@@ -2627,6 +2646,7 @@ test("a destination resumes a partial move after restarting", {
   assert.equal((await agentUsers(there, session))[0].text, said);
   assert.deepEqual(wakesOf(there.home, session).wakes.map(wake => wake.note), ["Later"]);
 });
+}
 
 test("a move carries replay evidence saved after the first offer", {
   timeout: 75000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
@@ -3041,6 +3061,28 @@ for (const reverse of [false, true]) {
     }
   });
 }
+
+test("move places preserves the reason a conversation cannot leave on its own", { timeout: 45000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("places-reasons"), there = await computer("places-peer");
+  const { member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const directory = path.join(here.home, "chats"), project = path.join(here.env.HOME, "website");
+  for (const folder of [directory, project]) fs.mkdirSync(folder, { recursive: true });
+  here.agents.seed("ses_main", { directory });
+  here.agents.seed("ses_project", { directory: project });
+  here.agents.seed("ses_side", { directory, metadata: { kuvo: { sideOf: "ses_main" } } });
+  here.agents.seed("ses_child", { directory, parent: "ses_main" });
+  const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
+  await readyToMove(source, "ses_main", member);
+  for (const id of ["ses_project", "ses_side", "ses_child", "ses_unknown"]) {
+    const places = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
+    const begin = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+    assert.equal(places.status, id === "ses_unknown" ? 404 : 409, places.text);
+    assert.equal(places.status, begin.status, begin.text);
+    assert.deepEqual(places.json, begin.json);
+  }
+});
 
 test("move destinations show the other computer and wait for a running turn", { timeout: 45000 }, async t => {
   const { computer, relay } = await agentBench(t);

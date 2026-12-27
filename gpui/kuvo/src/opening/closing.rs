@@ -163,7 +163,7 @@ impl Opening {
         bot_face::becomes(CHIEF, &closing.him.0, cx);
         self.before = Some((self.step, time.t));
         (self.step, self.since, self.from) = (Step::Closing, self.clock.now, None);
-        (self.hovered, self.at_keyboard, self.card) = (None, None, None);
+        self.list.update(cx, |list, _| list.close());
         if let Some(says) = self.jobs.as_ref().map(|jobs| jobs.read(cx).says()) {
             self.announce(says);
         }
@@ -212,7 +212,7 @@ impl Opening {
         let mut tiles = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
             if self.into_card(&row.key) {
-                tiles.push((row.id.clone(), lay.tile(ix).moved(0., scrolled), Some(self.tile(row, cx).words(cx).into_any_element())));
+                tiles.push((row.id.clone(), lay.tile(ix).moved(0., scrolled), Some(self.list.update(cx, |list, cx| list.words_of(row, cx)))));
             }
         }
         let told = Told { at, mid, time: time.clone(), tiles };

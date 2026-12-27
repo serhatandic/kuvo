@@ -22,15 +22,37 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A new sandbox that stopped while your main computer was away wakes to finish joining when the invitation arrives.
 - Kuvo keeps checking that a sandbox is gone after its provider accepts a deletion request, even if the account service restarts.
 - A late payment confirmation no longer starts a countdown to delete a renewing sandbox. Kuvo checks for the renewal as soon as its paid period ends.
+- A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
+
+- When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
+
+- A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
+- Kuvo remembers which project folders and Chats you folded in the sidebar on this computer, even after a restart.
+- A new session shows the chosen provider’s mark while it works. If the mark isn’t known yet, its space stays empty so a bot’s face never flashes there.
+- A bot’s face now sits beside its first line. The time appears under the message with Copy and Quote. The buttons no longer overlap message bubbles.
+- Long names now fit inside buttons. Point at a shortened browser tab title to see it in full. Tabs without a preview show the address and the site’s saved icon when available.
+- After Kuvo restarts or updates, an agent can keep using the Work Queue and its other tools, even in a conversation that was idle during the update.
+
+- Signing out in Accounts waits for the computer with the account to finish checking it. If it’s already signed out, the row goes away without an error.
+- A session asks the agent that started it again before it asks you. Agents can answer a single question without copying an ID and use short IDs when there are several.
+
+- The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
+- Long conversations use less memory while you read them and while a reply streams in.
+
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
+- On a new computer, Insights shows totals and rankings from your other computers without waiting for every call to copy. It says when figures are partial.
+
+- Removing Kuvo works again on a Mac where it stopped at “Operation not permitted”. If a removal can’t go on, Kuvo says in plain words what stays, starts again, and goes on from there when you choose Remove again.
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.
 - While Kuvo updates, your computers keep their places and last known versions, pinned bots stay put and a conversation says once when its computer is switching.
 - On a Windows computer, a chat in a project no longer says "Couldn't check this project". Outputs of a project and Mark All as Read for a project work there too. Settings also finds an MCP server's program there when its command is a full path.
+- An agent’s first message can get through while a computer starts or wakes up. Kuvo reconnects its tools as the disk becomes ready and no longer rereads whole programs in the background.
 - Opening the model picker during a background check no longer starts Codex twice to read its version.
 - In the terminal, Option on Mac and AltGr on Windows now type symbols such as `~` on a Turkish keyboard and `@` on a German one.
 - Your computers ask each other for usage history when you look at it. Closing Insights stops the next page from loading until you look again.
 - Closing Insights stops fast updates. Your computers still save each other’s new usage once a day in case you lose a computer or a rental ends.
 
+- Back brings you to your place in a chat with the same steps expanded. Kuvo keeps fewer unused editors in memory and keeps your drafts.
 - Reading a conversation on another computer uses less data. A command sends its output while you have its step open and stops when you close it.
 
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.
@@ -302,7 +324,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database, those of the Vault too, so moving a conversation from a computer that has done much begins sooner.
 - What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it. One asked for more than 30 days ago that Kuvo no longer knows of isn't done, and the agent is told so. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database, those of the Vault too, so moving a conversation from a computer that has done much begins sooner.
 - **Send Now** stops what the agent is doing and gives it your message right away again, with every coding agent, also while a command runs for minutes. In earlier betas it waited for the step, or on Antigravity for the whole answer. The conversation doesn’t say “Stopped” for it, and what else waits goes after it.
-- With an agent that can’t take a message partway through its answer (Antigravity), Return and the send button queue your message for after the run, in the order you wrote them, and the menu beside it offers just **Queue for After This Run** and **Send Now**. Kuvo used to promise “At its next step”. A message that waits there offers **Send Now** instead of Steer.
+- With an agent that can’t take a message partway through its answer (Antigravity), Return and the send button queue your message for after the run, in the order you wrote them. Kuvo used to promise “At its next step”. A message that waits there offers **Send Now** instead of Steer.
 - What waits in a conversation that was stopped goes in the order it came once it goes on, and what you or an agent queue after that goes behind it. One message its agent may already have no longer keeps all the others waiting. An agent that resumes a session is told whether its first message went, or what it still waits for.
 - Wake-ups and watches are kept safely in one place on each computer, and yours come along with the update. One that’s due while Kuvo updates or restarts goes once: it isn’t lost and doesn’t come twice. For the first minutes after this update, until Kuvo is sure that the new version works, they wait and can’t be changed. If those of one bot or session can’t be read, all others go on, that one says so, and it’s tried again by itself.
 - Kuvo’s databases, which hold your messages, wake-ups and settings, can only be read by your own account on a Mac or Linux computer, also those an earlier version made.

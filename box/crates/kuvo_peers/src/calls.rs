@@ -32,6 +32,8 @@ const RETRY_START: Millis = 5_000;
 const ANSWER_LIFE: Millis = 2 * DAY;
 const MAX_RULES: usize = 300;
 pub const FEATURE: &str = "work.elsewhere";
+/// Session news can ask for a receipt when the starter's turn ends.
+pub const ASK_TURN: &str = "work.elsewhere.ask-turn";
 /// Another model for a session there, and its paused queue resumed.
 pub const SWITCH_FEATURE: &str = "work.elsewhere.switch";
 
@@ -227,6 +229,11 @@ impl Request {
         }
     }
 
+    /// An id-less answer belongs only to the current live call.
+    fn unbound_answer(&self) -> bool {
+        self.tool == Tool::AnswerAsk && !self.args.contains_key("ask")
+    }
+
     fn allows(&self) -> bool {
         self.tool == Tool::AnswerAsk
             && self.args.get("decision").and_then(Value::as_str) == Some("allow")
@@ -344,7 +351,9 @@ impl Answer {
 pub enum Admission {
     Ready,
     Reject(String),
-    Permission(Permission),
+    /// Bind even an omitted or abbreviated ID to the ask that was checked. A new ask
+    /// arriving between inspection and application must never inherit an answer.
+    Ask { id: String, permission: Option<Permission> },
     Refused(Answer),
     Retry(String),
 }
@@ -596,6 +605,10 @@ impl Calls {
             abandoned: None,
         };
         kept::write_durable(&self.outgoing(&id), &queued)?;
+        if queued.call.unbound_answer() {
+            // The first send belongs to this process. A restart can't resume it.
+            self.tries.insert(id.as_str().into(), (now, 0));
+        }
         Ok(id)
     }
 
@@ -686,6 +699,17 @@ impl Calls {
                     earlier(&mut next, abandoned.saturating_add(life).saturating_add(1));
                 }
                 continue;
+            }
+            if call.call.unbound_answer() {
+                if !self.tries.contains_key(id.as_str()) || !online || state != PeerState::Online {
+                    self.remove(&id)?;
+                    continue;
+                }
+                // Never replay it on reconnect. A reply to the first send can
+                // still arrive and satisfy its waiter.
+                if call.sent_to.is_some() {
+                    continue;
+                }
             }
             let moved = matches!(home(&call.from), Home::Peer(_));
             let reason = if now.saturating_sub(call.at) > call.call.lifetime() {
@@ -1191,14 +1215,24 @@ impl Taken {
         if self.begun && !tool.goes_on() {
             return Ok(Answer::refused(CUT_SHORT));
         }
+        let mut resolved;
+        let mut call = call;
         match work.inspect(self.key, call).await.map_err(temporary)? {
             Admission::Reject(why) => return Err(NotDone { why, retry: false }),
             Admission::Retry(why) => return Err(again(why)),
             Admission::Refused(answer) => return Ok(answer),
-            Admission::Permission(check) if call.request.allows() => {
-                if let Some(answer) = check.refusal(&call.request.lead, call.made, self.now) {
-                    return Ok(answer);
+            Admission::Ask { id, permission } => {
+                if call.request.allows() {
+                    let Some(check) = permission else {
+                        return Ok(Answer::refused("That isn't a permission."));
+                    };
+                    if let Some(answer) = check.refusal(&call.request.lead, call.made, self.now) {
+                        return Ok(answer);
+                    }
                 }
+                resolved = call.clone();
+                resolved.request.args.insert("ask".into(), Value::String(id));
+                call = &resolved;
             }
             Admission::Ready if call.request.allows() => {
                 return Ok(Answer::refused(

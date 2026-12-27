@@ -1,4 +1,4 @@
-//! A bot's own chat: everything it wrote apart is a message, with its face and its time over it,
+//! A bot's own chat: everything it wrote apart is a message, with its face beside it and its time below,
 //! without what it did or what started it, and while it works there's the one live line. Through the real window, against the
 //! stand-in box.
 
@@ -127,14 +127,10 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
     bounds(cx, selector).is_some()
 }
 
-/// The rows its messages start at, each with its face and its time.
+/// The first visible part of each message has a face beside it.
 fn faces(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Vec<String> {
     let keys: Vec<String> = view.read_with(cx, |view, _| view.entries().iter().map(|entry| entry.key().to_owned()).collect());
-    keys.into_iter().filter(|key| {
-        let face = shown(cx, &format!("face-{key}"));
-        assert_eq!(face, shown(cx, &format!("message-time-{key}")) && !key.starts_with("you"), "{key}");
-        face
-    }).collect()
+    keys.into_iter().filter(|key| shown(cx, &format!("face-{key}"))).collect()
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
@@ -151,10 +147,38 @@ fn every_message_starts_at_the_bots_face(cx: &mut TestAppContext) {
     let composer = at(cx, "composer-card");
     assert_eq!(face.left(), composer.left(), "the face lines up with the composer");
     assert_eq!(answer.left(), face.right() + px(10.), "its words stand past it");
-    assert_eq!(time.left(), answer.left(), "in line with its time");
+    assert!((face.center().y - answer.top() - kuvo_ui::TextRole::Reading.line_height() / 2.).abs() <= px(1.));
+    assert!(time.left() >= at(cx, "message-quote-answer#1").right());
     assert_eq!(answer.right(), composer.right());
     assert_eq!(report.left(), answer.left());
-    assert!((face.center().y - time.center().y).abs() <= px(1.) && time.bottom() <= answer.top(), "level with its time, over the words");
+    assert!(time.top() > answer.bottom());
+}
+
+#[gpui::test]
+fn actions_clear_the_bubble_and_the_next_message(cx: &mut TestAppContext) {
+    use kuvo_ui::TextSize;
+    let (view, cx) = open(BOT, &two_turns(), false, cx);
+    for size in [TextSize::Small, TextSize::Default, TextSize::Large, TextSize::Larger] {
+        cx.update(|window, cx| { TextSize::set(size, cx); window.refresh(); });
+        cx.run_until_parked();
+        let rows = RowPositions::record(&view, cx);
+        let first = at(cx, "words-answer").top() + kuvo_ui::TextRole::Reading.line_height() / 2.;
+        assert!((at(cx, "face-answer#1").center().y - first).abs() <= px(1.));
+        assert!(at(cx, "message-time-you").right() <= at(cx, "message-copy-you").left());
+        for (body, key, next) in [("bubble-0", "you", "words-answer"), ("words-answer", "answer#1", "words-report"), ("words-report", "report#1", "composer-card")] {
+            let body = at(cx, body);
+            point(cx, body.center());
+            rows.check(cx);
+            for action in ["copy", "quote"] {
+                let button = at(cx, &format!("message-{action}-{key}"));
+                point(cx, button.center());
+                rows.check(cx);
+                assert!(button.top() >= body.bottom() + px(4.), "{size:?} {key}: {body:?}, {button:?}");
+                assert!(button.bottom() + px(4.) <= at(cx, next).top());
+            }
+        }
+    }
+    cx.update(|_, cx| TextSize::set(TextSize::Default, cx));
 }
 
 /// Neither what it did, nor what came to it, nor what it sent on: not in the chat, nor under a
@@ -388,8 +412,8 @@ fn pointing(session: &str, cx: &mut TestAppContext) {
         assert!(changed.next().now_or_never().is_none(), "the chat kept redrawing at {y:?}");
         y += px(1.);
     }
-    if session == BOT {
-        // The bot's MessageActions stay in the tab order without the pointer.
+    {
+        // In either chat the actions stay in the tab order without the pointer.
         point(cx, away);
         cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx));
         for key in ["shift-tab", "shift-tab", "enter"] {
@@ -567,6 +591,8 @@ fn what_went_wrong_stays_in_view(cx: &mut TestAppContext) {
     let (view, cx) = open(BOT, &[you("you", 90_000.), failed, end], false, cx);
     assert!(at(cx, "words-now").size.height >= px(20.), "why it stopped");
     assert!(!shown(cx, "ended-end"), "said once");
+    let key = faces(&view, cx).pop().unwrap();
+    assert!(at(cx, &format!("message-time-{key}")).top() > at(cx, "words-now").bottom());
     assert!(!shown(cx, "tool-now:0"));
     assert_eq!(faces(&view, cx).len(), 1);
 }
@@ -671,6 +697,7 @@ fn everything_it_wrote_apart_is_a_message_with_its_time(cx: &mut TestAppContext)
     let all = busy();
     let (view, cx) = open(BOT, &all[..4], true, cx);
     assert_eq!(faces(&view, cx), ["drafts", "verdict", "out"], "while it works");
+    assert!(shown(cx, "message-time-drafts") && !shown(cx, "message-copy-drafts"), "a picture on its own");
     let line = at(cx, "entry-working");
     assert!(at(cx, "words-out").bottom() + px(20.) <= line.top() + px(1.), "the line of what it's doing is under the last");
 
@@ -678,8 +705,9 @@ fn everything_it_wrote_apart_is_a_message_with_its_time(cx: &mut TestAppContext)
     assert_eq!(faces(&view, cx), ["drafts", "verdict", "out", "light"], "and after");
     let apart = |cx: &mut VisualTestContext, words: &str, next: &str| at(cx, &format!("face-{next}")).center().y - px(11.) - at(cx, words).bottom();
     for (one, next) in [("words-verdict", "out"), ("words-out", "light")] {
-        assert!((apart(cx, one, next) - px(24.)).abs() <= px(1.), "{one}: {:?}", apart(cx, one, next));
+        assert!((apart(cx, one, next) - px(32.)).abs() <= px(1.), "{one}: {:?}", apart(cx, one, next));
     }
+    assert!(shown(cx, "message-time-answer") && !shown(cx, "message-time-light"), "one time, under the words");
     assert!(!shown(cx, "face-answer") && at(cx, "words-answer").top() > at(cx, "face-light").bottom(), "pictures and their words are one");
 
     // Copy is of the one message.
@@ -711,9 +739,10 @@ fn what_it_said_stays_as_its_next_words_come(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(faces(&view, cx), ["on", "answer"]);
+    assert!(shown(cx, "message-time-answer"));
     assert!(shown(cx, "message-copy-on") && !shown(cx, "message-copy-answer"), "one that's still coming can't be copied");
     let gap = at(cx, "face-answer").center().y - px(11.) - at(cx, "words-on").bottom();
-    assert!((gap - px(24.)).abs() <= px(1.), "{gap:?}");
+    assert!((gap - px(32.)).abs() <= px(1.), "{gap:?}");
 }
 
 /// One from another day says so, and in a narrow window it keeps to its line.
@@ -727,8 +756,9 @@ fn a_message_from_another_day_says_so(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(420.), px(700.)));
     cx.run_until_parked();
     let narrow = at(cx, "message-time-answer");
-    assert_eq!(narrow.size, before.size);
-    assert!(narrow.bottom() <= at(cx, "words-answer").top());
+    assert_eq!(narrow.size.height, before.size.height);
+    assert!(narrow.top() > at(cx, "words-answer").bottom());
+    assert!(narrow.right() <= at(cx, "entry-answer").right());
 }
 
 /// Held with nothing in it but what others told it, the queue says so on one line, with Resume.
