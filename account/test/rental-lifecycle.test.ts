@@ -2,7 +2,7 @@
 // The guest registers and its owner confirms the join. Peer enrollment runs in rust-rental.test.mjs.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { boat, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, HOUR, mail, MINUTE, minuteJob, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
+import { boat, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, HOUR, mail, MINUTE, minuteJob, pay, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -306,4 +306,29 @@ it("a failed renewal leaves three days to export the sleeping disk and payment r
   assert.equal(r.machine.state, "ready");
   assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
   assert.equal((await r.subscription()).sandbox.computerKey, r.computerKey);
+});
+
+for (const reason of ["late renewal", "resubscription"]) it(`a ${reason} cannot reopen work while the provider still saves the disk`, async () => {
+  const r = await joined();
+  boat().stopState = "ready"; // Stop accepted. The snapshot is still being made.
+  if (reason === "late renewal") clock.at = creem().sub(r.subscriptionId).periodEnd;
+  else await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  await minuteJob();
+  assert.ok(boat().calls.some(c => c.path.endsWith("/stop")));
+  if (reason === "late renewal") await deliver(creem().renew(r.subscriptionId));
+  else {
+    const hold = await call("POST", "/v1/holds", { token: r.token, body: { plan: "starter", billing: "monthly", resubscribe: r.sandboxId } });
+    assert.equal(hold.status, 201, hold.text);
+    await pay(hold.json.checkoutUrl);
+  }
+  assert.equal((await r.own("wake")).status, 202);
+  await minuteJob();
+  assert.equal((await r.read()).phase, "stopping", "a running read is still the old guest");
+  assert.equal(boat().calls.some(c => c.path.endsWith("/resume")), false);
+  r.machine.state = "archived";
+  await restart();
+  await minuteJob();
+  assert.equal((await r.read()).phase, "starting");
+  assert.equal(r.machine.state, "ready");
+  assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 1);
 });

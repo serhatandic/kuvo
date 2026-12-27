@@ -563,9 +563,17 @@ export class Rentals {
     // even once the computer it hands over to says it holds main, so that it hears that one took
     // over and what it wrote reaches it. It's started only while it's still kept for main.)
     const handingOver = phase === "export" && row.handover_until !== null && row.handover_until > now && provider.wake !== undefined;
+    if (row.phase === "stopping" && info.state !== "stopped" &&
+        (info.state !== "running" || !row.retry_at || row.retry_at > now || handingOver)) return;
     if (info.state === "running" && provider.capabilities.sleep && !handingOver) {
+      // Payment can arrive during the snapshot. Fence the old guest even if
+      // renewal, resubscription or a restart intervenes before the next read.
+      this.update(id, "phase='stopping', ready_to_stop=0");
       await provider.sleep!(row.machine_id);
-      this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL");
+      this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL, retry_at=0");
+      if ((await provider.inspect(row.machine_id)).state !== "stopped") return;
+      this.update(id, "stopped_at=?, phase=?", now, phase);
+      return;
     } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
       await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
       this.update(id, "stopped_at=NULL");
@@ -588,7 +596,7 @@ export class Rentals {
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
     if (paid && row.ended_at !== null) {
-      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase='failed' THEN phase ELSE 'sleeping' END");
+      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase IN ('failed','stopping') THEN phase ELSE 'sleeping' END");
       row = this.row(id);
     }
     // A renewing plan past its last known period may already have renewed.

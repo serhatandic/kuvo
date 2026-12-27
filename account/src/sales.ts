@@ -292,7 +292,7 @@ export function recordSale(deps: Deps, holdId: string): Sale {
     );
     if (revived) {
       // Its export window is over: the rental is paid again, and its next look wakes it on demand.
-      deps.db.run("UPDATE rentals SET ended_at = NULL, reminder_day = -1, phase = 'sleeping' WHERE sandbox_id = ?1", revived.id);
+      deps.db.run("UPDATE rentals SET ended_at = NULL, reminder_day = -1, phase = CASE WHEN phase='stopping' THEN phase ELSE 'sleeping' END WHERE sandbox_id = ?1", revived.id);
       deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
       return { sandboxIds: [revived.id], overCapacity: revived.over_capacity === 1 };
     }

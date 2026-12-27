@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Paying again while a sandbox stops now waits for its files to finish saving before work can resume.
 - Time spent retrying a payment no longer uses up the three days to export your sandbox.
 - If new sandboxes keep disappearing before joining, Kuvo stops after three attempts and starts the same refund process as for other setup failures.
 - A sandbox can wake again if the account service restarted just as it was going to sleep.
