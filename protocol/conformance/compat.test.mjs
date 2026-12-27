@@ -468,6 +468,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     write(path.join(home, "group_chats/group_chat_wait/group_chat.json"),
       readFileSync(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url)));
     write(path.join(home, "group_chats/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
+    write(path.join(home, "run/group-chats-away.json"), JSON.stringify({ since: 1790000000000, online: true }));
     write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
     write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
       id: "sample", original: "sample.txt", until: 4102444800000, signature: "unverified",

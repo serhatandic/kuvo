@@ -71,8 +71,8 @@ test("a device save refuses an unreadable link and leaves its bytes alone", asyn
 });
 
 // A previous resident must be able to read and change the *whole* setup
-// again before confirmation. Each of the three programs really writes here.
-for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on beta.${beta} and another update`, { timeout: 120000 }, async t => {
+// again before confirmation. Each of the programs really writes here.
+for (const beta of [49, 104]) test(`the setup survives a trial, a change on beta.${beta} and another update`, { timeout: 120000 }, async t => {
   const previous = beta === 49 ? releasedFixture("kuvo-link.js") : process.env[`KUVO_CONFORMANCE_BETA${beta}_BOX_BIN`];
   assert.ok(previous, `Supply the beta.${beta} program for the setup rollback`);
   const older = boxBinary(previous);

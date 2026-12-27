@@ -2016,6 +2016,25 @@ test("the Mac installer waits for a live move", async t => {
   assert.equal(status.verb, "new");
 });
 
+/** Chooses in the Settings of an app from before: this Mac may sleep, and agents ask first. */
+function chooseInApp(app) {
+  const preferences = path.join(app.home, "Library/Preferences", path.basename(app.S) + ".plist");
+  if (!fs.existsSync(preferences)) {
+    fs.mkdirSync(path.dirname(preferences), { recursive: true });
+    assert.equal(spawnSync("/usr/bin/plutil", ["-create", "binary1", preferences], { timeout: 10000 }).status, 0);
+  }
+  for (const [name, kind, value] of [["keepsAwake", "-bool", "NO"], ["toolApproval", "-string", "askFirst"]]) {
+    const changed = ["-replace", "-insert"].some(verb => spawnSync("/usr/bin/plutil", [verb, name, kind, value, preferences], { timeout: 10000 }).status === 0);
+    assert.ok(changed, name + " couldn't be chosen");
+  }
+}
+
+/** What `chooseInApp` chose, as a computer has it. */
+async function chosenOn(record) {
+  const [work, approval] = [(await request(record, "GET", "kuvo/work/settings", undefined, headers)).json, (await request(record, "GET", "kuvo/approval", undefined, headers)).json];
+  return [work?.keepsAwake, approval?.default, approval?.fullAccess];
+}
+
 // An app's signed legacy repair runs the stored bridge's own installer on
 // the released app home. Only the OS launcher and the public feed/key are
 // substituted in this disposable account; the bridge and candidate run as shipped.
@@ -2038,16 +2057,7 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
     fs.rmSync(path.join(app.bundle, "Contents/MacOS/kuvo-keys"));
     const original = fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8");
     const originalLink = fs.readFileSync(path.join(app.S, "phone-link.json"));
-    // What was chosen in that app's Settings.
-    const preferences = path.join(app.home, "Library/Preferences", path.basename(app.S) + ".plist");
-    if (!fs.existsSync(preferences)) {
-      fs.mkdirSync(path.dirname(preferences), { recursive: true });
-      assert.equal(spawnSync("/usr/bin/plutil", ["-create", "binary1", preferences], { timeout: 10000 }).status, 0);
-    }
-    for (const [name, kind, value] of [["keepsAwake", "-bool", "NO"], ["toolApproval", "-string", "askFirst"]]) {
-      const changed = ["-replace", "-insert"].some(verb => spawnSync("/usr/bin/plutil", [verb, name, kind, value, preferences], { timeout: 10000 }).status === 0);
-      assert.ok(changed, name + " couldn't be chosen");
-    }
+    chooseInApp(app);
     const media = path.join(root, "bridge-media");
     fs.mkdirSync(media);
     fs.copyFileSync(bridge.archive, path.join(media, path.basename(bridge.archive)));
@@ -2200,11 +2210,7 @@ esac
           .json?.data?.sessions?.find(row => row.session === "ses_bridge_usage")?.processed === 130;
         return until(calls, () => "Insights doesn't show what the log says: " + answer?.status + " " + answer?.text?.slice(0, 3000) + "\n" + log(), 30000);
       };
-      const chosenThere = async record => {
-        const [work, approval] = [(await request(record, "GET", "kuvo/work/settings", undefined, headers)).json, (await request(record, "GET", "kuvo/approval", undefined, headers)).json];
-        return [work?.keepsAwake, approval?.default, approval?.fullAccess];
-      };
-      assert.deepEqual(await chosenThere(old), [false, "askFirst", false]);
+      assert.deepEqual(await chosenOn(old), [false, "askFirst", false]);
       const runningSession = "ses_bridge_turn", pausedSession = "ses_bridge_waits";
       // (The bridge's installer made the agents' folder anew, so its sign-in is given again.)
       agents.signIn();
@@ -2249,7 +2255,7 @@ esac
       const missing = await request(current, "GET", route, undefined, headers);
       assert.equal(missing.status, 404, missing.text);
       for (const [file, bytes] of files) assert.deepEqual(fs.readFileSync(file), bytes, path.relative(queue, file));
-      assert.deepEqual(await chosenThere(current), [false, "askFirst", false]);
+      assert.deepEqual(await chosenOn(current), [false, "askFirst", false]);
       const waitsHere = await waiting(current);
       assert.deepEqual([waitsHere.paused, waitsHere.waiting?.map(row => [row.id, row.text])], [true, [[waits.id, waits.text]]], JSON.stringify(waitsHere));
       assert.ok(!agents.prompts().some(text => text.includes(waits.text)), "a message of a paused conversation went by itself");
@@ -2329,6 +2335,13 @@ test("kuvo-install creates a new Mac home and moves the released homes", { timeo
     await generateRelease(tag, fixture);
     t.diagnostic(`${tag} golden home generated in ${Math.round(performance.now() - start)} ms`);
     const app = readJSON(path.join(fixture, "app-world.json"));
+    // Besides its conversations: a bot, a message that waits in the bot's, and what was chosen in Settings.
+    const bot = "bot_installer", talk = "ses_installer_bot", waits = { id: "msg_installerWaits", text: "Waits through the move" };
+    write(path.join(app.S, "bots", bot, "bot.json"), encode({ kuvo: 1, id: bot, name: "Garden" }));
+    write(path.join(app.S, "bots", bot, "session"), talk);
+    seedSession(app.S, talk);
+    write(path.join(app.S, "agents/sessions", talk, "agent.json"), encode({ inbox: [{ ...waits, files: [], delivery: "queue" }], threads: {} }));
+    chooseInApp(app);
     const media = path.join(fixture, "media");
     const tree = path.join(media, "files");
     fs.cpSync(app.release, tree, { recursive: true, preserveTimestamps: true });
@@ -2519,6 +2532,17 @@ esac
       assert.equal(info.status, 200, info.text);
       assert.equal(ready.password, "installed-fixture");
       t.diagnostic(`${tag} installed keeper answered in ${Math.round(performance.now() - serving)} ms`);
+      const get = async route => (await request(ready, "GET", route, undefined, headers)).json;
+      assert.deepEqual(await chosenOn(ready), [false, "askFirst", false]);
+      const row = (await get("kuvo/bots")).bots?.find(row => row.id === bot);
+      assert.deepEqual([row?.name, row?.session], ["Garden", talk]);
+      const queue = await until(async () => {
+        const said = await get(`kuvo/sessions/${talk}/queue?items=1`);
+        return said?.items?.length && said;
+      }, "the message that waited isn't there");
+      assert.deepEqual(queue.items.map(item => item.id), [waits.id], JSON.stringify(queue));
+      const listed = Object.values((await get("kuvo/sessions/list")).sessions).map(row => row.title);
+      for (const title of ["chat", "chat (fork #1)", "git edit", "in worktree", "plain", "Claude fixture"]) assert.ok(listed.includes(title), `${title}: ${listed}`);
     } finally {
       await resident.stop();
     }

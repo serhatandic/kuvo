@@ -49,6 +49,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Personalities | `changePersonalities` | `machine/bots/personalities.json` | Preserved library and list answer |
 | Time zone | `setZone` | `machine/box/time-zone.json` | Preserved zone setting |
 | Choices for every computer | Synthetic local choices saved before sharing | `machine/box/choices-before.json` | Preserved original choices |
+| Last online with a group chat’s part | Synthetic note of a computer that has none | `machine/run/group-chats-away.json` | Cleared: it has no part of a chat elsewhere |
 | Pinned bots and group chats | Pins in the current database | `machine/box/settings.db` | Places and what isn't known kept |
 | Vault key wrapper | `makeVault` | `machine/box/vault/key.json` | Preserved key wrapper |
 | Vault integrity records | `addItem`, `setGrant` | `machine/box/vault/grants.json` | Preserved authenticated grant |
