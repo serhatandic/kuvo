@@ -45,6 +45,10 @@ pub trait Host: Send + Sync {
     fn left(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
         false
     }
+    /// Whether the computer that has this part stops it once it's called off, even after it began.
+    fn calls_off(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
+        false
+    }
     /// What the person said or gave in the turn that opened or planned this chat, or what the parts
     /// of the result being written come from.
     fn wishes(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {

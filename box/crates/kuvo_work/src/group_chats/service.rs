@@ -174,7 +174,11 @@ impl GroupChats {
             return Err(GroupChatError::Missing);
         }
         let _verified = self.prepare_work(&group_chat, &c).await?;
+        let ends = matches!(&c, Command::Tool(ToolCall { tool: GroupChatTool::GroupChatPart(_), .. }) | Command::Client { command: ClientCommand::Stop(_), .. });
         let outcome = self.0.actor.submit(group_chat.clone(), c, self.now()).await?;
+        if ends {
+            self.call_off_parts(&group_chat);
+        }
         let mut watching = self.0.watching.lock().unwrap();
         if !watching.contains(&group_chat) {
             match self.0.actor.watch(&group_chat) {
