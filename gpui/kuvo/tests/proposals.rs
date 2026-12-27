@@ -620,3 +620,71 @@ fn a_skills_script_can_be_read_before_its_added(cx: &mut TestAppContext) {
     desk.click("proposal-more");
     assert!(!desk.shows("proposal-file:scripts/collect.sh"));
 }
+
+/// Why the agent asks is one quiet line under the card's own, before its details: two lines at
+/// most, all of it on hover with whose words they are. Without one the card is as it was.
+#[gpui::test]
+fn a_cards_reason_is_a_quiet_line_apart_from_the_cards_own(cx: &mut TestAppContext) {
+    const LONG: &str = "The checkout tests need a clean copy of the shop, because the one you work in has changes that make two of them fail, and I can’t tell those apart from the failures you asked me to look for since Friday.";
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let kinds = [
+        ("project", None), ("move", Some(Proposal::Move)), ("setting", Some(Proposal::Setting)), ("job", Some(Proposal::BotJob)), ("bot", Some(Proposal::Bot)),
+        ("team", Some(Proposal::BotTeam)), ("delete", Some(Proposal::BotDelete)), ("skill", Some(Proposal::SkillFrom)), ("service", Some(Proposal::ServiceCommand)), ("report", Some(Proposal::Report)),
+    ];
+    for width in [560., 1200.] {
+        desk.cx.simulate_resize(size(px(width), px(820.)));
+        for (kind, which) in kinds {
+            let frame = if which.is_some() { "proposal" } else { "ask" };
+            let mut take = |desk: &mut Desk, why: Option<&str>| {
+                let mut card = which.map_or_else(|| kuvo::stand_in::project_ask(false), |which| ask(which, CHAT));
+                card["session"] = json!(CHAT);
+                if let Some(proposal) = card.get_mut("proposal").and_then(Value::as_object_mut) { proposal.remove("reason"); }
+                if !card["shown"].is_object() { card["shown"] = json!({}); }
+                if let Some(why) = why { card["shown"]["why"] = json!(why); }
+                desk.stand_in.set_asks(CHAT, vec![card]);
+                desk.read();
+                let reason = desk.at(&format!("{frame}-reason"));
+                (reason, desk.at(&format!("{frame}-line")).unwrap(), desk.at(frame).unwrap())
+            };
+            let (none, _, plain) = take(&mut desk, None);
+            assert_eq!(none, None, "{kind} at {width}");
+            let mut lines = Vec::new();
+            for why in ["It stays on.", "İzmir’deki bilgisayar gece de açık.", "يبقى قيد التشغيل", LONG] {
+                let (reason, line, card) = take(&mut desk, Some(why));
+                let reason = reason.unwrap_or_else(|| panic!("{kind} at {width}: {why}"));
+                assert!(reason.top() > line.bottom() && reason.left() >= card.left() && reason.right() <= card.right(), "{kind} at {width}: {reason:?} in {card:?}");
+                if let Some(body) = desk.at(&format!("{frame}-body")) {
+                    assert!(body.top() >= reason.bottom(), "{kind} at {width}: before its details");
+                }
+                lines.push(reason.size.height);
+            }
+            assert!(lines[..3].iter().all(|height| *height == lines[0]) && lines[3] == lines[0] * 2., "{kind} at {width}: {lines:?}");
+            assert_eq!(take(&mut desk, None).2, plain, "{kind} at {width}: as it was");
+        }
+    }
+
+    // All of it as the pointer rests there.
+    let mut card = ask(Proposal::Move, CHAT);
+    card["proposal"]["reason"] = json!(LONG);
+    desk.stand_in.set_asks(CHAT, vec![card]);
+    desk.read();
+    let reason = desk.at("proposal-reason").unwrap();
+    desk.cx.simulate_mouse_move(reason.center(), None, Modifiers::default());
+    desk.cx.run_until_parked();
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.cx.run_until_parked();
+    let tip = desk.at(&format!("tooltip-Claude Code says: {LONG}")).expect("all of it");
+    assert!(tip.left() >= px(0.) && tip.right() <= px(1200.) && tip.size.height > reason.size.height, "{tip:?}");
+
+    // A card whose line has the agent's words already says them once.
+    // (The pointer goes first: a card under it stays.)
+    desk.cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+    desk.cx.run_until_parked();
+    let mut card = kuvo::stand_in::redis_permission();
+    card["session"] = json!(CHAT);
+    card["shown"] = json!({ "why": "The rate limits need one counter" });
+    desk.stand_in.set_asks(CHAT, vec![card]);
+    desk.read();
+    assert!(desk.shows("ask-line") && !desk.shows("ask-reason"));
+}

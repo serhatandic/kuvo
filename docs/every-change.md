@@ -49,7 +49,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
 
-- Bots and sessions can now say why they need a project, a limit reset, a job change, a sign-in or a problem report when they ask for approval.
+- When a bot or session asks for approval, the card shows its reason in its own words. They can now give one for a project, a limit reset, a job change, a sign-in or a problem report too.
 - A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
 - Moving a bot or session that’s on another computer works as soon as its conversation opens. Before, right after Kuvo started, the menu could say that computer couldn’t be reached.
 - Kuvo remembers which project folders and Chats you folded in the sidebar on this computer, even after a restart.

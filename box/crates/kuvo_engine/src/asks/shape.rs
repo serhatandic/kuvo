@@ -75,6 +75,16 @@ fn one_line(why: &str) -> Option<String> {
     Some(short)
 }
 
+/// Whether `text` has all of `why` in it, word for word but for case and punctuation.
+fn says(text: &str, why: &str) -> bool {
+    let words = |text: &str| {
+        let words = text.to_lowercase().replace(|c: char| !c.is_alphanumeric(), " ");
+        words.split_whitespace().map(|word| format!(" {word}")).collect::<String>() + " "
+    };
+    let why = words(why);
+    !why.trim().is_empty() && words(text).contains(&why)
+}
+
 /// `card` with its whole `shown`. `waits`: whether work stands still until it's answered.
 pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker, waits: bool) {
     let mut shown = match card.get_mut("shown").map(Value::take) {
@@ -83,7 +93,10 @@ pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker, waits: bool) {
     };
     // A detail or a warning keeps its own line. Never repeat it as the agent's reason.
     let why = shown.get("why").and_then(Value::as_str).and_then(one_line).filter(|why| {
-        let repeats = |text: &Value| text.as_str() == Some(why.as_str());
+        // (Where the reason has a line of its own, the card's words said a little differently are
+        // no reason either.)
+        let own = shown.contains_key("line");
+        let repeats = |text: &Value| text.as_str().is_some_and(|text| text == why || own && says(text, why));
         !repeats(&card["command"])
             && !card["resources"].as_array().is_some_and(|all| all.iter().any(repeats))
             && !["title", "line", "note"].iter().any(|key| shown.get(*key).is_some_and(repeats))
@@ -199,8 +212,12 @@ mod tests {
             card["shown"].take()
         };
         let plain = shown(Value::Null);
-        for repeated in ["Delete Scout?", "This can’t\n be undone.", "Its chats go too.", "  “ ” "] {
+        for repeated in ["Delete Scout?", "This can’t\n be undone.", "Its chats go too.", "  “ ” ", "delete scout", "Its chats go too"] {
             assert_eq!(shown(json!(repeated)), plain);
+        }
+        // (Part of a word, or more than the card says, is a reason.)
+        for why in ["Its chat", "Delete Scout, its work is done.", "👍"] {
+            assert_eq!(shown(json!(why))["why"], why);
         }
         let mut with = shown(json!("“The trial\r\nis over.\u{202e}”"));
         assert_eq!(with.as_object_mut().unwrap().remove("why"), Some(json!("The trial is over.")));

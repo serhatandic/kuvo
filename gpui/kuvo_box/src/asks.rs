@@ -98,6 +98,9 @@ pub struct Shown {
     /// Who asks and why, or what it is, under the title.
     #[serde(default)]
     pub line: Option<String>,
+    /// The asker's own words for why, whether or not `line` has them already ([`Shown::reason`]).
+    #[serde(default)]
+    pub why: Option<String>,
     /// How to draw the card. An unknown subject gets the plain icon and the usual actions.
     pub about: String,
     /// Something stands still until it's answered.
@@ -124,6 +127,14 @@ pub struct Shown {
     pub yes: Option<String>,
     #[serde(default)]
     pub no: Option<String>,
+}
+
+impl Shown {
+    /// The asker's reason, where the card's line doesn't say it already.
+    pub fn reason(&self) -> Option<&str> {
+        let why = self.why.as_deref().map(str::trim).filter(|why| !why.is_empty())?;
+        (!self.line.as_deref().is_some_and(|line| line.contains(why))).then_some(why)
+    }
 }
 
 /// A session, by its id and its title.
@@ -1109,5 +1120,21 @@ mod shown_tests {
         assert_eq!(now.from.unwrap().provider.as_deref(), Some("codex-cli"));
         ask["shown"] = json!({ "title": 4 });
         assert_eq!(read(ask).title, "Allow running this command?");
+    }
+
+    /// A reason is said once: on a line of its own only where the card's line is about something else.
+    #[test]
+    fn a_reason_the_line_already_says_isnt_said_again() {
+        let reason = |line: Value, why: Value| {
+            let ask = json!({ "id": "per", "kind": "permission", "session": "ses", "title": "Go on?", "choices": [],
+                "shown": { "title": "Go on?", "about": "folder", "waits": false, "line": line, "why": why } });
+            read(ask).reason().map(str::to_owned)
+        };
+        assert_eq!(reason(json!("From MacBook"), json!("The tests take an hour.")).as_deref(), Some("The tests take an hour."));
+        assert_eq!(reason(json!("Mira says: “The tests take an hour.”"), json!("The tests take an hour.")), None);
+        assert_eq!(reason(json!("In Uploads: Mira says: “It’s İzmir”"), json!("It’s İzmir")), None);
+        for none in [Value::Null, json!(""), json!("  ")] {
+            assert_eq!(reason(json!("From MacBook"), none), None);
+        }
     }
 }
