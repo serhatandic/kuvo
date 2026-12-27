@@ -181,7 +181,11 @@ export class BoatClient {
       const answer = await this.request("GET", `/sandboxes?${query}`);
       if (!Array.isArray(answer.sandboxes)) throw new Error("Boat list without sandboxes");
       // A cancelled machine is deleted for good: it is no rental's machine any more.
-      matches.push(...answer.sandboxes.map(machineIn).filter((m: Machine) => m.labels?.["kuvo-rental"] === rental && m.state !== "cancelled"));
+      for (const item of answer.sandboxes) {
+        const machine = machineIn(item);
+        if (machine.labels?.["kuvo-rental"] !== rental) throw new Error("Inconsistent Boat label lookup");
+        if (machine.state !== "cancelled") matches.push(machine);
+      }
       const next = answer.pageInfo?.hasMore === true ? answer.pageInfo.nextCursor : null;
       if (answer.pageInfo?.hasMore === false) break;
       if (typeof next !== "string" || !next) throw new Error("Incomplete Boat page");

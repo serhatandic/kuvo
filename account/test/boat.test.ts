@@ -237,6 +237,14 @@ describe("boat client", () => {
     } finally { boat.pageSize = 200; }
   });
 
+  it("an incomplete filtered page is never evidence that a lost create made nothing", async () => {
+    await client.create("sbx_partial", "small", 60, "claim", "https://broker.test/", "sbx_partial.1");
+    boat.omitListLabels = true;
+    try { await assert.rejects(client.find("sbx_partial")); }
+    finally { boat.omitListLabels = false; }
+    assert.ok(await client.find("sbx_partial"));
+  });
+
   it("reads boat's error body and Retry-After, and a refused start pauses sales", async () => {
     boat.failNext = { prefix: "/sandboxes", status: 429, code: "rate_limited", retryAfter: 17 };
     const error = await client.create("sbx_limited", "small", 60, "claim", "https://broker.test/", "sbx_limited.1").catch((e) => e);

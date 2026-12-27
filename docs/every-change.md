@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo keeps checking a sandbox whose creation was interrupted if its provider returns an incomplete list.
 - An older Kuvo that cannot open a sealed sandbox export is refused the download so it cannot report unreadable files as verified.
 - Paying again while a sandbox stops now waits for its files to finish saving before work can resume.
 - Time spent retrying a payment no longer uses up the three days to export your sandbox.

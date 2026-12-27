@@ -112,6 +112,7 @@ export class FakeBoat {
   wrongCreateReply = false;
   refuseAfterCreate = false;
   hideMachines = false;
+  omitListLabels = false;
   /** Sandboxes per list page (boat's default is 100, at most 200). */
   pageSize = 200;
   /** The next call to a path starting with `prefix` fails with boat's error body. */
@@ -227,7 +228,7 @@ export class FakeBoat {
       const from = Number(url.searchParams.get("cursor") ?? 0);
       const page = all.slice(from, from + this.pageSize);
       const more = from + this.pageSize < all.length;
-      return reply(200, { ...sample("list-sandboxes.200"), sandboxes: page.map(shown), pageInfo: { nextCursor: more ? String(from + this.pageSize) : null, hasMore: more, limit: this.pageSize } });
+      return reply(200, { ...sample("list-sandboxes.200"), sandboxes: page.map(m => this.omitListLabels ? { ...shown(m), labels: {} } : shown(m)), pageInfo: { nextCursor: more ? String(from + this.pageSize) : null, hasMore: more, limit: this.pageSize } });
     }
     if (url.pathname === "/sandboxes" && method === "POST") {
       const id = `bx_${++this.made}`;
