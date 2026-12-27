@@ -266,7 +266,7 @@ impl Workspace {
     pub(super) fn update_content_visibility(&mut self, cx: &mut Context<Self>) {
         let visible = self.front && self.window_visible
             && cx.try_global::<crate::at_computer::Screen>().is_none_or(|screen| screen.visible)
-            && !self.client.gate().is_held() && self.first_run().is_none();
+            && !self.client.gate().is_held() && !self.holds_app_back(cx);
         if let Some(view) = self.conversation() {
             let on = visible && self.area == Area::Sessions && self.sessions_page().is_none();
             view.update(cx, |view, cx| view.set_visible(on, cx));
