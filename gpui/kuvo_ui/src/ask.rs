@@ -394,7 +394,10 @@ impl RenderOnce for AskFrame {
                 .px(SIDE)
                 .pb(space::S3)
                 .when(bands, |d| d.pt(space::S2))
-                .child(div().pb(space::S0_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(label))
+                .child({
+                    let selector = named(&format!("label-{label}"));
+                    div().debug_selector(move || selector).pb(space::S0_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(label)
+                })
                 .child(div().text_ui(TypeSize::Small).text_color(c.text).child(text))
                 .into_any_element(),
             Part::Asked(question, answer) => div()

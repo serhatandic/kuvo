@@ -428,6 +428,11 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
         kept["changes"] = json!([]);
         kept["words"] = json!("Created. They’re starting on their jobs.");
         kept["rows"] = json!(made);
+    } else if added && proposal["accept"] == "Change Job" {
+        // (As its box keeps it: asked in the card's own words, with both jobs.)
+        for part in ["title", "line"] { kept[part] = ask["shown"][part].clone(); }
+        kept["words"] = json!("Job changed");
+        kept["open"] = json!("bot:bot_scout");
     } else if added && proposal["kind"] == "bot" {
         kept["changes"] = json!([]);
         kept["line"] = json!("Every Monday at 09:00, on studio-mini");

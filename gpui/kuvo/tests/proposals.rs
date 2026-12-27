@@ -98,9 +98,9 @@ fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
     assert!(desk.shows("composer-card") && !desk.shows("proposal-waits"));
     // It's read first, as it will look; Edit Text makes its texts fields.
     assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-description"));
-    let folded = desk.at("proposal-body").unwrap().size.height;
+    let folded = desk.at("proposal-instructions-fold").unwrap().top();
     desk.click("proposal-instructions-fold");
-    assert!(desk.at("proposal-body").unwrap().size.height > folded, "all of its lines");
+    assert!(desk.at("proposal-instructions-fold").unwrap().top() > folded, "all of its lines");
     desk.click("proposal-edit");
     assert!(desk.shows("proposal-description") && !desk.shows("proposal-edit"));
 
@@ -687,4 +687,49 @@ fn a_cards_reason_is_a_quiet_line_apart_from_the_cards_own(cx: &mut TestAppConte
     desk.stand_in.set_asks(CHAT, vec![card]);
     desk.read();
     assert!(desk.shows("ask-line") && !desk.shows("ask-reason"));
+}
+
+/// Each of several texts says which it is, over it; one alone needs no label.
+#[gpui::test]
+fn a_text_says_which_it_is_where_a_card_has_several(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let mut take = |card: Value| {
+        desk.stand_in.set_asks(CHAT, vec![card]);
+        desk.read();
+        ["New job", "In place of", "Job", "Used when", "Instructions", "Told each time"].into_iter()
+            .filter(|label| desk.shows(&format!("proposal-label-{label}"))).collect::<Vec<_>>()
+    };
+    let both = ask(Proposal::BotJob, CHAT);
+    assert_eq!(take(both.clone()), ["New job", "In place of"]);
+    // (A job that's cleared, and a new bot's: one job.)
+    let mut one = both;
+    one["proposal"]["changes"].as_array_mut().unwrap().remove(0);
+    assert_eq!(take(one), Vec::<&str>::new());
+    assert_eq!(take(ask(Proposal::Bot, CHAT)), ["Told each time"]);
+    // A skill someone made, and one an agent wrote.
+    assert_eq!(take(ask(Proposal::SkillFrom, CHAT)), ["Used when", "Instructions"]);
+    assert_eq!(take(ask(Proposal::New, CHAT)), ["Used when", "Instructions"]);
+
+    // The same with its texts as fields, and over the text it's of.
+    desk.click("proposal-edit");
+    for (label, text) in [("Used when", "description"), ("Instructions", "instructions")] {
+        let (label, text) = (desk.at(&format!("proposal-label-{label}")).unwrap(), desk.at(&format!("proposal-{text}")).unwrap());
+        assert!(label.bottom() <= text.top() && label.left() == text.left(), "{label:?} {text:?}");
+    }
+    // A change shown as a passage is the only one; with all of the texts, each says which it is.
+    let mut desk = proposed(desk.cx, Proposal::Change);
+    assert!(!desk.shows("proposal-label-Instructions"));
+    desk.click("proposal-edit");
+    assert!(desk.shows("proposal-label-Used when") && desk.shows("proposal-label-Instructions"));
+
+    // What was said yes to reads the same afterwards.
+    let mut desk = proposed(desk.cx, Proposal::BotJob);
+    desk.click("proposal-accept");
+    desk.read();
+    let id = ask(Proposal::BotJob, CHAT)["id"].as_str().unwrap().to_owned();
+    assert!(desk.shows(&format!("proposed-{id}")), "its record");
+    for label in ["New job", "In place of"] {
+        assert!(desk.shows(&format!("proposed-{id}-label-{label}")), "{label}");
+    }
 }
