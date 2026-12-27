@@ -171,35 +171,43 @@ impl Download {
         Ok(())
     }
 
-    /// A signed link can expire while earlier generations are still being read.
-    /// On a refused link refresh once, always checking the entire chain again.
-    async fn object(&mut self, part: Option<(usize, usize)>) -> io::Result<reqwest::Response> {
-        let mut renew = self.manifest.expires_in_seconds.is_some_and(|ttl| self.received.elapsed().as_secs() >= ttl);
-        loop {
-            if renew {
-                self.renew().await.inspect_err(|_| eprintln!("Sandbox export failed to refresh the manifest"))?;
+    fn expired(&self) -> bool {
+        self.manifest.expires_in_seconds.is_some_and(|ttl| self.received.elapsed().as_secs() >= ttl)
+    }
+
+    /// None means the signed link was refused. Concurrent readers share the
+    /// same manifest, so the caller can renew it once for the whole group.
+    async fn request(&self, part: Option<(usize, usize)>) -> io::Result<Option<reqwest::Response>> {
+        let chunk = part.map(|(i, j)| &self.manifest.entries[i].chunks[j]);
+        let link = match chunk {
+            Some(c) => &c.url,
+            None => &self.manifest.inventory.as_ref().ok_or_else(invalid)?.url,
+        };
+        let response = self.http.get(url(link)?).send().await.map_err(transport)?;
+        match response.status().as_u16() {
+            200 => {
+                if let Some(c) = chunk && response.content_length().is_some_and(|n| n != c.size) {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(Some(response))
             }
-            let link = match part {
-                Some((i, j)) => &self.manifest.entries[i].chunks[j].url,
-                None => &self.manifest.inventory.as_ref().ok_or_else(invalid)?.url,
-            };
-            let response = self.http.get(url(link)?).send().await.map_err(transport)?;
-            match response.status().as_u16() {
-                200 => return Ok(response),
-                401 | 403 if !renew => renew = true,
-                408 | 429 | 500..=599 => return Err(io::ErrorKind::ConnectionAborted.into()),
-                _ => return Err(invalid()),
-            }
+            401 | 403 => Ok(None),
+            408 | 429 | 500..=599 => Err(io::ErrorKind::ConnectionAborted.into()),
+            _ => Err(invalid()),
         }
+    }
+
+    async fn object(&mut self, part: Option<(usize, usize)>) -> io::Result<reqwest::Response> {
+        if !self.expired() && let Some(response) = self.request(part).await? {
+            return Ok(response);
+        }
+        self.renew().await.inspect_err(|_| eprintln!("Sandbox export failed to refresh the manifest"))?;
+        self.request(part).await?.ok_or_else(invalid)
     }
 
     async fn open(&mut self, file: usize, part: usize) -> io::Result<(reqwest::Response, &Chunk)> {
         let response = self.object(Some((file, part))).await?;
-        let chunk = &self.manifest.entries[file].chunks[part];
-        if response.content_length().is_some_and(|length| length != chunk.size) {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok((response, chunk))
+        Ok((response, &self.manifest.entries[file].chunks[part]))
     }
 
     /// Downloads the export into a new folder of this box's `exports`, each file checked chunk by chunk;

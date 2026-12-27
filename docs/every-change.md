@@ -8,6 +8,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - The card for a bot’s new job says which text is the new job and which is the one it replaces, and a skill’s card says where its instructions start.
+- Sandbox exports now restore databases and disk images with empty regions. If one file is missing from a complete snapshot, the archive names it and keeps the other files.
+- If a sandbox deletion request never reached the provider, a paid renewal keeps the same computer and files once Kuvo confirms the disk is still there.
 
 - An early payment failure no longer cuts short a paid sandbox month. Scheduling cancellation can’t turn a failed renewal into another paid month.
 - The three export days start when the stopped disk has a usable file list. A payment still being checked keeps the disk safe.

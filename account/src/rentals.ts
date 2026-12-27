@@ -5,7 +5,9 @@ import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, randomId, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { CreemStatus } from "./creem.ts";
 import { resolved, uncertain } from "./rental-checks.ts";
-import { diskDecision, EXPORT_WINDOW, MAIN_HOLD, rentalTerm } from "./rental-term.ts";
+import { endSandbox } from "./sales.ts";
+import { raiseAlert } from "./spikes.ts";
+import { diskDecision, ERASE, EXPORT_WINDOW, MAIN_HOLD, rentalTerm } from "./rental-term.ts";
 import type { Deps } from "./deps.ts";
 import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { checkFailureRun, pauseProvider } from "./pauses.ts";
@@ -205,7 +207,7 @@ export class Rentals {
     // holdId: the setup's main enrolls only the rentals it took the hold for itself.
     return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
-      paid: this.paid(row), revoke: row.erase_requested === 1 || row.deleted_at !== null,
+      paid: this.paid(row), revoke: row.erase_requested === ERASE.accepted || row.deleted_at !== null,
       exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
   }
   bind(who: Signedin, id: string, body: Body) {
@@ -565,8 +567,7 @@ export class Rentals {
     if (info.state === "gone") {
       if (row.state !== "ended") throw new Error("Missing machine during renewal");
       // The provider deleted it already: nothing is left to keep or export.
-      this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
-      this.drainRefusals.delete(id);
+      this.removal(id, "gone");
       return;
     }
     // (Started to hand main over: it runs until it says it's main no more, or its time is up,
@@ -632,6 +633,24 @@ export class Rentals {
     }, this.deps.clock.now(), started);
   }
 
+  private removal(id: string, outcome: "accepted" | "gone") {
+    this.deps.db.transaction(() => {
+      if (outcome === "gone") {
+        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", this.deps.clock.now());
+        resolved(this.deps, id, "disk");
+        this.drainRefusals.delete(id);
+      } else this.update(id, "erase_requested=?", ERASE.accepted);
+      // Payment may have arrived while the provider was answering. It
+      // bought no work. Reconcile coverage again, including shared bills.
+      if (endSandbox(this.deps, id)) {
+        const { subscription_id } = this.row(id);
+        this.deps.db.run("UPDATE subscriptions SET checked_at=0 WHERE id=?", subscription_id);
+        raiseAlert(this.deps, "refund_failed", "A payment arrived during sandbox removal",
+          `Check subscription ${subscription_id} and refund any payment for sandbox ${id} that could not be served.`, 0);
+      }
+    });
+  }
+
   private async retain(row: Row, provider: SandboxProvider, now: number) {
     const { id } = row;
     const wait = (reason: string) => {
@@ -653,6 +672,19 @@ export class Rentals {
       if (this.paid(row)) return;
     }
 
+    // A restart or failed request can leave a local intent without an
+    // accepted operation. Inspect the exact machine before releasing the
+    // fence. A fresh billing read below can then recover even a lost renewal.
+    if (row.erase_requested) {
+      const info = await provider.inspect(row.machine_id!);
+      if (info.id !== row.machine_id) return wait("the original machine");
+      if (info.state === "gone") return this.removal(id, "gone");
+      if (row.erase_requested === ERASE.accepted) return wait("confirmation of removal");
+      if (info.state !== "stopped" && info.state !== "running") return wait("a stable machine state");
+      this.update(id, "erase_requested=0, phase=?, retry_at=0", info.state === "stopped" ? "sleeping" : "ready");
+      row = this.row(id);
+      if (this.paid(row)) return resolved(this.deps, id, "disk");
+    }
     let action = this.decision(row);
     if (action === "check") {
       const confirmed = await this.confirmEnd(this.deps, id, row.subscription_id, started => {
@@ -660,16 +692,15 @@ export class Rentals {
         if (current.subscription_id !== row.subscription_id || current.machine_id !== row.machine_id ||
             current.deleted_at !== null || current.ended_at !== row.ended_at ||
             this.decision(current, false, started) !== "delete") return false;
-        this.update(id, "erase_requested=1, phase='deleting'");
+        this.update(id, "erase_requested=?, phase='deleting'", ERASE.requested);
         return true;
       }).catch(() => false);
       if (confirmed) {
+        const current = this.row(id);
+        if (current.state !== "ended" || current.ended_at !== row.ended_at || current.subscription_id !== row.subscription_id) return;
         const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
-        await provider.release(row.machine_id!, reason);
-        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", this.deps.clock.now());
-        resolved(this.deps, id, "disk");
-        this.drainRefusals.delete(id);
-        return;
+        await provider.release(row.machine_id!, reason, () => this.removal(id, "accepted"));
+        return this.removal(id, "gone");
       }
       row = this.row(id);
       if (this.paid(row)) return;

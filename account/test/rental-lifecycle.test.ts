@@ -103,8 +103,11 @@ it("a pending provider deletion stays tracked through a restart until the disk i
   await restart();
   await minuteJob();
   assert.equal(boat().calls.filter(c => c.method === "DELETE").length, 1, "honor pending deletion backoff across restart");
-  boat().holdDeletes = false;
   clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(boat().calls.filter(c => c.method === "DELETE").length, 1, "inspect an accepted operation without resending");
+  boat().machines.delete(r.machine.id); // The provider completes its pending operation.
+  clock.advance(2 * MINUTE);
   await minuteJob();
   assert.equal((await r.read()).phase, "deleted");
   assert.equal(boat().machines.size, 0);
@@ -941,3 +944,138 @@ it("a persistent deletion 404 with the ID still listed is paced, escalated and n
   await minuteJob();
   assert.equal((await r.read()).phase, "deleted");
 });
+
+async function failBeforeDelete(r: Awaited<ReturnType<typeof joined>>) {
+  clock.advance(4 * DAY);
+  deps().providers.get("boat")!.release = async () => { throw new Error("before send"); };
+  await minuteJob();
+  assert.equal((await r.read()).phase, "deleting");
+  assert.ok(!boat().calls.some(c => c.method === "DELETE"));
+}
+
+for (const when of ["before restart", "after restart", "without a webhook"] as const) {
+  it("a renewal " + when + " rescues the same disk after an unsent delete", async () => {
+    const r = await endedRental();
+    await failBeforeDelete(r);
+    const event = creem().renew(r.subscriptionId);
+    if (when === "before restart") await deliver(event);
+    await restart();
+    if (when === "after restart") await deliver(event);
+    clock.advance(2 * MINUTE);
+    await minuteJob();
+    assert.equal(creem().sub(r.subscriptionId).status, "active");
+    const view = await r.read();
+    assert.deepEqual([view.paid, view.revoke, view.computerKey, view.exportUntil], [true, false, r.computerKey, null]);
+    assert.equal((await r.own("wake")).status, 202);
+    await minuteJob();
+    assert.equal(r.machine.state, "ready");
+    assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
+    assert.equal(boat().calls.filter(c => c.method === "DELETE").length, 0);
+    assert.equal(mail.to(ADMIN_EMAIL).some(m => m.subject.includes("no longer covers")), false);
+  });
+}
+
+it("an unsent delete cannot revoke membership or use an inconclusive inspection to restore work", async () => {
+  const r = await endedRental();
+  await failBeforeDelete(r);
+  assert.equal((await r.read()).revoke, false);
+  await deliver(creem().renew(r.subscriptionId));
+  await restart();
+  clock.advance(2 * MINUTE);
+  boat().failNext = { prefix: "/sandboxes/" + r.machine.id, status: 503, code: "service_unavailable" };
+  await minuteJob();
+  assert.equal((await r.own("wake")).status, 409);
+  assert.equal(creem().sub(r.subscriptionId).status, "active");
+  clock.advance(6 * HOUR);
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+});
+
+it("a provider-accepted delete cannot be withdrawn just because the machine is still listed", async () => {
+  const r = await endedRental();
+  boat().holdDeletes = true;
+  clock.advance(4 * DAY);
+  await minuteJob();
+  await restart();
+  await deliver(creem().renew(r.subscriptionId));
+  clock.advance(2 * MINUTE);
+  await minuteJob();
+  assert.equal((await r.own("wake")).status, 409);
+  assert.equal(creem().sub(r.subscriptionId).status, "canceled");
+  assert.ok(mail.to(ADMIN_EMAIL).some(m => m.text.includes(r.subscriptionId) && m.text.includes("refund")));
+});
+
+it("a confirmed renewal still recovers an unsent delete when billing subsequently goes offline", async () => {
+  const r = await endedRental();
+  await failBeforeDelete(r);
+  await deliver(creem().renew(r.subscriptionId));
+  creem().failing = true;
+  await restart();
+  clock.advance(2 * MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+});
+
+it("a newly discovered paid period after an unsent delete gets its own three export days", async () => {
+  const r = await endedRental();
+  await failBeforeDelete(r);
+  creem().renew(r.subscriptionId);
+  clock.advance(32 * DAY);
+  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  await restart();
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  // The long pause made the seven-day maintenance refresh due.
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).exportUntil, clock.now() + 3 * DAY);
+});
+
+it("a paid replacement recovers an unsent delete without losing the original computer", async () => {
+  const r = await joined();
+  await deliver(endPeriod(r.subscriptionId));
+  await minuteJob();
+  const hold = await call("POST", "/v1/holds", {
+    token: r.token, body: { plan: "starter", billing: "monthly", resubscribe: r.sandboxId },
+  });
+  creem().checkouts.get(checkoutIdOf(hold.json.checkoutUrl))!.status = "expired";
+  await failBeforeDelete(r);
+  const next = await pay(hold.json.checkoutUrl);
+  await restart();
+  clock.advance(2 * MINUTE);
+  await minuteJob();
+  const view = await r.read();
+  assert.equal(creem().sub(next).status, "active");
+  assert.deepEqual([view.paid, view.computerKey, view.exportUntil], [true, r.computerKey, null]);
+  assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
+});
+
+for (const pending of [false, true]) {
+  it("a renewal in flight cannot revive a " + (pending ? "pending" : "completed") + " provider deletion", async () => {
+    const r = await endedRental();
+    clock.advance(4 * DAY);
+    boat().holdDeletes = pending;
+    const provider = deps().providers.get("boat")!;
+    const release = provider.release.bind(provider);
+    provider.release = async (...args) => {
+      await deliver(creem().renew(r.subscriptionId));
+      assert.equal((await r.own("wake")).status, 409);
+      await release(...args);
+    };
+    await minuteJob();
+    await restart();
+    clock.advance(2 * MINUTE);
+    await minuteJob();
+    if (pending) {
+      const view = await r.read();
+      assert.deepEqual([view.phase, view.paid, view.revoke, view.exportUntil], ["deleting", false, true, null]);
+      boat().machines.delete(r.machine.id);
+      clock.advance(6 * HOUR);
+      await minuteJob();
+    }
+    assert.equal((await r.read()).phase, "deleted");
+    assert.equal(creem().sub(r.subscriptionId).status, "canceled");
+    assert.ok(mail.to(ADMIN_EMAIL).some(m => m.text.includes(r.subscriptionId) && m.text.includes("refund")));
+    assert.equal(boat().machines.size, 0);
+  });
+}

@@ -17,7 +17,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode, type ErrorCode } from "./errors.ts";
 import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, WITH_LICENCE, type Billing, type PlanId } from "./plans.ts";
-import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
+import { ERASE, EXPORT_WINDOW, MAIN_HOLD } from "./rental-term.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
 import { answerCounts, releaseListCounts, type AnswerCounts, type ReleaseListCounts } from "./release-lists.ts";
@@ -283,14 +283,15 @@ export function recordSale(deps: Deps, holdId: string): Sale {
          AND sandboxes.state = 'ended' AND COALESCE(sandboxes.ended_reason, '') <> 'chargeback'
          AND (sandboxes.ends_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.id = sandboxes.subscription_id AND sub.status <> 'canceled'))
          AND EXISTS (SELECT 1 FROM rentals r WHERE r.sandbox_id = sandboxes.id AND r.machine_id IS NOT NULL
-           AND r.erase_requested = 0 AND r.deleted_at IS NULL)
+           AND r.erase_requested <> ?3 AND r.deleted_at IS NULL)
        RETURNING id, over_capacity`,
       holdId,
       now,
+      ERASE.accepted,
     );
     if (revived) {
       // Its export window is over: the rental is paid again, and its next look wakes it on demand.
-      deps.db.run("UPDATE rentals SET ended_at = NULL, reminder_day = -1, phase = CASE WHEN phase='stopping' THEN phase ELSE 'sleeping' END WHERE sandbox_id = ?1", revived.id);
+      deps.db.run("UPDATE rentals SET ended_at = NULL, reminder_day = -1, phase = CASE WHEN phase IN ('stopping','deleting') THEN phase ELSE 'sleeping' END WHERE sandbox_id = ?1", revived.id);
       deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
       return { sandboxIds: [revived.id], overCapacity: revived.over_capacity === 1 };
     }

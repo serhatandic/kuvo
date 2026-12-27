@@ -1,11 +1,13 @@
 //! The buyer alone opens each frame. Verify the transport digest as well as the
 //! frame tag. Build an index over anonymous scratch space, never extract guest
 //! paths on the host. Only the last version of a path goes in the final tar.
+mod member;
+
 use super::{Download, LIMIT, Seal, invalid};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::AeadInPlace};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{TryStreamExt, future::try_join_all};
 use serde::{
     Deserialize,
     de::{MapAccess, Visitor},
@@ -17,11 +19,12 @@ use std::{
     io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
 };
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::{io::StreamReader, sync::CancellationToken};
 use zeroize::Zeroizing;
 
 const FRAME_LIMIT: usize = 64 * 1024 * 1024 + 16;
+const PARALLEL: usize = 3;
 const BUFFER: usize = 128 * 1024;
 const INDEX_LIMIT: usize = 256 * 1024 * 1024;
 const ROOT: &str = "__system__/home/kuvo";
@@ -142,14 +145,17 @@ impl Download {
         .map_err(|_| invalid())?
     }
 
-    async fn chunk(&mut self, i: usize, j: usize, layer: &mut tokio::fs::File) -> io::Result<u64> {
-        let response = self.open(i, j).await?.0;
+    async fn chunk(&self, home: &Path, i: usize, j: usize) -> io::Result<Option<File>> {
+        let Some(response) = self.request(Some((i, j))).await? else {
+            return Ok(None);
+        };
+        let mut file = tokio::fs::File::from_std(tempfile::tempfile_in(home)?);
         let entry = &self.manifest.entries[i];
         let chunk = &entry.chunks[j];
         let digest = match &entry.seal {
-            Some(seal) => open_frames(response, seal, chunk.size, layer).await?,
+            Some(seal) => open_frames(response, seal, chunk.size, &mut file).await?,
             None => {
-                let (bytes, digest) = super::transfer(response, layer, chunk.size).await?;
+                let (bytes, digest) = super::transfer(response, &mut file, chunk.size).await?;
                 if bytes != chunk.size {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
@@ -159,30 +165,75 @@ impl Download {
         if digest != chunk.sha256 {
             return Err(invalid());
         }
-        Ok(chunk.size)
+        file.flush().await?;
+        Ok(Some(file.into_std().await))
     }
 
-    /// A request may fail after one or more complete frames. On transport
-    /// failure rewind this chunk alone. Never retry an authentication failure.
-    async fn write_chunk(
-        &mut self,
-        i: usize,
-        j: usize,
-        layer: &mut tokio::fs::File,
-    ) -> io::Result<u64> {
-        let offset = layer.stream_position().await?;
+    // A failed transfer drops its anonymous file, including any complete
+    // frames. Never retry a failed digest or tag.
+    async fn fetch(&self, home: &Path, i: usize, j: usize) -> io::Result<Option<File>> {
         let failed = |_: &io::Error| {
             eprintln!("Sandbox export failed downloading or verifying layer {i} chunk {j}")
         };
-        match self.chunk(i, j, layer).await.inspect_err(failed) {
-            Err(error) if retryable(&error) => {
-                layer.flush().await?;
-                layer.set_len(offset).await?;
-                layer.seek(io::SeekFrom::Start(offset)).await?;
-                self.chunk(i, j, layer).await.inspect_err(failed)
-            }
+        match self.chunk(home, i, j).await.inspect_err(failed) {
+            Err(error) if retryable(&error) => self.chunk(home, i, j).await.inspect_err(failed),
             result => result,
         }
+    }
+
+    // Download at most PARALLEL bodies at a time. Join in manifest order,
+    // keeping completed parts even if a sibling needs fresh links.
+    async fn layer(
+        &mut self,
+        home: &Path,
+        i: usize,
+        mut progress: impl FnMut(u64),
+    ) -> io::Result<File> {
+        let count = self.manifest.entries[i].chunks.len();
+        let mut layer = None;
+        for first in (0..count).step_by(PARALLEL) {
+            let range = first..(first + PARALLEL).min(count);
+            let expired = self.expired();
+            if expired {
+                self.renew().await?;
+            }
+            let mut parts = try_join_all(range.clone().map(|j| self.fetch(home, i, j))).await?;
+            if !expired && parts.iter().any(Option::is_none) {
+                self.renew().await?;
+                for (j, part) in range.clone().zip(&mut parts) {
+                    if part.is_none() {
+                        *part = self.fetch(home, i, j).await?;
+                    }
+                }
+            }
+            let parts = parts
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(invalid)?;
+            layer = Some(
+                tokio::task::spawn_blocking(move || {
+                    let mut parts = parts.into_iter();
+                    let mut output = layer.or_else(|| parts.next()).ok_or_else(invalid)?;
+                    for mut part in parts {
+                        let len = part.stream_position()?;
+                        part.rewind()?;
+                        if io::copy(&mut part, &mut output)? != len {
+                            return Err(invalid());
+                        }
+                    }
+                    Ok::<_, io::Error>(output)
+                })
+                .await
+                .map_err(|_| invalid())??,
+            );
+            progress(
+                self.manifest.entries[i].chunks[range]
+                    .iter()
+                    .map(|c| c.size)
+                    .sum(),
+            );
+        }
+        layer.ok_or_else(invalid)
     }
 
     pub(super) async fn rebuild(
@@ -247,7 +298,9 @@ impl Download {
             .manifest
             .entries
             .iter()
-            .map(|e| e.size)
+            // Reuse the first part as the layer. Only the part being
+            // appended occupies space twice, even for concurrent fetches.
+            .map(|e| e.size + e.chunks.iter().skip(1).map(|c| c.size).max().unwrap_or(0))
             .max()
             .unwrap_or(0);
         // The anonymous archive and either the largest layer or a local
@@ -266,20 +319,23 @@ impl Download {
         };
         let mut done = 0;
         for i in 0..self.manifest.entries.len() {
-            let mut layer = tokio::fs::File::from_std(tempfile::tempfile_in(home)?);
-            for j in 0..self.manifest.entries[i].chunks.len() {
-                done += self.write_chunk(i, j, &mut layer).await?;
-                progress(done, total);
-            }
-            layer.flush().await?;
-            layer.rewind().await?;
-            let input = layer.into_std().await;
-            let stop = cancel.clone();
+            let mut input = self
+                .layer(home, i, |n| {
+                    done += n;
+                    progress(done, total);
+                })
+                .await
+                .inspect_err(|_| eprintln!("Sandbox export failed fetching layer {i}"))?;
+            // Dropping a blocking task's handle does not stop it. A buyer
+            // disconnect must stop expanding holes even during preparation.
+            let stop = cancel.child_token();
+            let _cancel_on_drop = stop.clone().drop_guard();
             let source = self.manifest.entries[i]
                 .source_id
                 .clone()
                 .ok_or_else(invalid)?;
             index = tokio::task::spawn_blocking(move || {
+                input.rewind()?;
                 index
                     .add(input, &source, &stop)
                     .inspect_err(|_| eprintln!("Sandbox export failed reading layer {i}"))?;
@@ -412,126 +468,94 @@ impl Index {
     /// Only the precise version named by the final inventory may survive.
     /// Keep its row to detect ambiguous duplicates even after writing it.
     fn add(&mut self, mut input: File, source: &str, cancel: &CancellationToken) -> io::Result<()> {
-        let mut decoder = zstd::stream::read::Decoder::new(&input)?;
-        decoder.window_log_max(27)?;
-        let mut archive = tar::Archive::new(decoder.take(LIMIT + 1));
         let mut links = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
-        for entry in archive.entries()? {
-            if cancel.is_cancelled() {
-                return Err(invalid());
-            }
-            let mut entry = entry?;
-            let Some(path) = relative(&entry.path()?)? else {
-                continue;
-            };
+        member::walk(&input, cancel, |path, entry| {
             let Some(item) = self.wanted.get(&path).filter(|i| i.snapshot_id == source) else {
-                continue;
+                return Ok(());
             };
             if !self.seen.insert(path.clone()) {
                 return Err(invalid());
             }
-            let kind = entry.header().entry_type();
-            let size = entry.size();
-            let mut out = header(entry.header(), size)?;
+            let Some(entry) = entry else {
+                self.skipped.insert(path);
+                return Ok(());
+            };
+            let kind = entry.header.entry_type();
+            let size = entry.header.size()?;
+            let mut out = header(&entry.header, size)?;
+            let link = entry.link.filter(|name| {
+                item.target
+                    .as_deref()
+                    .is_none_or(|t| Path::new(t) == name.as_path())
+            });
             if kind.is_hard_link()
                 && size == 0
                 && matches!(item.kind, Kind::Hardlink | Kind::File)
-                && let Some(name) = entry.link_name()?
-                && item
-                    .target
-                    .as_deref()
-                    .is_none_or(|t| Path::new(t) == name.as_ref())
-                && let Some(link) = relative(&name).ok().flatten()
+                && let Some(link) = link.as_deref().and_then(|n| relative(n).ok().flatten())
             {
                 links.entry(link).or_default().push(path);
             } else if kind.is_symlink()
                 && size == 0
                 && item.kind == Kind::Symlink
-                && let Some(link) = entry.link_name()?
+                && let Some(link) = link
                 && inside(&path, &link)
-                && item
-                    .target
-                    .as_deref()
-                    .is_none_or(|t| Path::new(t) == link.as_ref())
             {
                 self.archive.append_link(&mut out, path, link)?;
             } else if (kind.is_file() && item.kind == Kind::File && item.size == Some(size))
                 || (kind.is_dir() && item.kind == Kind::Directory && size == 0)
             {
-                self.archive.append_data(&mut out, path, &mut entry)?;
+                self.archive.append_data(&mut out, path, entry.contents)?;
             } else {
                 self.skipped.insert(path);
             }
-        }
-        let mut tail = archive.into_inner();
-        let mut buf = vec![0; BUFFER];
-        loop {
-            let n = tail.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            if buf[..n].iter().any(|b| *b != 0) {
-                return Err(invalid());
-            }
-        }
-        if tail.limit() == 0 {
-            return Err(invalid());
-        }
-        drop(tail);
+            Ok(())
+        })?;
 
         // A hard link's bytes belong to THIS layer, even if its original name
-        // was deleted or reused. Replay only layers with links, without keeping
-        // their contents in memory or restoring deleted names.
+        // was deleted or reused. Replay through the same sparse reader.
         if links.is_empty() {
             return Ok(());
         }
         input.rewind()?;
-        let mut decoder = zstd::stream::read::Decoder::new(input)?;
-        decoder.window_log_max(27)?;
-        let mut archive = tar::Archive::new(decoder.take(LIMIT + 1));
-        for entry in archive.entries()? {
-            if cancel.is_cancelled() {
-                return Err(invalid());
-            }
-            let mut entry = entry?;
-            let Some(path) = relative(&entry.path()?)? else {
-                continue;
-            };
+        member::walk(&input, cancel, |path, entry| {
             let Some(names) = links.get_mut(&path) else {
-                continue;
+                return Ok(());
             };
             if names.is_empty() {
                 return Err(invalid());
             }
+            let Some(entry) = entry else {
+                self.skipped.extend(names.drain(..));
+                return Ok(());
+            };
+            let size = entry.header.size()?;
             let mut restored: Option<PathBuf> = None;
             for name in names.drain(..) {
-                let size = entry.size();
-                if !entry.header().entry_type().is_file()
-                    || self.wanted[&name].size.is_some_and(|n| n != size)
-                {
+                // The logical size in the inventory is also the space reserved
+                // before download. A packed byte count cannot buy more output.
+                if !entry.header.entry_type().is_file() || self.wanted[&name].size != Some(size) {
                     self.skipped.insert(name);
                 } else if let Some(first) = &restored {
-                    let mut out = header(entry.header(), 0)?;
+                    let mut out = header(&entry.header, 0)?;
                     out.set_entry_type(tar::EntryType::Link);
                     self.archive.append_link(&mut out, name, first)?;
                 } else {
-                    let mut out = header(entry.header(), size)?;
-                    self.archive.append_data(&mut out, &name, &mut entry)?;
+                    let mut out = header(&entry.header, size)?;
+                    self.archive
+                        .append_data(&mut out, &name, &mut *entry.contents)?;
                     restored = Some(name);
                 }
             }
-        }
+            Ok(())
+        })?;
         self.skipped.extend(links.into_values().flatten());
         Ok(())
     }
 
     fn finish(mut self) -> io::Result<Rebuilt> {
         for (name, item) in &self.wanted {
-            if item.kind == Kind::Other {
+            if item.kind == Kind::Other || !self.seen.contains(name) {
                 self.skipped.insert(name.clone());
-            } else if !self.seen.contains(name) {
-                eprintln!("Sandbox export could not find every final file in its listed layer");
-                return Err(invalid());
             }
         }
         let omissions = if self.skipped.is_empty() {
@@ -551,6 +575,7 @@ impl Index {
             }
             // Escape newlines so one name cannot masquerade as several.
             let count = self.skipped.len();
+            eprintln!("Sandbox export skipped {count} files");
             let mut report = format!(
                 "Kuvo skipped {count} {} in this export.\n",
                 if count == 1 { "file" } else { "files" }
