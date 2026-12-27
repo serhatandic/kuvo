@@ -1587,6 +1587,12 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                             answer["account"] = need["account"].clone();
                         }
                         answer["needs"] = need;
+                        if answer["name"].is_null()
+                            && let Ok(model) = serde_json::from_value::<ModelRef>(answer["model"].clone())
+                            && let Some(name) = Names::kept(&engine.home).await.get(&model).map(str::to_owned).or_else(|| engine.name_elsewhere(&model))
+                        {
+                            answer["name"] = name.into();
+                        }
                     }
                     let provider = crate::session_provider::resolve_session_provider(
                         answer["model"]["providerID"].as_str().or(answer["plan"]["provider"].as_str()).or(answer["account"]["id"].as_str()),

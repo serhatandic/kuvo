@@ -384,6 +384,12 @@ test("only the picker asking for sign-ins gets the other computer's names, and a
   const id = made.session;
   for (const words of ["One", "Two"]) assert.equal((await send(lab, id, words)).waits, true);
   assert.equal((await listing(lab, id, 2)).needs.account.id, provider);
+  // The agent here has never listed its models: the conversation says the name another computer has.
+  const said = (await read(lab, "sessions/models?sessions=" + id)).sessions[id];
+  const names = picker.toSignIn.find(row => row.needs.account.id === provider).models;
+  assert.equal(said.needs.account.id, provider);
+  assert.equal(said.name, names.find(row => row.id === model.id).name);
+  assert.notEqual(said.name, model.id);
   signIn(lab);
   const rows = await until(async () => {
     const rows = (await read(lab, "agents/api/session/" + id + "/message?order=asc")).data;

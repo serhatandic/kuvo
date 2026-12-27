@@ -41,6 +41,15 @@ impl Engine {
         })
     }
 
+    /// The model's own name as another computer lists it, for one never listed here.
+    pub(super) fn name_elsewhere(&self, model: &ModelRef) -> Option<String> {
+        let other = self.other_models.as_ref()?();
+        other.computers.into_iter().flatten().find_map(|row| {
+            (row["providerID"] == model.provider && row["id"] == model.id)
+                .then(|| row["name"].as_str().map(str::to_owned))?
+        })
+    }
+
     pub(super) async fn offer_sign_ins(
         &self,
         answer: &mut Value,
