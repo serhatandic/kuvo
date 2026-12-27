@@ -154,7 +154,9 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     reset();
     const appBox = { ...app, K: path.join(app.S, "box") };
     const check = () => command([".kuvo-code", "--new", "--check"], 0, appBox);
-    assert.match(check().why, /data is in its folder/);
+    assert.deepEqual(check(), { ready: false, made: false,
+      why: "This Mac already has Kuvo data. Move it to the new folder instead." });
+    assert.deepEqual(fs.readFileSync(note), original);
     fs.rmSync(app.S, { recursive: true, force: true });
     assert.match(check().why, /engine isn't downloaded/);
     write(path.join(app.S, "engine/2.2.6/opencode"), "downloaded");
