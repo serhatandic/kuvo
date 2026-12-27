@@ -136,6 +136,8 @@ pub const KEPT: &[Kept] = &[
     whole("artifacts/{settings,citations-v1}.json", 2 * MB, CONVERSATION),
     lines("artifacts/citations-changes-v1.jsonl", 256, "It's folded into its file"),
     whole("artifacts/restore-intent.json", 256, "It's restored"),
+    each("artifacts/{log,log.brought}/*.jsonl", 64 * MB, OLD),
+    rows("artifacts/index-v1.sqlite", &[table("*", OLD)], OLD),
     each("artifacts/key", 1, ONE),
     each("artifacts/.*", 4, LOCK),
     theirs("artifacts/copies/", "30 days after the file is gone, unless something still names it"),

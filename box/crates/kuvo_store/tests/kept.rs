@@ -19,11 +19,11 @@ fn repo() -> PathBuf {
 #[test]
 fn the_page_says_what_the_list_says() {
     let file = repo().join("docs/architecture/kept-files.md");
-    if std::env::var_os("KUVO_WRITE_KEPT_PAGE").is_some() {
+    if std::env::var_os("KUVO_TEST_WRITE_KEPT").is_some() {
         fs::write(&file, kept::page()).unwrap();
     }
     assert!(fs::read_to_string(&file).unwrap() == kept::page(),
-        "write it again: KUVO_WRITE_KEPT_PAGE=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page");
+        "write it again: KUVO_TEST_WRITE_KEPT=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page");
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn nothing_new_writes_around_the_shared_writers() {
     let found: BTreeMap<String, usize> = sources().into_iter()
         .map(|(source, text)| (source, direct.find_iter(&text).count())).filter(|(_, count)| *count > 0).collect();
     let list = found.iter().map(|(file, count)| format!("{file} {count}\n")).collect::<String>();
-    if std::env::var_os("KUVO_WRITE_KEPT_PAGE").is_some() {
+    if std::env::var_os("KUVO_TEST_WRITE_KEPT").is_some() {
         fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/direct-writes.txt"), &list).unwrap();
         return;
     }

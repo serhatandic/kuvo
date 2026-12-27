@@ -272,7 +272,7 @@ pub fn page() -> String {
         bytes => format!("{} KB", bytes / KB),
     };
     let mut page = "# What Kuvo keeps\n\nEvery kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. \
-        Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_KEPT_PAGE=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: \
+        Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_TEST_WRITE_KEPT=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: \
         change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. \
         What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).\n\n\
         Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size.\n\n\
