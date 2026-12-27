@@ -37,10 +37,23 @@ pub fn routes(answers: Answers, docs: &serde_json::Value) -> Result<String, Stri
                 route.route
             ));
         };
+        let mut paths = String::new();
+        let declared = &docs[&route.route]["paths"];
+        if !declared.is_null() && !declared.is_object() {
+            return Err(format!("{} needs an object for paths in route-docs.json", route.route));
+        }
+        for (name, names) in declared.as_object().into_iter().flatten() {
+            let kind = match names.as_str() {
+                Some("place") => "Place",
+                Some("projectKey") => "ProjectKey",
+                _ => return Err(format!("{}: {name} in paths is \"place\" or \"projectKey\" (route-docs.json)", route.route)),
+            };
+            write!(paths, "({name:?}, crate::PathValue::{kind}), ").unwrap();
+        }
         writeln!(modules, "pub mod {module} {{").unwrap();
         writeln!(
             table,
-            "crate::Route {{ method: {method:?}, path: {path:?}, feature: {:?}, relay: crate::RelaySize::{relay}, answers: &[",
+            "crate::Route {{ method: {method:?}, path: {path:?}, feature: {:?}, relay: crate::RelaySize::{relay}, paths: &[{paths}], answers: &[",
             route.feature
         )
         .unwrap();

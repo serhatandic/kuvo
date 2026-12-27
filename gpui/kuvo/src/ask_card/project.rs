@@ -53,7 +53,8 @@ impl AskCard {
                         Followed::Now(now) => this.take_project(now, cx),
                         Followed::Failed(error) => {
                             // Older computers have neither the stream nor a question.
-                            if error.status() == Some(404) && !this.project.review && this.project.seen.is_none() {
+                            let older = error.refusal().is_some_and(|refusal| refusal.status == 404 || refusal.no_way_there());
+                            if older && !this.project.review && this.project.seen.is_none() {
                                 return;
                             }
                             this.project.unread = Some(format!("Couldn’t check this project. {error}"));

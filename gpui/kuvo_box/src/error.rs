@@ -132,6 +132,13 @@ impl Refusal {
         self.reason.as_deref() == Some("agentsDown")
     }
 
+    /// COMPAT(2027-03-11): a computer up to 0.8.0-beta.105 refuses a route it doesn't have with these
+    /// words where a value names a folder, and a route it does have where that's a Windows folder.
+    /// Asked again it says the same until it's updated.
+    pub fn no_way_there(&self) -> bool {
+        self.status == 403 && self.message == "That isn't available over the link."
+    }
+
     /// Either of the coding agents' states.
     pub fn about_agents(&self) -> bool {
         self.agents_restarting() || self.agents_down()
@@ -199,6 +206,8 @@ mod tests {
         }
         assert_eq!(Refusal::from_answer(404, b"Not Found").message, "Not Found");
         assert_eq!(Refusal::from_answer(403, b"That isn't available over the link.").message, "That isn't available over the link.");
+        assert!(Refusal::from_answer(403, br#"{"message":"That isn't available over the link."}"#).no_way_there());
+        assert!(!Refusal::from_answer(403, br#"{"message":"Only the main computer adds."}"#).no_way_there());
         // Never a page, nor what went wrong on the way.
         assert_eq!(Refusal::from_answer(400, b"<html>oops</html>").message, UNSAID);
         assert_eq!(Refusal::from_answer(502, b"upstream broke").message, UNSAID);

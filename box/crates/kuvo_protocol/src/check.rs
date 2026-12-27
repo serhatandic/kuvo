@@ -14,6 +14,17 @@ pub enum RelaySize {
     Missing,
 }
 
+/// What a value in a route's query names, where that's a folder or a file as its computer writes it
+/// (`C:\work` on Windows). Only these may hold a backslash: `kuvo_server` refuses it anywhere else.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathValue {
+    /// A folder or file, by its full path.
+    Place,
+    /// A project as the session lists key it: its folder, behind its computer's key for another
+    /// computer's. The route checks it.
+    ProjectKey,
+}
+
 /// One exported route pattern. A segment beginning with `:` accepts one nonempty path segment.
 #[derive(Debug)]
 pub struct Route {
@@ -21,6 +32,8 @@ pub struct Route {
     pub path: &'static str,
     pub feature: &'static str,
     pub relay: RelaySize,
+    /// The query values that name a folder or a file.
+    pub paths: &'static [(&'static str, PathValue)],
     pub answers: &'static [(u16, &'static Shape)],
     pub body: Option<&'static Shape>,
 }

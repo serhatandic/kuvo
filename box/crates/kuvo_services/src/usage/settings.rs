@@ -937,6 +937,7 @@ macro_rules! spec {
             type Body = $body;
             const ROUTE: &'static Route = &Route {
                 relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+                paths: &[],
                 method: $method,
                 path: $path,
                 feature: "usage.settings",

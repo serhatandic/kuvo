@@ -595,7 +595,7 @@ test("a worktree put away whose session was deleted comes back whole from Storag
   assert.equal(fs.readFileSync(path.join(root,".env"),"utf8"),"KEY=mine\n");
   assert.equal(row(back.json,"worktrees-alone"),undefined);
   // It's a worktree here again, for another session to go on in.
-  const trees=await ask("GET","kuvo/worktrees?project="+encodeURIComponent(project));
+  const trees=await ask("GET","kuvo/worktrees");
   assert.equal(trees.status,200,trees.text);
   assert.ok(trees.text.includes(path.basename(root)),trees.text);
 });

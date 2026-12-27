@@ -6,6 +6,7 @@ impl RouteSpec for Get {
     type Body = ();
     const ROUTE: &'static Route = &Route {
         relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+        paths: &[],
         method: "GET",
         path: "kuvo/agents/api/kuvo/limits",
         feature: "",
@@ -21,6 +22,7 @@ impl RouteSpec for RingPin {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
         relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+        paths: &[],
         method: "PUT",
         path: "kuvo/agents/api/kuvo/limits/ring-pin",
         feature: "",
@@ -42,6 +44,7 @@ impl RouteSpec for Refresh {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
         relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+        paths: &[],
         method: "POST",
         path: "kuvo/agents/api/kuvo/limits/refresh",
         feature: "",
@@ -59,6 +62,7 @@ impl RouteSpec for Attention {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
         relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+        paths: &[],
         method: "POST",
         path: "kuvo/agents/api/kuvo/limits/attention",
         feature: "",
@@ -74,6 +78,7 @@ impl RouteSpec for Events {
     type Body = ();
     const ROUTE: &'static Route = &Route {
         relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+        paths: &[],
         method: "GET",
         path: "kuvo/agents/api/kuvo/limits/events",
         feature: "",
