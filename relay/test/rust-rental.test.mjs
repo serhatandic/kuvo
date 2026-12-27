@@ -9,6 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
@@ -1392,5 +1393,26 @@ test('a session started, a message sent and a bot moved to a sleeping sandbox ea
     assert.equal(stored(guest.home,'Woken').length,1);
     assert.equal(tasked(),1);
     assert.equal(heard(),1);
+  } finally { await provider.stop(); await pair.cleanup(); }
+});
+
+test('opening a file on a sleeping rental wakes it once without giving the broker a file path', {timeout:180000}, async () => {
+  const pair = await grantedPair('file-wake', {KUVO_TEST_RENTAL_IDLE_MS:'10000'});
+  const provider = followProvider(pair);
+  try {
+    const file = path.join(pair.guest.env.HOME, 'opening a file.txt');
+    write(file, 'still here');
+    await until(async () => !pair.guest.running() && (await pair.row())?.sandbox?.standby, 'confirmed standby', 90000, 300);
+    // Via.open_intent, then file_for_open on the reconnected computer.
+    const wake = await pair.main.ask('POST', `kuvo/computers/${pair.key}/connect`, {});
+    assert.equal(wake.status, 202, wake.text);
+    await until(async () => pair.guest.running() && (await pair.row())?.reach === 'connected', 'file open reconnected', 60000, 250);
+    const uri = encodeURIComponent(pathToFileURL(file).href);
+    const read = await pair.guest.ask('GET', `kuvo/file?uri=${uri}&max=1024&withMode=1`);
+    assert.equal(read.status, 200);
+    assert.equal(read.bytes.toString(), 'still here');
+    const resumes = boat().calls.filter(c => c.path.endsWith('/resume'));
+    assert.equal(resumes.length, 1);
+    assert.deepEqual(Object.keys(resumes[0].body).sort(), ['ttlSeconds','type']);
   } finally { await provider.stop(); await pair.cleanup(); }
 });
