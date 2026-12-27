@@ -2,8 +2,7 @@
 //! (what it is, what it comes to here now, and which it can pick) and sets it; and this computer's
 //! Full Access switch. The box keeps each conversation's rules to what it comes to as the switch
 //! and Settings › Permissions change (`keep`), adopts conversations a client made without an
-//! approval, and a bot's conversation from before there were approvals starts with this
-//! computer's default.
+//! approval, and leaves one from before there were approvals, a bot's too, as it ran.
 //! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 //!
 //! Auto needs the sandbox, which this box doesn't run yet: it's kept, and asks first (on Windows it
@@ -79,7 +78,7 @@ impl ApprovalService {
     fn is_settled(&self, at: &Found, now: &Kept, here: &Here) -> bool {
         match now.applied {
             Some(applied) => applied == here.allows(now.approval) && !self.approvals.made_before(&rules_of(&at.data), applied),
-            None => !(at.bot || now.pending),
+            None => now.as_before || !(at.bot || now.pending),
         }
     }
 
@@ -137,7 +136,7 @@ impl ApprovalService {
     }
 
     /// What a conversation is to be kept with now, where its rules are made for something else
-    /// than it comes to, or it's a bot's from before, or a new one waiting; none where it's so.
+    /// than it comes to, or it's a new one waiting; none where it's so.
     fn to_settle(&self, at: &Found) -> Option<Approval> {
         let here = self.approvals.here();
         let now = self.approvals.of(&at.data, at.bot, &here);
@@ -156,8 +155,8 @@ impl ApprovalService {
         kept(self, at).is_none() || self.write(engine, id_of(&at.data), kept).await
     }
 
-    /// COMPAT(2027-03-11): A conversation's rules made for what its approval comes to now, where they aren't (a bot's
-    /// from before there were approvals: this computer's default). Whether it's so.
+    /// COMPAT(2027-03-11): A conversation's rules made for what its approval comes to now, where they aren't.
+    /// Whether it's so.
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn settle_session(&self, engine: &BotEngine, id: &str) -> bool {
         // (A bot's, which may be the coding agents'.)
@@ -240,7 +239,7 @@ impl ApprovalService {
                 continue;
             }
             let at = self.found(data.clone());
-            // COMPAT(2027-03-11): (A bot's from before there were approvals is the bots' to adopt, in its turn.)
+            // COMPAT(2027-03-11): (A bot's is the bots' to keep, in its turn.)
             // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             if at.bot && kept.is_null() {
                 continue;

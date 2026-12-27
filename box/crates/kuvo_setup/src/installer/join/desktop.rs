@@ -41,14 +41,12 @@ fn eligible(link: &Link) -> Result<(), Error> {
             "This computer already has a setup with other devices. It can’t join another setup.",
         ));
     }
-    // Work::read carries labels, personalities and marketplace additions.
+    // Work::read carries labels, personalities and marketplace additions, and subagents are offered
+    // once it's a member (`subagents::carry`).
     // Never clear unrecognized documents or setup-owned work
     // which cannot travel in that envelope.
     if !link.shared.unknown.is_empty()
         || link.shared.known.iter().any(|(kind, entry)| match kind {
-            SharedKind::SetupSubagents => !entry.value["agents"]
-                .as_object()
-                .is_some_and(|agents| agents.is_empty()),
             SharedKind::SetupInstructions => entry.value["text"] != "",
             _ => matches!(
                 kind,
@@ -453,6 +451,8 @@ mod tests {
             link.installer_invites.insert("code".into(), code);
             assert!(eligible(&link).is_err());
             link.installer_invites.clear();
+            link.put(&own, SharedKind::SetupSubagents, json!({"agents": {"reviewer": {"mode": "subagent"}}}), None, None).unwrap();
+            eligible(&link).unwrap();
             link.put(
                 &own,
                 SharedKind::SetupInstructions,

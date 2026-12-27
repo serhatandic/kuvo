@@ -393,11 +393,6 @@ fn is_subagent(session: &Value) -> bool {
 /// approval asks first, except a bot's own.
 const BOX_MADE: [&str; 5] = ["startedBy", "engineFor", "reviewPart", "seat", "skillDraft"];
 
-fn is_bots(session: &Value) -> bool {
-    let marks = &session["metadata"]["kuvo"];
-    !marks["bot"].is_null() || !marks["by"].is_null()
-}
-
 fn is_box_made(session: &Value) -> bool {
     let marks = &session["metadata"]["kuvo"];
     let a_bots = marks["by"]["bot"].is_string() && marks["by"]["name"].is_string();
@@ -419,6 +414,14 @@ pub struct Mode {
     pub pending: bool,
 }
 
+impl Mode {
+    /// Whether it's one from before there were approvals here that goes on as it ran (`Before::Here`),
+    /// a bot's too: nothing is kept with it.
+    pub fn is_as_before(&self) -> bool {
+        self.set == Approval::FullAccess && self.applied.is_none() && !self.pending
+    }
+}
+
 /// The mode of `session` (as it's kept) here now.
 pub fn mode(session: &Value, here: &Here) -> Mode {
     let kept = kept(session);
@@ -434,7 +437,7 @@ pub fn mode(session: &Value, here: &Here) -> Mode {
         Some(own) if marks["applied"].is_null() => (own, true),
         None if has_no_approval(session) && !holds && !is_subagent(session) && !is_box_made(session) => match here.before(session) {
             // (Nobody chose it, so what's never been said here doesn't stop it. Once you say no, it does.)
-            Before::Here if !is_bots(session) => {
+            Before::Here => {
                 let now = if here.full_access == Some(false) { Approval::AskFirst } else { Approval::FullAccess };
                 return Mode { set: Approval::FullAccess, now, applied: None, pending: false };
             }
@@ -857,16 +860,22 @@ mod tests {
             assert_eq!(mode(&old, &unread), Mode { set: Approval::AskFirst, now: Approval::AskFirst, applied: None, pending: false });
         }
         // Not one that came from another computer, one made since, one whose rules or maker say it, a
-        // bot's, a subagent, or one that has a mode.
+        // subagent, or one that has a mode.
         let but = |more: Value| {
             let mut session = old.clone();
             session.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             session
         };
         for other in [json!({"id": "ses_came"}), json!({"time": {"created": 200}}), json!({"permissions": [shell("*", "ask")]}), json!({"metadata": {"kuvo": {"startedBy": "ses_b"}}}),
-            json!({"metadata": {"kuvo": {"bot": "bot_a"}}}), json!({"metadata": {"kuvo": {"by": {"bot": "bot_a", "name": "Ada"}}}}), json!({"parentID": "ses_b"}),
+            json!({"parentID": "ses_b"}),
             json!({"metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst"}}})] {
             assert_eq!(mode(&but(other.clone()), &on).now, Approval::AskFirst, "{other}");
+        }
+        // A bot's own, and one a bot started, go on so as well.
+        for bots in [json!({"kuvo": {"bot": "bot_a"}}), json!({"kuvo": {"by": {"bot": "bot_a", "name": "Ada"}}})] {
+            let bots = but(json!({"metadata": bots}));
+            assert!(mode(&bots, &never_said).is_as_before() && mode(&bots, &never_said).now == Approval::FullAccess, "{bots}");
+            assert_eq!(mode(&bots, &off).now, Approval::AskFirst);
         }
         // On another computer it starts as a new one does there, and it's that here too once it's back.
         let mut moved = old.as_object().unwrap().clone();

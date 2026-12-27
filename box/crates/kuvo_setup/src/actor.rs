@@ -52,7 +52,7 @@ pub mod analytics;
 mod changed_alone;
 mod changes;
 pub mod instructions;
-mod subagents;
+pub(crate) mod subagents;
 mod queue_use;
 pub(crate) mod work_queue;
 mod startup;

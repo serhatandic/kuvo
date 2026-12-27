@@ -152,6 +152,11 @@ struct Request<'a> {
     high: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     roster: Option<std::collections::BTreeMap<String, String>>,
+    /// The computers that were removed, where the relay hasn't heard it yet: it keeps them out for good,
+    /// also under a main that takes over before it hears. Said with the list that has them no more, so
+    /// there's no moment between the two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<Vec<String>>,
     /// Its relay address while it's connected, for a pass to renew on that connection.
     #[serde(skip_serializing_if = "Option::is_none")]
     connection: Option<String>,
@@ -208,7 +213,7 @@ struct TakeoverSettings {
     always_on: Option<bool>,
 }
 
-/// What was left with the relay for this computer, and who leads the setup now or led it last.
+/// What was left with the relay for this computer, and who left it, leading the setup then.
 #[derive(Deserialize)]
 pub(crate) struct Left {
     pub holder: String,
@@ -596,11 +601,13 @@ impl Client {
         let url = address(relay)?;
         let bootstrap = matches!(action, Action::Claim) && term == 0 && setup.role == Role::Primary;
         let roster = if matches!(action, Action::Renew | Action::Transfer) || bootstrap {
-            Some(relay_roster(link)?)
+            Some(relay_lists(link)?)
         } else {
             None
         };
-        let roster_hash = roster.as_ref().map(digest_roster);
+        let roster_hash = roster.as_ref().map(digest_lists);
+        let (roster, removed) = roster.unzip();
+        let removed = removed.filter(|removed| !removed.is_empty() && !self.roster_current(link));
 
         let next = link
             .value(SharedKind::QueueNumberAllocation)
@@ -669,6 +676,7 @@ impl Client {
                 target,
                 high: outgoing,
                 roster,
+                removed,
                 connection: connection.map(|connection| encode(&connection.address)),
             })
             .expect("lease request serializes");
@@ -777,22 +785,35 @@ impl Client {
     }
 }
 
-fn relay_roster(link: &Link) -> Result<std::collections::BTreeMap<String, String>, Error> {
-    Ok(link
-        .member_list()?
-        .boxes
-        .into_iter()
-        .filter_map(|peer| Some((peer.key, peer.sign?)))
-        .collect())
+/// Who is in the setup, and who was removed from it.
+type Lists = (std::collections::BTreeMap<String, String>, Vec<String>);
+
+/// How many of the removed ones the relay is told, the latest: with 128 computers it's within what the
+/// relay takes in one request.
+const REMOVED: usize = 64;
+
+fn relay_lists(link: &Link) -> Result<Lists, Error> {
+    let list = link.member_list()?;
+    let mut removed: Vec<_> = list
+        .left
+        .iter()
+        .rev()
+        .filter(|key| !list.boxes.iter().any(|peer| peer.key == **key))
+        .take(REMOVED)
+        .cloned()
+        .collect();
+    removed.sort();
+    let roster = list.boxes.into_iter().filter_map(|peer| Some((peer.key, peer.sign?))).collect();
+    Ok((roster, removed))
 }
-fn digest_roster(roster: &std::collections::BTreeMap<String, String>) -> String {
+fn digest_lists(lists: &Lists) -> String {
     use sha2::{Digest, Sha256};
-    encode(&Sha256::digest(
-        serde_json::to_vec(roster).expect("roster serializes"),
-    ))
+    // (Without one that was removed, as the releases before wrote it.)
+    let bytes = if lists.1.is_empty() { serde_json::to_vec(&lists.0) } else { serde_json::to_vec(lists) };
+    encode(&Sha256::digest(bytes.expect("roster serializes")))
 }
 fn roster_digest(link: &Link) -> Result<String, Error> {
-    Ok(digest_roster(&relay_roster(link)?))
+    Ok(digest_lists(&relay_lists(link)?))
 }
 
 const LOCAL_NUMBERS: &str = "run/setup-local-numbers.json";
