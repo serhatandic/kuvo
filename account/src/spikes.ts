@@ -62,7 +62,7 @@ export function clearAlert(deps: Deps, kind: AlertKind): void {
  * logged when it opens or changes, not on every check. Not `mailed`: only noted, and the next one
  * that is mailed goes out at once.
  */
-export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR, causes: string[] = [], mailed = true): Promise<void> {
+export function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR, causes: string[] = [], mailed = true): void {
   const now = deps.clock.now();
   const due = deps.db.get<{ kind: string }>(
     `INSERT INTO alerts (kind, summary, seen_at) VALUES (?1, ?2, ?3)
@@ -168,17 +168,17 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
     ...topAccounts.map((r) => `  ${r.id} ${r.email}  ${r.n} checkouts`),
     "",
   ].join("\n");
-  await raiseAlert(deps, "volume_spike", summary, text);
+  raiseAlert(deps, "volume_spike", summary, text);
 }
 
 /** After a dispute was recorded: enough in 24 hours pause new sales. */
-export async function afterDispute(deps: Deps): Promise<void> {
+export function afterDispute(deps: Deps): void {
   const { disputesPerDay } = deps.config.thresholds;
   const lastDay = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE created_at > ?1", deps.clock.now() - DAY)?.n ?? 0;
   if (lastDay < disputesPerDay) return;
   const summary = `${lastDay} disputes in 24 hours`;
   openPause(deps, "disputes", summary);
-  await raiseAlert(deps, "disputes", summary, `${summary}: new sales are paused. Each disputed account is blocked from buying.\nEnd the pause on the admin page once it's understood.\n`);
+  raiseAlert(deps, "disputes", summary, `${summary}: new sales are paused. Each disputed account is blocked from buying.\nEnd the pause on the admin page once it's understood.\n`);
 }
 
 export function listFlags(deps: Deps): FlagView[] {

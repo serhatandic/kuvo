@@ -115,7 +115,11 @@ impl ModelPicker {
     pub(super) fn follow_look(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone().filter(|client| client.advertises(look::FEATURE)) else { return };
         let (wake, woken) = async_channel::bounded::<()>(1);
-        self.look = Some(Looking { told: None, opened: None, problem: None, away: None, sending: None, noted: 0., noting: None, wake });
+        if let Some(look) = &mut self.look {
+            look.wake = wake;
+        } else {
+            self.look = Some(Looking { told: None, opened: None, problem: None, away: None, sending: None, noted: 0., noting: None, wake });
+        }
         self.model_events.push(cx.spawn(async move |this, cx| {
             let follow = client.streams().then(|| client.follow_model_changes());
             loop {

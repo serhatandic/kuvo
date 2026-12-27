@@ -66,7 +66,7 @@ pub(crate) enum ComputerRequest {
     /// Your instructions for every session, for all the setup's computers. `seen`, for one made
     /// earlier: which change of the setup's value it's for, so that it never undoes a later one.
     Instructions { text: String, seen: Option<u64> },
-    Subagents { before: Value, after: Value },
+    Subagents { before: Value, after: Value, seen: Option<u64> },
     ImportSubagents { agents: Map<String, Value> },
     QueueUse { enabled: bool, seen: Option<u64> },
 }
@@ -97,9 +97,9 @@ impl ComputerRequest {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "import".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents}) }, grant: None };
         }
-        if let Self::Subagents { before, after } = self {
+        if let Self::Subagents { before, after, seen } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "library".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"before":before,"after":after}) }, grant: None };
+            return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"before":before,"after":after}), seen) }, grant: None };
         }
         if let Self::Instructions { text, seen } = self {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
@@ -923,7 +923,7 @@ impl Owner {
             };
             self.keep_queue_use(enabled, act.body["seen"].as_u64()).await
         } else if act.area == "subagents" {
-            self.keep_subagents(act.body["before"].clone(), act.body["after"].clone()).await
+            self.keep_subagents(act.body["before"].clone(), act.body["after"].clone(), act.body["seen"].as_u64()).await
         } else if act.area == "instructions" {
             let Some(text) = act.body["text"].as_str() else {
                 return refused(400, "Send the instructions' text.");

@@ -306,6 +306,7 @@ pub struct SettingsView {
     reveal: Option<(String, String)>,
     /// The area is on screen: the tab open is read again while it is.
     visible: bool,
+    covered: bool,
     plan_notices: plan_notices::Notices,
     tray: Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it for all yours.
@@ -619,6 +620,7 @@ impl SettingsView {
             searches: Default::default(),
             reveal: None,
             visible: false,
+            covered: false,
             plan_notices: Default::default(),
             tray: Reading::NotYet,
             analytics: Reading::NotYet,
@@ -2375,7 +2377,7 @@ impl SettingsView {
                 Ok(value) => Reading::Ready(value),
                 Err(error) => Reading::Failed(said(&error)),
             };
-            if this.live && this.home.streams() && matches!(this.tray, Reading::Ready(Some(_))) {
+            if this.live && this.visible && !this.covered && this.home.streams() && matches!(this.tray, Reading::Ready(Some(_))) {
                 let follow = this.home.follow_tray();
                 let task = cx.spawn(async move |this, cx| {
                     while let Ok(update) = follow.updates().recv().await {
@@ -2404,7 +2406,7 @@ impl SettingsView {
     fn follow_analytics(&mut self, cx: &mut Context<Self>) {
         self.tasks.remove("follow-analytics");
         let waiting = matches!(&self.analytics, Reading::Ready(analytics) if analytics.why.as_deref() == Some("waiting"));
-        if !waiting {
+        if !waiting || self.covered {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
@@ -2521,8 +2523,30 @@ impl SettingsView {
     pub(crate) fn hidden(&mut self) {
         self.visible = false;
         self.projects = Default::default();
-        // (A tab is followed only while it's on screen.)
+        self.stop_page_feeds();
+    }
+
+    /// Keep the current tab, drafts and any open project review when the
+    /// window is covered. Only the readers have to be made again.
+    pub(crate) fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.covered == covered { return; }
+        self.covered = covered;
+        if !self.visible { return; }
+        self.set_projects_visible(!covered, cx);
+        if covered {
+            self.stop_page_feeds();
+        } else {
+            self.shown(cx);
+        }
+    }
+
+    fn stop_page_feeds(&mut self) {
         self.stop_tab();
+        for (id, _) in self.follow.drain() {
+            self.tasks.remove(&format!("follow-{id}"));
+        }
+        self.tasks.remove("follow-tray");
+        self.tasks.remove("follow-analytics");
         self.tasks.remove(FOLLOW_ACCOUNTS);
     }
 
@@ -2549,6 +2573,7 @@ impl SettingsView {
     /// Reads the tab open whole: followed while it's shown where the box streams, else asked once
     /// (and again after the box's `retryAfter` while it's shown).
     fn read_tab(&mut self, tab: String, cx: &mut Context<Self>) {
+        if self.covered { return; }
         let Some(client) = self.client.clone() else { return };
         if !(self.live && client.streams()) {
             return self.ask_tab(tab, cx);
@@ -2768,6 +2793,7 @@ impl SettingsView {
     /// Reads a page its box describes. The one open is followed as it changes instead (another
     /// client's change, an agent's), where the app runs against a box that streams.
     fn read_page(&mut self, section: &str, cx: &mut Context<Self>) {
+        if self.covered { return; }
         if section == layout::EVERY_ACCOUNT {
             if let Reading::Ready(_) = &self.accounts {
                 self.put_page(section.to_owned(), self.accounts.clone(), cx);
@@ -2810,6 +2836,7 @@ impl SettingsView {
     /// Reads your accounts on all your computers from the window's own, whichever computer is
     /// shown: followed while Settings is on screen, for the page and for its name in the sidebar.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
+        if self.covered { return; }
         let home = self.home.clone();
         if home.gate().is_held() {
             return;

@@ -589,7 +589,8 @@ impl BotImport {
         self.step = Step::Run;
         self.problem = None;
         self.run = Some(run);
-        self.start_follow_run(cx);
+        // Opening the page already connected the feed. A late reply must
+        // leave it closed if the page has since gone off screen.
         cx.notify();
     }
 

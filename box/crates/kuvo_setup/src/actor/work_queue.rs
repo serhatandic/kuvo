@@ -19,6 +19,8 @@ use crate::{
 
 const WAIT: Duration = Duration::from_secs(12);
 const LABELS: SharedKind = SharedKind::QueueLabels;
+/// How many labels there may be.
+pub const MOST_LABELS: usize = 60;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct QueueNumberLease {

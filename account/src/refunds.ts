@@ -12,7 +12,7 @@
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { CreemError, type CreemPayment } from "./creem.ts";
 import type { Deps } from "./deps.ts";
-import { anotherLicenceGoesOn, endSubscriptionNow } from "./billing.ts";
+import { endSubscriptionNow, licenceToUndo } from "./billing.ts";
 import { licencePaidTwiceMail } from "./mail.ts";
 import { post } from "./outbox.ts";
 import { raiseAlert } from "./spikes.ts";
@@ -41,6 +41,8 @@ interface Owed {
   /** Its payments may not be listed yet: looked for again later. */
   tooSoon: boolean;
   savePayments(chosen: string): void;
+  /** Its subscription has ended and there are payments to give back: told with their being chosen, so once. */
+  begun?(): void;
   /** Tried again at `at`. `tries` counts the ones that failed. */
   later(at: number, tries: number): void;
   settled(outcome: "done" | "nothing", at: number): void;
@@ -73,27 +75,30 @@ export async function refundFailedRentals(deps: Deps): Promise<void> {
 }
 
 /**
- * Every minute: a licence paid for twice. The second subscription ends, and all it charged goes back,
- * if Creem says that the first goes on: it may have ended without word of it yet.
+ * Every minute: a licence paid for twice. One of them ends (licenceToUndo), and all it charged goes back,
+ * if Creem says that both run: the first may have ended without word of it yet.
  */
 export async function undoDoubledLicences(deps: Deps): Promise<void> {
-  for (const { id, email } of deps.db.all<{ id: string; email: string }>(
-    `SELECT d.subscription_id AS id, a.email FROM doubled_licences d JOIN subscriptions s ON s.id = d.subscription_id JOIN accounts a ON a.id = s.account_id
-     WHERE d.refund = 'check' ORDER BY d.created_at, d.rowid`)) {
+  for (const { id, since } of deps.db.all<{ id: string; since: number }>(
+    "SELECT subscription_id AS id, created_at AS since FROM doubled_licences WHERE refund = 'check' AND refund_retry_at <= ?1 ORDER BY created_at, rowid", deps.clock.now())) {
     try {
-      const goesOn = await anotherLicenceGoesOn(deps, id);
+      const undone = await licenceToUndo(deps, id, since);
       deps.db.transaction(() => {
-        if (!goesOn) return deps.db.run("DELETE FROM doubled_licences WHERE subscription_id = ?1", id);
-        deps.db.run("UPDATE doubled_licences SET refund = 'due' WHERE subscription_id = ?1", id);
-        post(deps, `kuvo-licence-twice-${id}`, licencePaidTwiceMail(email));
+        if (undone !== id) deps.db.run("DELETE FROM doubled_licences WHERE subscription_id = ?1", id);
+        if (undone !== null) {
+          deps.db.run("INSERT INTO doubled_licences (subscription_id, refund, created_at) VALUES (?1, 'due', ?2) ON CONFLICT (subscription_id) DO UPDATE SET refund = 'due', refund_retry_at = 0", undone, since);
+        }
       });
     } catch (error) {
-      console.error(`whether the other licence beside ${id} goes on couldn't be read`, error);
+      deps.db.run("UPDATE doubled_licences SET refund_retry_at = ?2 WHERE subscription_id = ?1", id, deps.clock.now() + PENDING_CHECK);
+      console.error(`which of licence ${id} and the one beside it to undo couldn't be read`, error);
     }
   }
-  const due = deps.db.all<{ subscription_id: string; refund_payments: string | null; refund_tries: number; created_at: number }>(
-    "SELECT subscription_id, refund_payments, refund_tries, created_at FROM doubled_licences WHERE refund = 'due' AND refund_retry_at <= ?1 ORDER BY created_at", deps.clock.now());
-  for (const { subscription_id: id, refund_payments, refund_tries, created_at } of due) {
+  const due = deps.db.all<{ subscription_id: string; email: string; refund_payments: string | null; refund_tries: number; created_at: number }>(
+    `SELECT d.subscription_id, a.email, d.refund_payments, d.refund_tries, d.created_at FROM doubled_licences d
+     JOIN subscriptions s ON s.id = d.subscription_id JOIN accounts a ON a.id = s.account_id
+     WHERE d.refund = 'due' AND d.refund_retry_at <= ?1 ORDER BY d.created_at`, deps.clock.now());
+  for (const { subscription_id: id, email, refund_payments, refund_tries, created_at } of due) {
     await refundOwed(deps, {
       name: `Work licence ${id}`,
       because: "was paid for while its account already had one",
@@ -104,6 +109,7 @@ export async function undoDoubledLicences(deps: Deps): Promise<void> {
       used: () => false,
       tooSoon: deps.clock.now() - created_at < DAY,
       savePayments: (chosen) => { deps.db.run("UPDATE doubled_licences SET refund_payments = ?2 WHERE subscription_id = ?1", id, chosen); },
+      begun: () => post(deps, `kuvo-licence-twice-${id}`, licencePaidTwiceMail(email)),
       later: (at, tries) => { deps.db.run("UPDATE doubled_licences SET refund_retry_at = ?2, refund_tries = ?3 WHERE subscription_id = ?1", id, at, tries); },
       settled: (outcome) => { deps.db.run("UPDATE doubled_licences SET refund = ?2, refund_retry_at = 0 WHERE subscription_id = ?1", id, outcome); },
     });
@@ -144,7 +150,10 @@ async function refundOne(deps: Deps, owed: Owed): Promise<void> {
       owed.later(now + PENDING_CHECK, owed.tries);
       return;
     }
-    owed.savePayments(JSON.stringify(chosen));
+    deps.db.transaction(() => {
+      owed.savePayments(JSON.stringify(chosen));
+      if (Object.keys(chosen).length) owed.begun?.();
+    });
   } else chosen = JSON.parse(owed.payments) as Chosen;
 
   let refunded = 0;
@@ -165,7 +174,7 @@ async function refundOne(deps: Deps, owed: Owed): Promise<void> {
       // Asked (on its way at Creem, or its answer lost): never asked for twice. The admin hears if
       // it isn't confirmed for too long.
       if (now - state.askedAt >= PENDING_ALERT) {
-        await raiseAlert(deps, "refund_failed", "A refund is taking longer than a day",
+        raiseAlert(deps, "refund_failed", "A refund is taking longer than a day",
           `${owed.name}: the refund of payment ${id} was asked of Creem at ${new Date(state.askedAt).toISOString()} and isn't confirmed yet. Check it in Creem's dashboard, and refund it there if it isn't.`, DAY);
       }
       waiting = true;
@@ -183,7 +192,7 @@ async function refundOne(deps: Deps, owed: Owed): Promise<void> {
     catch (error) {
       if (error instanceof CreemError && error.status >= 400 && error.status < 500) { asked(null); throw error; }
       console.error(`${owed.name}: Creem's answer to refunding payment ${id} was lost (${why(error)}); it isn't asked again, its next reads confirm it`);
-      await raiseAlert(deps, "refund_failed", "A refund's answer from Creem was lost",
+      raiseAlert(deps, "refund_failed", "A refund's answer from Creem was lost",
         [`${owed.name}: the refund of payment ${id} was asked of Creem, and its answer was lost: ${why(error)}.`,
           "It isn't asked again, so it can't be refunded twice: the next reads of Creem's payments confirm it, and its owner is told once they do.",
           "If Creem's dashboard shows the payment not refunded, refund it there."].join("\n\n"), 0);
@@ -206,7 +215,7 @@ async function refundOne(deps: Deps, owed: Owed): Promise<void> {
   // Nothing refunded for something paid may be Creem's list lagging, or a payment read without its
   // amount: the admin checks it, told what was listed (it may really have paid nothing).
   if (outcome === "nothing") {
-    await raiseAlert(deps, "refund_failed", `A ${owed.what} had nothing to refund`,
+    raiseAlert(deps, "refund_failed", `A ${owed.what} had nothing to refund`,
       [`${owed.name} ${owed.because} and its subscription ended, but nothing was refunded: ${listedWords(listed)}.`,
         "If its owner paid (Creem's list may lag, or a payment read without its amount), refund it in Creem's dashboard. If nothing was paid, there's nothing to do."].join("\n\n"), 0);
   }
@@ -244,12 +253,12 @@ async function triedAgainLater(deps: Deps, owed: Owed, error: unknown, stillBill
   owed.later(deps.clock.now() + wait, tries);
   console.error(`${owed.name}: its refund failed (${why(error)}), try ${tries}; trying again in ${Math.round(wait / MINUTE)} minutes`);
   if (stillBilled) {
-    await raiseAlert(deps, "refund_failed", "A subscription that's over may still renew",
+    raiseAlert(deps, "refund_failed", "A subscription that's over may still renew",
       `${owed.name} ${owed.because}. Check subscription ${owed.subscriptionId} in Creem and cancel it immediately if it is still open. Kuvo will retry cancellation and check for payments to refund once cancellation is confirmed.`,
       tries === 1 ? 0 : HOUR);
     return;
   }
-  await raiseAlert(deps, "refund_failed", `A refund for a ${owed.what} failed`,
+  raiseAlert(deps, "refund_failed", `A refund for a ${owed.what} failed`,
     [`${owed.name} ${owed.because}, and refunding it through Creem failed: ${why(error)} (try ${tries}).`,
       "It's tried again by itself, waiting longer each time (at most 6 hours). Its owner isn't told it's refunded until Creem confirms it.",
       "If it keeps failing, refund it in Creem's dashboard: the next try sees that, and stops."].join("\n\n"));

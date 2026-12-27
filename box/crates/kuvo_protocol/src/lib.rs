@@ -9,6 +9,7 @@ pub mod browser;
 mod check;
 pub mod display_words;
 pub mod elicitation;
+pub mod events;
 pub mod feedback;
 pub mod gate;
 pub mod release_version;

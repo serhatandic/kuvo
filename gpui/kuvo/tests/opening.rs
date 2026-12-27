@@ -1161,6 +1161,43 @@ fn what_is_on_its_way_goes_on_in_the_app(cx: &mut TestAppContext) {
     assert_eq!(installs(&stand_in, "DELETE", "codex-cli"), 1);
 }
 
+/// The plans over the app cover it: what the page under them follows stops while they're there.
+#[gpui::test]
+fn the_page_under_the_plans_follows_nothing(cx: &mut TestAppContext) {
+    begin(cx);
+    cx.executor().allow_parking();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.library_sample(true);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1240.), px(820.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.show_area(Area::Library, window, cx);
+    });
+    // (Its follow is on a thread of its own.)
+    let follows = |wanted: bool, cx: &mut VisualTestContext| {
+        for _ in 0..2_000 {
+            cx.run_until_parked();
+            if stand_in.follows_library() == wanted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the library is followed: {}", !wanted);
+    };
+    follows(true, cx);
+    workspace.update(cx, |workspace, cx| workspace.open_plans(cx));
+    follows(false, cx);
+    click(cx, "opening-go");
+    run_for(cx, 0.6);
+    assert!(over(&workspace, cx).is_none());
+    follows(true, cx);
+}
+
 /// A box that turns out older halfway: the app's own word for it is what shows, and once it has updated
 /// the first minutes go on where they were.
 #[gpui::test]

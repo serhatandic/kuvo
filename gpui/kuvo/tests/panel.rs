@@ -1104,6 +1104,41 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery(cx: &mu
     assert!(machine.seen_at("POST", "kuvo/sessions/ses_releases_side/delivery").is_empty(), "not to devbox's own");
 }
 
+/// Hide and reopen in the same update, before the first list can be taken. The title of the
+/// manually opened tab tells us that the list from the second follow has arrived.
+#[gpui::test]
+fn a_panel_hidden_before_its_first_side_chat_list_still_restores_the_tabs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_side_chat("ses_signup", "ses_selected", "Already open", false, Vec::new(), NOW - 300_000.);
+    stand_in.add_side_chat("ses_signup", "ses_kept", "Also open", false, Vec::new(), NOW - 600_000.);
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_signup").is_some()));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_signup", window, cx));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
+    let panel = workspace.read_with(cx, |workspace, _| workspace.panel().clone());
+    let selected = Kind::SideChat(Some("ses_selected".into()));
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_panel(selected.clone(), cx);
+        workspace.toggle_panel(cx);
+        assert!(!workspace.is_panel_open());
+        workspace.toggle_panel(cx);
+    });
+    let id = tab_of(&workspace, cx, &selected);
+    until(cx, &panel, |cx| panel.read_with(cx, |panel, cx| panel.tab_title(id, cx).as_deref() == Some("Already open")));
+    assert_eq!(showing(&workspace, cx), Some(selected));
+    let kept = Kind::SideChat(Some("ses_kept".into()));
+    assert_eq!(panel.read_with(cx, |panel, _| panel.strip().unwrap().tabs().iter().filter(|tab| tab.kind == kept).count()), 1);
+}
+
 /// Beside a conversation on another of your computers, a side chat's tab opens while this
 /// computer's lists are still behind (the MacBook, beta.64: "That conversation isn’t there any
 /// more." in place of a side chat that was there). One that's really gone still says so. Followed

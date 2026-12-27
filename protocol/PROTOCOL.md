@@ -546,12 +546,21 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
     took, and none after 30 days. Where both changed the same one, the main's stays, as it was made later. A
     label or subagent the main deleted since stays deleted, and instructions or a switch it changed and put
     back stay as they are.
-  - The main may have changed it while that was on its way. So a change of the instructions or the Work
-    Queue switch made earlier says `seen`, the `sequence` of the value it's for, and the main answers 409
-    where it has another by then. An older main ignores `seen`, and a change made now has none. The other
-    kinds say what they were made on already, but for a star, which is only on or off.
-  - Of one entry of a list, only what it is now is known. So one the main changed and put back, a star it
-    added and took off again, and a subagent it deleted for the second time become as they were changed alone.
+  - The main may have changed it while that was on its way. So a change made earlier says `seen`, the
+    `sequence` of the value it's for, and where the main has another by then it isn't taken: 409, or
+    `refresh` for an edit (`scopedOfflineEdit`, beside its `edit`). Labels say it as their `revision`, and
+    usage data as the setup value's own count; there an "off" is taken all the same. An older main ignores
+    `seen`, and a change made now has none. What wasn't taken is looked at again on the main's newer copy.
+    Stars go one at a time, each once the main's copy has the one before. So do the edits of a kind once
+    it took none of those that went together; names then go together again every other time, as two computers
+    may have changed theirs with each other.
+  - The list's rules hold for what's told too: no two labels, subagents or computers go by one name, and there
+    are 60 labels at most. What the main has stays, and the one that finds no place isn't taken. Nor is, for
+    a subagent, the deletion of the old name with it: only both together are a new name, and where that
+    can't be told from a deletion of its own, the subagent stays.
+  - Of one entry of a list, only what it is now is known once that copy is here. So one the main changed and
+    put back before, a star it added and took off again, and a subagent it deleted for the second time become
+    as they were changed alone.
   - What isn't taken is kept where it was made, the last 20 of them, in `run/settings-not-taken.json`.
   - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
     computer took over from it), nothing says what they were made from. For each kind that both changed,
@@ -1259,6 +1268,34 @@ what was read (one too long to follow, and every cut group from an older box).
 `kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. (`activity` says more: “What a turn is doing”.) A client draws these;
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
+
+### Following a single conversation
+
+On `kuvo/agents/api/event` and `api/event`, `session=<id>` selects the conversation plus
+the feed's connection and model notifications. `models=1` selects just those notifications.
+The unqualified routes still speak for every conversation. A peer follows
+`kuvo/peer-session/:computer/:session/events` as before.
+
+A reader can add `changes=append` to its single-conversation subscription. Only a supporting
+owner sends the following forms. A beta 104 owner ignores the request and a beta 104 reader
+never asks. A reader accepts ordinary events alongside these forms, including an ordinary
+tool event when the owner couldn't read its labels in time.
+
+- A text or reasoning end can give `textCheck` in place of the block's words. A step end
+  with `marked: true` finishes the displayed step in place.
+- A call or result can give `tool`, the page's labeled tool part. The call replaces the
+  input-end event and carries the input once. `inputCheck` reuses an input already received,
+  parsing streamed JSON first. A result carries its content once. Each index in `outputParts`
+  takes its text from the reconstructed `state.metadata.output`.
+- A progress update or tool part can give `output: {at, check, delta}` outside its metadata.
+  Append `delta` to the first `at` UTF-8 bytes of the previous output after checking that prefix.
+  An empty delta confirms the output. With `result: true` these words belong to the single
+  text part of the result instead. A replacement that doesn't extend the prefix goes in full.
+
+Each check is the base64url encoding without padding of SHA-256 over the value's canonical
+JSON, including quotes for a string. A missing part or failed check asks for the current page,
+keeping the displayed content until it arrives. An ordinary whole turn still ends with a page
+read for the final outcome and marks. Nothing about how a page is stored or verified changes.
 
 In a bot's own chat the box decides once what each turn is (#6628), for its pages, its notices, its
 list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn

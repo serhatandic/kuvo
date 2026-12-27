@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
+- Side chat tabs come back even if you hide the panel before their list arrives.
+- When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
+
 - Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
@@ -100,6 +104,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you’ve bought several sandboxes together, you can cancel just one: it works until the end of what you paid for, and the others go on and renew without it. Before, cancelling one ended all of them. An older version of Kuvo cancels none of them, and says it couldn’t.
 - When Kuvo asks whether to cancel a sandbox or your licence, the other button says Keep Sandbox or Keep Licence.
 - Changing the plan of sandboxes you bought together names every one that changes and what they cost together.
+- You can switch a sandbox between monthly and yearly billing without changing its size. Plans says when the change starts and that you’re charged then, and lets you take back a change that’s waiting for the renewal.
+- An email that waited to be sent no longer says your sandbox or licence stopped once you’ve renewed it.
 - A cancelled sandbox says until when it works, not that it renews.
 - Moving a sandbox to a bigger plan needs only the room it adds, so Plans offers it even when a new sandbox of that size is sold out.
 - If you cancel a sandbox right after paying, you still get it for the time you paid for.
@@ -197,7 +203,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer you remove, or erase from afar, hears it whenever it's back within a year, also when another computer became the main one since, or when it was the main computer itself, like a lost laptop. Before, it lost its access but could keep its data. The computer that removed it says so once and then needs no connection for it any more.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
 - A phone or computer you remove stays removed when another computer becomes the main one without having heard of it, as with two laptops you use in turn. Before, it had its access again. An erase you asked for still happens too.
-- Settings you changed on your main computer while the others were off are kept when another one takes over, like names, instructions, labels and starred models. Where you changed the same one on both, the main computer’s stays: a label or subagent you deleted there stays deleted, and a newer text of your instructions isn’t replaced by the older one. With three or more computers the main computer’s can also hold for a whole group of settings changed on both, like all names; labels you added are kept. What isn’t taken is kept in `run/settings-not-taken.json` in Kuvo’s folder.
+- Settings you changed on your main computer while the others were off are kept when another one takes over, like names, instructions, labels and starred models. Where you changed the same one on both, the main computer’s stays: a label or subagent you deleted there stays deleted, a newer text of your instructions isn’t replaced by the older one, and no two labels or subagents end up with the same name. With three or more computers the main computer’s can also hold for a whole group of settings changed on both, like all names; labels you added are kept. What isn’t taken is kept in `run/settings-not-taken.json` in Kuvo’s folder.
 - If two of your computers were each the main one for a while without hearing from each other, the next main computer keeps what was added to the Work Queue on both. Before, it could keep just one’s.
 - A computer goes on answering while a long Vault is read or saved.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.

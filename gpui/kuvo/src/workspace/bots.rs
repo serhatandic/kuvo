@@ -651,6 +651,8 @@ impl Workspace {
 
     /// Bots, at Bring Your Bots Over.
     fn show_import_page(&mut self, cx: &mut Context<Self>) {
+        // Both fresh opens and returns have already connected the run feed.
+        self.import_on_screen = true;
         let (this, handle) = (cx.entity().downgrade(), self.window_handle);
         App::defer(cx, move |cx| {
             handle
@@ -661,9 +663,7 @@ impl Workspace {
                             view.update(cx, |view, cx| view.select(Some(IMPORT_PAGE.into()), cx));
                         }
                         this.show_area(Area::Bots, window, cx);
-                        if let Some((page, ..)) = &this.bot_import {
-                            page.update(cx, |page, cx| page.shown(cx));
-                        }
+                        this.page_feeds(cx);
                     })
                 })
                 .ok();

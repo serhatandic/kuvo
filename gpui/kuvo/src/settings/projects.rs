@@ -34,7 +34,19 @@ impl SettingsView {
         if on.is_empty() { Some(self.home.clone()) } else { self.computer_client(on).map(|(client, _)| client) }
     }
 
+    pub(super) fn set_projects_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible {
+            for place in self.projects.places.values_mut() {
+                place._watch = None;
+            }
+        }
+        if let Some(review) = &self.projects.review {
+            review.card.update(cx, |card, cx| card.set_project_visible(visible, cx));
+        }
+    }
+
     fn follow_choices(&mut self, cx: &mut Context<Self>) {
+        if self.covered { return; }
         let mut places = vec![(String::new(), self.this_box.clone(), true)];
         if let Reading::Ready(computers) = &self.computers {
             places.extend(computers.iter().filter(|c| !c.here).map(|c| (c.key.clone(), c.name.clone(), c.reach == "connected")));
@@ -56,7 +68,9 @@ impl SettingsView {
             if place._watch.is_some() {
                 continue;
             }
-            place.state = Reading::NotYet;
+            if !matches!(place.state, Reading::Ready(_)) {
+                place.state = Reading::NotYet;
+            }
             let stream = client.follow_project_choices();
             place._watch = Some(cx.spawn(async move |this, cx| {
                 while let Ok(update) = stream.updates().recv().await {

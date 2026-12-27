@@ -79,6 +79,7 @@ pub struct Seen {
 /// What a conversation's follower follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Followed {
+    BotImport,
     ProjectStarts,
     ProjectChoices,
     Wakes,
@@ -2825,6 +2826,7 @@ impl StandIn {
     pub fn bot_import_finish_run(&self) {
         let mut state = self.state();
         let made = state.bot_import.finish_held();
+        state.told("", Followed::BotImport);
         if !made.is_empty() {
             let now = state.made.unwrap_or_else(now_ms);
             for (id, name, look, job) in made {
@@ -3282,6 +3284,28 @@ impl StandIn {
         let activity = state.work_bars.session_followers.values().filter(|(id, _)| id == session).count();
         let others = state.followers.values().filter(|(id, _, _)| id == session).count();
         (state.events.len(), activity, others)
+    }
+
+    pub fn follows_library(&self) -> bool {
+        !self.state().library.followers.is_empty()
+    }
+
+    pub fn follows_marketplace(&self) -> bool {
+        !self.state().marketplace.turn_followers.is_empty()
+    }
+
+    pub fn follows_project_choices(&self) -> bool {
+        self.state().followers.values().any(|(_, what, _)| *what == Followed::ProjectChoices)
+    }
+
+    pub fn follows_bot_import(&self) -> bool {
+        self.state().followers.values().any(|(_, what, _)| *what == Followed::BotImport)
+    }
+
+    pub fn activity_sections_followed(&self, session: &str) -> usize {
+        self.state().followers.values().filter(|(id, what, _)| {
+            id == session && matches!(what, Followed::Wakes | Followed::Outputs | Followed::OutputPictures)
+        }).count()
     }
 
     /// Its desktop has no place for Kuvo's icon.
@@ -4423,6 +4447,7 @@ impl State {
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
+            Followed::BotImport => self.bot_import.run_event_frame(),
             Followed::ProjectStarts => {
                 let mut value = self.project_starts.get(session).cloned().unwrap_or_else(|| json!({
                     "folder":session, "agents":[], "entries":[], "asks":false, "held":false, "followsFurther":false
@@ -7062,6 +7087,7 @@ impl StandIn {
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let folder = query(&request.path, "folder").map(decoded);
         let followed = match parts.as_slice() {
+            ["kuvo", "bot-import", "run", "events"] if self.state().bot_import.on => Some(("", Followed::BotImport)),
             ["kuvo", "project-starts", "events"] => folder.as_deref().map(|folder| (folder,Followed::ProjectStarts)),
             ["kuvo", "project-starts", "saved", "events"] => Some(("",Followed::ProjectChoices)),
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
@@ -7115,22 +7141,6 @@ impl StandIn {
             let closer = Closer::new(move || {
                 inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).git_followers.remove(&id);
             });
-            if !hold(closer.clone()) {
-                closer.close();
-            }
-            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
-        }
-        // The bots, followed: as they are now, then again as they change.
-        if route == "kuvo/bot-import/run/events" {
-            let (sender, receiver) = channel();
-            {
-                let mut state = self.state();
-                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
-                if state.bot_import.on {
-                    let _ = sender.send(state.bot_import.run_event_frame().to_string());
-                }
-            }
-            let closer = Closer::new(|| {});
             if !hold(closer.clone()) {
                 closer.close();
             }

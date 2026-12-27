@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{sync::oneshot, time::Instant};
 
-use super::{Command, Owner, Response, SetupHandle};
+use super::{Command, changes, Owner, Response, SetupHandle};
 use crate::{
     Error, SharedKind,
     edits::Submitter,
@@ -43,11 +43,14 @@ pub(crate) struct Change {
     model: ModelStar,
     starred: bool,
     by: Submitter,
+    /// For one made earlier: which change of the stars it's for, so that it never undoes a later one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<u64>,
 }
 
 impl Change {
-    pub(super) fn here(model: ModelStar, starred: bool) -> Self {
-        Self { model, starred, by: Submitter::Computer }
+    pub(super) fn here(model: ModelStar, starred: bool, seen: Option<u64>) -> Self {
+        Self { model, starred, by: Submitter::Computer, seen }
     }
 }
 
@@ -107,7 +110,7 @@ impl SetupHandle {
         };
         let result = tokio::time::timeout(
             WAIT + Duration::from_secs(2),
-            self.request(Command::ModelStar(Change { model, starred, by })),
+            self.request(Command::ModelStar(Change { model, starred, by, seen: None })),
         )
         .await
         .map_err(|_| waiting())??;
@@ -456,6 +459,9 @@ impl Owner {
         }
         let accepted = self.link.value(KIND);
         let mut stars = list(accepted);
+        if stars.contains(&change.model) != change.starred && changes::since(&self.link, KIND, change.seen) {
+            return Ok(changes::outrun());
+        }
         let mut changed = true;
         match (
             stars.iter().position(|model| model == &change.model),

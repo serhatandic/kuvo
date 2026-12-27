@@ -60,6 +60,42 @@ for (const how of ["at once", "after a restart and a refund Creem wouldn't make"
   });
 }
 
+for (const [first, second] of [["yearly", "monthly"], ["monthly", "yearly"]] as const) {
+  it(`word of the two comes in reverse: the one paid last (${second}) is still the one undone`, async () => {
+    const email = `${first}@example.com`;
+    const token = await signIn(email);
+    const [one, two] = [await open(token, first), await open(token, second)];
+    const earlier = creem().pay(checkoutIdOf(one.json.checkoutUrl));
+    clock.advance(MINUTE);
+    const later = creem().pay(checkoutIdOf(two.json.checkoutUrl));
+    for (const event of [...later.events, ...earlier.events]) await deliver(event);
+    for (let n = 0; n < 3; n++) await minuteJob();
+    assert.deepEqual([creem().sub(earlier.subscriptionId).status, creem().sub(later.subscriptionId).status], ["active", "canceled"]);
+    const paid = (id: string) => [...creem().payments.values()].filter((p) => p.subscription === id).map((p) => p.status);
+    assert.deepEqual([paid(earlier.subscriptionId), paid(later.subscriptionId)], [["paid"], ["refunded"]]);
+    matches((await call("GET", "/v1/licence", { token })).json, { active: true, subscriptionId: earlier.subscriptionId });
+    assert.equal(paidTwice(email).length, 1);
+  });
+}
+
+it("its buyer hears that the second one was ended once it has been, not while Creem won't end it", async () => {
+  const email = "ending@example.com";
+  const token = await signIn(email);
+  const [year, month] = [await open(token, "yearly"), await open(token, "monthly")];
+  await pay(year.json.checkoutUrl);
+  const doubled = await pay(month.json.checkoutUrl);
+  creem().ignoreImmediateCancel = true;
+  await minuteJob();
+  assert.deepEqual([creem().sub(doubled).status, paidTwice(email).length], ["active", 0]);
+  creem().ignoreImmediateCancel = false;
+  clock.advance(10 * MINUTE);
+  await minuteJob();
+  assert.deepEqual([creem().sub(doubled).status, paidTwice(email).length], ["canceled", 1]);
+  clock.advance(2 * DAY);
+  await minuteJob();
+  assert.equal(paidTwice(email).length, 1);
+});
+
 it("the first had ended at Creem without word of it: the second is kept, and nothing is refunded", async () => {
   const email = "only@example.com";
   const token = await signIn(email);
@@ -76,6 +112,40 @@ it("the first had ended at Creem without word of it: the second is kept, and not
   assert.equal(creem().sub(kept).status, "active");
   assert.equal([...creem().payments.values()].filter((p) => p.status === "refunded").length, 0);
   assert.equal(paidTwice(email).length, 0);
+});
+
+for (const cancelled of ["first", "second"] as const) {
+  it(`its buyer sets the ${cancelled} to cancel before Creem lists both payments: that one is undone, the other goes on`, async () => {
+    const email = `${cancelled}@example.com`;
+    const token = await signIn(email);
+    const [year, month] = [await open(token, "yearly"), await open(token, "monthly")];
+    const ids = [await pay(year.json.checkoutUrl), await pay(month.json.checkoutUrl)];
+    const [undone, kept] = cancelled === "first" ? ids : ids.toReversed();
+    const [id, payment] = [...creem().payments].find(([, p]) => p.subscription === ids[1])!;
+    creem().payments.delete(id);
+    await minuteJob();
+    await deliver(creem().setStatus(undone!, "scheduled_cancel"));
+    creem().payments.set(id, payment);
+    clock.advance(10 * MINUTE);
+    await minuteJob();
+    assert.deepEqual([creem().sub(undone!).status, creem().sub(kept!).status], ["canceled", "active"]);
+    assert.deepEqual([...creem().payments.values()].filter((p) => p.status === "refunded").map((p) => p.subscription), [undone]);
+    assert.equal(paidTwice(email).length, 1);
+  });
+}
+
+it("Creem never lists one's payment: neither is ended on a guess, and the owner hears once a day", async () => {
+  const token = await signIn("unlisted@example.com");
+  const [year, month] = [await open(token, "yearly"), await open(token, "monthly")];
+  const ids = [await pay(year.json.checkoutUrl), await pay(month.json.checkoutUrl)];
+  creem().payments.delete([...creem().payments].find(([, p]) => p.subscription === ids[1])![0]);
+  await minuteJob();
+  clock.advance(DAY);
+  for (let n = 0; n < 3; n++) { await minuteJob(); clock.advance(10 * MINUTE); }
+  assert.deepEqual(ids.map((id) => creem().sub(id).status), ["active", "active"]);
+  const told = mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("two work licences"));
+  assert.equal(told.length, 1);
+  for (const id of ids) assert.match(told[0]!.text, new RegExp(id));
 });
 
 it("a script asking for the open checkout again and again is told to wait, before Creem is asked", async () => {

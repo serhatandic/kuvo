@@ -1,5 +1,5 @@
 //! The main computer owns the library; members keep its accepted copy for local turns.
-use super::{Command, Owner, Response, SetupHandle, computer_requests::ComputerRequest};
+use super::{Command, changes, Owner, Response, SetupHandle, computer_requests::ComputerRequest};
 use crate::{
     Error, SharedKind,
     edits::Submitter,
@@ -213,6 +213,7 @@ impl Owner {
         &mut self,
         before: Value,
         after: Value,
+        seen: Option<u64>,
         reply: tokio::sync::oneshot::Sender<Result<Response, Error>>,
     ) {
         let answer = match self
@@ -237,7 +238,7 @@ impl Owner {
                         value: json!({"message":message}),
                     })
                 } else {
-                    let request = ComputerRequest::Subagents { before, after };
+                    let request = ComputerRequest::Subagents { before, after, seen };
                     if let Err(error) = self
                         .begin_computer_request(request, Submitter::Computer, reply)
                         .await
@@ -247,15 +248,18 @@ impl Owner {
                     return;
                 }
             }
-            _ => self.keep_subagents(before, after).await,
+            _ => self.keep_subagents(before, after, seen).await,
         };
         let _ = reply.send(answer);
     }
 
+    /// (With `seen`, only in the place of that change of them: one added since and deleted again leaves
+    /// the same list.)
     pub(super) async fn keep_subagents(
         &mut self,
         before: Value,
         after: Value,
+        seen: Option<u64>,
     ) -> Result<Response, Error> {
         let agents = after.as_object().ok_or(Error::Invalid("subagents"))?;
         subagents::validate(agents).map_err(disk)?;
@@ -268,11 +272,8 @@ impl Owner {
                 ..Library::default()
             },
         };
-        if before.as_object() != Some(&library.agents) {
-            return Ok(Response {
-                status: 409,
-                value: json!({"message":"It changed since you read it."}),
-            });
+        if before.as_object() != Some(&library.agents) || changes::since(&self.link, KIND, seen) {
+            return Ok(changes::outrun());
         }
         if self.link.setup().is_ok() {
             for name in library.agents.keys() {

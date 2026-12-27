@@ -51,6 +51,8 @@ export interface CreemPayment {
   amountPaid: number;
   periodStart: number | null;
   periodEnd: number | null;
+  /** When it was made. */
+  createdAt: number | null;
 }
 
 /** What Creem says of a refund it was asked for: `succeeded`, or `pending`/`requiresAction` on its way, or `failed`/`canceled`. */
@@ -156,6 +158,7 @@ export function parsePayment(value: unknown): CreemPayment {
     amountPaid: typeof j.amount_paid === "number" && Number.isFinite(j.amount_paid) ? j.amount_paid : 0,
     periodStart: millis(j.period_start),
     periodEnd: millis(j.period_end),
+    createdAt: millis(j.created_at),
   };
 }
 

@@ -1080,7 +1080,7 @@
     },
     "GET kuvo/agents/api/event": {
       "area": "misc",
-      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns. A tool step or thinking says the groups its row's steps are in as `data.stepGroups`, as the row's page does (PROTOCOL.md, “Words are the box's”); none from an older box, or where they couldn't be read in a moment. `session.activity.updated` says what a running turn is doing (`activity`), as it changes (PROTOCOL.md, “What a turn is doing”)."
+      "description": "The coding agents' events (`text/event-stream`). A reader can select one session with session=<id>, request checked text endings and tool changes with changes=append on that session, or follow only the model list with models=1. Without these options the feed carries all turns, programs and account changes. See PROTOCOL.md for data.stepGroups and session.activity.updated."
     },
     "POST kuvo/agents/check-updates": {
       "area": "misc",
@@ -1425,7 +1425,7 @@
     },
     "GET kuvo/peer-session/:computer/:session/events": {
       "area": "sessions",
-      "description": "A session's live events from its owning computer, through this box."
+      "description": "A session's live events from its owning computer, through this box. With changes=append a supporting owner sends checked text endings and tool changes."
     },
     "GET kuvo/peer-session/:computer/:session/asks": {
       "area": "sessions",
