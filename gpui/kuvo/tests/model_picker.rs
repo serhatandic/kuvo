@@ -981,17 +981,15 @@ fn accounts_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> 
     Some(settings.read_with(cx, |view, _| view.place()))
 }
 
-/// A bot's model on a computer where its agent isn't signed in (#5533): the chip names it and says
-/// so where its effort was, never as if it runs; the picker says why over the models that do run,
-/// with Sign In, which opens your accounts; and a message on it stays, saying why,
-/// never sent nor put on another model.
+/// A bot's model on a computer where its agent isn't signed in (#5533): the bar at the message box
+/// says so, once. The chip names the model with its effort, and the picker lists the others with
+/// nothing about it, so any can be picked instead.
 #[gpui::test]
-fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut TestAppContext) {
+fn a_sign_in_thats_missing_is_said_by_the_bar_alone(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
     stand_in.set_model_state("ses_mira", json!({
         "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
-        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
+        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "opus needs a sign-in to Claude Code: sign in, or choose another model.",
         "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
     }));
     let (workspace, cx) = conversation(cx, stand_in.clone());
@@ -1000,42 +998,53 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().clone());
     composer.update(cx, |composer, cx| composer.read_at_once(cx));
     cx.run_until_parked();
-    let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
-    assert_eq!(words.unavailable, Some(("not signed in here".to_owned(), refusal.into())));
-    assert!(shown(cx, "model-chip-effort-not signed in here"), "said where its effort was");
-    assert!(!shown(cx, "model-chip-effort-High"));
+    assert!(shown(cx, "sign-in-bar") && shown(cx, "model-chip-effort-High"));
+    assert!(!shown(cx, "model-chip-effort-not signed in here"));
     click(cx, "model-chip");
-    assert!(shown(cx, "model-picker"));
-    // (#5579) Where its models would be: one line naming the agent and the computer, with Sign
-    // In; none of its models, nor a "Pick a model" beside it.
-    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_signed_out(cx)).as_deref(), Some("Claude Code isn’t signed in on this computer."));
-    assert!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)).is_empty(), "none of its models listed");
-    assert!(shown(cx, "model-signed-out") && shown(cx, "model-signed-out-action"), "its line, with Sign In");
-    assert!(!shown(cx, "model-unavailable") && !shown(cx, "model-reasoning"));
-    cx.simulate_input("opus");
+    assert!(shown(cx, "model-picker") && !shown(cx, "model-unavailable"));
+    assert!(!composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)).is_empty());
+}
+
+fn asks_to_sign_in(stand_in: &StandIn) -> Vec<String> {
+    stand_in.seen_at("GET", "kuvo/models/offered").into_iter().map(|seen| seen.path).filter(|path| path.contains("signIns=1")).collect()
+}
+
+/// The models of agents used on other computers can be a long list: it's asked for as the picker
+/// opens and once each time, and not sent again while it's the same.
+#[gpui::test]
+fn models_to_sign_in_to_are_asked_for_once_each_time_it_opens(cx: &mut TestAppContext) {
+    use kuvo::stand_in::sign_in_waits::{CODEX, OPENROUTER};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| settings.agents_stand(&["claude-code"], &["codex-cli"]));
+    stand_in.agent_to_sign_in(CODEX);
+    let (workspace, cx) = landing(cx, stand_in.clone());
+    let composer = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
+    let lists = |composer: &Entity<kuvo::composer::Composer>, cx: &mut VisualTestContext, id: &str| composer.read_with(cx, |composer, _| composer.menu_models().iter().any(|model| model.provider_id == id));
+    assert_eq!(asks_to_sign_in(&stand_in), Vec::<String>::new(), "a model that runs is there to start on");
+    let open = |cx: &mut VisualTestContext| {
+        click(cx, "model-chip");
+        composer.update(cx, |composer, cx| composer.read_at_once(cx));
+        cx.run_until_parked();
+    };
+    open(cx);
+    assert_eq!(asks_to_sign_in(&stand_in).len(), 1);
+    assert!(lists(&composer, cx, "codex-cli"));
+    // Read again while it's open: those stay, and aren't asked for.
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    assert_eq!(asks_to_sign_in(&stand_in).len(), 1);
+    assert!(lists(&composer, cx, "codex-cli"));
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)).iter().all(|id| !["opus", "sonnet", "haiku"].contains(&id.as_str())), "nor found by a search");
-    assert!(!shown(cx, "model-signed-out"), "a search lists every provider's");
-    cx.simulate_keystrokes("backspace backspace backspace backspace");
-    cx.run_until_parked();
-    // Opening Accounts reads it on a worker thread.
-    cx.executor().allow_parking();
-    click(cx, "model-signed-out-action");
-    assert!(!shown(cx, "model-picker"), "Sign In closes it");
-    let place = accounts_place(&workspace, cx);
-    assert_eq!(place.as_deref(), Some(kuvo::settings::ACCOUNTS));
-    // Sent on it: kept, saying why; nothing sent, no other model put on it.
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
-    cx.run_until_parked();
-    let field = composer.read_with(cx, |composer, _| composer.field().clone());
-    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
-    cx.simulate_input("Check the build");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/send").is_empty());
-    assert!(stand_in.seen_at("POST", "api/session/ses_mira/model").is_empty());
-    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
-        message.words == "Check the build" && message.failed.as_deref() == Some(refusal))));
+    // The same list isn't sent again; a changed one is.
+    open(cx);
+    let asked = asks_to_sign_in(&stand_in);
+    assert!(asked.len() == 2 && !asked[0].contains("signInsRevision=") && asked[1].contains("signInsRevision="), "{asked:?}");
+    assert!(lists(&composer, cx, "codex-cli"));
+    cx.simulate_keystrokes("escape");
+    stand_in.agent_to_sign_in(OPENROUTER);
+    open(cx);
+    assert_eq!(asks_to_sign_in(&stand_in).len(), 3);
+    assert!(lists(&composer, cx, "codex-cli") && lists(&composer, cx, "openrouter"));
 }
 
 /// A conversation on a coding agent removed from its computer (#993): still there to read, its
@@ -1081,41 +1090,6 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/send").is_empty());
     assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
         message.words == "Carry on" && message.failed.as_deref() == Some(refusal))));
-}
-
-/// Sign In for a bot on another of your computers, before the session list says where its
-/// conversation is (#5545): it opens your accounts, which say which computer each is on; and the
-/// chip names that computer instead of saying "here".
-#[gpui::test]
-fn sign_in_for_a_bot_on_another_computer_names_it_and_opens_your_accounts(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
-    let state = json!({
-        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
-        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
-        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
-    });
-    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
-    devbox.set_model_state("ses_mira", state.clone());
-    stand_in.set_model_state("ses_mira", state);
-    stand_in.move_bot("bot_mira", "devbox");
-    let (workspace, cx) = conversation(cx, stand_in.clone());
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Bots, window, cx));
-    cx.run_until_parked();
-    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().computer_of("ses_mira").is_none()), "the session list doesn't say it's on devbox");
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
-    cx.run_until_parked();
-    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().clone());
-    composer.update(cx, |composer, cx| composer.read_at_once(cx));
-    cx.run_until_parked();
-    let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
-    assert_eq!(words.unavailable.map(|(said, _)| said).as_deref(), Some("not signed in on devbox"), "names its computer");
-    // Sign In, as the picker's offers it (the stand-in draws no chips in another computer's chat).
-    cx.executor().allow_parking();
-    composer.update(cx, |composer, cx| composer.take_model_action(cx));
-    cx.run_until_parked();
-    let place = accounts_place(&workspace, cx);
-    assert_eq!(place.as_deref(), Some(kuvo::settings::ACCOUNTS));
 }
 
 fn choose_gpt(cx: &mut VisualTestContext) {

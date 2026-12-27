@@ -54,6 +54,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - You can move a conversation to a computer that needs a sign-in. A bot tells you once when a wake-up or another bot’s message has to wait. Repeated wake-ups keep just the latest one.
 - A new computer shows the accounts you use elsewhere. Its page can tell you when an agent needs a sign-in even while OpenCode is idle.
 - New bots and sessions can wait for their first sign-in. The model picker shows models you use on other computers and only starts on a free model you chose.
+- When an agent isn’t signed in, a bar at the message box says so and signs it in right there. **Another Plan** shows every plan for that computer, in new bots, new sessions and conversations alike.
+- **Add Account…** in Accounts, a new computer’s page and the empty usage ring open the same list of plans as the first minutes. **Sign In** on a signed-out plan in the usage card goes to that account.
 - Messages wait in the conversation when its agent needs a sign-in. Signing in once sends them in order, even after a restart. Stop keeps them paused.
 
 - Sessions and side chats you start show your first words or the file name, then get a short title after the first answer. A name you set stays.

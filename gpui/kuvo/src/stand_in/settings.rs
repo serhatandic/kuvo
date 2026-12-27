@@ -50,6 +50,9 @@ pub struct Settings {
     /// The engine still reading its providers: what its accounts answer (`503`,
     /// `providersReading`); none once they're read.
     pub providers_reading: Option<Value>,
+    /// What's signed in to on your other computers and not here (`usedElsewhere`); none inside:
+    /// not known yet; none: a box from before it said, which starts nothing without a sign-in.
+    pub used_elsewhere: Option<Option<Value>>,
     /// Whether Try Again (`kuvo/agents/start`) gets the bridge running.
     pub agents_start: bool,
     pub install_failure: Option<String>,
@@ -336,6 +339,7 @@ impl Default for Settings {
             next: 1,
             agents_away: None,
             providers_reading: None,
+            used_elsewhere: None,
             agents_start: true,
             install_failure: None,
             hold_installs: false,
@@ -536,6 +540,18 @@ impl Settings {
         if ending == Ending::Complete {
             self.connect(agents, &account, "oauth", "Signed in");
         }
+    }
+
+    /// The sign-in of a coding agent's `account` ended here.
+    pub fn sign_out(&mut self, account: &str) {
+        self.set_agent_metadata(account, json!({ "signInEnded": true }));
+    }
+
+    /// Whether an account is signed in to here, and its sign-in still good.
+    pub fn is_signed_in(&self, agents: bool, account: &str) -> bool {
+        let list = if agents { &self.agents } else { &self.engine };
+        list.iter().any(|each| each["id"] == account && each["connections"].as_array().is_some_and(|all| !all.is_empty()) && each["metadata"]["signInEnded"] != true)
+            && !self.ended.iter().any(|ended| ended == account)
     }
 
     fn list(&mut self, agents: bool) -> &mut Vec<Value> {
@@ -747,6 +763,9 @@ impl Settings {
                     catalog["agents"] = json!(rows);
                     catalog["engine"] = json!(apart);
                     catalog["layout"] = json!("rows");
+                }
+                if query("used").is_some() && let Some(Some(used)) = &self.used_elsewhere {
+                    catalog["usedElsewhere"] = used.clone();
                 }
                 (200, catalog)
             }

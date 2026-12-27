@@ -924,7 +924,8 @@ impl Workspace {
                 cx.notify();
             }
             // Its model's Sign In (or Install, Add Key): your accounts, on every computer.
-            ComposerEvent::Accounts => self.show_setting(crate::settings::ACCOUNTS, window, cx),
+            ComposerEvent::Accounts(at) => self.show_accounts(at.as_ref(), window, cx),
+            ComposerEvent::Plans(asked) => self.open_plans_on(asked, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
             // (Written on: that it arrived has been read.)
             ComposerEvent::Submitted => {
@@ -933,7 +934,7 @@ impl Workspace {
                     self.moves.update(cx, |moves, cx| moves.read_arrival(&target, cx));
                 }
             }
-            ComposerEvent::StopRequested | ComposerEvent::Outgoing => {}
+            ComposerEvent::StopRequested | ComposerEvent::Resume | ComposerEvent::Outgoing => {}
         }
     }
 

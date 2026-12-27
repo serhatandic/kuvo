@@ -27,6 +27,7 @@ pub use pins::PinStands;
 use pins::PinAsked;
 
 use crate::area::{ShowAccounts, ShowUsage, UsageFilter};
+use crate::plan_list::PlansAsked;
 use crate::time;
 
 /// A ring's size and stroke, and the circle its press takes; an account's second ring sits just
@@ -80,12 +81,23 @@ pub const CARD_GRACE: Duration = Duration::from_millis(120);
 // MARK: The rings
 
 /// Where a usage notice opens if its plan is no longer among the rings.
-pub(crate) struct Accounts {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Accounts {
     pub computer: String,
     pub account: String,
 }
 
 impl gpui::EventEmitter<Accounts> for Rings {}
+impl gpui::EventEmitter<PlansAsked> for Rings {}
+
+impl Accounts {
+    /// The account of a row of limits, on this window's computer where it's signed in to there too.
+    fn of(row: &Account) -> Option<Self> {
+        let on = row.boxes.iter().find(|on| on.here).or(row.boxes.first()).filter(|on| !on.provider.is_empty())?;
+        let side = if kuvo_ui::icon::is_agent_provider(&on.provider) { "agents" } else { "engine" };
+        Some(Self { account: format!("account-{side}-{}", on.provider), computer: if on.here { String::new() } else { on.key.clone() } })
+    }
+}
 
 /// The accounts' rings, in the box's order (its limits' `rows`), as their own view.
 pub struct Rings {
@@ -918,7 +930,7 @@ impl Render for Rings {
                     .hover(move |s| s.bg(hover))
                     .child(Icon::new(IconName::Plus).color(c.icon))
                     .tooltip(|_, cx| Tooltip::new("Sign in to an account to see its limits here").build(cx))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowAccounts), cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PlansAsked::default())))
                     .into_any_element(),
             );
         }
@@ -1317,10 +1329,17 @@ fn to_do(account: &Account, card: &Card, now: f64, state: &CardState, cx: &mut C
     if let Some(action) = card.action.as_ref().filter(|action| action.id == "sign-in") {
         let id = format!("card-{}-action", account_key(account));
         let selector = id.clone();
-        let button = div().debug_selector(move || selector).flex_none().child(Button::new(SharedString::from(id), action.label.clone()).size(ButtonSize::Small).on_click(|_, window, cx| {
-            cx.stop_propagation();
-            window.dispatch_action(Box::new(ShowAccounts), cx);
-        }));
+        let button = div().debug_selector(move || selector).flex_none().child(Button::new(SharedString::from(id), action.label.clone()).size(ButtonSize::Small).on_click(cx.listener({
+            let at = Accounts::of(account);
+            move |_, _, window, cx| {
+                cx.stop_propagation();
+                match &at {
+                    Some(at) => cx.emit(at.clone()),
+                    // (A box that doesn't say which sign-in it is.)
+                    None => window.dispatch_action(Box::new(ShowAccounts), cx),
+                }
+            }
+        })));
         // COMPAT(2027-03-11): a box from before the action's `words`. Goes with the app's other old-box fallbacks.
         let words = action.words.clone().unwrap_or_else(|| "Signed out".into());
         return Some(action_line(div().text_color(c.text_muted).child(words), [button.into_any_element()]).into_any_element());

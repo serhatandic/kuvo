@@ -1,4 +1,4 @@
-//! A stopped conversation uses its own client for both recovery actions.
+//! What a stopped conversation offers to go on.
 use gpui::{TestAppContext, VisualTestContext};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -27,7 +27,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> &mut VisualTestContext {
 }
 
 #[gpui::test]
-fn the_stop_opens_the_accounts_sheet_and_can_select_another_agent(cx: &mut TestAppContext) {
+fn a_refused_plan_opens_its_account_and_can_select_another_agent(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.add_message("ses_dark", json!({
         "type":"idle", "id":"plan", "time":{"created":NOW}, "outcome":"failed", "line":"Refused", "tone":"danger",
@@ -44,10 +44,31 @@ fn the_stop_opens_the_accounts_sheet_and_can_select_another_agent(cx: &mut TestA
     };
     click("continue-plan-1");
     assert_eq!(stand_in.model_of("ses_dark")["providerID"], "codex-cli");
-    click("continue-plan-0");
-    assert!(cx.debug_bounds("settings-sheet-content").is_some());
-    assert!(stand_in.seen_at("GET", "kuvo/sign-in/methods").iter().any(|request|
-        request.path.ends_with("?integration=claude-code&agents=1")));
+    // (Accounts is read on a worker thread.)
+    cx.executor().allow_parking();
+    let again = cx.debug_bounds("continue-plan-0").unwrap();
+    cx.simulate_click(again.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-title").is_some(), "Accounts");
+}
+
+/// Where the sign-in is what's missing, the bar at the message box asks for it: once.
+#[gpui::test]
+fn a_sign_in_that_ended_is_asked_for_by_the_bar_alone(cx: &mut TestAppContext) {
+    use kuvo::stand_in::sign_in_waits::{Agent, CLAUDE};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| settings.agents_stand(&["codex-cli"], &["claude-code"]));
+    stand_in.waits_for("ses_dark", Agent { ended: true, ..CLAUDE });
+    stand_in.add_message("ses_dark", json!({
+        "type":"idle", "id":"plan", "time":{"created":NOW}, "outcome":"failed", "line":"Claude Code is signed out.", "tone":"danger",
+        "metadata":{"kuvo":{"stop":{"kind":"signin","actions":[
+            {"id":"signInAgain","account":"claude-code","side":"agents","label":"Sign In Again","name":"Claude Code"},
+            {"id":"useModel","label":"Use Codex","model":{"providerID":"codex-cli","id":"default"}}
+        ]}}}
+    }));
+    let cx = open(cx, stand_in.clone());
+    assert!(cx.debug_bounds("sign-in-bar").is_some());
+    assert!(cx.debug_bounds("continue-plan-0").is_none() && cx.debug_bounds("continue-plan-1").is_some());
 }
 
 /// A turn that failed on an early version goes back from under its error, once.

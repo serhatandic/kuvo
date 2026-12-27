@@ -21,7 +21,6 @@ use gpui::{
 };
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
-use crate::settings::sign_in::{SignIn, Closed};
 use kuvo_box::queue::{Item, ItemDelivery, Queue};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
@@ -347,7 +346,6 @@ pub struct ConversationView {
     client: BoxClient,
     /// This computer's box, which it's read through (another computer's included).
     nearest: BoxClient,
-    account_sheet: Option<(Entity<SignIn>, Subscription)>,
     live: bool,
     hide: Option<Task<()>>,
     paused: bool,
@@ -442,7 +440,7 @@ pub fn bind_keys(cx: &mut App) {
 
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.has_composer() { self.composer.focus_handle(cx) } else { self.focus.clone() }
+        if self.has_composer(cx) { self.composer.focus_handle(cx) } else { self.focus.clone() }
     }
 }
 
@@ -476,6 +474,8 @@ impl ConversationView {
                 cx.notify();
             } else if matches!(event, ComposerEvent::Outgoing) {
                 this.show_outgoing(cx);
+            } else if matches!(event, ComposerEvent::Resume) {
+                this.resume_queue(cx);
             }
         });
         let mut view = ConversationView {
@@ -558,7 +558,6 @@ impl ConversationView {
             copied: None,
             client: client.clone(),
             nearest: nearest.clone(),
-            account_sheet: None,
             live,
             hide: None,
             paused: false,
@@ -1076,14 +1075,20 @@ impl ConversationView {
     }
 
     /// Whether there's a composer to write in: nothing stands in its place.
-    fn has_composer(&self) -> bool {
+    fn has_composer(&self, cx: &App) -> bool {
+        self.takes_edits() && self.composer.read(cx).needed().is_none()
+    }
+
+    /// Whether what waits can be changed here: the composer comes for it, also while its
+    /// conversation waits for a sign-in.
+    fn takes_edits(&self) -> bool {
         self.refuses.is_none() && !self.chief.as_ref().is_some_and(crate::chief::Shown::signing_in)
     }
 
     /// The keyboard goes with what's there to use: to the page as something takes the composer's
     /// place, where the composer had it, and to the composer once it's back.
     fn keyboard_follows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let has = self.has_composer();
+        let has = self.has_composer(cx);
         if std::mem::replace(&mut self.had_composer, has) == has {
             return;
         }
@@ -1522,7 +1527,7 @@ impl ConversationView {
         // Held at a usage limit: what's said over what waits, in its own view.
         let go = queue.bar.idle.go.clone().filter(|go| go.id == "resume");
         let said = queue.limit_said().cloned();
-        self.limit_header.update(cx, |header, cx| header.set(said, go, cx));
+        self.limit_header.update(cx, |header, cx| header.set(said, go.clone(), cx));
         // (Only its countdown changed, a minute on: nothing else is drawn again.)
         let quiet = |queue: &Queue| {
             let mut queue = queue.clone();
@@ -1543,7 +1548,10 @@ impl ConversationView {
         // handed to the agent, and stays drawn until the conversation has it.
         let line = self.queue.delivery_line.clone();
         let only_queues = self.queue.bar.only_queues();
+        let needs = self.queue.needs.clone();
+        let resumes = go.filter(|_| needs.is_some());
         self.composer.update(cx, |composer, cx| {
+            composer.set_queue_needs(needs, resumes, cx);
             composer.queue_has(|id| waiting.contains(id), cx);
             composer.take_delivery_line(line, cx);
             composer.set_only_queues(only_queues, cx);
@@ -3172,7 +3180,7 @@ impl ConversationView {
                     now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), None, cx));
                 }))))
             // (It's written in the composer: not while there's none.)
-            .when(self.has_composer(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+            .when(self.takes_edits(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |this, cx| {
                     this.edit_waiting(edit_id.clone(), false, cx);
                     let focus = this.composer.read(cx).focus_handle(cx);
@@ -3195,7 +3203,7 @@ impl ConversationView {
         div()
             .flex()
             .gap(space::S1)
-            .when(self.has_composer(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-unsent-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+            .when(self.takes_edits(), |d| d.child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-unsent-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |composer, cx| composer.edit_unsent(&edit_id, cx));
                 let focus = edit.focus_handle(cx);
                 window.focus(&focus, cx);
@@ -3260,14 +3268,16 @@ impl ConversationView {
         // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
         // All Now; the box's words for older clients (`line`) aren't said again.
         let limited = self.queue.limit_said().is_some();
+        // (Held for a sign-in, the bar at the message box says it, with Resume where it's offered.)
+        let in_bar = self.queue.needs.is_some() && !limited;
         // (With nothing waiting, nothing's said over it: a usage limit's row says it. Its box says
         // where something waits that isn't listed.)
-        if items.is_empty() && if limited { bar.line.is_none() } else { self.queue.line.is_none() } {
+        if items.is_empty() && (in_bar || if limited { bar.line.is_none() } else { self.queue.line.is_none() }) {
             return None;
         }
-        let bar = if limited { kuvo_box::queue::Offered::default() } else { bar };
+        let bar = if limited || in_bar { kuvo_box::queue::Offered::default() } else { bar };
         let header = limited.then(|| self.limit_header.clone());
-        let mut line = self.queue.line.clone().filter(|_| !limited);
+        let mut line = self.queue.line.clone().filter(|_| !limited && !in_bar);
         let can_drag = self.queue_move_pending.is_none() && items.iter().filter(|item| item.can_reorder()).take(2).count() == 2;
         let mut previous_slots = HashMap::new();
         let change = self.queue_drag.as_ref().or(self.queue_move_pending.as_ref());
@@ -3623,8 +3633,10 @@ impl Render for ConversationView {
                         };
                         let mut notice = kuvo_ui::Notice::inline(SharedString::from(format!("stop-{id}")), Tone::Error, line.clone()).detail_opt(detail);
                         if !matches!(went_back, Some(Ok(()))) && this.problem.is_none() && this.away.is_none() {
-                            let buttons = actions.iter().enumerate().map(|(index, action)| {
+                            let buttons = actions.iter().enumerate().filter_map(|(index, action)| {
                                 let label = match action {
+                                    // (The bar at the message box asks for it, where it's what's missing.)
+                                    StopAction::SignInAgain { .. } if ix + 1 < this.entries.len() || this.composer.read(cx).needed().is_some() => return None,
                                     StopAction::OpenAccounts { label } | StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } | StopAction::GoBack { label, .. } => label,
                                 };
                                 let (view, action, end) = (list_view.downgrade(), action.clone(), id.clone());
@@ -3633,9 +3645,11 @@ impl Render for ConversationView {
                                     .size(ButtonSize::Small).on_click(move |_, _, cx| {
                                         view.update(cx, |this, cx| this.continue_on(&end, &action, cx)).ok();
                                     });
-                                div().debug_selector(move || key.into()).child(button)
-                            });
-                            notice = notice.below(div().flex().flex_wrap().gap(space::S2).children(buttons));
+                                Some(div().debug_selector(move || key.into()).child(button))
+                            }).collect::<Vec<_>>();
+                            if !buttons.is_empty() {
+                                notice = notice.below(div().flex().flex_wrap().gap(space::S2).children(buttons));
+                            }
                         }
                         notice.into_any_element()
                     }
@@ -3873,10 +3887,6 @@ impl Render for ConversationView {
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .children(self.ended_banner())
             .child(div().relative().flex_1().min_h_0().child(chat).children(read_on).children(find))
-            .children(self.account_sheet.as_ref().map(|(sheet, _)| {
-                let close = sheet.clone();
-                crate::settings::page::sheet(sheet.clone().into_any_element(), move |_, cx| close.update(cx, |sheet, cx| sheet.close(cx)), cx)
-            }))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
@@ -3886,6 +3896,7 @@ impl ConversationView {
     fn continue_on(&mut self, end: &str, action: &StopAction, cx: &mut Context<Self>) {
         match action {
             StopAction::OpenAccounts { .. } => self.composer.update(cx, |composer, cx| composer.take_model_action(cx)),
+            StopAction::SignInAgain { side, account, .. } => self.composer.update(cx, |composer, cx| composer.show_account(side, account, cx)),
             StopAction::UseModel { model, .. } => self.composer.update(cx, |composer, cx| composer.pick(model.clone(), cx)),
             StopAction::GoBack { account, .. } => {
                 let (client, account, end) = (self.client.clone(), account.clone(), end.to_owned());
@@ -3897,24 +3908,6 @@ impl ConversationView {
                         cx.notify();
                     }).ok();
                 }).detach();
-            }
-            StopAction::SignInAgain { account, name, label, side } => {
-                use kuvo_box::accounts::Side;
-                let side = match side.as_str() {
-                    "agents" => Side::Agents,
-                    "engine" => Side::Engine,
-                    _ => return,
-                };
-                // The conversation's client already targets the computer running this turn.
-                let sheet = cx.new(|cx| SignIn::new(self.client.clone(), self.live, side, account, name, cx).sheet_title(label.clone()));
-                let closed = cx.subscribe(&sheet, |this, _, _: &Closed, cx| {
-                    this.account_sheet = None;
-                    this.composer.update(cx, |composer, cx| composer.read_models(cx));
-                    cx.notify();
-                });
-                sheet.update(cx, |sheet, cx| sheet.start(cx));
-                self.account_sheet = Some((sheet, closed));
-                cx.notify();
             }
         }
     }
@@ -4003,6 +3996,8 @@ impl ConversationView {
             // (There's no model to say then: the row says its notices alone.)
             let bare_row = chief_sign_in.is_some() && self.refuses.is_none();
             let in_place = self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in);
+            let sign_in = if in_place.is_none() { self.composer.update(cx, |composer, cx| composer.sign_in_bar(cx)) } else { None };
+            let in_place = in_place.or_else(|| sign_in.map(IntoElement::into_any_element));
             // What takes more than a line is a card; every line stands in one block on the box.
             over.extend(crate::ask_card::open_over(&self.asks, cx));
             over.extend(self.composer.update(cx, |composer, cx| composer.full_access_card(cx)));

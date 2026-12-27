@@ -87,12 +87,17 @@ fn an_account_signed_out_elsewhere_is_signed_in_there_from_its_row(cx: &mut Test
     assert!(said.contains("\nThis Mac\n"), "the work account: {said}");
     assert_eq!(said.matches("sam@example.com").count(), 2, "Claude Code's and Codex's, once each: {said}");
     click(cx, &format!("{SAMS}-trouble-0-button"));
-    assert!(shown(cx, "sign-in") && shown(cx, "sign-in-note"), "its sheet, and as whom");
+    // Where its button was, and what it asks for in the small card there: nothing opens over the page.
+    assert!(shown(cx, "account-row") && shown(cx, "opening-card") && shown(cx, "sign-in-code"), "{}", words(&workspace, cx));
+    assert!(!shown(cx, &format!("{SAMS}-trouble-0-button")));
     assert!(devbox.seen_at("GET", "kuvo/sign-in/methods").len() + devbox.seen_at("POST", "kuvo/sign-in/start").len() > 0, "asked of devbox");
     assert!(mac.seen_at("POST", "kuvo/sign-in/start").is_empty(), "nothing starts on this Mac");
     // Signed in there: nothing is left to say, here or in the sidebar.
     devbox.settings(|settings| settings.accounts_are(&[SAM, CODEX], &[]));
-    click(cx, "sign-in-close");
+    click(cx, "account-row-cancel");
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "account-row"));
     assert!(!shown(cx, &format!("{SAMS}-trouble-0-button")), "{}", words(&workspace, cx));
     assert!(!shown(cx, "setting-accounts-dot"));
 }
@@ -115,36 +120,48 @@ fn signing_out_is_done_on_every_computer_that_has_the_account(cx: &mut TestAppCo
     assert!(!shown(cx, "row-account-codex-sam@example.com-plan"), "{}", words(&workspace, cx));
 }
 
-/// Adding an account asks where only where there are several computers. An agent that isn't there
-/// yet is installed first, behind the closed sheet, and its sign-in opens by itself.
+/// Adding an account asks which computer, and nothing else; its plans open over the app. An agent
+/// that isn't there yet is installed by the same press, and its sign-in opens by itself.
 #[gpui::test]
-fn an_agent_not_there_yet_is_installed_and_then_signed_in_to(cx: &mut TestAppContext) {
+fn adding_an_account_opens_the_plans_of_the_computer_picked(cx: &mut TestAppContext) {
     let (mac, devbox) = two();
     let (workspace, cx) = open(cx, mac.clone());
     click(cx, "setting-accounts");
     click(cx, "row-add-account-add-account");
-    click(cx, "menu-item-Antigravity");
-    assert!(shown(cx, "settings-form"), "which computer");
+    assert!(shown(cx, "menu-item-On This Mac") && shown(cx, "menu-item-On devbox") && !shown(cx, "menu-item-Antigravity"));
+    click(cx, "menu-item-On devbox");
+    let opening = workspace.read_with(cx, |workspace, _| workspace.opening().cloned()).expect("the plans, over the app");
+    assert_eq!(opening.read_with(cx, |opening, _| (opening.title().to_string(), opening.computer().map(str::to_owned))), ("Add an account on devbox.".into(), Some("key_devbox".into())));
     assert_eq!(devbox.agent_stands("antigravity"), "notInstalled");
-    click(cx, "settings-form-computer-key_devbox");
-    click(cx, "settings-form-submit");
-    assert!(!shown(cx, "settings-form"));
-    assert!(devbox.seen_at("POST", "kuvo/agents/api/integration/antigravity/install").is_empty(), "this Mac's Kuvo asks devbox, not this app");
-    assert!(shown(cx, "sign-in"), "{:?}", settings(&workspace, cx).read_with(cx, |view, _| view.problem().map(str::to_owned)));
+    click(cx, "opening-plan-agent-antigravity");
     assert_eq!((devbox.agent_stands("antigravity"), mac.agent_stands("antigravity")), ("signedOut".to_owned(), "signedOut".to_owned()));
+    assert!(!devbox.seen_at("GET", "kuvo/sign-in/methods").is_empty(), "its sign-in follows");
+    assert!(mac.seen_at("GET", "kuvo/sign-in/methods").is_empty(), "nothing is asked of this Mac");
 }
 
-/// A computer that already has the agent opens its sign-in at once; nothing is installed.
+/// A plan that computer has already takes a second account beside the first.
 #[gpui::test]
-fn an_account_signs_in_where_its_missing_from_its_menu(cx: &mut TestAppContext) {
+fn a_plan_signed_in_to_takes_another_account(cx: &mut TestAppContext) {
     let (mac, devbox) = two();
-    let (workspace, cx) = open(cx, mac.clone());
+    let (_, cx) = open(cx, mac.clone());
     click(cx, "setting-accounts");
-    click(cx, &format!("{WORKS}-menu"));
-    click(cx, "menu-item-devbox");
-    assert!(shown(cx, "sign-in") && shown(cx, "sign-in-note"), "as whom: {}", words(&workspace, cx));
+    click(cx, "row-add-account-add-account");
+    click(cx, "menu-item-On devbox");
+    click(cx, "opening-plan-agent-codex-cli");
     assert_eq!(devbox.seen_at("POST", "kuvo/agents/api/kuvo/accounts").len(), 1, "an account beside devbox's own");
     assert!(mac.seen_at("POST", "kuvo/agents/api/kuvo/accounts").is_empty());
+}
+
+/// A computer that isn't reached can't have one added now, and the menu says why.
+#[gpui::test]
+fn no_account_is_added_on_a_computer_thats_away(cx: &mut TestAppContext) {
+    let (mac, _) = two();
+    mac.set_away("key_devbox", true);
+    let (workspace, cx) = open(cx, mac);
+    click(cx, "setting-accounts");
+    click(cx, "row-add-account-add-account");
+    click(cx, "menu-item-On devbox");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.opening().is_none()));
 }
 
 /// What a computer that doesn't answer had is said as it was, when, and why nothing can be done.
@@ -232,7 +249,10 @@ fn cancel_gives_up_a_key_being_added(cx: &mut TestAppContext) {
         actions.filter(|body| body["action"] == action).map(|body| body["attempt"].as_str().expect("its name").to_owned()).collect()
     };
     let client = BoxClient::new(mac.clone());
-    let sheet = cx.new(|cx| SignIn::new(client, true, Side::Agents, "cursor", "Grok Build", cx));
+    let sheet = cx.new(|cx| {
+        let beside = cx.focus_handle();
+        SignIn::new(client, true, Side::Agents, "cursor", "Grok Build", beside, cx)
+    });
     let key: Method = serde_json::from_value(serde_json::json!({ "id": "key", "type": "key", "label": "Use an API key" })).unwrap();
     let paste = |cx: &mut TestAppContext| sheet.update(cx, |sheet, cx| {
         sheet.pick(key.clone(), cx);
@@ -278,7 +298,10 @@ fn cancel_leaves_no_key_of_one_pressed_twice(cx: &mut TestAppContext) {
             actions.filter(|body| body["action"] == action).map(|body| body["attempt"].as_str().expect("its name").to_owned()).collect()
         };
         let client = BoxClient::new(mac.clone());
-        let window = cx.add_window(|_, cx| SignIn::new(client, true, Side::Engine, "openai", "OpenAI", cx).sheet_title("Sign in to OpenAI".into()));
+        let window = cx.add_window(|_, cx| {
+            let beside = cx.focus_handle();
+            SignIn::new(client, true, Side::Engine, "openai", "OpenAI", beside, cx)
+        });
         let sheet = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
         cx.update(|window, _| window.activate_window());
@@ -325,19 +348,20 @@ fn cancel_leaves_no_key_of_one_pressed_twice(cx: &mut TestAppContext) {
     assert!(left.is_empty(), "one of its keys can still be saved: {left:?}");
 }
 
-/// One computer: nothing names it, and what's installed there says what to do first.
+/// One computer: nothing names it, no agent nobody signed in to has a row, and Add Account opens
+/// the plans at once.
 #[gpui::test]
-fn the_first_time_says_what_is_installed_and_whats_ready(cx: &mut TestAppContext) {
+fn with_one_computer_adding_an_account_opens_the_plans(cx: &mut TestAppContext) {
     let mac = StandIn::at(Replies::Never, NOW);
     mac.tell_accounts(&[]);
+    mac.computers_alone();
     mac.settings(|settings| settings.accounts_are(&[CODEX], &["claude-code"]));
     let (workspace, cx) = open(cx, mac);
     click(cx, "setting-accounts");
     let said = words(&workspace, cx);
-    assert!(said.contains("Installed. Sign in to use it.") && said.contains("Signed in as sam@example.com. Ready to use."), "{said}");
-    assert!(shown(cx, "row-agent-codex-ready") || said.contains("Ready"), "{said}");
+    assert!(said.contains("sam@example.com") && !said.contains("Claude Code"), "{said}");
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.needs("accounts").map(str::to_owned)), None);
     click(cx, "row-add-account-add-account");
-    click(cx, "menu-item-Claude Code");
-    assert!(shown(cx, "sign-in"), "with one computer there's nothing to choose first");
+    let opening = workspace.read_with(cx, |workspace, _| workspace.opening().cloned()).expect("there's nothing to choose first");
+    assert_eq!(opening.read_with(cx, |opening, _| opening.title().to_string()), "Add an account on This Mac.");
 }

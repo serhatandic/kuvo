@@ -70,11 +70,16 @@ mod turn_steps;
 /// The Vault over two real boxes, asked for by name (`joined-vault-token`).
 #[path = "shots/joined.rs"]
 mod joined;
+/// The bar at the message box over two real boxes, asked for by name (`joined-sign-in`).
+#[path = "shots/joined_sign_in.rs"]
+mod joined_sign_in;
 
 #[path = "shots/accounts.rs"]
 mod every_account;
 #[path = "shots/first_minutes.rs"]
 mod first_minutes;
+#[path = "shots/sign_in_waits.rs"]
+mod sign_in_waits;
 #[path = "shots/everywhere.rs"]
 mod everywhere;
 #[path = "shots/updates.rs"]
@@ -2272,8 +2277,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "settings-a-narrow", width: 760., height: 760., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(browser) },
     Screen { slug: "sign-in-choose", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_choose) },
-    Screen { slug: "sign-in-opencode", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_opencode) },
-    Screen { slug: "sign-in-opencode-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_opencode_search) },
     Screen { slug: "sign-in-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_key) },
     Screen { slug: "sign-in-form", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_form) },
     Screen { slug: "sign-in-browser", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_browser) },
@@ -5222,41 +5225,22 @@ fn stale(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
 fn kinds(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "samples", window, cx);
 }
-/// Signing in to `account`, its sheet open, as Accounts opens it.
-fn signing_in(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
-    let view = settings(w, kuvo::settings::ACCOUNTS, window, cx);
-    view.update(cx, |view, cx| view.sign_in_to(account, cx));
-    view.read(cx).sign_in().cloned().expect("the sheet")
-}
-/// Signing in to one of OpenCode's providers not signed in to: chosen in OpenCode's sheet.
-fn signing_in_through_opencode(w: &mut Workspace, provider: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
-    let sheet = signing_in(w, "opencode-agent", window, cx);
-    sheet.update(cx, |sheet, cx| {
-        let choice = sheet.ways().choices.iter().find(|choice| choice.id == provider).cloned().expect("the provider");
-        sheet.choose_account(choice, cx);
-    });
-    sheet
+/// Signing in to the account `key` among the plans over the app, as Add Account… opens them.
+fn signing_in(w: &mut Workspace, key: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
+    settings(w, kuvo::settings::ACCOUNTS, window, cx);
+    w.open_plans_on(&kuvo::plan_list::PlansAsked { adds: true, ..Default::default() }, cx);
+    let opening = w.opening().cloned().expect("the plans");
+    opening.read(cx).list().clone().update(cx, |list, cx| list.sign_in(key, cx));
+    let sign_ins = opening.read(cx).sign_ins().clone();
+    sign_ins.read(cx).sheet_of(key).cloned().expect("its sign-in")
 }
 /// The ways in, a legacy one apart and opened, and the environment's variable.
 fn sign_in_choose(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in_through_opencode(w, "anthropic", window, cx);
-}
-/// OpenCode's sheet: its providers searched first, a few shown.
-fn sign_in_opencode(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, "opencode-agent", window, cx);
-    let search = sheet.read(cx).search_field().clone();
-    window.focus(&search.focus_handle(cx), cx);
-}
-/// OpenCode's sheet, searched.
-fn sign_in_opencode_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, "opencode-agent", window, cx);
-    let search = sheet.read(cx).search_field().clone();
-    search.update(cx, |search, cx| search.set_text("mi", cx));
-    window.focus(&search.focus_handle(cx), cx);
+    signing_in(w, "account-anthropic", window, cx);
 }
 /// A key, turned down.
 fn sign_in_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in_through_opencode(w, "openai", window, cx);
+    let sheet = signing_in(w, "account-openai", window, cx);
     let key = sheet.read(cx).key_field().clone();
     key.update(cx, |key, cx| key.set_text("not-a-real-key", cx));
     sheet.update(cx, |sheet, cx| sheet.submit_key(cx));
@@ -5264,7 +5248,7 @@ fn sign_in_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 /// What a way asks before it starts (a region).
 fn sign_in_form(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in_through_opencode(w, "amazon-bedrock", window, cx);
+    let sheet = signing_in(w, "account-amazon-bedrock", window, cx);
     sheet.update(cx, |sheet, cx| {
         let way = sheet.ways().methods[0].clone();
         sheet.pick(way, cx);
@@ -5272,19 +5256,19 @@ fn sign_in_form(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 }
 /// In the browser, waiting.
 fn sign_in_browser(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in_through_opencode(w, "gitlab", window, cx);
+    signing_in(w, "account-gitlab", window, cx);
 }
 /// A device code to enter on the page.
 fn sign_in_device(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in_through_opencode(w, "github-copilot", window, cx).update(cx, |sheet, cx| sheet.submit_form(cx));
+    signing_in(w, "account-github-copilot", window, cx).update(cx, |sheet, cx| sheet.submit_form(cx));
 }
 /// Claude Code's, which ends on a code to paste back: the field there at once, focused.
 fn sign_in_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, "claude-code", window, cx);
+    signing_in(w, "agent-claude-code", window, cx);
 }
 /// Codex's in the browser, which comes back by itself: only a quiet wait.
 fn sign_in_by_itself(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, "codex-cli", window, cx);
+    let sheet = signing_in(w, "agent-codex-cli", window, cx);
     sheet.update(cx, |sheet, cx| {
         let way = sheet.ways().methods[0].clone();
         sheet.pick(way, cx);
@@ -5292,18 +5276,18 @@ fn sign_in_by_itself(w: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
 }
 /// Antigravity's on another computer, which always ends on a code its page prints.
 fn sign_in_printed_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, "antigravity", window, cx);
+    signing_in(w, "agent-antigravity", window, cx);
 }
 /// Claude Code's, which ends on a code to paste back: a code turned down.
 fn sign_in_paste(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, "claude-code", window, cx);
+    let sheet = signing_in(w, "agent-claude-code", window, cx);
     sheet.update(cx, |sheet, cx| {
         sheet.paste_code("wrong-code", cx);
         sheet.submit_code(cx);
     });
 }
 fn sign_in_done(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, "claude-code", window, cx);
+    let sheet = signing_in(w, "agent-claude-code", window, cx);
     sheet.update(cx, |sheet, cx| {
         sheet.paste_code("stand-in-code", cx);
         sheet.submit_code(cx);
@@ -5312,7 +5296,7 @@ fn sign_in_done(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 }
 /// Turned down on its page, in the box's words.
 fn sign_in_failed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in_through_opencode(w, "poe", window, cx);
+    let sheet = signing_in(w, "account-poe", window, cx);
     sheet.update(cx, |sheet, cx| sheet.ask_now(cx));
 }
 
@@ -10148,6 +10132,7 @@ fn main() -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
     let _ = std::fs::remove_dir_all(sent_files_dir());
     first_minutes::shots(&mut cx, &only, &out)?;
+    sign_in_waits::shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
     everywhere::shots(&mut cx, &only, &out)?;
@@ -10167,6 +10152,7 @@ fn main() -> anyhow::Result<()> {
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
+    joined_sign_in::shots(&mut cx, &only, &out)?;
     group_faces::shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {

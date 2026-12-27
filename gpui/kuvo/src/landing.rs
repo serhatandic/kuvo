@@ -53,7 +53,8 @@ pub fn render(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Work
                         .flex_col()
                         .gap(space::S2)
                         .child(div().flex().items_center().gap(space::S1).ml(-space::S1).child(crate::shot_points::capture("project-chip".into(), div().child(project_chip))))
-                        .child(workspace.landing().clone()),
+                        .child(workspace.landing().clone())
+                        .children(workspace.landing().update(cx, |composer, cx| composer.sign_in_bar(cx)).map(|bar| div().w_full().pt(space::S4).child(bar))),
                 ),
         )
         .into_any_element()

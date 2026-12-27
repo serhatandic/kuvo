@@ -662,19 +662,13 @@ fn limits_events_show_claudes_first_reading_and_remove_its_ring_on_sign_out(cx: 
 }
 
 #[gpui::test]
-fn with_no_account_an_empty_ring_goes_to_sign_in(cx: &mut TestAppContext) {
+fn with_no_account_an_empty_ring_opens_the_plans_to_sign_in_to(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::empty(Replies::Never));
     assert!(bounds(cx, "ring-0").is_none());
+    let before = area(&workspace, cx);
     click(cx, "no-accounts");
-    assert_eq!(area(&workspace, cx), Area::Settings);
-    let settings = workspace.read_with(cx, |workspace, cx| {
-        workspace.area_view(Area::Settings).unwrap().read(cx).settings().unwrap().clone()
-    });
-    cx.run_until_parked();
-    settings.read_with(cx, |view, _| {
-        assert_eq!(view.place(), kuvo::settings::ACCOUNTS);
-    });
-    assert!(bounds(cx, "row-add-account-add-account").is_some());
+    assert!(workspace.read_with(cx, |workspace, _| workspace.opening().is_some()), "the list of plans, over the app");
+    assert_eq!(area(&workspace, cx), before, "what's under it stays");
 }
 
 #[gpui::test]

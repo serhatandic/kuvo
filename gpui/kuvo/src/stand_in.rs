@@ -48,6 +48,7 @@ pub mod readme;
 pub mod queue;
 mod search;
 pub mod settings;
+pub mod sign_in_waits;
 pub mod terminals;
 pub mod usage_rows;
 pub mod work_bars;
@@ -252,6 +253,7 @@ struct State {
     nothing_runs: bool,
     /// What it says of a session's model, where a test has said otherwise.
     model_states: HashMap<String, Value>,
+    sign_in_waits: sign_in_waits::Waits,
     /// What each session's `data.context` says (`{used, window?, summarizeAt?}`), where a test said.
     contexts: HashMap<String, Value>,
     summarize: HashMap<String, Value>,
@@ -2273,6 +2275,13 @@ impl StandIn {
     /// The engine still reading its providers (`providersReading`), or done (`false`).
     pub fn providers_reading(&self, reading: bool) {
         self.state().settings.providers_reading = reading.then(|| json!({ "message": "Reading OpenCode’s providers. This may take a few seconds.", "reason": "providersReading" }));
+    }
+
+    /// What agents need is said on the way (`sign-in.waits`), and what you use on your other
+    /// computers: each one's id, and whether it's a coding agent's. None: not known yet.
+    pub fn used_elsewhere(&self, used: Option<&[(&str, bool)]>) {
+        let rows = |used: &[(&str, bool)]| used.iter().map(|(id, agent)| json!({ "id": id, "side": if *agent { "agents" } else { "engine" } })).collect::<Vec<_>>();
+        self.state().settings.used_elsewhere = Some(used.map(|used| json!(rows(used))));
     }
 
     pub fn providers_failed(&self, message: &str) {
@@ -4391,6 +4400,7 @@ impl State {
         if let Some(line) = self.delivery_line(session) {
             said["deliveryLine"] = json!(line);
         }
+        self.hold_for_sign_in(session, &mut said);
         said
     }
 
@@ -5474,12 +5484,22 @@ impl StandIn {
                 value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();
             }
             state.sync_bots();
+            if (method, route) == ("POST", "kuvo/bots") && status == 201
+                && let (Some(session), model) = (value["bot"]["session"].as_str().map(str::to_owned), body["model"].clone())
+                && let Some(needs) = state.starts_waiting(&session, &model) {
+                value["needs"] = needs;
+            }
             return answer(status, value);
         }
         let (name, here) = (state.name(), !state.elsewhere);
         // (Its own page says what macOS allows its helper, as its permissions' route does.)
         state.settings.computer.permissions = state.permissions.clone();
-        if let Some((status, value)) = state.settings.answer(method, route, &|name| query(path, name).map(decoded), &body, &name, here) {
+        if route.starts_with("kuvo/sign-in/") && body["for"].is_string() {
+            state.sign_in_waits.asked_for.push(body.clone());
+        }
+        let answered = state.settings.answer(method, route, &|name| query(path, name).map(decoded), &body, &name, here);
+        state.let_go_of_signed_in(route.starts_with("kuvo/sign-in/"));
+        if let Some((status, value)) = answered {
             return answer(status, value);
         }
         let folder = request.headers.iter().find(|(name, _)| name == "x-opencode-directory").map(|(_, value)| decoded(value));
@@ -5621,6 +5641,7 @@ impl StandIn {
                 }
                 if state.has_group_chats() { features.extend([kuvo_box::group_chats::FEATURE, kuvo_box::group_chats::MANAGE_FEATURE]); }
                 features.push("box.tray");
+                if state.settings.used_elsewhere.is_some() || state.sign_ins_wait() { features.push(kuvo_box::accounts::SIGN_IN_WAITS); }
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }
                 if !state.before_update_here { features.push("computers.update.here"); }
@@ -5934,7 +5955,9 @@ impl StandIn {
                 let asked = query(path, "sessions").map(decoded).unwrap_or_default();
                 let mut told = serde_json::Map::new();
                 for session in asked.split(',') {
-                    if let Some(said) = state.model_states.get(session) {
+                    if let Some(waits) = state.waiting_model(session) {
+                        told.insert(session.into(), waits);
+                    } else if let Some(said) = state.model_states.get(session) {
                         // (Null: left out, as the box leaves out one it can't say about yet.)
                         if !said.is_null() {
                             told.insert(session.into(), said.clone());
@@ -5959,7 +5982,9 @@ impl StandIn {
                 if let Some(offered) = &state.offered_override { return answer(200, offered.clone()); }
                 let defaults = query(path, "for") == Some("defaults");
                 if state.nothing_runs {
-                    return answer(200, json!({ "models": [], "known": { "engine": true, "agents": true }, "starting": null, "scoped": defaults, "startChoice": { "label": "Choose a Model", "refusal": "Choose a model to send it." } }));
+                    let mut said = json!({ "models": [], "known": { "engine": true, "agents": true }, "starting": null, "scoped": defaults, "startChoice": { "label": "Choose a Model", "refusal": "Choose a model to send it." } });
+                    if query(path, "signIns").is_some() { state.offer_to_sign_in(&mut said, query(path, "signInsRevision")); }
+                    return answer(200, said);
                 }
                 // Each with its side and its efforts, as the box says them.
                 let with = |side: &'static str, (mut model, efforts): (Value, Vec<&str>)| -> Value {
@@ -6005,7 +6030,7 @@ impl StandIn {
                 let mut said = json!({ "models": listed, "known": { "engine": true, "agents": !state.agents_unknown }, "starting": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" } });
                 // (A side chat about to start: on its conversation's model, in its folder.)
                 if let Some(main) = query(path, "side").map(decoded) {
-                    if let Some(model) = state.models.get(&main) {
+                    if let Some(model) = state.models.get(&main).filter(|_| state.waits_for_agent(&main).is_none()) {
                         said["starting"] = model.clone();
                     }
                     said["scoped"] = json!(true);
@@ -6038,6 +6063,7 @@ impl StandIn {
                     }
                     said["providers"] = json!(providers);
                 }
+                if query(path, "signIns").is_some() { state.offer_to_sign_in(&mut said, query(path, "signInsRevision")); }
                 answer(200, said)
             }
             ("GET", ["kuvo", "models", "look"]) if let Some(look) = &state.look => answer(200, look.clone()),
@@ -6120,10 +6146,12 @@ impl StandIn {
                 state.sessions.insert(id.clone(), facts);
                 let own = side.as_ref().and_then(|main| state.models.get(main).cloned());
                 let model = body.get("model").filter(|model| model.is_object()).cloned().or(own).unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
-                state.models.insert(id.clone(), model);
+                state.models.insert(id.clone(), model.clone());
                 state.messages.insert(id.clone(), Vec::new());
                 state.list_changed();
-                answer(200, json!({ "session": id, "title": null, "folder": folder, "project": project }))
+                let mut started = json!({ "session": id, "title": null, "folder": folder, "project": project });
+                if let Some(needs) = state.starts_waiting(&id, &model) { started["needs"] = needs; }
+                answer(200, started)
             }
             ("POST", ["kuvo", "marketplace", "skill-chat"]) => {
                 let body = request.body.clone().unwrap_or(Value::Null);
@@ -6348,6 +6376,7 @@ impl StandIn {
             }
             ("POST", ["kuvo", "sessions", session, "queue", "resume"]) => {
                 state.paused.remove(*session);
+                state.try_refused_again(session);
                 state.told(*session, Followed::Queue);
                 answer(200, json!({ "paused": false, "held": [] }))
             }
@@ -6536,7 +6565,7 @@ impl StandIn {
                 // For after the run, while one runs (or a Stop holds the queue): it waits in the queue.
                 // (Steered in while it runs, on a box that says so, it waits for the agent's next step.)
                 let steered = body["delivery"] == json!("steer") && state.running.contains(&session);
-                let waits = state.chief_waits(&session).is_some();
+                let waits = state.chief_waits(&session).is_some() || state.waits_for_agent(&session).is_some();
                 if waits || (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
                     let on = if waits || state.paused.contains(&session) { "box" } else { "engine" };
                     let delivery = if steered { "steer" } else { "queue" };

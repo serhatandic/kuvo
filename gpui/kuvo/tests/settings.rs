@@ -11,7 +11,9 @@ use std::sync::Arc;
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::{SettingsView, Side};
-use kuvo::settings::sign_in::{CHOICES_SHOWN, POLL, Step};
+use kuvo::plan_list::sign_ins::{Now, SignIns};
+use kuvo::settings::sign_in::{POLL, Step};
+use kuvo::stand_in::settings::every_account::Own;
 use kuvo::stand_in::settings::{Ending, Storage};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -123,8 +125,20 @@ fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<St
     workspace.read_with(cx, |workspace, cx| workspace.title(cx).0.map(|title| title.to_string()))
 }
 
-fn step(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Option<Step> {
-    view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).step().clone()))
+/// How the sign-in of the account `key` goes among `sign_ins`; none where none is under way.
+fn step(sign_ins: &Entity<SignIns>, key: &str, cx: &mut VisualTestContext) -> Option<Step> {
+    sign_ins.read_with(cx, |sign_ins, cx| sign_ins.sheet_of(key).map(|sheet| sheet.read(cx).step().clone()))
+}
+
+/// The attempt it waits on.
+fn attempt(sign_ins: &Entity<SignIns>, key: &str, cx: &mut VisualTestContext) -> kuvo_box::accounts::Attempt {
+    let Some(Step::Waiting { attempt, .. }) = step(sign_ins, key, cx) else { panic!("the sign-in should be waiting") };
+    attempt
+}
+
+/// The sign-in going on at an account's row in Accounts.
+fn at_its_row(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Entity<SignIns> {
+    view.read_with(cx, |view, cx| view.account_rows().next().expect("a row signing in").read(cx).list().read(cx).sign_ins().clone())
 }
 
 /// The sign-in's clock moves on: the box is asked how it goes.
@@ -133,10 +147,16 @@ fn tick(cx: &mut VisualTestContext) {
     park(cx);
 }
 
-/// "Add Account…" on Accounts, and `agent` picked from it.
-fn add_account(cx: &mut VisualTestContext, agent: &str) {
+/// "Add Account…" on Accounts, for the computer this window is on, and the plan `key` pressed among
+/// its plans, which open over the app.
+fn add_account(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, key: &str) -> Entity<SignIns> {
     click(cx, "row-add-account-add-account");
-    click(cx, &format!("menu-item-{agent}"));
+    if let Some(here) = ["menu-item-On This Mac", "menu-item-On build-linux"].into_iter().find(|here| shown(cx, here)) {
+        click(cx, here);
+    }
+    let opening = workspace.read_with(cx, |workspace, _| workspace.opening().cloned()).expect("the plans, over the app");
+    click(cx, &format!("opening-plan-{key}"));
+    opening.read_with(cx, |opening, _| opening.sign_ins().clone())
 }
 
 /// The row of the account of `service` (an agent's, or one of OpenCode's providers) on Accounts.
@@ -153,16 +173,6 @@ fn has(view: &Entity<SettingsView>, cx: &mut VisualTestContext, service: &str) -
 /// This computer has the agents, and none is signed in.
 fn none_signed_in(stand_in: &StandIn) {
     stand_in.settings(|settings| settings.accounts_are(&[], &["claude-code", "codex-cli", "antigravity", "cursor"]));
-}
-
-/// Signs in to another of OpenCode's providers: its sign-in sheet, searched for `typed`, the first
-/// one found.
-fn choose_opencode_provider(cx: &mut VisualTestContext, typed: &str) {
-    add_account(cx, "OpenCode provider");
-    assert!(shown(cx, "sign-in-search"), "searched first");
-    cx.simulate_input(typed);
-    park(cx);
-    click(cx, "sign-in-choice-0");
 }
 
 /// What was sent to an account's action on Accounts, as the box describes it (`row`: the
@@ -301,7 +311,7 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")), None);
+    assert!(!shown(cx, "computer-plans"));
     // (There, no agent is signed in; here they are.)
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     devbox.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
@@ -310,7 +320,7 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/overview").len(), 1);
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")).as_deref(), Some("Sign in to a coding agent there."));
+    assert!(shown(cx, "computer-plans"));
     // Only Settings changed: the window still shows this Mac.
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.box_name().to_string()), "This Mac");
     // A change there goes to the machine's box, never this Mac's.
@@ -320,7 +330,7 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     // Back goes to this Mac's settings again.
     pick(&workspace, cx, "This Mac");
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")), None);
+    assert!(!shown(cx, "computer-plans"));
 }
 
 #[gpui::test]
@@ -879,59 +889,6 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
 
 // MARK: Accounts
 
-/// The sign-in sheet of an account signed in to through others (OpenCode, through its providers)
-/// searches first: a few to choose from, the rest found by typing; one chosen is signed in to by
-/// its own ways, and Back returns to choosing.
-#[gpui::test]
-fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    add_account(cx, "OpenCode provider");
-    assert_eq!(step(&view, cx), Some(Step::Choose));
-    assert!(shown(cx, "sign-in-search") && shown(cx, "sign-in-choice-0"));
-    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().unwrap());
-    let found = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, cx| sheet.found(cx).into_iter().map(|choice| choice.name).collect::<Vec<_>>());
-    assert!(found(cx).len() > CHOICES_SHOWN, "more than are shown at once");
-    assert!(shown(cx, &format!("sign-in-choice-{}", CHOICES_SHOWN - 1)) && !shown(cx, &format!("sign-in-choice-{}", CHOICES_SHOWN)));
-    // Typed: what it finds, by name; Return takes the first.
-    cx.simulate_input("deep");
-    park(cx);
-    assert_eq!(found(cx), ["DeepSeek"]);
-    assert!(shown(cx, "sign-in-choice-0-mark"));
-    cx.simulate_keystrokes("enter");
-    park(cx);
-    assert!(matches!(step(&view, cx), Some(Step::Key(_))), "its only way is a key");
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.title()), "Add Key · DeepSeek");
-    // Back: choosing again, as it was.
-    click(cx, "sign-in-back");
-    assert_eq!(step(&view, cx), Some(Step::Choose));
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.title()), "Sign In to OpenCode");
-    // One with several ways: its ways, then Back to them, then to choosing.
-    cx.simulate_keystrokes("secondary-a backspace");
-    cx.simulate_input("anthropic");
-    park(cx);
-    click(cx, "sign-in-choice-0");
-    assert_eq!(step(&view, cx), Some(Step::Choose));
-    assert!(shown(cx, "sign-in-way-0") && !shown(cx, "sign-in-search"));
-    click(cx, "sign-in-way-2");
-    assert!(matches!(step(&view, cx), Some(Step::Key(_))));
-    click(cx, "sign-in-back");
-    assert!(shown(cx, "sign-in-way-0"));
-    click(cx, "sign-in-back");
-    assert!(shown(cx, "sign-in-search") && !shown(cx, "sign-in-way-0"));
-    assert!(stand_in.seen_at("POST", "kuvo/sign-in/action").is_empty(), "nothing sent while choosing");
-    // One that didn't go through: Back to choosing another.
-    cx.simulate_keystrokes("secondary-a backspace");
-    cx.simulate_input("poe");
-    park(cx);
-    click(cx, "sign-in-choice-0");
-    tick(cx);
-    assert!(matches!(step(&view, cx), Some(Step::Failed(_))));
-    click(cx, "sign-in-back");
-    assert!(shown(cx, "sign-in-search"));
-}
-
 /// The coding agents not running on a computer (PROTOCOL.md, "The coding agents' state"): Accounts
 /// says the box's sentence in its words in place of their accounts, with no words of the app's in
 /// front of it, OpenCode's accounts still listed. Read again, it's as the box says it then, and once they run their
@@ -975,25 +932,24 @@ fn signing_in_in_the_browser_follows_the_box_until_it_goes_through(cx: &mut Test
     let view = section(&workspace, cx, "Accounts");
     let gitlab = has(&view, cx, "gitlab");
     click(cx, &format!("{gitlab}-trouble-0-button"));
-    // Its one way starts at once: the page opens, and it waits.
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
+    let sign_ins = at_its_row(&view, cx);
+    // Its one way starts at once: the page opens, and it waits. Nothing is asked for here.
+    assert!(matches!(step(&sign_ins, "account-gitlab", cx), Some(Step::Waiting { .. })));
+    assert!(shown(cx, "account-row") && shown(cx, "account-row-cancel") && shown(cx, "sign-in-open") && !shown(cx, "opening-card"));
     // Started through the box, which starts it on its engine.
     let started = stand_in.seen_at("POST", "kuvo/sign-in/start");
     assert_eq!(started.iter().map(|seen| (seen.path.as_str(), seen.body.clone())).collect::<Vec<_>>(), vec![("kuvo/sign-in/start?integration=gitlab", Some(json!({ "methodID": "browser" })))]);
     assert!(stand_in.seen_at("POST", "api/integration/gitlab/connect/oauth").is_empty());
     assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://sign-in.stand-in.invalid/gitlab")));
-    assert!(shown(cx, "sign-in-waiting"));
     tick(cx);
     assert!(stand_in.seen_at("GET", "kuvo/sign-in/status").len() == 1, "asked how it goes");
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
+    assert!(matches!(step(&sign_ins, "account-gitlab", cx), Some(Step::Waiting { .. })));
     stand_in.end_sign_ins(Ending::Complete, None);
     tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Done));
-    click(cx, "sign-in-done");
-    assert!(!shown(cx, "sign-in"));
-    // Read again: signed in, no longer ended, and its notice gone by itself.
+    // Signed in, no longer ended, and its notice gone by itself.
+    assert_eq!(step(&sign_ins, "account-gitlab", cx), None);
     let gitlab = has(&view, cx, "gitlab");
-    assert!(!shown(cx, &format!("{gitlab}-trouble-0")));
+    assert!(!shown(cx, "account-row") && !shown(cx, &format!("{gitlab}-trouble-0")));
     click(cx, &format!("{gitlab}-menu"));
     assert!(shown(cx, "menu-item-Sign Out…"));
 }
@@ -1016,63 +972,47 @@ fn a_device_code_is_shown_and_copied_after_signing_out(cx: &mut TestAppContext) 
     // box says it apart when it starts the sign-in (the engine leaves it in its page's address,
     // which this never reads).
     assert!(!shown(cx, &copilot));
-    choose_opencode_provider(cx, "copilot");
-    click(cx, "sign-in-continue");
+    let sign_ins = add_account(&workspace, cx, "account-github-copilot");
+    click(cx, "sign-in-field-deploymentType-0");
+    let copilot = "account-github-copilot";
     assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1);
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, .. }) if attempt.user_code.as_deref() == Some("WDJB-MJHT")));
-    assert!(shown(cx, "sign-in-user-code"));
+    assert_eq!(attempt(&sign_ins, copilot, cx).user_code.as_deref(), Some("WDJB-MJHT"));
+    assert!(shown(cx, "opening-card") && shown(cx, "sign-in-user-code"));
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("WDJB-MJHT"), "copied for the page");
     // OpenCode's status says only that it's pending: the code and the page stay through each check.
     for _ in 0..3 {
         tick(cx);
-        assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, status: Some(status) }) if status.user_code.is_none() && status.url.is_none() && attempt.user_code.as_deref() == Some("WDJB-MJHT") && !attempt.url.is_empty()));
-        assert!(shown(cx, "sign-in-user-code") && shown(cx, "sign-in-open") && shown(cx, "sign-in-waiting"));
+        assert!(matches!(step(&sign_ins, copilot, cx), Some(Step::Waiting { attempt, status: Some(status) }) if status.user_code.is_none() && status.url.is_none() && attempt.user_code.as_deref() == Some("WDJB-MJHT") && !attempt.url.is_empty()));
+        assert!(shown(cx, "sign-in-user-code") && shown(cx, "sign-in-open"));
     }
-    // Expired, then Try Again: a new sign-in, waiting with its code.
+    // Expired, then tried again where it was: a new sign-in, waiting with its code.
     stand_in.end_sign_ins(Ending::Expired, None);
     tick(cx);
-    assert!(matches!(step(&view, cx), Some(Step::Failed(_))) && !shown(cx, "sign-in-user-code"));
-    click(cx, "sign-in-again");
-    click(cx, "sign-in-continue");
+    assert!(matches!(step(&sign_ins, copilot, cx), Some(Step::Failed(_))) && !shown(cx, "sign-in-user-code"));
+    click(cx, "opening-plan-account-github-copilot");
+    click(cx, "sign-in-field-deploymentType-0");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 2);
     tick(cx);
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, .. }) if attempt.user_code.as_deref() == Some("WDJB-MJHT")) && shown(cx, "sign-in-user-code"));
+    assert!(attempt(&sign_ins, copilot, cx).user_code.as_deref() == Some("WDJB-MJHT") && shown(cx, "sign-in-user-code"));
     // Cancel gives it up on the box too.
-    click(cx, "sign-in-close");
-    assert!(!shown(cx, "sign-in"));
+    click(cx, "opening-plan-account-github-copilot-cancel");
+    assert!(!shown(cx, "opening-card"));
     assert_eq!(bodies(&stand_in, "POST", "kuvo/sign-in/action").last().map(|body| body["action"].clone()), Some(json!("cancel")));
 }
 
-/// One sign-in for every agent (#968): where the box says it ends on a code to paste back
-/// (Claude Code's), the field is there at once, focused, with Continue, and nothing to open first;
-/// where it comes back by itself (Codex), there's no field, only a quiet wait; either way one
-/// thing to do if the page didn't open, and Cancel.
-#[gpui::test]
-fn a_code_sign_in_shows_a_focused_field_at_once_and_one_without_shows_none(cx: &mut TestAppContext) {
-    use gpui::Focusable as _;
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    none_signed_in(&stand_in);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    add_account(cx, "Claude Code");
-    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code"), "the field and Continue, at once");
-    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
-    assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
-    assert!(!shown(cx, "sign-in-waiting"));
-    assert!(shown(cx, "sign-in-open") && shown(cx, "sign-in-close"));
-    // Typed straight in, as it was focused: it goes to the box.
-    cx.simulate_input("stand-in-code");
-    cx.simulate_keystrokes("enter");
-    park(cx);
-    tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Done));
-    click(cx, "sign-in-done");
+const CODEX: &str = "agent-codex-cli";
 
-    add_account(cx, "Codex");
-    click(cx, "sign-in-way-0");
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
-    assert!(!shown(cx, "sign-in-code") && !shown(cx, "sign-in-send-code"), "nothing to paste");
-    assert!(shown(cx, "sign-in-waiting") && shown(cx, "sign-in-open"));
+/// Codex's sign-in in the browser, started from Accounts.
+fn sign_in_to_codex(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SignIns> {
+    section(workspace, cx, "Accounts");
+    add_account(workspace, cx, CODEX)
+}
+
+/// Whether the field for a code is open with the keyboard in it, to paste straight in.
+fn pastes_straight_in(sign_ins: &Entity<SignIns>, key: &str, cx: &mut VisualTestContext) -> bool {
+    use gpui::Focusable as _;
+    let sheet = sign_ins.read_with(cx, |sign_ins, _| sign_ins.sheet_of(key).cloned().expect("the sign-in"));
+    shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code") && cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window))
 }
 
 /// A port on this computer no program holds now.
@@ -1091,16 +1031,8 @@ fn browser_comes_back(port: u16, target: &str) -> String {
     answer
 }
 
-/// Codex's sign-in, started from Accounts: the attempt it waits on.
-fn sign_in_to_codex(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> kuvo_box::accounts::Attempt {
-    add_account(cx, "Codex");
-    click(cx, "sign-in-way-0");
-    let Some(Step::Waiting { attempt, .. }) = step(view, cx) else { panic!("the sign-in should be waiting") };
-    attempt
-}
-
 /// A sign-in on another computer whose page this computer passes back (#923, #5362): only the
-/// wait, with pasting a quiet choice, and it finishes by itself when the browser comes back.
+/// wait, with nothing to do here, and it finishes by itself when the browser comes back.
 #[gpui::test]
 fn a_sign_in_on_another_computer_finishes_by_itself_when_its_page_is_passed_back(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1109,31 +1041,49 @@ fn a_sign_in_on_another_computer_finishes_by_itself_when_its_page_is_passed_back
     let port = free_port();
     stand_in.set_sign_in_return_port(port);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    let attempt = sign_in_to_codex(&view, cx);
+    let sign_ins = sign_in_to_codex(&workspace, cx);
+    let attempt = attempt(&sign_ins, CODEX, cx);
     assert_eq!(bodies(&stand_in, "POST", "kuvo/sign-in/start").last().map(|body| body["browserReturn"].clone()), Some(json!(true)), "asked to pass its page back");
     assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::Waiting));
-    assert!(!shown(cx, "sign-in-code") && !shown(cx, "sign-in-send-code") && !shown(cx, "sign-in-reason"), "no field: it finishes by itself");
-    assert!(shown(cx, "sign-in-line") && shown(cx, "sign-in-waiting") && shown(cx, "sign-in-paste-instead") && shown(cx, "sign-in-open"));
+    // It says where to finish, not that the page is still opening, and nothing opens here for it.
+    let says = |cx: &mut VisualTestContext| match sign_ins.read_with(cx, |sign_ins, cx| sign_ins.now_of(CODEX, cx)) {
+        Now::Browser { says, .. } => says.to_string(),
+        _ => panic!("it goes on in the browser"),
+    };
+    assert_eq!(says(cx), "Finish in your browser");
+    assert!(!shown(cx, "opening-card") && shown(cx, "sign-in-open"));
     tick(cx);
-    assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "still waiting, as its status says");
-    // Paste the Address Instead opens the field, focused; this computer still waits meanwhile.
-    click(cx, "sign-in-paste-instead");
-    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code") && !shown(cx, "sign-in-paste-instead"));
-    assert!(!shown(cx, "sign-in-reason"), "nothing went wrong");
+    assert_eq!(says(cx), "Finish in your browser");
     let state = format!("stand-in-{}", attempt.id);
     assert!(browser_comes_back(port, &format!("/callback?state={state}&code=synthetic")).starts_with("HTTP/1.1 200"), "the page loads");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/sign-in/return").len(), 1, "passed to the computer being signed in");
     tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Done));
+    assert!(sign_ins.read_with(cx, |sign_ins, _| sign_ins.is_in(CODEX)));
     assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port is let go");
+}
+
+/// Its address can be pasted instead at its own row, while this computer still waits for the page.
+#[gpui::test]
+fn the_address_can_be_pasted_instead_while_the_page_is_waited_for(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| settings.accounts_are(&[Own { agent: "claude-code", label: None, who: "sam@example.com", plan: Some("Max"), ended: true }], &[]));
+    stand_in.set_elsewhere(true);
+    stand_in.set_sign_in_return_port(free_port());
+    let (workspace, cx) = open(cx, stand_in);
+    let view = section(&workspace, cx, "Accounts");
+    let row = has(&view, cx, "claude");
+    click(cx, &format!("{row}-trouble-0-button"));
+    assert!(shown(cx, "sign-in-open") && shown(cx, "sign-in-paste-instead") && !shown(cx, "opening-card"));
+    click(cx, "sign-in-paste-instead");
+    let sign_ins = at_its_row(&view, cx);
+    assert!(shown(cx, "opening-card") && pastes_straight_in(&sign_ins, "agent-claude-code", cx));
+    assert!(!shown(cx, "sign-in-reason"), "nothing went wrong");
 }
 
 /// Where this computer can't pass the page back (another app holds its port), the field is there
 /// at once, focused, saying why; the pasted address finishes it.
 #[gpui::test]
 fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_passed_back(cx: &mut TestAppContext) {
-    use gpui::Focusable as _;
     let stand_in = StandIn::at(Replies::Never, NOW);
     none_signed_in(&stand_in);
     stand_in.set_elsewhere(true);
@@ -1141,13 +1091,11 @@ fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_
     let port = busy.local_addr().unwrap().port();
     stand_in.set_sign_in_return_port(port);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    let attempt = sign_in_to_codex(&view, cx);
+    let sign_ins = sign_in_to_codex(&workspace, cx);
+    let attempt = attempt(&sign_ins, CODEX, cx);
     assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::PortBusy(port)));
-    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code") && shown(cx, "sign-in-reason"), "the field at once, with why");
-    assert!(!shown(cx, "sign-in-paste-instead") && !shown(cx, "sign-in-waiting"));
-    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
-    assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
+    assert!(pastes_straight_in(&sign_ins, CODEX, cx) && shown(cx, "sign-in-reason"), "the field at once, with why");
+    let sheet = sign_ins.read_with(cx, |sign_ins, _| sign_ins.sheet_of(CODEX).cloned().unwrap());
     assert_eq!(sheet.read_with(cx, |sheet, cx| sheet.code_field().read(cx).placeholder_text().to_owned()), "Paste the address");
     tick(cx);
     assert!(shown(cx, "sign-in-reason"), "still said after its status");
@@ -1155,7 +1103,7 @@ fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_
     cx.simulate_keystrokes("enter");
     park(cx);
     tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Done));
+    assert!(sign_ins.read_with(cx, |sign_ins, _| sign_ins.is_in(CODEX)));
     drop(busy);
 }
 
@@ -1163,7 +1111,6 @@ fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_
 /// itself, focused, saying why.
 #[gpui::test]
 fn a_page_return_the_other_computer_turns_down_opens_the_field_with_why(cx: &mut TestAppContext) {
-    use gpui::Focusable as _;
     let stand_in = StandIn::at(Replies::Never, NOW);
     none_signed_in(&stand_in);
     stand_in.set_elsewhere(true);
@@ -1171,15 +1118,13 @@ fn a_page_return_the_other_computer_turns_down_opens_the_field_with_why(cx: &mut
     stand_in.set_sign_in_return_port(port);
     stand_in.refuse_sign_in_returns();
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    let attempt = sign_in_to_codex(&view, cx);
-    assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "waiting first");
+    let sign_ins = sign_in_to_codex(&workspace, cx);
+    let attempt = attempt(&sign_ins, CODEX, cx);
+    assert!(!shown(cx, "opening-card"), "waiting first");
     assert!(browser_comes_back(port, &format!("/callback?state=stand-in-{}&code=synthetic", attempt.id)).starts_with("HTTP/1.1 400"));
     tick(cx);
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
-    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-reason") && !shown(cx, "sign-in-paste-instead") && !shown(cx, "sign-in-waiting"), "the field, with why");
-    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
-    assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
+    assert!(matches!(step(&sign_ins, CODEX, cx), Some(Step::Waiting { .. })));
+    assert!(pastes_straight_in(&sign_ins, CODEX, cx) && shown(cx, "sign-in-reason"), "the field, with why");
 }
 
 /// An agent whose sign-in always ends on a code its page prints (Antigravity's, on another
@@ -1192,24 +1137,20 @@ fn a_code_sign_in_on_another_computer_keeps_its_field_at_once(cx: &mut TestAppCo
     stand_in.set_elsewhere(true);
     stand_in.set_sign_in_return_port(free_port());
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    add_account(cx, "Antigravity");
-    let Some(Step::Waiting { attempt, .. }) = step(&view, cx) else { panic!("the sign-in should be waiting") };
-    assert_eq!(attempt.mode, "code");
-    assert_eq!(attempt.browser_return, None, "its page doesn't come back to this computer");
-    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code"));
-    assert!(!shown(cx, "sign-in-reason") && !shown(cx, "sign-in-paste-instead") && !shown(cx, "sign-in-waiting"));
+    section(&workspace, cx, "Accounts");
+    let sign_ins = add_account(&workspace, cx, "agent-antigravity");
+    let printed = attempt(&sign_ins, "agent-antigravity", cx);
+    assert_eq!(printed.mode, "code");
+    assert_eq!(printed.browser_return, None, "its page doesn't come back to this computer");
+    assert!(pastes_straight_in(&sign_ins, "agent-antigravity", cx) && !shown(cx, "sign-in-reason"));
     cx.simulate_input("stand-in-code");
     cx.simulate_keystrokes("enter");
     park(cx);
     tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Done));
-    click(cx, "sign-in-done");
-
-    add_account(cx, "Claude Code");
-    let Some(Step::Waiting { attempt, .. }) = step(&view, cx) else { panic!("the sign-in should be waiting") };
-    assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::Waiting));
-    assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "Claude Code's own page comes back here");
+    assert!(sign_ins.read_with(cx, |sign_ins, _| sign_ins.is_in("agent-antigravity")));
+    click(cx, "opening-plan-agent-claude-code");
+    assert_eq!(attempt(&sign_ins, "agent-claude-code", cx).browser_return, Some(kuvo_box::accounts::BrowserReturn::Waiting));
+    assert!(!shown(cx, "opening-card"), "Claude Code's own page comes back here");
 }
 
 #[gpui::test]
@@ -1217,42 +1158,38 @@ fn a_code_pasted_back_finishes_an_agents_sign_in(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     none_signed_in(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    add_account(cx, "Claude Code");
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
+    section(&workspace, cx, "Accounts");
+    let claude = "agent-claude-code";
+    let sign_ins = add_account(&workspace, cx, claude);
+    assert!(pastes_straight_in(&sign_ins, claude, cx));
     let started: Vec<String> = stand_in.seen_at("POST", "kuvo/sign-in/start").into_iter().map(|seen| seen.path).collect();
     assert_eq!(started, vec!["kuvo/sign-in/start?integration=claude-code&agents=1".to_owned()], "through the box, on the agents' bridge");
     cx.simulate_input("wrong-code");
     click(cx, "sign-in-send-code");
     assert!(shown(cx, "sign-in-code-error"), "turned down, in the box's words");
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
+    assert!(matches!(step(&sign_ins, claude, cx), Some(Step::Waiting { .. })));
     click(cx, "sign-in-code");
     cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("stand-in-code");
     cx.simulate_keystrokes("enter");
     park(cx);
     tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Done));
+    assert!(sign_ins.read_with(cx, |sign_ins, _| sign_ins.is_in(claude)));
 }
 
 #[gpui::test]
-fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
+fn escape_closes_the_confirm(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let view = section(&workspace, cx, "Accounts");
-    add_account(cx, "OpenCode provider");
-    assert!(shown(cx, "sign-in"));
+    let copilot = has(&view, cx, "github copilot");
+    click(cx, &format!("{copilot}-menu"));
+    click(cx, "menu-item-Sign Out…");
     // The sidebar waits under the dimming, which covers the whole window: a section clicked there
-    // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
+    // isn't opened. (The press dismisses it, as Escape does, and goes no further: #5475.)
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-general");
-    assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
-    add_account(cx, "OpenCode provider");
-    assert!(shown(cx, "sign-in"));
-    cx.simulate_keystrokes("escape");
-    park(cx);
-    assert!(!shown(cx, "sign-in"));
-    let copilot = has(&view, cx, "github copilot");
+    assert!(!shown(cx, "settings-confirm") && !shown(cx, "row-theme"));
     click(cx, &format!("{copilot}-menu"));
     click(cx, "menu-item-Sign Out…");
     cx.simulate_keystrokes("escape");
@@ -1260,6 +1197,7 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     assert!(!shown(cx, "settings-confirm"));
 }
 
+/// Its row says why, and Try Again starts another one there.
 #[gpui::test]
 fn a_sign_in_the_engine_forgot_is_given_up_after_a_while(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1267,13 +1205,17 @@ fn a_sign_in_the_engine_forgot_is_given_up_after_a_while(cx: &mut TestAppContext
     let view = section(&workspace, cx, "Accounts");
     let gitlab = has(&view, cx, "gitlab");
     click(cx, &format!("{gitlab}-trouble-0-button"));
+    let sign_ins = at_its_row(&view, cx);
     stand_in.forget_sign_ins();
     for _ in 0..9 {
         tick(cx);
     }
-    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })), "a few not heard is waited through");
+    assert!(matches!(step(&sign_ins, "account-gitlab", cx), Some(Step::Waiting { .. })), "a few not heard is waited through");
     tick(cx);
-    assert_eq!(step(&view, cx), Some(Step::Failed("The engine started over while you were signing in. Try again.".into())));
+    assert_eq!(step(&sign_ins, "account-gitlab", cx), Some(Step::Failed("Sign-in stopped responding. Try again.".into())));
+    click(cx, "account-row-go");
+    assert!(matches!(step(&sign_ins, "account-gitlab", cx), Some(Step::Waiting { .. })));
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 2);
 }
 
 #[gpui::test]
@@ -1464,35 +1406,6 @@ mod live {
         click(cx, "note-storage-0-action");
         assert!(!shown(cx, "note-storage-0"));
         assert!(shown(cx, "row-older-copies"));
-    }
-
-    /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,
-    /// from what the box says of the account after the install (before it, only Install was offered).
-    #[gpui::test]
-    fn an_agent_installed_goes_on_to_signing_in_once_its_box_offers_it(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            Theme::init(Appearance::Light, cx);
-            kuvo::bind_keys(cx);
-        });
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.set_agent_metadata("cursor", json!({ "installed": false, "install": "npm install -g @stand-in/agent" }));
-        let client = BoxClient::new(RequestBox(stand_in.clone()));
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let settings = cx.new(|cx| SettingsView::new(client, true, cx));
-            cx.subscribe(&settings, |host: &mut Host, _, pick: &Pick, cx| host.settings.update(cx, |settings, cx| settings.set_place(&pick.place, cx))).detach();
-            Host { settings }
-        });
-        cx.simulate_resize(size(px(1280.), px(1400.)));
-        host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Accounts", cx)));
-        park(cx);
-        add_account(cx, "Grok Build");
-        park(cx);
-        assert_eq!(acted(&stand_in, "add-account", "add-cursor").len(), 1);
-        assert!(shown(cx, "sign-in"), "on to signing in");
-        click(cx, "sign-in-way-0");
-        park(cx);
-        assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1, "its sign-in started");
     }
 }
 
@@ -1839,16 +1752,68 @@ fn storage_says_whats_free_and_opens(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.place()), "box//storage");
 }
 
-/// A computer where no coding agent is signed in says so, and its button opens Accounts.
+/// The page of a computer where no agent can work yet has the plans you use elsewhere. One signed in
+/// to there stays, and says what can be done now; whatever goes wrong is said there.
 #[gpui::test]
-fn a_computer_no_agent_can_work_on_says_so_and_opens_accounts(cx: &mut TestAppContext) {
+fn a_computer_no_agent_can_work_on_has_your_plans(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
-    let (workspace, cx) = open(cx, stand_in);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
+    devbox.settings(|settings| settings.accounts_are(&[], &["claude-code", "codex-cli"]));
+    devbox.used_elsewhere(Some(&[("claude-code", true), ("codex-cli", true)]));
+    stand_in.share_setup_lists();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    let view = settings(&workspace, cx);
+    let plans = view.read_with(cx, |view, _| view.plans().cloned()).expect("its plans");
+    let keys = |cx: &mut VisualTestContext| plans.read_with(cx, |plans, cx| plans.rows(cx).into_iter().map(|row| row.key.to_string()).collect::<Vec<_>>());
+    assert_eq!(keys(cx), ["agent-claude-code", "agent-codex-cli"], "those used elsewhere, and no others");
+    assert!(shown(cx, "opening-plan-agent-codex-cli") && !shown(cx, "opening-plan-agent-cursor"));
+    // What it asks for is beside its plan.
+    click(cx, "opening-plan-agent-claude-code");
+    assert!(shown(cx, "opening-card") && shown(cx, "sign-in-code"));
+    assert!(stand_in.seen_at("POST", "kuvo/sign-in/start").is_empty() && devbox.seen_at("POST", "kuvo/sign-in/start").len() == 1, "on devbox");
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx, "opening-card"));
+    // Signed in: it says what comes next, on that computer, and the plans stay where they are.
+    devbox.settings(|settings| settings.agents_stand(&["codex-cli"], &["claude-code"]));
+    devbox.set_computer(|computer| computer.idle = None);
+    plans.read_with(cx, |plans, cx| plans.list().read(cx).sign_ins().clone()).update(cx, |sign_ins, cx| sign_ins.read(cx));
+    cx.run_until_parked();
+    assert_eq!(keys(cx), ["agent-claude-code", "agent-codex-cli"]);
+    click(cx, "computer-plans-session");
+    assert_eq!(workspace.read_with(cx, |workspace, cx| (workspace.area(), workspace.landing().read(cx).runs_on().map(str::to_owned))), (Area::Sessions, Some("key_devbox".into())));
+    // Its page opened again has none: agents can work there.
+    click(cx, "column-settings");
+    pick(&workspace, cx, "This Mac");
+    pick(&workspace, cx, "devbox");
+    assert!(!shown(cx, "computer-plans"));
+}
+
+/// Which plans you use elsewhere isn't known yet: their places, and never a guess. A box from before
+/// it said has every plan, and a computer that isn't reached has none.
+#[gpui::test]
+fn a_computers_plans_wait_until_they_are_known(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::NotInstalled));
+    stand_in.settings(|settings| settings.accounts_are(&[], &[]));
+    stand_in.used_elsewhere(None);
+    let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")).as_deref(), Some("Sign in to a coding agent here."));
-    click(cx, "row-no-agent-sign-in");
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/accounts");
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.plans().map(|plans| plans.read(cx).rows(cx).len()));
+    assert_eq!(rows(cx), Some(0));
+    assert!(shown(cx, "computer-plans-waits-0"));
+    // Every other plan is a press away meanwhile.
+    click(cx, "computer-plans-more");
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.opening().is_some_and(|opening| opening.read(cx).title() == "Sign in on This Mac.")));
+    workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
+    // Nobody uses any elsewhere: every plan there is.
+    stand_in.used_elsewhere(Some(&[]));
+    let sign_ins = view.read_with(cx, |view, cx| view.plans().map(|plans| plans.read(cx).list().read(cx).sign_ins().clone())).unwrap();
+    sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx));
+    cx.run_until_parked();
+    assert!(rows(cx).is_some_and(|rows| rows > 3) && !shown(cx, "computer-plans-waits-0"));
 }
 
 /// On another Mac's page, Allow… is asked of that Mac, which opens the pane on its own screen:
@@ -3182,18 +3147,14 @@ fn closing_after_oauth_completed_before_ui_poll_keeps_the_added_account(cx: &mut
 fn added_agent_cancel(cx: &mut TestAppContext, completed: bool) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "accounts");
-    add_account(cx, "Codex");
-    park(cx);
-    assert!(view.read_with(cx, |view, _| view.sign_in().is_some()));
-    // Codex offers two ways (its browser sign-in and an API key): the browser's is picked.
-    click(cx, "sign-in-way-0");
+    section(&workspace, cx, "accounts");
+    let sign_ins = add_account(&workspace, cx, CODEX);
+    // Codex offers two ways (its browser sign-in and an API key): the browser's starts at once.
     let starts = stand_in.seen_at("POST", "kuvo/sign-in/start");
     let start = starts.last().expect("new account sign-in");
     assert!(start.path.contains("integration=codex-cli%40added"), "{}", start.path);
     if completed { stand_in.end_sign_ins(Ending::Complete, None); }
-    let sheet = view.read_with(cx, |view, _| view.sign_in().unwrap().clone());
-    sheet.update(cx, |sheet, cx| sheet.close(cx));
+    sign_ins.update(cx, |sign_ins, cx| sign_ins.cancel(CODEX, cx));
     park(cx);
     assert!(stand_in.seen().iter().any(|seen| seen.method == "DELETE" && seen.path.starts_with("kuvo/agents/api/kuvo/accounts/codex-cli")));
     let accounts = BoxClient::new(stand_in).sign_in_accounts().unwrap();
@@ -3908,8 +3869,9 @@ fn next_prompt_suggestions_take_a_model_and_say_why_they_stopped(cx: &mut TestAp
     section(&workspace, cx, "new-sessions");
     assert!(shown(cx, "row-suggestion-model-notice"));
     assert_eq!(picked(cx), model, "the model stays picked");
+    // Its Sign In leads to that account in Accounts.
     click(cx, "row-suggestion-model-sign-in");
-    assert!(view.read_with(cx, |view, _| view.sign_in().is_some()));
+    assert_eq!(view.read_with(cx, |view, _| view.place()), kuvo::settings::ACCOUNTS);
 }
 
 #[gpui::test]

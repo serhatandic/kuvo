@@ -20,7 +20,9 @@ pub enum SideChatEvent {
     /// Its first message started its session: the tab is that session's from now on.
     Started(String),
     /// Its model's Sign In (or Install, Add Key): your accounts.
-    Accounts,
+    Accounts(Option<crate::rings::Accounts>),
+    /// The plans of the computer it runs on.
+    Plans(crate::plan_list::PlansAsked),
     Integration { id: String, computer: String },
 }
 
@@ -64,12 +66,15 @@ impl SideChatView {
             let mut composer = Composer::new(client.clone(), Target::New(StartIn::Side(main.clone())), live && session.is_none(), cx);
             composer.set_docked(true, cx);
             composer.set_shown(false, cx);
+            composer.set_session_on(on_key.clone(), on.clone(), cx);
             composer
         });
         let subscription = cx.subscribe(&composer, |this: &mut SideChatView, _, event: &ComposerEvent, cx| {
             if let ComposerEvent::Started(start) = event {
                 this.open(start.session.clone(), Some(start), cx);
                 cx.emit(SideChatEvent::Started(start.session.clone()));
+            } else if let ComposerEvent::Plans(asked) = event {
+                cx.emit(SideChatEvent::Plans(asked.clone()));
             }
         });
         let mut view = SideChatView { client, home, live, main, shown: Shown::New(composer), on_screen: false, on_key, on, focus_field: false, _composer: Some(subscription) };
@@ -86,6 +91,9 @@ impl SideChatView {
             let moved = self.on_key != key;
             self.on_key = key.clone();
             self.on = on.clone();
+            if let Shown::New(composer) = &self.shown {
+                composer.update(cx, |composer, cx| composer.set_session_on(key.clone(), on.clone(), cx));
+            }
             if let Shown::Session(view) = &self.shown {
                 let (session, composer) = { let view = view.read(cx); (view.session().to_owned(), view.composer().clone()) };
                 let delivery = moved.then(|| kuvo_box::queue::DeliveryBox::new(self.home.clone(), key.clone()));
@@ -126,10 +134,10 @@ impl SideChatView {
             composer
         });
         // Its model's Sign In, Install and Add Key: as in a session's composer.
-        let subscription = cx.subscribe(&composer, |_: &mut SideChatView, _, event: &ComposerEvent, cx| {
-            if matches!(event, ComposerEvent::Accounts) {
-                cx.emit(SideChatEvent::Accounts);
-            }
+        let subscription = cx.subscribe(&composer, |_: &mut SideChatView, _, event: &ComposerEvent, cx| match event {
+            ComposerEvent::Accounts(at) => cx.emit(SideChatEvent::Accounts(at.clone())),
+            ComposerEvent::Plans(asked) => cx.emit(SideChatEvent::Plans(asked.clone())),
+            _ => {}
         });
         self._composer = Some(subscription);
         // (Started by its first message: the keyboard stays with the composer for the next.)
@@ -265,12 +273,13 @@ impl Render for SideChatView {
                     let notices = composer.notices();
                     composer.row(notices, window, cx)
                 });
+                let bar = composer.update(cx, |composer, cx| composer.sign_in_bar(cx)).map(|bar| div().pt(space::S3).child(bar));
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
                     .child(div().flex_1().min_h_0().child(kuvo_ui::Empty::new("side-chat-intro", "Ask on the Side").then("A chat of its own beside this conversation. It reads the conversation as it is now, and the conversation carries on as it was.").quiet()))
-                    .child(div().debug_selector(|| "side-chat-composer".into()).flex_none().px(space::S4).pb(space::S5).child(crate::composer::dock::with_row(composer.clone(), row)))
+                    .child(div().debug_selector(|| "side-chat-composer".into()).flex_none().px(space::S4).pb(space::S5).child(crate::composer::dock::with_row(composer.clone(), row)).children(bar))
                     .into_any_element()
             }
         };

@@ -482,8 +482,9 @@ pub struct Workspace {
     chief_waits: Option<Task<()>>,
     /// The app's first minutes, or its plans again, over the window.
     opening: Option<opening::Over>,
-    /// The installs and sign-ins asked for there, while any of them goes on.
-    sign_ins: Option<(Entity<crate::plan_list::sign_ins::SignIns>, Subscription)>,
+    /// The installs and sign-ins asked for there, while any of them goes on: on which computer, by
+    /// its key (none: the window's own).
+    sign_ins: Vec<(Option<String>, Entity<crate::plan_list::sign_ins::SignIns>, Subscription)>,
     /// What Chief asks first, once it was in his chat; the view of his chat it's in; and whether he
     /// had an agent as his guide last said, or which is on its way.
     first_jobs: Option<(Entity<crate::first_jobs::FirstJobs>, Subscription)>,
@@ -715,6 +716,7 @@ impl Workspace {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
+                Go::OnComputer(asked) => this.do_on_computer(asked, window, cx),
                 Go::Shortcuts(query) => this.show_shortcuts(query, window, cx),
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
@@ -733,11 +735,9 @@ impl Workspace {
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
         area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rings::Accounts, window, cx| {
-            this.show_setting(crate::settings::ACCOUNTS, window, cx);
-            if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
-                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));
-            }
+            this.show_accounts(Some(target), window, cx);
         }));
+        area_subscriptions.push(cx.subscribe(&rings, |this: &mut Workspace, _, asked: &crate::plan_list::PlansAsked, cx| this.open_plans_on(asked, cx)));
         // Occlusion is independent of focus. Another display can still show this window.
         area_subscriptions.push(cx.observe_window_visibility(window, |this: &mut Workspace, visibility, _, cx| {
             this.window_visible = visibility.is_visible();
@@ -776,7 +776,8 @@ impl Workspace {
             }
             PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
             PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
-            PanelEvent::Accounts => this.show_setting(crate::settings::ACCOUNTS, window, cx),
+            PanelEvent::Plans(asked) => this.open_plans_on(asked, cx),
+            PanelEvent::Accounts(at) => this.show_accounts(at.as_ref(), window, cx),
         }));
         // (Tab reaches the column's list, and a page of sessions; arrows walk their rows.)
         let [list_focus, page_focus] = [(); 2].map(|_| cx.focus_handle().tab_stop(true).tab_index(0));
@@ -884,7 +885,7 @@ impl Workspace {
             chief_first: false,
             chief_waits: None,
             opening: None,
-            sign_ins: None,
+            sign_ins: Vec::new(),
             first_jobs: None,
             chief_followed: None,
             chief_has: None,

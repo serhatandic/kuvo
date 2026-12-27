@@ -16,6 +16,8 @@ pub enum Scenario {
     /// The bot has two side chats beside its conversation: they come along (#5645), and a
     /// computer too old to take them says so.
     SideChats,
+    /// Its agent isn't signed in on Studio: it can go, and waits there.
+    SignedOutThere,
     /// Where it can go can't be read the first time; the next read finds them (as `Ready`).
     PlacesFailOnce,
 }
@@ -80,6 +82,14 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
                 { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false,
                   "why": "lab needs a newer version of Kuvo to take side chats. It updates by itself: move “Mira” once it has.", "note": "Needs a Kuvo update" },
             ]}),
+        ),
+        ("GET", "kuvo/moves/places", Some(SignedOutThere)) => (
+            200,
+            json!({ "places": [{ "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "needs": super::sign_in_waits::CLAUDE.needs(false), "confirm": {
+                "title": "Move “Mira” to Studio?",
+                "message": "Its memory, files, wake-ups and conversation move with it. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac. The original goes to the Trash on Studio Mac. Claude Code isn’t signed in on Studio yet, so Mira waits there until you sign in.",
+                "label": "Move",
+            }}]}),
         ),
         ("GET", "kuvo/moves/places", Some(_)) => (
             200,
