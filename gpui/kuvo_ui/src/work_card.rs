@@ -16,6 +16,7 @@ use crate::{
     icon::{Icon, IconName, IconSize},
     marks::{DotSize, StatusDot},
     stage::{Time, crosses, ease_out},
+    tab_order,
     theme::{ActiveTheme, Colors, MONO_FONT, StyledType, TextRole, mix},
 };
 
@@ -279,7 +280,7 @@ impl RenderOnce for JobCard {
             .role(gpui::Role::Button)
             .aria_label(name)
             .aria_description(about)
-            .when_some(focus.as_ref(), |d, focus| d.track_focus(focus))
+            .when_some(focus.filter(|_| !pressed), |d, focus| d.track_focus(&tab_order::stop(&focus)))
             .when_some(on_hover, |d, hover| d.on_hover(move |on, window, cx| hover(on, window, cx)))
             .when_some(on_click.filter(|_| !pressed), |d, click| {
                 d.cursor_pointer().tab_index(0).focus_visible(move |s| s.shadow(ring)).active(move |s| s.bg(c.elevated.blend(c.pressed))).on_click(move |event, window, cx| click(event, window, cx))
@@ -345,7 +346,7 @@ impl RenderOnce for QuestionCard {
                 .child(div().flex_1().min_w_0().truncate().text_size(px(14. * k)).line_height(px(20. * k)).text_color(c.text).child(words))
                 .when(on, |d| d.child(Icon::new(IconName::Check).size(icon_at(k * 1.14)).color(c.success)))
                 .when(picked.is_none(), |d| {
-                    d.track_focus(&focus)
+                    d.track_focus(&tab_order::stop(&focus))
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(move |s| s.bg(over))

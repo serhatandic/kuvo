@@ -16,6 +16,8 @@ use kuvo_ui::{
 struct Conversation {
     heights: Vec<f32>,
     list: ChatListState,
+    /// The first message fills the room the others leave, and needs at least this much.
+    fills: Option<f32>,
     /// Where each message was last painted, in window coordinates.
     painted: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
 }
@@ -46,8 +48,13 @@ impl Render for Conversation {
         let view = cx.entity();
         self.painted.borrow_mut().clear();
         let painted = self.painted.clone();
+        self.list.fill_first(self.fills.is_some());
+        let (list, fills) = (self.list.clone(), self.fills);
         div().size_full().child(chat_list(&self.list, move |ix, _, cx| -> AnyElement {
-            let height = view.read(cx).heights[ix];
+            let height = match fills {
+                Some(least) if ix == 0 => f32::from(list.first_room().height).max(least),
+                _ => view.read(cx).heights[ix],
+            };
             let painted = painted.clone();
             div()
                 .relative()
@@ -70,7 +77,7 @@ fn conversation(cx: &mut TestAppContext, heights: Vec<f32>) -> (Entity<Conversat
     });
     let window = cx.add_window(move |_, cx| {
         let list = ChatListState::new(heights.len(), cx);
-        Conversation { heights, list, painted: Default::default() }
+        Conversation { heights, list, fills: None, painted: Default::default() }
     });
     let view = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -105,6 +112,49 @@ fn a_short_conversation_sits_at_the_bottom(cx: &mut TestAppContext) {
     let (view, cx) = conversation(cx, vec![60., 80.]);
     assert_eq!(item_bottom(&view, 1, cx), Some(px(400.)));
     assert_eq!(item_top(&view, 0, cx), Some(px(400. - 140.)));
+}
+
+/// A conversation that has just begun: its first message is as tall as the others leave it, down to
+/// what it needs. From there it goes up like any other.
+#[gpui::test]
+fn the_first_message_fills_the_room_the_others_leave(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx, vec![0.]);
+    view.update(cx, |c, cx| {
+        c.fills = Some(150.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let ends = |ix: usize, cx: &mut VisualTestContext| painted(&view, ix, cx).map(|at| (f32::from(at.top()), f32::from(at.bottom())));
+    assert_eq!(ends(0, cx), Some((0., 400.)));
+    view.update(cx, |c, cx| c.add(120., cx));
+    cx.run_until_parked();
+    assert_eq!((ends(0, cx), ends(1, cx)), (Some((0., 280.)), Some((280., 400.))));
+    view.update(cx, |c, cx| c.add(200., cx));
+    cx.run_until_parked();
+    assert_eq!((ends(0, cx), ends(2, cx)), (Some((-70., 80.)), Some((200., 400.))));
+}
+
+/// Alone, one that needs more room than there is is read from its top: nothing came after it, so there's
+/// no latest to go to either.
+#[gpui::test]
+fn a_first_message_too_tall_to_show_is_read_from_its_top(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx, vec![0.]);
+    view.update(cx, |c, cx| {
+        c.fills = Some(700.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!((item_top(&view, 0, cx), item_bottom(&view, 0, cx)), (Some(px(0.)), Some(px(700.))));
+    assert!(cx.debug_bounds("jump-to-latest").is_none());
+    wheel(cx, -300.);
+    assert_eq!(item_bottom(&view, 0, cx), Some(px(400.)));
+    wheel(cx, 120.);
+    assert_eq!(item_top(&view, 0, cx), Some(px(-180.)));
+    assert!(cx.debug_bounds("jump-to-latest").is_none());
+    // One that comes under it is news.
+    view.update(cx, |c, cx| c.add(200., cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("jump-to-latest").is_some() && item_top(&view, 0, cx) == Some(px(-180.)));
 }
 
 #[gpui::test]

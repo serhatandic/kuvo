@@ -12,6 +12,7 @@ use gpui::{
 use crate::{
     button::{Button, ButtonSize, ShownState},
     icon::{Icon, IconName, IconSize, Mark},
+    tab_order,
     theme::{ActiveTheme, Colors, StyledType, TypeSize},
 };
 
@@ -172,9 +173,9 @@ impl RenderOnce for PlanTile {
         // (While it's busy the keyboard's place is its button's.)
         let focus = self.focus.take();
         if let (End::Busy(stop), Some(focus)) = (&mut self.end, &focus) {
-            *stop = stop.take().map(|stop| stop.track_focus(focus.clone()));
+            *stop = stop.take().map(|stop| stop.track_focus(tab_order::stop(focus)));
         }
-        let focus = focus.filter(|_| click.is_some());
+        let focus = focus.filter(|_| click.is_some()).map(|focus| tab_order::stop(&focus));
         let hover = self.on_hover.take();
         let named: SharedString = match &self.end {
             End::Does(action, _) => format!("{}, {}. {action}", self.name, self.under).into(),
@@ -286,7 +287,7 @@ impl RenderOnce for PlanChip {
             .role(gpui::Role::Button)
             .aria_label(named)
             .when(self.shown == Some(ShownState::Focused), |d| d.shadow(ring.clone()))
-            .when_some(self.focus.as_ref(), |d, focus| d.track_focus(focus))
+            .when_some(self.focus.as_ref(), |d, focus| d.track_focus(&tab_order::stop(focus)))
             .when_some(self.on_click, |d, click| {
                 d.cursor_pointer()
                     .tab_index(0)
