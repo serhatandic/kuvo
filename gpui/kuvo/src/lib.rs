@@ -59,6 +59,7 @@ pub mod open_shown;
 pub mod opening;
 mod older;
 pub mod pictures;
+pub mod plan_list;
 pub mod plans;
 pub mod permissions;
 pub mod queue;

@@ -8,7 +8,8 @@ use kuvo_ui::{Button, ButtonSize, IconSize, Standing, row::NavRow, small::{spinn
 
 use super::*;
 use crate::first_jobs::{self, FirstJobs};
-use crate::opening::{self, Here, Opening, accounts::SignIns};
+use crate::opening::{self, Here, Opening};
+use crate::plan_list::sign_ins::SignIns;
 
 /// How long Chief's chat is waited for at most, once the way on was pressed.
 const WAITS: Duration = Duration::from_secs(10);
