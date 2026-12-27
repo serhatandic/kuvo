@@ -686,7 +686,7 @@ mod tests {
             let journal = read_journal(&self.0.marker(AppWipeKind::LastComputer)?)?.unwrap();
             assert!(journal.phase == Some(Phase::Stopping));
             assert_eq!(journal.operation, OPERATION);
-            assert_eq!(fs::read(folder.join("box/run/work"))?, b"held data");
+            assert_eq!(fs::read(folder.join("box/run/launch.notes"))?, b"held data");
             assert!(folder.join("box/run/off").exists());
             Ok(())
         }
@@ -705,7 +705,7 @@ mod tests {
         let kept = target.box_files();
         kept.write("folder-version.json", &json!({"version": layout::VERSION}))
             .unwrap();
-        kept.write_bytes("run/work", b"held data").unwrap();
+        kept.write_bytes("run/launch.notes", b"held data").unwrap();
         let mut state = Link(kuvo_store::link::Link {
             key: Some(encode(&[41; 32])),
             sign: Some(encode(&[42; 32])),
