@@ -16,8 +16,14 @@ const headers = { "x-kuvo-from": "app" };
 const notSent = "Not sent yet · waiting to reach Owner";
 const saysNotSent = text => text === notSent;
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
-/** A busy agent can take the message in its running turn, without a new prompt. */
-const heard = (agents, text) => agents.inputs().filter(input => input.includes(text)).length;
+/** How often `text` was asked of the agent: as a prompt's own words, or, where its turn was stopped
+ * before the agent had it (a Send Now right after), among what the next prompt says never reached it.
+ * Words quoted as history aren't asked again. */
+const heard = (agents, text) => agents.prompts().flatMap(prompt => {
+  const [input, ...before] = prompt.split("\n\nUser message:\n").reverse();
+  const missed = before.map(history => history.split("Earlier messages that didn't reach an agent, in order.")[1] ?? "");
+  return [input.includes(text), ...missed.map(words => words.includes(`[You]\n${text}`))];
+}).filter(Boolean).length;
 async function reached(agents, text, why) {
   await until(() => heard(agents, text) > 0, why, 20000);
   assert.equal(heard(agents, text), 1, text);
