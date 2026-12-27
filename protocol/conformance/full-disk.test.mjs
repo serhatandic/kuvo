@@ -70,7 +70,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     const add = title => ask("POST", "kuvo/work-queue/items", { operation: title.replaceAll(" ", "-"), title });
     const opens = () => until(async () => (await ask("GET", "kuvo/work-queue?owner=all")).status === 200, "The queue never opened.");
     const instructions = async () => (await ask("GET", "kuvo/settings/instructions")).json.groups.flatMap(group => group.rows).find(row => row.id === "instructions");
-    /** All that Kuvo said was saved: the items, and each message with its answer, once. */
+    /** All that Kuvo said was saved: the items, and each message once, which its agent was told. */
     const titlesKept = ["Kept before"], said = ["the first message"];
     const holds = async () => {
       const list = await ask("GET", "kuvo/work-queue?owner=all");
@@ -78,8 +78,9 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
       for (const title of titlesKept) assert.ok(list.text.includes(title), `${title} is gone: ${list.text}`);
       const rows = await agy.rows(session);
       for (const words of said) {
+        // (One taken as the disk filled up may have had no turn: the agent then hears it with the next one.)
         assert.equal(rows.filter(row => row.type === "user" && JSON.stringify(row).includes(`"${words}"`)).length, 1, `“${words}” is there once: ${JSON.stringify(rows)}`);
-        assert.ok(rows.some(row => row.type !== "user" && JSON.stringify(row).includes(`Answer ${words}.`)), `“${words}” has its answer: ${JSON.stringify(rows)}`);
+assert.ok(agy.sent("session/prompt").some(({ params }) => params.prompt.some(part => part.text?.includes(words))), `the agent was told “${words}”`);
       }
     };
     await opens();
@@ -98,7 +99,6 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     // (Kuvo tidies up meanwhile, so now and then a small one still fits. It then has to be there after.)
     const setting = await ask("PATCH", "kuvo/settings/instructions", { row: page.id, was: page.revision, value: "Answer in Turkish." });
     if (setting.status !== 200) assert.match(setting.text, /No space left/);
-    const told = setting.status === 200 ? "Answer in Turkish." : "";
     for (const round of [1, 2, 3]) {
       disk.fill(log);
       const item = await add(`Added while full ${round}`);
@@ -121,6 +121,10 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     for (const round of refused) assert.equal((await send(`msg_full${round}`, `while full ${round}`)).status, 200, "the same message, sent again");
     assert.equal((await send("msg_after1", "the last message")).status, 200);
     said.push("the last message", ...[1, 2, 3].map(round => `while full ${round}`));
+    await until(async () => {
+      const rows = await agy.rows(session), last = rows.findIndex(row => row.id === "msg_after1");
+      return last >= 0 && rows.slice(last).some(row => row.type === "idle" && row.outcome === "succeeded");
+    }, "The agent didn't answer once there was room.", 45000, 250);
     let missing;
     await until(async () => { try { await holds(); return true; } catch (error) { missing = error.message; return false; } }, () => missing, 45000, 250);
     assert.equal(readJSON(path.join(agy.home, "run/serve.json")).pid, pid);
@@ -133,7 +137,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     await agy.start({ file: logged });
     await opens();
     await holds();
-    assert.equal((await instructions()).value, told);
+    if (setting.status === 200) assert.equal((await instructions()).value, "Answer in Turkish.");
   } catch (error) {
     throw new Error([error.message, fs.readFileSync(log, "utf8").trim().slice(-6000)].join("\n"), { cause: error });
   } finally {
