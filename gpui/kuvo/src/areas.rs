@@ -105,7 +105,11 @@ impl Bots {
 
     /// The bots' part of it, as the box says it.
     fn said(&self) -> BotsSaid {
-        let Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order, .. } = self.clone();
+        self.clone().into_said()
+    }
+
+    fn into_said(self) -> BotsSaid {
+        let Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order, .. } = self;
         BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order }
     }
 
@@ -215,6 +219,8 @@ pub struct AreaView {
     /// The window's, which opens a group chat's menu and what it asks.
     workspace: Option<gpui::WeakEntity<crate::workspace::Workspace>>,
     live: bool,
+    /// Drawing only. Actions still need the current feature negotiation and list.
+    pub(crate) switching: bool,
     bots: Reading<Bots>,
     sandbox_bots: crate::bot_face::SandboxBots,
     queue: Reading<QueueSaid>,
@@ -405,7 +411,7 @@ impl AreaView {
                 group_chats::Event::Session(id) => cx.emit(Go::Session(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default(), on_top: Default::default() }
+        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, switching: false, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default(), on_top: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -812,18 +818,12 @@ impl AreaView {
                 let followed = self.followed_meanwhile.take()
                     .filter(|update| update.newer_than_read || bots.is_err());
                 // What the box couldn't say it holds just now stays as it last said it.
-                let bots = bots.map(|mut bots| {
-                    if bots.held_unsaid
-                        && let Reading::Ready(before) = &self.bots
-                    {
-                        bots.held = before.held.clone();
-                        bots.refused = before.refused.clone();
-                        bots.elsewhere = before.elsewhere.clone();
-                        if bots.primary.is_none() {
-                            bots.primary = before.primary.clone();
-                        }
+                let bots = bots.map(|bots| {
+                    if bots.held_unsaid && let Reading::Ready(before) = &self.bots {
+                        Bots::of(bots.into_said().keeping(Some(&before.said())))
+                    } else {
+                        bots
                     }
-                    bots
                 });
                 self.bots = reading(bots, &self.bots);
                 // A line followed while this was read is newer than it.

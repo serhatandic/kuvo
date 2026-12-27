@@ -8,6 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.
+- While Kuvo updates, your computers keep their places and last known versions, pinned bots stay put and a conversation says once when its computer is switching.
 - Opening the model picker during a background check no longer starts Codex twice to read its version.
 - In the terminal, Option on Mac and AltGr on Windows now type symbols such as `~` on a Turkish keyboard and `@` on a German one.
 - Your computers ask each other for usage history when you look at it. Closing Insights stops the next page from loading until you look again.

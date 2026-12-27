@@ -117,7 +117,7 @@ impl Workspace {
 
     /// What `kuvo/info` said, or why it couldn't be read.
     pub fn connected(&mut self, result: kuvo_box::Result<BoxInfo>, cx: &mut Context<Self>) {
-        self.update_reads = Default::default();
+        self.update_reads.forget_requests();
         let was_held = matches!(self.box_state, BoxState::Held);
         self.gate_seen = self.client.gate();
         match result {
@@ -296,7 +296,7 @@ impl Workspace {
     /// What the box's session lists say, shown.
     pub fn take_list(&mut self, update: ListUpdate, cx: &mut Context<Self>) {
         if !matches!((&self.lists, &update), (Lists::Ready, ListUpdate::Listing(_))) {
-            self.update_reads = Default::default();
+            self.update_reads.forget_requests();
         }
         match update {
             ListUpdate::Listing(listing) => {

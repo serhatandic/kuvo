@@ -6,6 +6,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+mod progress;
+pub use progress::{ConversationCopy, ListedStep, Progress, SWITCH_GRACE, Switch};
+
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
@@ -167,6 +170,10 @@ pub fn covers(version: &str, target: &str) -> bool {
 }
 
 impl Status {
+    fn offline(name: &str) -> Self {
+        Self::new(Mark::Away, "Offline", Some(format!("Kuvo will check {name} when it reconnects.")))
+    }
+
     /// It runs a build of the release that isn't the one signed for it.
     pub fn different_build(version: &str) -> Self {
         Self::new(Mark::Failed, format!("{} · Different build", short(version)), Some(DIFFERENT_BUILD.into()))
@@ -306,13 +313,7 @@ impl Read {
                     Some(format!("{name} didn’t answer. Its version is unknown.")),
                 );
             }
-            Self::Offline => {
-                return Status::new(
-                    Away,
-                    "Offline",
-                    Some(format!("Kuvo will check {name} when it reconnects.")),
-                );
-            }
+            Self::Offline => return Status::offline(name),
             Self::Asleep => {
                 return Status::new(
                     Away,
@@ -588,6 +589,95 @@ mod tests {
             "releaseTarget":NEXT
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_recheck_keeps_progress_but_the_reply_can_end_the_switch() {
+        let mut progress = Progress::default();
+        let mut observe = |read: Read, now: f64| {
+            let status = read.status("Studio", NEXT, OLD, now);
+            let listed = ListedStep { name: "Studio", target: NEXT, ..Default::default() };
+            progress.observe(Some((&read, status.clone())), listed, ConversationCopy::None, false, now);
+            progress.showing("Studio", now).unwrap_or(status)
+        };
+        let mut reply = answer(OLD);
+        reply.release_step = Some("getting-ready".into());
+        reply.release_fill = Some(0.75);
+        let download = observe(Read::Answer(reply.clone()), NOW);
+        reply.release_fill = Some(0.25);
+        assert_eq!(observe(Read::Answer(reply.clone()), NOW + 1.), download);
+        reply.release_step = Some("ready".into());
+        let ready = observe(Read::Answer(reply.clone()), NOW + 2.);
+        assert_eq!(ready.mark, Mark::Prepared);
+        assert_eq!(observe(Read::Checking, NOW + 3.), ready);
+        let mut checking = answer(OLD);
+        checking.release_check = Some("checking".into());
+        checking.release_step = None;
+        assert_eq!(observe(Read::Answer(checking.clone()), NOW + 3.), ready);
+        let switching = observe(Read::Offline, NOW + 4.);
+        assert_eq!(switching.mark, Mark::Switching);
+        assert_eq!(observe(Read::Checking, NOW + 5.), switching);
+        let mut starting = answer(OLD);
+        starting.running_release = None;
+        assert_eq!(observe(Read::Answer(starting.clone()), NOW + 5.), switching);
+        starting.starting_release = Some(NEXT.into());
+        let startup = observe(Read::Answer(starting), NOW + 6.);
+        assert_eq!(startup.mark, Mark::Switching);
+        assert_eq!(startup.runs.as_deref(), Some(OLD));
+        assert_eq!(observe(Read::Answer(checking), NOW + 6.).mark, Mark::Switching);
+        assert_eq!(observe(Read::Answer(reply.clone()), NOW + 6.).mark, Mark::Switching);
+        assert_eq!(observe(Read::Timeout, NOW + 4. + SWITCH_GRACE as f64).mark, Mark::Away);
+        reply.release_step = None;
+        reply.release_problem = Some("Startup failed".into());
+        reply.rolled_back_to = Some(OLD.into());
+        let rollback = observe(Read::Answer(reply), NOW + 7. + SWITCH_GRACE as f64);
+        assert_eq!(rollback.mark, Mark::Failed);
+        assert_eq!(rollback.detail.as_deref(), Some("Startup failed"));
+        assert_eq!(observe(Read::Answer(answer(NEXT)), NOW + 8. + SWITCH_GRACE as f64).mark, Mark::Current);
+    }
+
+    #[test]
+    fn a_completed_row_survives_the_next_connection_while_its_page_is_still_a_copy() {
+        let mut progress = Progress::default();
+        let listing = || ListedStep {
+            name: "Studio", target: NEXT, active: true, current: Some(OLD), phase: Some("switching"), ..Default::default()
+        };
+        progress.observe(None, listing(), ConversationCopy::Updating, true, NOW);
+        let until = progress.interruption().unwrap().until();
+        let read = Read::Answer(answer(NEXT));
+        let current = read.status("Studio", NEXT, OLD, NOW);
+        progress.observe(Some((&read, current.clone())), listing(), ConversationCopy::Waiting, false, NOW + 1.);
+        for read in [Read::Checking, Read::Timeout] {
+            let at = NOW + 2.;
+            progress.observe(Some((&read, read.status("Studio", NEXT, OLD, at))), listing(), ConversationCopy::Waiting, false, at);
+            assert_eq!(progress.showing("Studio", at), Some(current.clone()));
+            assert_eq!(progress.interruption().unwrap().until(), until);
+        }
+        let different = ListedStep { current: Some(NEXT), phase: None, failure: Some(DIFFERENT_BUILD), ..listing() };
+        progress.observe(None, different, ConversationCopy::Waiting, false, NOW + 3.);
+        assert_eq!(progress.showing("Studio", NOW + 3.), Some(Status::different_build(NEXT)));
+        assert!(progress.interruption().is_none());
+    }
+
+    #[test]
+    fn only_an_answer_can_confirm_success_and_a_new_failure_ends_a_gap() {
+        let mut progress = Progress::default();
+        let mut step = ListedStep {
+            name: "Studio", target: NEXT, current: Some(OLD), phase: Some("switching"), ..Default::default()
+        };
+        progress.observe(None, step, ConversationCopy::None, true, NOW);
+        let status = progress.showing("Studio", NOW).unwrap();
+        assert_eq!(status.runs.as_deref(), Some(OLD));
+        assert_eq!(status.mark, Mark::Switching);
+        step = ListedStep {
+            name: "Studio", target: NEXT, current: Some(OLD), failure: Some("No space"), ..Default::default()
+        };
+        progress.observe(None, step, ConversationCopy::None, true, NOW + 1.);
+        assert!(progress.interruption().is_none());
+        assert_eq!(progress.showing("Studio", NOW + 1.).unwrap().mark, Mark::Failed);
+        let done = ListedStep { name: "Studio", target: NEXT, current: Some(NEXT), phase: Some("done"), ..Default::default() };
+        progress.observe(None, done, ConversationCopy::None, false, NOW + 2.);
+        assert_eq!(progress.showing("Studio", NOW + 2.), None);
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub type Millis = i64;
 const CHECKED_EVERY: Millis = 300_000;
 const HEARD_FOR: Millis = 30 * 60_000;
 const LIVE_FOR: Millis = 60_000;
-pub const SWITCH_GRACE: Millis = 10 * 60_000;
+pub use kuvo_protocol::update_menu::SWITCH_GRACE;
 pub const COPY_QUIET_AFTER: Millis = 180_000;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -475,6 +475,31 @@ mod tests {
             assert!(!reach.heard(run, "here-all-along").unwrap());
         }
         println!("reach heard: {:?} per mail", started.elapsed() / rounds);
+    }
+
+    #[test]
+    fn hearing_from_a_switching_peer_does_not_make_its_conversation_current() {
+        use kuvo_protocol::update_menu::{ConversationCopy, ListedStep, Mark, Progress};
+        let dir = tempfile::tempdir().unwrap();
+        let mut reach = Reach::default();
+        let mut progress = Progress::default();
+        let drop = 1_000_000;
+        let release = Some(ReleaseState::Ready);
+        let listed = || ListedStep {
+            name: "Studio", target: "0.8.0", current: Some("0.8.0-beta.105"), phase: Some("ready"), ..Default::default()
+        };
+        reach.unreachable(dir.path(), "peer", drop).unwrap();
+        assert_eq!(reach.copy_standing("peer", Some(drop), release, drop), Standing::Updating);
+        progress.observe(None, listed(), ConversationCopy::Updating, true, drop as f64);
+        assert!(reach.heard(dir.path(), "peer").unwrap());
+        assert_eq!(reach.copy_standing("peer", Some(drop + 1), release, drop + 1), Standing::Live);
+        // Actions use the fresh reach above. The page is still its old copy.
+        for age in [1, SWITCH_GRACE - 1, SWITCH_GRACE, SWITCH_GRACE + 1] {
+            let now = (drop + age) as f64;
+            progress.observe(None, listed(), ConversationCopy::Waiting, false, now);
+            let mark = progress.showing("Studio", now).unwrap().mark;
+            assert_eq!(mark, if age < SWITCH_GRACE { Mark::Switching } else { Mark::Away });
+        }
     }
 
     #[test]

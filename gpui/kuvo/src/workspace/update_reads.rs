@@ -5,7 +5,7 @@ use crate::fleet::{Line, Phase, Standing, Tone};
 use kuvo_box::{
     areas::FleetUpdate,
     boxes::Reach,
-    update_menu::{self, Mark, Read, Request, Status},
+    update_menu::{self, Mark, Progress, Read, Request, Status},
 };
 use std::time::SystemTime;
 
@@ -15,6 +15,8 @@ pub(super) struct Checks {
     target: String,
     wake: u64,
     rows: HashMap<String, Check>,
+    // Only for drawing. A new connection retires requests, never the steps already seen.
+    progress: HashMap<String, Progress>,
     tick: Option<Task<()>>,
     last: Option<SystemTime>,
 }
@@ -45,6 +47,38 @@ impl Check {
 }
 
 impl Checks {
+    /// Older computers can name an updating conversation before there's a fleet
+    /// summary. Stopping the reads mustn't restart that conversation's deadline.
+    fn stop(&mut self) {
+        if !self.target.is_empty() {
+            let mut progress = std::mem::take(&mut self.progress);
+            for step in progress.values_mut() {
+                step.forget_release();
+            }
+            *self = Self { progress, ..Default::default() };
+        }
+    }
+
+    pub(super) fn forget_requests(&mut self) {
+        self.rows.clear();
+    }
+
+    /// Only a currently answering work computer can raise the target for Check Now.
+    fn live_target(&self) -> &str {
+        self.work.as_ref().and_then(|key| self.rows.get(key))
+            .filter(|check| !check.waiting())
+            .map_or(self.target.as_str(), |check| check.read.target(&self.target))
+    }
+
+    fn display_target(&self) -> &str {
+        let Some(key) = &self.work else { return &self.target };
+        match self.rows.get(key).map(|check| &check.read) {
+            Some(read @ Read::Answer(_)) => read.target(&self.target),
+            _ => self.progress.get(key).and_then(Progress::release)
+                .filter(|v| update_menu::covers(v, &self.target)).unwrap_or(&self.target),
+        }
+    }
+
     /// Every computer is asked again now. Its last answer stands until it replies, so a mark
     /// doesn't come and go meanwhile.
     pub(super) fn ask_again(&mut self) {
@@ -134,8 +168,77 @@ impl Workspace {
     }
 
     pub(super) fn refresh_updates(&mut self, cx: &mut Context<Self>) {
+        self.refresh_checks(cx);
+        let now = self.now();
+        let local = self.update_sources.as_ref().and_then(|b| b.nearest_key());
+        let conversation = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation()).cloned();
+        let copy = conversation.as_ref().map(|view| {
+            let view = view.read(cx);
+            (view.computer().or(local.as_deref()).map(str::to_owned), view.update_copy())
+        });
+        let unchecked = !self.computers_current();
+        let local_state = self.kuvo_stands(cx);
+        let active = matches!(self.fleet().and_then(|fleet| fleet.phase.as_deref()),
+            Some("getting-ready" | "ready" | "switching"));
+        let app = self.app_update(cx);
+        let checks = &mut self.update_reads;
+        let target = checks.display_target().to_owned();
+        if let Some(list) = &self.switching {
+            checks.progress.retain(|key, _| list.rows.iter().any(|row| row.key() == key));
+            for row in &list.rows {
+                let key = row.key();
+                let here = local.as_deref() == Some(key);
+                if here && !matches!(local_state, Stands::Running | Stands::Away)
+                    || matches!(row.reach, Reach::NotPaired | Reach::Readd(_))
+                    || row.computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some() || sandbox.banner.is_some())
+                {
+                    checks.progress.remove(key);
+                    continue;
+                }
+                let listed = row.computer.fleet_update.as_ref().filter(|u| u.target == target);
+                let read = checks.rows.get(key).map(|check| {
+                    (&check.read, status(&check.read, &row.computer.name, &target, &app.version, listed, now))
+                });
+                let step = update_menu::ListedStep {
+                    name: &row.computer.name,
+                    target: &target,
+                    active,
+                    current: listed.and_then(|u| u.current.as_deref()),
+                    phase: listed.and_then(|u| u.line.phase.as_deref()),
+                    fill: listed.and_then(|u| u.line.fill).map(|n| n as f32 / 1000.),
+                    failure: listed.filter(|u| matches!(u.state.as_str(), "failed" | "cannot")).and_then(|u| u.reason.as_deref()),
+                    rolled_back: listed.is_some_and(|u| u.rolled_back_to.is_some()),
+                };
+                let copy = copy.as_ref().filter(|(on, _)| on.as_deref() == Some(key)).map(|(_, copy)| *copy).unwrap_or_default();
+                let quiet = matches!(row.reach, Reach::Away(_)) || row.computer.reach == "away" || here && unchecked;
+                checks.progress.entry(key.to_owned()).or_default().observe(read, step, copy, quiet, now);
+            }
+        }
+        let here = local.as_ref().and_then(|key| checks.progress.get(key)).and_then(Progress::interruption);
+        if let Some(bots) = self.area_view(Area::Bots).cloned() {
+            bots.update(cx, |bots, _| bots.switching = here.is_some_and(|gap| gap.updating(now)));
+        }
+        if let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) {
+            let switches = self.update_reads.progress.iter().filter_map(|(key, progress)| {
+                progress.interruption()?.updating(now).then(|| key.clone())
+            }).collect();
+            page.update(cx, |page, cx| page.show_switches(switches, cx));
+        }
+        if let Some(view) = conversation {
+            let key = view.read(cx).computer().or(local.as_deref());
+            let switch = key.and_then(|key| {
+                let gap = self.update_reads.progress.get(key)?.interruption()?;
+                let row = self.switching.as_ref()?.rows.iter().find(|row| row.key() == key)?;
+                Some((row.computer.name.clone(), gap))
+            });
+            let managed = key.is_some() && self.switching.is_some();
+            view.update(cx, |view, cx| view.show_switch(switch, managed, cx));
+        }
+    }
+
+    fn refresh_checks(&mut self, cx: &mut Context<Self>) {
         let Some(sources) = self.update_sources.as_ref() else {
-            self.update_reads = Checks::default();
+            self.update_reads.stop();
             return;
         };
         let wake = sources.wake_count();
@@ -153,7 +256,7 @@ impl Workspace {
         let app = self.app_update(cx);
         let summary = self.fleet_header();
         if summary.is_none() && app.ready.is_none() && app.back.is_none() {
-            self.update_reads = Checks::default();
+            self.update_reads.stop();
             return;
         }
         let target = update_menu::target(
@@ -164,6 +267,9 @@ impl Workspace {
         )
         .to_owned();
         let checks = &mut self.update_reads;
+        if !checks.target.is_empty() && checks.target != target {
+            checks.progress.clear();
+        }
         if checks.work != work || checks.wake != wake || checks.target != target || woke {
             checks.rows.clear();
             checks.work = work;
@@ -303,9 +409,26 @@ impl Workspace {
             };
             (HereSays::Stands(stands), update_menu::Heading { title: words.title, detail: words.detail, mark }, (tone, phase, words.row))
         } else {
-            let unanswered = local.as_ref().is_some_and(|key| self.update_reads.work.as_ref() == Some(key) && self.update_reads.rows.get(key).is_some_and(|check| check.read == Read::Timeout));
+            // A switch already has its own row, even if the computer stays away.
+            // A confirmed stop or failure above still takes precedence.
             // (An app that waits to restart, or couldn't update, is still what's said first.)
-            if !unanswered || menu.as_ref().is_none_or(|menu| menu.heading.mark != Mark::Away) {
+            let Some(key) = local.filter(|key| self.update_reads.work.as_ref() == Some(key)) else {
+                return menu;
+            };
+            if menu.as_ref().is_none_or(|menu| menu.heading.mark != Mark::Away) {
+                return menu;
+            }
+            let read = self.update_reads.rows.get(&key).map(|check| &check.read);
+            if let Some(gap) = self.update_reads.progress.get(&key).and_then(Progress::interruption) {
+                // After a real timeout, keep the version and offer the same manual recheck.
+                return menu.map(|mut menu| {
+                    if !gap.updating(self.now()) && matches!(read, Some(Read::Timeout | Read::Checking | Read::Offline)) {
+                        menu.here = Some(HereSays::NoAnswer);
+                    }
+                    menu
+                });
+            }
+            if read != Some(&Read::Timeout) {
                 return menu;
             }
             let heading = update_menu::Heading {
@@ -332,14 +455,8 @@ impl Workspace {
     fn listed_updates(&self, cx: &App) -> Option<Menu> {
         let list = self.switching()?;
         let checks = &self.update_reads;
-        let target = checks
-            .work
-            .as_ref()
-            .and_then(|key| checks.rows.get(key))
-            .map_or(checks.target.as_str(), |check| {
-                check.read.target(&checks.target)
-            })
-            .to_owned();
+        let target = checks.display_target().to_owned();
+        let live_target = checks.live_target();
         if target.is_empty() {
             return None;
         }
@@ -376,17 +493,17 @@ impl Workspace {
                 .fleet_update
                 .as_ref()
                 .filter(|u| u.target == target);
-            let build = update.map(|u| update_menu::ListedBuild {
-                current: u.current.as_deref(),
-                current_sha256: u.current_sha256.as_deref(),
-                target_sha256: u.target_sha256.as_deref(),
-            });
-            let status = read.status_with_build(name, &target, &facts.version, build, self.now());
-            if status.mark == Mark::Behind && !read.looking() {
+            let shown = checks.progress.get(key).and_then(|p| p.showing(name, self.now()))
+                .unwrap_or_else(|| status(read, name, &target, &facts.version, update, self.now()));
+            // Only the current connection can offer an action, never a retained explanation.
+            let fresh = matches!(shown.mark, Mark::Behind | Mark::Failed)
+                && matches!(read, Read::Answer(_)) && checks.rows.get(key).is_some_and(|r| !r.waiting())
+                && status(read, name, live_target, &facts.version, update.filter(|u| u.target == live_target), self.now()).mark == shown.mark;
+            if fresh && shown.mark == Mark::Behind && !read.looking() {
                 can_check.push(key.to_owned());
             }
             if selected {
-                work = Some((name.as_str(), status.clone()));
+                work = Some((name.as_str(), shown.clone()));
             }
             let label = if local.as_deref() == Some(key) {
                 format!("{name} (this computer)")
@@ -400,7 +517,7 @@ impl Workspace {
             } else {
                 name.clone()
             };
-            rows.push(menu_row(key, label, &status, update));
+            rows.push(menu_row(key, label, &shown, update.filter(|u| fresh && u.target == live_target)));
         }
         let heading = update_menu::heading(&target, &app, work.as_ref().map(|(n, s)| (*n, s)));
         Some(Menu {
@@ -459,6 +576,15 @@ impl Workspace {
 
 /// The open app's own row.
 const OPEN_APP: &str = "Open app";
+
+fn status(read: &Read, name: &str, target: &str, app: &str, update: Option<&FleetUpdate>, now: f64) -> Status {
+    let build = update.map(|u| update_menu::ListedBuild {
+        current: u.current.as_deref(),
+        current_sha256: u.current_sha256.as_deref(),
+        target_sha256: u.target_sha256.as_deref(),
+    });
+    read.status_with_build(name, target, app, build, now)
+}
 
 fn menu_row(key: &str, name: String, status: &Status, update: Option<&FleetUpdate>) -> FleetRow {
     let (tone, phase) = match status.mark {

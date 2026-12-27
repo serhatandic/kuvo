@@ -235,6 +235,12 @@ pub struct ConversationView {
     went_back: Option<(String, Result<(), String>)>,
     /// Its computer isn't answering: what's shown is the last copy this computer's box kept.
     away: Option<kuvo_box::messages::Away>,
+    /// The same switch the card is showing. Never changes the actual away or delivery state.
+    switch: Option<(String, kuvo_box::update_menu::Switch)>,
+    /// A standalone conversation has only its page. With a computer list the window
+    /// can supersede even that page's update flag (e.g. a rollback or removal).
+    switch_managed: bool,
+    connection_lost: bool,
     /// The one timer redrawing the away line when its words next change: replaced or dropped as
     /// the line changes or goes away.
     away_tick: Option<Task<()>>,
@@ -472,6 +478,9 @@ impl ConversationView {
             problem: None,
             went_back: None,
             away: None,
+            switch: None,
+            switch_managed: false,
+            connection_lost: false,
             away_tick: None,
             wake: None,
             waking: crate::waking::new(nearest.clone(), cx),
@@ -728,6 +737,32 @@ impl ConversationView {
         &self.waking
     }
 
+    pub(crate) fn update_copy(&self) -> kuvo_box::update_menu::ConversationCopy {
+        use kuvo_box::update_menu::ConversationCopy;
+        if self.wake.is_some() || self.away.as_ref().is_some_and(|a| a.standby) || self.problem.is_some() && !self.connection_lost {
+            ConversationCopy::None
+        } else if self.away.as_ref().is_some_and(|a| a.updating) {
+            ConversationCopy::Updating
+        } else if self.cached {
+            ConversationCopy::Waiting
+        } else {
+            ConversationCopy::None
+        }
+    }
+
+    pub(crate) fn show_switch(&mut self, switch: Option<(String, kuvo_box::update_menu::Switch)>, managed: bool, cx: &mut Context<Self>) {
+        if self.switch != switch || self.switch_managed != managed {
+            self.switch = switch;
+            self.switch_managed = managed;
+            self.show_away_line(cx);
+            cx.notify();
+        }
+    }
+
+    fn interrupted(&self) -> bool {
+        self.cached && self.switch.is_some() && self.wake.is_none() && !self.away.as_ref().is_some_and(|a| a.standby)
+    }
+
     /// The quiet line while its computer isn't answering: it's updating, or since when it was seen,
     /// and when its words next change without a new read. A rented computer on standby or being
     /// woken has none: it isn't away, and its waking is said in its box's words instead.
@@ -735,20 +770,22 @@ impl ConversationView {
         if self.wake.is_some() {
             return None;
         }
-        let away = self.away.as_ref().filter(|away| !away.standby)?;
-        let name = &away.computer.name;
-        Some(if away.updating {
-            // (When it should be back, as its box reckons from its last switch; past that, said so.)
-            match away.back_at {
-                Some(back) if back > now => {
+        let away = self.away.as_ref().filter(|away| !away.standby);
+        let switch = self.switch.as_ref().filter(|_| self.interrupted());
+        let name = away.map(|a| &a.computer.name).or_else(|| switch.map(|(name, _)| name))?;
+        let until = switch.map(|(_, gap)| gap.until());
+        Some(if until.map_or_else(|| !self.switch_managed && away.is_some_and(|a| a.updating), |until| now < until) {
+            // A last switch that took seconds isn't a minute-long estimate or a deadline.
+            match away.and_then(|a| a.back_at) {
+                Some(back) if back - now > 60_000. => {
                     let time = crate::time::relative(back, now, crate::time::Direction::Future);
-                    (format!("{name} is updating · back in about {}", time.short), time.changes_at.map(|at| at as f64))
+                    let next = time.changes_at.map(|at| at as f64).unwrap_or(back).min(back - 60_000.);
+                    (format!("{name} is updating · back in about {}", time.short), Some(until.map_or(next, |end| end.min(next))))
                 }
-                Some(_) => (format!("{name} is updating · taking longer than last time"), None),
-                None => (format!("{name} is updating"), None),
+                _ => (format!("{name} is updating"), until),
             }
         } else {
-            match away.last_seen {
+            match away.and_then(|a| a.last_seen).filter(|_| switch.is_none()) {
                 Some(seen) => {
                     let time = crate::time::relative(seen, now, crate::time::Direction::Past);
                     (format!("{name} isn’t answering · seen {}", time.short), time.changes_at.map(|at| at as f64))
@@ -2152,6 +2189,7 @@ impl ConversationView {
                 self.cached = !current;
                 if current || conversation.away.is_some() {
                     self.problem = None;
+                    self.connection_lost = false;
                 }
                 self.away = conversation.away.clone();
                 self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
@@ -2232,6 +2270,8 @@ impl ConversationView {
             }
             ConversationUpdate::Failed(error) => {
                 self.cached = self.read;
+                self.connection_lost = error.not_now() && error.refusal().is_none_or(|r| r.action.is_none());
+                self.show_away_line(cx);
                 match error.refusal() {
                     // Its coding agents restarting: not an error. What's shown stays (and a line
                     // about them goes), as it's read again.
@@ -2254,6 +2294,7 @@ impl ConversationView {
                 }
             }
             ConversationUpdate::Gone(refusal) => {
+                self.connection_lost = false;
                 let words = refusal.message.clone();
                 self.problem = Some(Problem::Gone(refusal.message));
                 self.composer.update(cx, |composer, cx| {
@@ -3830,7 +3871,8 @@ impl ConversationView {
     fn dock(&mut self, banner: Option<(String, Tone)>, gone: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut notices: Vec<kuvo_ui::Said> = Vec::new();
         // What's wrong with it, said once; it goes as soon as it's read again.
-        if let Some((why, tone)) = banner {
+        let interrupted = self.interrupted() && !gone;
+        if let Some((why, tone)) = banner.filter(|_| !interrupted || !self.connection_lost) {
             let why = if self.cached && !self.entries.is_empty() && !gone { format!("Showing a saved copy · {why}") } else { why };
             let said = kuvo_ui::Said::new("conversation-problem", tone, why);
             notices.push(match self.action_button(cx) {
@@ -3838,7 +3880,7 @@ impl ConversationView {
                 None if self.cached && !gone => said.trailing(self.retry_button(cx)),
                 None => said,
             });
-        } else if self.cached && self.away.is_none() && !self.entries.is_empty() {
+        } else if self.cached && self.away.is_none() && !interrupted && !self.entries.is_empty() {
             notices.push(kuvo_ui::Said::new("conversation-checking", Tone::Info, "Showing a saved copy · Checking for new messages…"));
         }
         // BOX-NEEDED: plain words for asks that couldn't be read (the box's raw error is shown).
@@ -3858,7 +3900,7 @@ impl ConversationView {
         // card over the composer where there's something to decide or fix.
         let (project_lines, project_cards) = if gone { Default::default() } else { crate::project_place::said(&self.project_place, cx) };
         notices.extend(project_lines);
-        let retry = (self.problem.is_none() && self.away.is_some()).then(|| self.retry_button(cx));
+        let retry = (self.problem.is_none() && self.away.is_some() || interrupted && (self.problem.is_none() || self.connection_lost)).then(|| self.retry_button(cx));
         notices.extend(self.composer.read(cx).notices_with_retry(retry, !self.entries.is_empty()));
         let mut over: Vec<AnyElement> = project_cards;
         let composer = if gone {

@@ -11,7 +11,7 @@
 //! `computer:<key>` (another), `plans` (or `plans:<subscription>`, changing a sandbox's plan), or
 //! `add` (Add a Computer).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -320,6 +320,8 @@ pub struct ComputersView {
     _stale_read: Option<Task<()>>,
     /// Everything known of your computers is only what the box last said, and how its Kuvo stands.
     unchecked: Option<Unchecked>,
+    /// Computers in the update card's switch grace. For drawing only.
+    switches: HashSet<String>,
     /// This computer's own Kuvo, to start it again.
     this_kuvo: Option<Entity<ThisKuvo>>,
 }
@@ -381,6 +383,7 @@ impl ComputersView {
             stale: HashMap::new(),
             _stale_read: None,
             unchecked: None,
+            switches: HashSet::new(),
             this_kuvo: None,
         };
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
@@ -484,7 +487,7 @@ impl ComputersView {
 
     /// The box said the shown computer is away, so its page says that itself, over what was read.
     pub fn says_away(&self) -> bool {
-        self.shown_computer().is_some_and(|computer| self.away_line(&computer).is_some())
+        self.shown_computer().is_some_and(|computer| self.away_line(&computer).is_some() || self.switching(&computer.key))
     }
 
     /// The Sessions area, where what's at work is.
@@ -641,6 +644,26 @@ impl ComputersView {
 
     pub fn unchecked(&self) -> Option<&Unchecked> {
         self.unchecked.as_ref()
+    }
+
+    pub(crate) fn show_switches(&mut self, switches: HashSet<String>, cx: &mut Context<Self>) {
+        if self.switches != switches {
+            self.switches = switches;
+            self.rebuild(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn switching(&self, key: &str) -> bool {
+        self.switches.contains(key)
+    }
+
+    pub(crate) fn shows_switch(&self) -> bool {
+        self.shown_computer().is_some_and(|computer| self.switching(&computer.key))
+    }
+
+    pub(crate) fn switching_here(&self) -> bool {
+        matches!(&self.computers, Reading::Ready(rows) if rows.iter().any(|c| c.here && self.switching(&c.key)))
     }
 
     pub fn set_fleet(&mut self, rows: HashMap<String, Computer>, cx: &mut Context<Self>) {
@@ -941,6 +964,9 @@ impl ComputersView {
     /// can't be asked, how it stands and that what's under it is from before.
     fn head_of(&self, computer: &Computer) -> Head {
         let name = &computer.name;
+        if self.switching(&computer.key) {
+            return Head { words: format!("{name} is updating"), ..Head::default() };
+        }
         if let Some(unchecked) = &self.unchecked {
             let was = unchecked.checked.map(|at| format!("This is how it was at {}.", crate::time::when(at, self.now.unwrap_or_else(crate::time::now_ms))));
             return Head { words: was.or_else(|| computer.system.clone()).unwrap_or_default(), ..Head::default() };
@@ -974,6 +1000,18 @@ impl ComputersView {
     fn page_items(&mut self, computer: Computer) -> Vec<Item> {
         self.shown_sandbox = computer.sandbox.as_ref().map(|sandbox| (computer.key.clone(), sandbox.id.clone()));
         let mut items = vec![Item::Head(Box::new(self.head_of(&computer)))];
+        if self.switching(&computer.key) || self.unchecked.is_some() && self.switching_here() {
+            // The last update explanation stays in place. It can't offer a stale action.
+            if self.behind(&computer) {
+                let mut notice = self.behind_notice(&computer);
+                if let Item::Notice { action, .. } = &mut notice {
+                    *action = None;
+                }
+                items.push(notice);
+            }
+            items.push(Item::End);
+            return items;
+        }
         if let Some(unchecked) = self.unchecked.clone() {
             items.extend(self.unchecked_items(&computer, &unchecked));
             return items;

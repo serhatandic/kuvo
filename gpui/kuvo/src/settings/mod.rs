@@ -2066,7 +2066,7 @@ impl SettingsView {
     pub fn head_said(&self, cx: &App) -> Option<crate::computers::Head> {
         let page = self.computers_page.as_ref()?.read(cx);
         let mut head = page.head(self.computer_key());
-        if page.says_away() {
+        if page.says_away() && !page.shows_switch() {
             match self.fresh.line().and_then(|line| line.away.as_ref()) {
                 Some(away) => head.words = away.line.clone(),
                 None if !self.open_has_data() => head.words = String::new(),

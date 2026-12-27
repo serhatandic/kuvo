@@ -83,6 +83,8 @@ impl SettingsView {
         let here = self.this_box().to_owned();
         // (Only what the box last said, while it doesn't answer: names, and nothing of how they stand.)
         let unchecked = self.unchecked(cx);
+        let page = self.computers_page.as_ref().map(|page| page.read(cx));
+        let switching_here = page.is_some_and(|page| page.switching_here());
         // (A sandbox still being made is listed as it's made: its page says how it stands.)
         for computer in computers {
             let key = (!computer.here).then(|| computer.key.clone());
@@ -96,6 +98,8 @@ impl SettingsView {
             // (A computer that's fine says nothing here; one that isn't says how it stands, as its
             // box words it, with its mark.)
             let standing = match &unchecked {
+                _ if page.is_some_and(|page| page.switching(&computer.key)) => Some(("Switching…".into(), crate::computers::Mark::Busy)),
+                Some(_) if switching_here => crate::computers::standing_mark(&computer),
                 Some(unchecked) => unchecked.stands.words(false).filter(|_| computer.here).map(|words| {
                     let mark = if unchecked.stands.at_work() { crate::computers::Mark::Busy } else { crate::computers::Mark::Dot(crate::computers::DotTone::Warning) };
                     (words.row.to_owned(), mark)
@@ -146,7 +150,7 @@ impl SettingsView {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Pick { place: box_key("", super::OVERVIEW), record: true })));
             rows.push(nav(selector, row, false));
         }
-        if let Some(unchecked) = &unchecked {
+        if let Some(unchecked) = &unchecked && !switching_here {
             let line = unchecked.line(self.now.unwrap_or_else(crate::time::now_ms));
             rows.push(div().px(space::S2).py(space::S1_5).child(CouldntLoad::new("settings-computers-unchecked", line).note()).into_any_element());
         }
