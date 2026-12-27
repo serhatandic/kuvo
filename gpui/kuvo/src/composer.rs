@@ -159,11 +159,23 @@ impl Unavailable {
     }
 }
 
+/// What the new conversation inherits from the composer that started it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionStart {
+    pub session: String,
+    pub folder: Option<String>,
+    pub project: Option<String>,
+    pub computer: Option<String>,
+    pub first: Draft,
+    pub files: Vec<PathBuf>,
+    pub provider: Option<String>,
+}
+
 /// What the composer tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
     /// Give the first draft to the new conversation's composer for delivery.
-    Started { session: String, folder: Option<String>, project: Option<String>, files: Vec<PathBuf>, first: Draft, computer: Option<String> },
+    Started(SessionStart),
     /// Another computer was picked in Runs on (none: this one): where a new one starts is that
     /// computer's to offer.
     RunsOn(Option<String>),
@@ -344,6 +356,8 @@ pub struct Composer {
     catalog: Option<Arc<Catalog>>,
     // The session header’s selection, when the box cannot yet say its readiness.
     header_model: Option<ModelRef>,
+    /// The provider sent with the start, for the working line until this session's model arrives.
+    first_provider: Option<String>,
     // The last name reported for that model; not part of the picker’s selectable catalog.
     last_model_name: Option<(ModelRef, String)>,
     model_unread: bool,
@@ -760,6 +774,7 @@ impl Composer {
             model_menu: PopoverMenuHandle::default(),
             catalog: None,
             header_model: None,
+            first_provider: None,
             last_model_name: None,
             model_unread: false,
             model_read_pending: false,
@@ -1138,6 +1153,14 @@ impl Composer {
             Target::New(_) | Target::NewBot => self.picked.clone().or_else(|| self.models.offered.as_ref()?.starting.clone().flatten()),
             Target::GroupChat { .. } => None,
         }
+    }
+
+    /// The first mark is a display hint only. The picker and delivery use the session's own state.
+    pub(crate) fn working_provider(&self) -> Option<String> {
+        if self.models.state.is_none() && self.header_model.is_none() {
+            return self.first_provider.clone();
+        }
+        self.model().map(|model| model.provider_id)
     }
 
     /// What the box offers: for a conversation, its own side's models (it's put on one of those in
@@ -1811,23 +1834,24 @@ impl Composer {
                         // (Its files read first: one that can't go starts nothing.)
                         draft.files = message_files(&paths, &names, &handing, &there, &pasted)?;
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
-                        Ok::<_, String>((started, draft))
+                        Ok::<_, String>((started, draft, model.map(|model| model.provider_id)))
                     },
                     move |this, result, cx| {
                         this.sending = false;
                         this.starting = None;
                         match result {
-                            Ok((started, first)) => {
+                            Ok((started, first, provider)) => {
                                 // (The box keeps the mode picked as the next one's to start in.)
                                 this.picked_approval = None;
-                                cx.emit(ComposerEvent::Started {
+                                cx.emit(ComposerEvent::Started(SessionStart {
                                     session: started.session,
                                     folder: started.folder,
                                     project: started.project,
                                     files,
                                     first,
                                     computer: on,
-                                })
+                                    provider,
+                                }))
                             }
                             Err(error) => {
                                 this.attach_as(files, kept_names, cx);
@@ -1877,6 +1901,11 @@ impl Composer {
     /// The box what's offered is read from: the computer picked in Runs on's, or this window's.
     pub(crate) fn client(&self) -> &BoxClient {
         &self.client
+    }
+
+    pub(crate) fn queue_started(&mut self, start: &SessionStart, cx: &mut Context<Self>) {
+        self.first_provider = start.provider.clone();
+        self.queue_first(&start.session, start.first.clone(), start.files.clone(), cx);
     }
 
     pub(crate) fn queue_first(&mut self, session: &str, draft: Draft, files: Vec<PathBuf>, cx: &mut Context<Self>) {

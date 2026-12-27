@@ -152,6 +152,72 @@ fn two_kuvo_codes() -> (StandIn, StandIn) {
     (stand_in, devbox)
 }
 
+/// The conversation can arrive before its model does. Hold the model read back for
+/// half a second and watch every frame from Send through its arrival, here and away.
+#[gpui::test]
+fn a_new_session_never_borrows_a_bots_face(cx: &mut TestAppContext) {
+    for (provider, service) in [
+        ("claude-code", "claude"),
+        ("codex-cli@work", "codex"),
+        ("cursor", "cursor"),
+        ("antigravity", "antigravity"),
+        ("opencode-go", "opencode"),
+        ("opencode-agent", "opencode"),
+    ] {
+        let mark: &'static str = Box::leak(format!("working-mark-{service}").into_boxed_str());
+        for remote in [false, true] {
+            for project in [false, true] {
+                let (here, peer) = two_kuvo_codes();
+                let owner = if remote { &peer } else { &here };
+                let model = json!({"providerID":provider, "id":"chosen"});
+                owner.set_offered_answer(json!({
+                    "models":[{"providerID":provider, "id":"chosen", "name":"Chosen", "side":if provider == "opencode-go" { "engine" } else { "agents" }, "efforts":[], "aliases":[]}],
+                    "known":{"engine":true, "agents":true}, "starting":model
+                }));
+                let (workspace, cx) = open(cx, here.clone());
+                // The sidebar's avatars have animations of their own.
+                workspace.update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
+                cx.run_until_parked();
+                if remote {
+                    click(cx, "runs-on-chip");
+                    click(cx, "menu-item-devbox");
+                }
+                let place = if project { StartIn::Project(if remote { devbox_kuvo() } else { HERE_KUVO.into() }) } else { StartIn::Chat };
+                workspace.update(cx, |workspace, cx| workspace.pick_place(place, cx));
+                cx.run_until_parked();
+                write(&workspace, cx, "Check the build");
+                let started = owner.seen_at("POST", "kuvo/sessions");
+                let body = started.last().unwrap().body.as_ref().unwrap();
+                assert_eq!(body["model"], model);
+                assert_eq!(body["project"].is_string(), project);
+                let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+                let (session, composer) = view.read_with(cx, |view, _| (view.session().to_owned(), view.composer().clone()));
+                let nearest = BoxClient::new(here.clone());
+                for frame in 0..=60 {
+                    if frame == 1 {
+                        owner.set_running(&session, true);
+                        view.update(cx, |view, cx| view.read_again_now(&nearest, cx));
+                    }
+                    if frame == 30 {
+                        composer.update(cx, |composer, cx| composer.read_at_once(cx));
+                        assert_eq!(composer.read_with(cx, |c, _| c.model().unwrap().provider_id), provider);
+                    }
+                    if frame > 0 {
+                        cx.executor().advance_clock(std::time::Duration::from_micros(16_667));
+                        cx.update(|window, cx| window.simulate_next_frame(cx));
+                        cx.run_until_parked();
+                    }
+                    assert!(cx.debug_bounds("working-face").is_none(), "{provider} {project} {remote} frame {frame}: a bot face");
+                    if frame > 0 || cx.debug_bounds("working-row").is_some() {
+                        assert!(cx.debug_bounds(mark).is_some(), "{provider} {project} {remote} frame {frame}: missing mark");
+                    }
+                }
+                cx.update(|window, _| window.remove_window());
+            }
+        }
+    }
+}
+
 fn devbox_kuvo() -> String {
     format!("key_devbox:{DEVBOX_KUVO}")
 }

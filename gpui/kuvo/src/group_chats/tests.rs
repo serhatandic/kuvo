@@ -828,7 +828,7 @@ fn lines_up(cx: &mut VisualTestContext, rows: &[&str]) {
         cx.simulate_resize(size(px(width), px(1300.)));
         cx.run_until_parked();
         let mut at = |id: String| cx.debug_bounds(Box::leak(id.clone().into_boxed_str())).unwrap_or_else(|| panic!("{id} at {width}"));
-        let face = at("working-face".into());
+        let face = at("working-agent".into());
         for row in rows {
             let (starts, words) = (at(format!("starts-group-chat-{row}")), at(format!("words-group-chat-{row}")));
             assert_eq!((starts.left(), starts.size.width), (face.left(), face.size.width), "{row} at {width}");
