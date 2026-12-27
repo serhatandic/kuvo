@@ -319,7 +319,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       now,
       // (Kept once it's so. A trial, or a first payment that failed, has paid nothing, also once it's canceled.
       // One first heard of as canceled may have been charged, so it counts as paid.)
-      sub.status === "trialing" || sub.status === "unpaid" || (sub.status === "canceled" && known) ? 0 : 1,
+      sub.status === "active" || sub.status === "scheduled_cancel" || (sub.status === "canceled" && !known) ? 1 : 0,
       sub.units,
     );
     deps.db.run("UPDATE accounts SET creem_customer_id = ?2 WHERE id = ?1 AND creem_customer_id IS NULL", checkout.account_id, sub.customerId);

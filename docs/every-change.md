@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo no longer says a sandbox was paid for while its first payment is still being retried.
 - A provider reply about a different sandbox can no longer take away access to your files.
 - A new sandbox that stopped while your main computer was away wakes to finish joining when the invitation arrives.
 - Kuvo keeps checking that a sandbox is gone after its provider accepts a deletion request, even if the account service restarts.

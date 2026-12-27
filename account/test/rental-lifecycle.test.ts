@@ -2,7 +2,7 @@
 // The guest registers and its owner confirms the join. Peer enrollment runs in rust-rental.test.mjs.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { boat, buy, call, clock, creem, DAY, db, deliver, HOUR, mail, MINUTE, minuteJob, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
+import { boat, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, HOUR, mail, MINUTE, minuteJob, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -172,4 +172,29 @@ it("an unrelated or malformed provider reply cannot revoke a disk kept for expor
   await minuteJob();
   assert.equal((await r.read()).revoke, false);
   assert.equal((await call("GET", `${r.path}/export?format=chunks-v1`, { token: r.token })).status, 200);
+});
+
+it("a first payment still being retried never shows as paid without a sandbox", async () => {
+  await setCapacity(2);
+  const token = await signIn("retry@example.com");
+  const hold = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: "set_abcdefghijklmnopqrstuv" } });
+  assert.equal(hold.status, 201, hold.text);
+  const { subscriptionId } = creem().pay(checkoutIdOf(hold.json.checkoutUrl));
+  const status = async () => (await call("GET", `/v1/holds/${hold.json.id}`, { token })).json.state;
+  // Creem's first read says the payment has not succeeded yet.
+  await deliver(creem().setStatus(subscriptionId, "past_due"));
+  await restart();
+  await minuteJob();
+  assert.equal(boat().machines.size, 0);
+  assert.equal(await status(), "pending");
+  const success = creem().setStatus(subscriptionId, "active");
+  await deliver(success);
+  await restart();
+  await deliver(success);
+  await minuteJob();
+  assert.equal(await status(), "paid");
+  assert.equal(boat().machines.size, 1);
+  assert.equal(creem().subscriptions.size, 1);
+  await deliver(creem().setStatus(subscriptionId, "past_due"));
+  assert.equal(await status(), "paid", "a later failed renewal never undoes a paid checkout");
 });
