@@ -35,7 +35,6 @@ use super::{
 };
 
 use crate::process_users::{RELEASE_GRACE, Use, Users};
-pub(super) const INITIALIZE: Duration = Duration::from_secs(120);
 pub(super) const AUTHENTICATE: Duration = Duration::from_secs(300);
 /// How long a stopped process, or a start under way, is waited for to end.
 const ENDS: Duration = Duration::from_secs(10);
@@ -492,9 +491,10 @@ impl Shared {
         let said = initialize(self.flavour.file_system());
         let initialize = process
             .rpc
-            .request("initialize", Some(said), Some(INITIALIZE));
+            .starting("initialize", said);
         let initialized = tokio::select! {
             initialized = initialize => initialized.map_err(|failure| self.failed(&process, failure)),
+            () = cancel.cancelled() => Err(stopped(self.name())),
             _ = halted.wait_for(|now| *now != shutdowns) => Err(stopped(self.name())),
         };
         match initialized {
@@ -502,8 +502,7 @@ impl Shared {
                 let _ = process.capabilities.set(Capabilities::read(&init));
             }
             Err(error) => {
-                process.rpc.stop().await;
-                process.rpc.ended(ENDS).await;
+                process.rpc.abort_start().await;
                 return Err(error);
             }
         }

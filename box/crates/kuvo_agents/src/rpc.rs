@@ -198,7 +198,7 @@ enum Command {
         /// The line its request came on, if known.
         asked: Option<u64>,
     },
-    Stop,
+    Signal(&'static str),
     Note(Metadata),
     Prepare(u64, oneshot::Sender<bool>),
     Unpin,
@@ -318,6 +318,15 @@ impl Rpc {
         }
     }
 
+    /// The first exchange with a program that is still starting. Its owner
+    /// retires the entire connection on failure, including the pending request.
+    pub(crate) async fn starting(&self, method: &str, params: Value) -> Result<Value, Failure> {
+        tokio::select! {
+            reply = self.request(method, Some(params), None) => reply,
+            () = crate::moving::startup_stalled(self.agent.child()) => Err(Failure::TookTooLong(method.into())),
+        }
+    }
+
     /// Ask the agent without waiting: the request's number. Its answer comes as
     /// [`Incoming::Answer`], after everything the agent said before it.
     pub async fn send(&self, method: &str, params: Option<Value>) -> Result<u64, Failure> {
@@ -370,7 +379,18 @@ impl Rpc {
 
     /// Stop the agent: its holder ends it and its process group.
     pub async fn stop(&self) {
-        let _ = self.commands.send(Command::Stop).await;
+        let _ = self.commands.send(Command::Signal("SIGTERM")).await;
+    }
+
+    /// A failed launch has no turn to carry over. A program stuck before
+    /// initialization may not handle SIGTERM. Only its own holder can safely
+    /// stop the group, and only while this connection still controls it.
+    pub(crate) async fn abort_start(&self) {
+        self.stop().await;
+        if !self.ended(Duration::from_secs(3)).await {
+            let _ = self.commands.send(Command::Signal("SIGKILL")).await;
+            self.ended(Duration::from_secs(5)).await;
+        }
     }
 
     /// Keep `meta` in the holder's record, for the next resident.
@@ -715,9 +735,9 @@ impl Connection {
                 }
                 self.write_as(message, asked).await;
             }
-            Command::Stop => {
+            Command::Signal(signal) => {
                 if !self.closed {
-                    let _ = self.writes.send(Write::Signal("SIGTERM".into())).await;
+                    let _ = self.writes.send(Write::Signal(signal.into())).await;
                 }
             }
             Command::Note(meta) => {

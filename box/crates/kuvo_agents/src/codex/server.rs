@@ -524,24 +524,23 @@ impl Shared {
             Default::default(),
             Default::default(),
         );
-        let initialize = server.rpc.request(
+        let initialize = server.rpc.starting(
             "initialize",
-            Some(json!({
+            json!({
                 "clientInfo": {"name":"kuvo-code","title":"Kuvo","version":"1"},
                 "capabilities": {"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]},
-            })),
-            Some(INITIALIZE),
+            }),
         );
         // Stopped while it starts: it isn't left running, nor kept for a next resident.
         let initialized = tokio::select! {
             initialized = initialize => initialized.map_err(io::Error::from),
+            () = cancel.cancelled() => Err(stopped()),
             _ = halted.wait_for(|now| *now != shutdowns) => Err(stopped()),
         };
         if let Err(error) = initialized {
             // One that won't start isn't left running (the next ask starts another), nor its
             // holder: it's gone before this says so.
-            server.rpc.stop().await;
-            server.rpc.ended(ENDS).await;
+            server.rpc.abort_start().await;
             return Err(error);
         }
         server.rpc.notify("initialized", None).await;

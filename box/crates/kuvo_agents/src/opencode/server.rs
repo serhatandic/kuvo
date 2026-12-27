@@ -28,6 +28,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, broadcast, watch};
 
+use tokio_util::sync::CancellationToken;
 use super::OpenCodeProgram;
 
 /// Kuvo's tools for its one server: what the program that forwards them is given, and how long a
@@ -47,8 +48,6 @@ async fn engine_forwarder(relay: &crate::tool_relay::ToolRelay) -> Option<(Vec<(
 const PASSWORD: &str = "kuvo-";
 /// How long Kuvo's plugin may take to run in a server that has started.
 const WITHHOLD: Duration = Duration::from_secs(10);
-/// How long it may take to answer once started.
-const READY: Duration = Duration::from_secs(30);
 /// A request's longest wait, unless it says otherwise.
 pub const WAIT: Duration = Duration::from_secs(30);
 /// Quiet for longer than its heartbeat: its feed is gone.
@@ -832,23 +831,26 @@ impl Server {
 
     /// Used, started first where it isn't running (a sign-in, or a list nothing is kept of).
     pub async fn use_it(&self) -> io::Result<Use> {
-        self.use_for(None).await
+        self.use_for(None, CancellationToken::new()).await
     }
 
     /// Used for a conversation whose subagents' settings are `agents`: started with them where it
     /// isn't running, and started again with them where it runs with others and nothing uses it.
     /// (Used meanwhile, it goes on as it is: its settings are the whole server's.)
-    pub async fn use_with(&self, agents: Option<Value>) -> io::Result<Use> {
-        self.use_for(Some(agents)).await
+    pub async fn use_with(&self, agents: Option<Value>, cancel: CancellationToken) -> io::Result<Use> {
+        self.use_for(Some(agents), cancel).await
     }
 
-    async fn use_for(&self, wanted: Option<Option<Value>>) -> io::Result<Use> {
+    async fn use_for(&self, wanted: Option<Option<Value>>, cancel: CancellationToken) -> io::Result<Use> {
         let (skills, rules) = if wanted.is_some() {
             (crate::skills::native_fingerprint(&kuvo_store::home::Home::new(self.0.root.clone())?).await?, self.0.rules().await.ok())
         } else {
             (None, None)
         };
-        let mut state = self.0.state.lock().await;
+        let mut state = tokio::select! {
+            state = self.0.state.lock() => state,
+            () = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+        };
         self.0.adopt(&mut state).await;
         // Don't admit another turn to the private database after cutover
         // begins. Existing turns, asks and receipt recovery still use the
@@ -861,8 +863,13 @@ impl Server {
                 break;
             }
             drop(state);
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            state = self.0.state.lock().await;
+            state = tokio::select! {
+                () = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                state = async {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    self.0.state.lock().await
+                } => state,
+            };
             self.0.adopt(&mut state).await;
         }
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
@@ -884,7 +891,7 @@ impl Server {
             self.0.stop_running(&mut state).await;
         }
         if state.running.is_none() {
-            let running = self.0.start(wanted.flatten(), skills).await?;
+            let running = self.0.start(wanted.flatten(), skills, cancel).await?;
             state.running = Some(running);
         }
         let record = state
@@ -993,7 +1000,7 @@ impl Server {
         if !self.0.executable().is_file() {
             return Ok(None);
         }
-        let (_, staged, env) = self.0.prepare_live().await?;
+        let (_, staged, env) = self.0.prepare_live(&CancellationToken::new()).await?;
         let result = read(OpenCodeProgram { executable: staged.executable.clone(), env }).await;
         drop(state);
         result.map(Some)
@@ -1127,7 +1134,7 @@ impl Inner {
                 || self.root.join("data/opencode/auth.json").is_file())
     }
 
-    async fn prepare_live(&self) -> io::Result<(String, crate::program_updates::store::Staged, kuvo_os::platform::Environment)> {
+    async fn prepare_live(&self, cancel: &CancellationToken) -> io::Result<(String, crate::program_updates::store::Staged, kuvo_os::platform::Environment)> {
         // Do not make a one-way store cutover in an unconfirmed Kuvo release.
         // The keeper stops a rejected resident before removing its previous
         // selection; an accepted resident can proceed as soon as it is removed.
@@ -1152,7 +1159,7 @@ impl Inner {
             if !result.installed { return Err(io::Error::other(result.message.unwrap_or_else(|| "OpenCode couldn't be installed.".into()))); }
         }
         let computer_program = self.executable();
-        let (version, staged) = crate::program_updates::prepare_computer_opencode(&self.root).await?;
+        let (version, staged) = crate::program_updates::prepare_opencode(&self.root, cancel).await?;
         let private = kuvo_store::opencode::private_environment(&self.root, self.program.env.clone())?;
         let native = kuvo_store::opencode::native_sign_in_environment(&self.root,
             crate::login_path::opencode_environment(self.program.env.clone()))?;
@@ -1160,7 +1167,7 @@ impl Inner {
         Ok((version, staged, native))
     }
 
-    fn start(self: &Arc<Self>, agents: Option<Value>, skills: Option<String>) -> futures_util::future::BoxFuture<'_, io::Result<Running>> {
+    fn start(self: &Arc<Self>, agents: Option<Value>, skills: Option<String>, cancel: CancellationToken) -> futures_util::future::BoxFuture<'_, io::Result<Running>> {
         Box::pin(async move {
         if self.native_sign_ins.is_some() {
             self.retire_native_record().await?;
@@ -1169,7 +1176,7 @@ impl Inner {
         }
         let live = !self.legacy_private && self.native_sign_ins.is_none();
         let (executable, version, staged, mut env) = if live {
-            let (version, staged, native) = self.prepare_live().await?;
+            let (version, staged, native) = self.prepare_live(&cancel).await?;
             (staged.executable.clone(), version, Some(staged), native)
         } else {
             let executable = self.executable();
@@ -1271,7 +1278,11 @@ impl Inner {
             spawn.args.extend(["--log-level".into(), "none".into()]);
         }
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches(PASSWORD));
-        let starting = self.starting.lock().await;
+        let starting = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+            guard = self.starting.lock() => guard,
+        };
         let mut child = spawn.spawn_recoverable(&record_name).map_err(|error| match super::told::too_long(&error) {
             true => io::Error::new(error.kind(), "OpenCode can't start: Kuvo has more settings for it than this computer can pass on. Turn off some MCP servers or subagents in Settings, then try again."),
             false => error,
@@ -1299,30 +1310,39 @@ impl Inner {
         // Kept at once: a replacement box either takes up its conversation
         // server or, for sign-ins, retires the interrupted owned process.
         kuvo_store::files::write_atomic(&self.record_file(), &serde_json::to_vec(&record)?)?;
-        let deadline = tokio::time::Instant::now() + READY;
-        loop {
-            let answered = self
+        let stalled = crate::moving::startup_stalled(Some(child.identity().clone()));
+        tokio::pin!(stalled);
+        let failure = loop {
+            let probe = self
                 .call(
                     &record,
                     Method::GET,
                     if self.native_sign_ins.is_some() { "api/integration" } else { "api/session?limit=1" },
                     None,
                     None,
-                    Duration::from_secs(2),
-                )
-                .await
-                .is_ok_and(|answer| self.native_sign_ins.is_none()
-                    || answer.get("data").and_then(Value::as_array).is_some_and(|providers| !providers.is_empty()));
-            if answered {
-                break;
+                    // A slow response after the listener opens is still this
+                    // same startup. The watchdog below covers the entire read.
+                    crate::turn_runtime::TURN_START,
+                );
+            let answer = tokio::select! {
+                () = cancel.cancelled() => break Some(io::ErrorKind::Interrupted.into()),
+                () = &mut stalled => break Some(io::Error::new(io::ErrorKind::TimedOut, "OpenCode timed out waiting for its server to answer")),
+                answer = probe => answer,
+            };
+            if answer.is_ok_and(|answer| self.native_sign_ins.is_none()
+                || answer.get("data").and_then(Value::as_array).is_some_and(|providers| !providers.is_empty()))
+            {
+                break None;
             }
-            if child.has_exited().unwrap_or(true) || tokio::time::Instant::now() >= deadline {
-                let _ =
-                    tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await;
-                let _ = fs::remove_file(self.record_file());
-                return Err(io::Error::other("OpenCode didn’t start. Check OpenCode in Settings › Updates and finish any update before trying again."));
+            if child.has_exited().unwrap_or(true) {
+                break Some(io::Error::other("OpenCode didn’t start. Check OpenCode in Settings › Updates and finish any update before trying again."));
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
+        };
+        if let Some(error) = failure {
+            let _ = tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await;
+            let _ = fs::remove_file(self.record_file());
+            return Err(error);
         }
         drop(starting);
         if self.native_sign_ins.is_none() {

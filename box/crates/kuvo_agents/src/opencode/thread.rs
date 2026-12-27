@@ -383,7 +383,7 @@ impl Inner {
         let custom = sink.custom_subagents().await?;
         let agents = custom.opencode().get("agents").cloned();
         let (at, project) = self.place().await?;
-        let used = at.place.server.use_with(agents).await?;
+        let used = at.place.server.use_with(agents, input.start_cancel.clone()).await?;
         {
             let mut kept_open = self.kept_open.lock().await;
             if kept_open.is_none() {

@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { Tools } from "./agent-tools.mjs";
+import { savedRows, saveItems } from "./queue-store.mjs";
 import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
@@ -175,4 +178,48 @@ test("a restart while its own move waits for its turn loses nothing: it goes onc
   await studio.agents.finishTurn("ses_full");
   await until(() => kept(lab, "ses_full") && !kept(studio, "ses_full"), logs, 60000);
   await until(() => !fs.readdirSync(path.join(studio.home, "run/proposals")).some(name => name.startsWith("prp_")), logs, 30000);
+});
+
+// Work Queue's definitions are local even while the first copy is arriving or its owner is away.
+test("a new computer offers Kuvo's tools during a large first copy and without its main", { timeout: 150000 }, async t => {
+  const { computer, relay } = await bench(t, { agents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  seedPeerSetup(studio.home, relay.url, 1, 2);
+  seedPeerSetup(lab.home, relay.url, 2, 2);
+  const root = box => path.join(box.home, "run/work-queue");
+  const stamp = { at: 1, by: { user: true } };
+  const items = Array.from({ length: 3000 }, (_, i) => ({
+    id: "wqi_" + String(i + 1).padStart(20, "0"), owner: "usr_you", title: "Item " + i,
+    number: i + 1, order: i + 1, status: "todo", created: stamp, updated: stamp, events: [], notes: [], sessions: [],
+  }));
+  saveItems(root(studio), "usr_you", items, "own");
+  for (const id of ["ses_join", "ses_away"]) lab.agents.seed(id, { title: "On arrival" });
+  const a = studio.start(), b = lab.start();
+  await Promise.all([a.ready(), b.ready()]);
+  async function first(id) {
+    await lab.agents.holdTurn(id);
+    const given = lab.agents.sent("session/new").at(-1).params.mcpServers.find(server => server.name === "kuvo");
+    const tools = new Tools(given, lab.env);
+    try {
+      const started = Date.now();
+      const names = await tools.open();
+      const elapsed = Date.now() - started;
+      assert.ok(names.includes("queue_list") && names.includes("find_tools"), names.join(", "));
+      assert.ok(elapsed < 4000, `Tool discovery took ${elapsed} ms`);
+    } finally { tools.close(); }
+    await lab.agents.finishTurn(id);
+  }
+  await first("ses_join");
+  await until(() => savedRows(root(lab), "copy").length === items.length, b.log, 90000, 500);
+  await a.stop();
+  await first("ses_away");
+  if (process.platform === "linux") {
+    // /proc reports user and system CPU time in hundredths of a second.
+    const ticks = () => fs.readFileSync(`/proc/${b.child.pid}/stat`, "utf8").split(" ")
+      .slice(13, 15).reduce((sum, value) => sum + Number(value), 0);
+    const before = ticks();
+    await delay(4000);
+    const used = ticks() - before;
+    assert.ok(used < 60, `The idle computer spent ${used} ticks in four seconds`);
+  }
 });

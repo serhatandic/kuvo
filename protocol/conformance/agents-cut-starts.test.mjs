@@ -19,7 +19,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, request, until, write } from "./adapter.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
-import { headers, scriptedClaude, stopFixtureHolders, transcript } from "./claude.mjs";
+import { headers, result, scriptedClaude, stopFixtureHolders, transcript } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { scriptedOpenCode } from "./opencode-model.mjs";
@@ -62,13 +62,13 @@ async function opened(t, { open, seed = (fixture, id, options) => fixture.seed(i
       return queue.json.items ?? [];
     },
     /** Its turn ended as `outcome` says. */
-    async answered(message, outcome = "succeeded") {
+    async answered(message, outcome = "succeeded", limit = 30000) {
       let rows = [];
       return until(async () => {
         rows = await here.rows();
         const at = rows.findLastIndex(row => row.type === "user" && row.id === message);
         return at >= 0 && rows.slice(at).some(row => row.type === "idle" && row.outcome === outcome) && rows;
-      }, () => `The message's turn never ended (${outcome}).\n${JSON.stringify(rows.slice(-4))}\n${here.told()}`, 30000);
+      }, () => `The message's turn never ended (${outcome}).\n${JSON.stringify(rows.slice(-4))}\n${here.told()}`, limit, limit > 30000 ? 500 : 15);
     },
     told: () => `${JSON.stringify(words(fixture))}\n${fixture.log().slice(-6000)}`,
   };
@@ -560,4 +560,184 @@ test("After a switch on retry, the new agent's native receipt settles the interr
   await here.send("msg_after", "New task");
   await here.answered("msg_after");
   assert.equal(sends().filter(row => promptWords(row.message).includes(words)).length, 1);
+});
+
+// Opening the file and writing the PID are separate operations. A zero
+// from the empty file would test the entire process group for liveness.
+function startingPid(gate, why) {
+  return until(() => {
+    const file = gate + ".pid";
+    if (!fs.existsSync(file)) return;
+    const pid = Number(fs.readFileSync(file, "utf8"));
+    if (Number.isSafeInteger(pid) && pid > 1) return pid;
+  }, why, 20000);
+}
+
+// The stand-ins gate the last pre-send discovery request for Claude and Grok,
+// app-server and ACP initialization, and both OpenCode server launches.
+async function waitingForStart(t, name, agent, work, idle) {
+  const here = await opened(t, agent);
+  const { fixture } = here;
+  if (idle) fixture.env.KUVO_TEST_STANDS_STILL_MS = String(idle);
+  const gate = name === "OpenCode" ? path.join(fixture.home, "..", "heard.jsonl.slow-start")
+    : path.join(fixture.control ?? fixture.env.HOME, "slow-start");
+  await fixture.start();
+  write(gate, String(work));
+  const sent = await here.send(message, words);
+  assert.equal(sent.status, 200, sent.text);
+  return { here, gate, pid: await startingPid(gate, here.told) };
+}
+
+// Longer than each program was given, and many idle intervals. Run the waits together.
+test("An agent working through a slow start still takes its message once", { concurrency: true, timeout: 195000 }, async t => {
+  await Promise.all(Object.entries(agents).map(([name, agent]) => t.test(name, { skip: agent.skip }, async t => {
+    const { here } = await waitingForStart(t, name, agent, name === "Antigravity" ? 123000 : 33000, 8000);
+    await here.answered(message, "succeeded", 165000);
+    assert.equal(here.heard(words), 1, here.told());
+  })));
+});
+
+for (const [name, agent] of Object.entries(agents)) for (const stop of [false, true]) {
+  test(`${name}: ${stop ? "Stop" : "retry"} while waiting for the first message to start`, { skip: agent.skip, timeout: 70000 }, async t => {
+    const { here, gate, pid } = await waitingForStart(t, name, agent, 0, stop ? undefined : 3000);
+    const { fixture } = here;
+    const open = await here.ask("GET", "open?limit=50");
+    assert.equal(open.json.running, true, open.text);
+    assert.ok(open.json.workingTitle && open.json.turn, open.text);
+    if (stop) assert.equal((await here.ask("POST", "stop", {})).status, 200);
+    const rows = await here.answered(message, stop ? "interrupted" : "failed");
+    assert.equal(here.heard(words), 0);
+    await until(() => {
+      try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; }
+    }, "The unresponsive process survived.", 5000);
+    if (stop) return;
+    assert.equal(rows.find(row => row.type === "idle").error.message, `${name} didn't start. Try again.`);
+    if (name === "Claude Code") await until(() => fixture.log().includes("timed out waiting for mcp_set_servers"), here.told, 5000);
+    fs.unlinkSync(gate);
+    const retry = await request(fixture.listener, "POST", `kuvo/agents/api/session/${fixture.id ?? session}/edit-resend`,
+      { messageID: message, id: "msg_retry", text: words }, headers, 45000);
+    assert.equal(retry.status, 200, retry.text);
+    await here.answered("msg_retry");
+    assert.equal(here.heard(words), 1, here.told());
+  });
+}
+
+test("Claude Code is offered Kuvo's tools again after a per-server failure", { timeout: 60000 }, async t => {
+  const here = await opened(t, agents["Claude Code"]);
+  const { fixture } = here;
+  await fixture.start();
+  const down = path.join(fixture.env.HOME, "tools-down");
+  write(down, "1");
+  const offered = () => fixture.heard().filter(frame => frame.request?.subtype === "mcp_set_servers");
+  for (const id of [message, "msg_next", "msg_again"]) {
+    assert.equal((await here.send(id, id)).status, 200);
+    await here.answered(id);
+    if (id === message) fs.unlinkSync(down);
+    assert.equal(here.heard(id), 1);
+  }
+  assert.equal(offered().length, 2);
+  assert.equal(offered()[0].pid, offered()[1].pid);
+});
+
+test("OpenCode: a slow compatibility reply after the server opens still allows the first turn", {
+  skip: agents.OpenCode.skip, timeout: 60000,
+}, async t => {
+  const here = await opened(t, agents.OpenCode);
+  const { fixture } = here;
+  const gate = path.join(fixture.home, "..", "heard.jsonl.slow-provider");
+  await fixture.start();
+  write(gate, "12000");
+  assert.equal((await here.send(message, words)).status, 200);
+  await until(() => fs.existsSync(gate + ".pid"), here.told, 15000);
+  await here.answered(message);
+  assert.equal(here.heard(words), 1, here.told());
+});
+
+test("Claude Code keeps the last turn's background command when Stop cancels the next start", { timeout: 60000 }, async t => {
+  const here = await opened(t, agents["Claude Code"]);
+  const { fixture } = here;
+  const down = path.join(fixture.env.HOME, "tools-down"), gate = path.join(fixture.env.HOME, "slow-start");
+  const task = { task_id: "t_build", task_type: "local_bash", description: "Build" };
+  fixture.script(words, [
+    { type: "system", subtype: "task_started", ...task, tool_use_id: "tool_build", is_backgrounded: true, session_id: "$SESSION" },
+    { type: "system", subtype: "background_tasks_changed", tasks: [task], session_id: "$SESSION" },
+    result(["$UUID"]),
+  ]);
+  await fixture.start();
+  write(down, "1");
+  await here.send(message, words);
+  await here.answered(message);
+  await until(async () => (await fixture.work()).sessions[session]?.commands === 1, here.told);
+  fs.unlinkSync(down);
+  write(gate, "0");
+  await here.send("msg_cancel", "Cancel this");
+  await until(() => fs.existsSync(gate + ".pid"), here.told);
+  await here.ask("POST", "stop", {});
+  await here.answered("msg_cancel", "interrupted");
+  assert.equal(here.heard("Cancel this"), 0);
+  assert.equal((await fixture.work()).sessions[session]?.commands, 1);
+  fs.unlinkSync(gate);
+  await here.send("msg_continue", "Keep going");
+  await here.answered("msg_continue");
+  const users = fixture.heard().filter(frame => frame.type === "user");
+  assert.deepEqual(users.map(frame => frame.pid), [users[0].pid, users[0].pid]);
+});
+
+test("OpenCode: a slow first check of its version and commands still allows the first turn", {
+  skip: agents.OpenCode.skip, timeout: 80000,
+}, async t => {
+  const here = await opened(t, agents.OpenCode);
+  const { fixture } = here;
+  const gate = path.join(fixture.home, "..", "heard.jsonl");
+  await fixture.start();
+  write(gate + ".slow-version", "16500");
+  write(gate + ".slow-help", "6500");
+  assert.equal((await here.send(message, words)).status, 200);
+  await here.answered(message, "succeeded", 60000);
+  assert.ok(fs.existsSync(gate + ".slow-version.pid") && fs.existsSync(gate + ".slow-help.pid"));
+  assert.equal(here.heard(words), 1, here.told());
+});
+
+// Simulate a cold disk on the first boot and on the next one. Retain the
+// conversation and sign-in across the restart, but no agent or holder.
+for (const stuck of [false, true]) test(stuck
+  ? "A silent program fails cleanly on first start and after wake"
+  : "A cold program answers once on first start and after wake",
+{ concurrency: true, timeout: 280000 }, async t => {
+  await Promise.all(Object.entries(agents).map(([name, agent]) => t.test(name, { skip: agent.skip }, async t => {
+    const here = await opened(t, agent);
+    const { fixture } = here;
+    const gate = name === "OpenCode" ? path.join(fixture.home, "..", "heard.jsonl.cold-start")
+      : path.join(fixture.control ?? fixture.env.HOME, "cold-start");
+    if (stuck) fixture.env.KUVO_TEST_STANDS_STILL_MS = "4000";
+    for (const [id, ms] of [["msg_first", 90000], ["msg_awake", 60000]]) {
+      if (id === "msg_awake") {
+        await fixture.stop();
+        await stopFixtureHolders(fixture.home);
+        await fixture.restartServer?.();
+        fs.rmSync(gate + ".pid");
+        fs.rmSync(gate + ".ready", { force: true });
+      }
+      write(gate, String(stuck ? 0 : ms));
+      await fixture.start();
+      const began = Date.now();
+      const sent = await here.send(id, id);
+      assert.equal(sent.status, 200, sent.text);
+      const pid = await startingPid(gate, here.told);
+      const open = await here.ask("GET", "open?limit=50");
+      assert.ok(open.json.running && open.json.workingTitle && open.json.turn, open.text);
+      const rows = await here.answered(id, stuck ? "failed" : "succeeded", stuck ? 30000 : ms + 40000);
+      assert.equal(rows.filter(row => row.type === "user" && row.id === id).length, 1);
+      assert.equal(here.heard(id), stuck ? 0 : 1, here.told());
+      if (stuck) {
+        assert.equal(rows.findLast(row => row.type === "idle").error.message, `${name} didn't start. Try again.`);
+        await until(() => {
+          try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; }
+        }, "The silent program survived.", 5000);
+      } else {
+        assert.ok(Date.now() - began >= ms, "The turn skipped the cold program.");
+        assert.equal(Number(fs.readFileSync(gate + ".ready", "utf8")), pid);
+      }
+    }
+  })));
 });

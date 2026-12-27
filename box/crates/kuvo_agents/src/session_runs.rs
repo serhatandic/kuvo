@@ -3156,12 +3156,8 @@ impl Service {
             Ok(outcome) => outcome,
             Err(error) => {
                 eprintln!("Kuvo could not finish coding-agent session {session}: {error}");
-                Some(Outcome::Failed(crate::session::TurnError {
-                    kind: "agent".into(),
-                    message: error.to_string(),
-                    status: None,
-                    limit: None,
-                }))
+                let provider = live.as_ref().map(|live| live.turn.control().model.provider.clone());
+                Some(Outcome::Failed(crate::session::TurnError::starting(provider.as_deref().unwrap_or(""), &error)))
             }
         };
         // Noted before it's said, one end at a time: whoever missed the saying finds it by its

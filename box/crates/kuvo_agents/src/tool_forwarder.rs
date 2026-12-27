@@ -23,7 +23,7 @@ use std::{
     collections::HashMap,
     io,
     path::Path,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 use tokio::{
@@ -35,6 +35,9 @@ use tokio_util::sync::CancellationToken;
 
 /// How long a call keeps trying to reach a relay that's restarting.
 const RETRY_FOR: Duration = Duration::from_secs(80);
+/// A client may abandon the server altogether after a slow first exchange.
+/// Serve the universal pair while waiting for the conversation's own list.
+const DISCOVERY: Duration = Duration::from_secs(2);
 const NOTIFY_WAIT: Duration = Duration::from_secs(5);
 /// How long it may be refused before it counts as not allowed (a sandbox the agent's team set, say).
 const REFUSED: Duration = Duration::from_secs(2);
@@ -216,7 +219,15 @@ async fn piece(answer: &mut Incoming) -> Result<Option<Bytes>, Failed> {
     }
 }
 
+pub struct LocalTools {
+    pub initialize: fn(&Value) -> Value,
+    pub list: fn() -> Value,
+}
+
 struct Shared {
+    local: Option<LocalTools>,
+    discovery_by: OnceLock<Instant>,
+    listed: AtomicBool,
     relay: Relay,
     session: Mutex<Option<String>>,
     calls: Mutex<HashMap<String, CancellationToken>>,
@@ -229,7 +240,16 @@ struct Shared {
 pub async fn forward(
     relay: Relay,
     input: impl AsyncBufRead + Unpin,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+) -> io::Result<()> {
+    forward_with(relay, input, output, None).await
+}
+
+pub async fn forward_with(
+    relay: Relay,
+    input: impl AsyncBufRead + Unpin,
     mut output: impl AsyncWrite + Unpin + Send + 'static,
+    local: Option<LocalTools>,
 ) -> io::Result<()> {
     let (answers, mut written) = mpsc::channel::<Value>(64);
     let writer = tokio::spawn(async move {
@@ -248,6 +268,10 @@ pub async fn forward(
     }
     let (listen, listening) = watch::channel(false);
     let shared = Arc::new(Shared {
+        // Older boxes could supply a different server at their loopback address.
+        local: local.filter(|_| matches!(relay.at, At::Socket(_))),
+        discovery_by: OnceLock::new(),
+        listed: AtomicBool::new(false),
         relay,
         session: Mutex::new(None),
         calls: Mutex::new(HashMap::new()),
@@ -343,12 +367,37 @@ impl Shared {
             add_operation(&mut message);
         }
         let initialize = method.as_deref() == Some("initialize");
-        let body = Value::Object(message).to_string();
+        let listing = method.as_deref() == Some("tools/list");
+        let message = Value::Object(message);
+        let body = message.to_string();
         let deadline = Instant::now() + self.relay.timeout + RETRY_FOR;
+        let call = self.call(&body, replay, initialize);
+        tokio::pin!(call);
+        let mut provisional = false;
+        // One allowance for the entire handshake. Some clients probe
+        // server/discover before sending initialize and tools/list.
+        let local = self.local.as_ref().filter(|_| !self.listed.load(Ordering::Acquire)
+            && (initialize || listing || method.as_deref() == Some("server/discover")));
+        let discovery_by = local.map(|_| *self.discovery_by.get_or_init(|| Instant::now() + DISCOVERY));
         let outcome = tokio::select! {
-            outcome = self.call(&body, replay, initialize) => Some(outcome),
+            outcome = &mut call => Some(outcome),
             () = cancel.cancelled() => None,
             () = tokio::time::sleep_until(deadline), if !waits => Some(Err(self.relay.no_answer(TOOLS))),
+            () = tokio::time::sleep_until(discovery_by.unwrap_or(deadline)), if local.is_some() => {
+                let local = local.expect("local tools offered");
+                let answer = if initialize {
+                    // The connection name scopes cancellation, not authentication.
+                    self.session.lock().expect("the session is never poisoned")
+                        .get_or_insert_with(kuvo_store::age::operation);
+                    json!({"jsonrpc":"2.0","id":id,"result":(local.initialize)(&message["params"])})
+                } else if listing {
+                    provisional = true;
+                    json!({"jsonrpc":"2.0","id":id,"result":(local.list)()})
+                } else {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown method server/discover"}})
+                };
+                Some(Ok(answer))
+            }
         };
         self.calls
             .lock()
@@ -368,7 +417,19 @@ impl Shared {
                 Ordering::Release,
             );
         }
-        let _ = self.output.send(answer).await;
+        if listing && answer["result"]["tools"].is_array() {
+            self.listed.store(true, Ordering::Release);
+        }
+        if self.output.send(answer).await.is_err() { return; }
+        // The stream may already have sent its opening notice before this
+        // list was ready. Finish only this read, never a call, and tell the
+        // client to ask for the current list on this same connection.
+        if provisional && self.list_changed.load(Ordering::Acquire)
+            && let Ok(Ok(reply)) = tokio::time::timeout_at(deadline, call).await
+            && reply["result"]["tools"].is_array()
+        {
+            let _ = self.output.send(json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})).await;
+        }
     }
 
     /// A relay that advertises a changing tool list has a separate server-event
@@ -541,6 +602,9 @@ mod tests {
         let (output, mut answers) = mpsc::channel(1);
         let waiting = CancellationToken::new();
         let shared = Arc::new(Shared {
+            local: None,
+            discovery_by: OnceLock::new(),
+            listed: AtomicBool::new(false),
             relay: Relay::address("http://127.0.0.1:0", "fixture".into(), Duration::from_secs(1)).unwrap(),
             session: Mutex::new(None),
             calls: Mutex::new(HashMap::from([(key_of(&json!(1)), waiting.clone())])),

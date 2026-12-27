@@ -78,6 +78,17 @@ impl ProcessIdentity {
         }))
     }
 
+    /// Sample a child owned by a different process (the agent holder). Never
+    /// credit a replacement that inherited the PID with the original's work.
+    pub fn work(&self, so_far: &mut GroupWork) {
+        #[cfg(unix)]
+        if self.state() == ProcessState::Live {
+            so_far.add(sys::group_work(self.pid));
+        }
+        #[cfg(windows)]
+        let _ = sys::process_work(self, so_far);
+    }
+
     /// A one-shot notification of this exact process exiting. The wait belongs to a detached
     /// OS thread (not the runtime's blocking pool, so keeper handover need not wait for it).
     pub fn watch_exit(&self) -> io::Result<tokio::sync::oneshot::Receiver<io::Result<()>>> {
