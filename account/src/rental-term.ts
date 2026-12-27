@@ -6,6 +6,10 @@ import { EXPORT_DAYS } from "./plans.ts";
 export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
 export const MAIN_HOLD = 7 * DAY;
 
+// rentals.erase_requested. An intent blocks work, but the provider might
+// never have received it. Only an accepted operation is irreversible.
+export const ERASE = { requested: 1, accepted: 2 } as const;
+
 export function ledger(payments: CreemPayment[], id: string) {
   let until: number | null = null, settled = false, uncertain = false;
   for (const p of payments) {

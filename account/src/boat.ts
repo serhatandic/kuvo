@@ -249,9 +249,11 @@ export class BoatClient {
   /** The auto-stop lease: boat stops the machine `ttlSeconds` from now unless renewed. */
   async lease(id: string, ttlSeconds: number): Promise<void> { await this.request("PATCH", this.path(id), { ttlSeconds }); }
   /** Deletes the machine and its disk for good (boat answers 202 and finishes on its own). */
-  async delete(id: string): Promise<void> {
-    try { await this.request("DELETE", this.path(id), undefined, { "x-ascii-confirm-delete": id }); }
-    catch (error) { if (!machineMissing(error)) throw error; }
+  async delete(id: string, accepted?: () => void): Promise<void> {
+    try {
+      const answer = await this.request("DELETE", this.path(id), undefined, { "x-ascii-confirm-delete": id });
+      if (answer.type === "sandbox.deleting" && answer.operation?.targetId === id) accepted?.();
+    } catch (error) { if (!machineMissing(error)) throw error; }
   }
   /**
    * The latest completed snapshot as the export's files: one `generation-NNNNNN.tar.zst` per
@@ -505,10 +507,10 @@ export class BoatProvider implements SandboxProvider {
   wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped("start a machine", this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
   renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped("renew a machine's lease", this.client.lease(machineId, ttlSeconds)); }
   exportManifest(machineId: string): Promise<ExportManifest> { return mapped("read a machine's snapshot", this.client.exportManifest(machineId)); }
-  async release(machineId: string, _reason: ReleaseReason): Promise<void> {
+  async release(machineId: string, _reason: ReleaseReason, accepted?: () => void): Promise<void> {
     // DELETE returns a pending operation. Keep reconciling the same machine until
     // the provider confirms removal, including after a lost answer or restart.
-    await mapped("delete a machine", this.client.delete(machineId));
+    await mapped("delete a machine", this.client.delete(machineId, accepted));
     if ((await this.inspect(machineId)).state !== "gone") {
       throw new ProviderError("conflict", 60, false, { call: "confirm a machine's deletion" });
     }

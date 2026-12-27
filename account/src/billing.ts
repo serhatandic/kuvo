@@ -21,7 +21,7 @@ import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordS
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSandbox, cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
 import { resolved } from "./rental-checks.ts";
-import { ledger, subscriptionTerm, rentalTerm } from "./rental-term.ts";
+import { ERASE, ledger, subscriptionTerm, rentalTerm } from "./rental-term.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
 import { afterCheckout, afterDispute, raiseAlert } from "./spikes.ts";
 import { post } from "./outbox.ts";
@@ -404,11 +404,12 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
 
         if (sandbox.ended_reason === "chargeback") {
           // Stays stopped whatever Creem says next.
-        } else if (goesOn && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL)", sandbox.id)) {
+        } else if (goesOn && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=? OR deleted_at IS NOT NULL)", sandbox.id, ERASE.accepted)) {
           // Keep the old disk ended. Check billing once every sibling has been considered.
           endSandbox(deps, sandbox.id, "plan_ended");
         } else if (goesOn && isPaidUp && sandbox.state === "ended") {
-          // Confirmation can arrive late. A surviving disk still belongs to the buyer.
+          // Record coverage now. A local delete intent still blocks all work
+          // until the broker verifies that the original machine survived.
           deps.db.run("UPDATE sandboxes SET state = 'live', ended_at = NULL, ended_reason = NULL WHERE id = ?1", sandbox.id);
         } else if (!goesOn && sandbox.state === "live") {
           endSandbox(deps, sandbox.id, "plan_ended");
@@ -421,8 +422,8 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         if (sandbox.ended_reason !== "chargeback" && ((goesOn && isPaidUp) ||
             (newlyPaid && sandbox.ends_at === null))) {
           resolved(deps, sandbox.id, "disk");
-          deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at IS NOT NULL",
-            sandbox.id);
+          deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0 WHERE sandbox_id=? AND erase_requested<>? AND deleted_at IS NULL AND ended_at IS NOT NULL",
+            sandbox.id, ERASE.accepted);
         }
       }
       checkCoverage();

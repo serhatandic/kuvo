@@ -98,6 +98,14 @@ must show that ID canceled, or a missing-ID response must agree with a complete,
 consistent list. Unresolved checks survive restart in `rental_checks`. Retries
 back off to six hours, with one operator alert after 14 days per unresolved case.
 
+`rentals.erase_requested` distinguishes a local decision (1) from a provider
+operation accepted for this machine (2). Both block work. A renewal can still
+cover the first case. The broker inspects the exact machine and withdraws the
+local decision if the machine is present and stable. If coverage has ended,
+the usual retention and billing checks apply again. After acceptance, the broker
+only checks for completion. A renewal that can no longer be served goes through
+the unmatched-payment checks, including operator review of any refund.
+
 **Export Data.** The service asks for the latest completed snapshot of the stopped
 machine. Only the signed-in holder of the buying setup gets the sealed download's
 opening information, in a non-cacheable `chunks-v2` response. An older reader gets
