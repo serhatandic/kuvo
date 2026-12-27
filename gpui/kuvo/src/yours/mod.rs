@@ -302,6 +302,9 @@ pub struct Place {
     /// The places last gone to on each computer, the latest first, as the search names them.
     #[serde(deserialize_with = "or_default")]
     pub been: std::collections::BTreeMap<String, Vec<String>>,
+    /// Project keys and Chats folded in each sidebar. Independent of the page being restored.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sidebar_folds: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// The key this computer's own box's [`Spot`] is kept under (its key may not be known yet).
@@ -419,6 +422,8 @@ pub enum Moved {
     Spot(String, Spot),
     /// The places last gone to on a computer, by its key.
     Been(String, Vec<String>),
+    /// The sidebar folders closed on this device, by the window's computer.
+    SidebarFolds(String, std::collections::BTreeSet<String>),
     /// The side panel turned to a tab of this kind.
     Panel(PanelTab),
 }
@@ -609,6 +614,14 @@ impl Store {
                 Moved::Panel(tab) if place.panel != tab => place.panel = tab,
                 Moved::Been(computer, been) if place.been.get(&computer) != Some(&been) => {
                     place.been.insert(computer, been);
+                }
+                Moved::SidebarFolds(computer, folds) if folds.is_empty() => {
+                    if place.sidebar_folds.remove(&computer).is_none() {
+                        return;
+                    }
+                }
+                Moved::SidebarFolds(computer, folds) if place.sidebar_folds.get(&computer) != Some(&folds) => {
+                    place.sidebar_folds.insert(computer, folds);
                 }
                 Moved::Spot(computer, spot) if place.computers.get(&computer) != Some(&spot) => {
                     place.computers.insert(computer, spot);

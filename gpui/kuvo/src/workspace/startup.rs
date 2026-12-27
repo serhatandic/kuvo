@@ -308,6 +308,7 @@ impl Workspace {
                 let was_held = matches!(self.box_state, BoxState::Held);
                 let previous_listing = std::mem::replace(&mut self.listing, listing);
                 self.lists = Lists::Ready;
+                self.prune_project_folds(cx);
                 // A list "Show more" opened, read again as far as it was as its project (or Chats)
                 // changes (its order, a session come or gone); gone with its project.
                 let changed: Vec<String> = self

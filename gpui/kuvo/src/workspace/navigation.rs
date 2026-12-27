@@ -916,11 +916,14 @@ impl Workspace {
     /// Opens where this computer's window was last time, as kept under `key` in your settings
     /// (`yours::Place`), and keeps where it goes from now on. Called once, as the window makes it.
     pub fn restore(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let kept = crate::yours::place(cx).computers.get(&key).cloned();
+        let mut place = crate::yours::place(cx);
+        self.collapsed = place.sidebar_folds.remove(&key).unwrap_or_default();
+        let kept = place.computers.remove(&key);
         self.chief_first = kept.is_none();
         let spot = kept.unwrap_or_default();
         self.landing.update(cx, |landing, cx| landing.set_new_on(&key, cx));
         self.place_key = Some(key);
+        self.prune_project_folds(cx);
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
         self.restoring_now = true;

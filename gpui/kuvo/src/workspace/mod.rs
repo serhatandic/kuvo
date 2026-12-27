@@ -372,7 +372,7 @@ pub struct Workspace {
     /// Sessions started here whose first message didn't go (or came back with why), while you were
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
-    collapsed: HashSet<String>,
+    collapsed: std::collections::BTreeSet<String>,
     /// Sessions whose sub-sessions show under them, as `collapsed` remembers the projects folded:
     /// each with whether "Show all" was pressed.
     unfolded: HashMap<String, bool>,
@@ -817,7 +817,7 @@ impl Workspace {
             runs_on: Vec::new(),
             _runs_on_follow: None,
             unsent: HashSet::new(),
-            collapsed: HashSet::new(),
+            collapsed: Default::default(),
             unfolded: HashMap::new(),
             all_chats: false,
             all_needs: false,
