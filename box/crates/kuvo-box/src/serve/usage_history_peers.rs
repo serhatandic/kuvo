@@ -31,6 +31,9 @@ struct Sent {
     // then must not replay it from the last acknowledged cursor.
     awaiting_pull: bool,
     pending: Option<Cursor>,
+    summary: Option<Value>,
+    screen: Option<String>,
+    separate_copy: bool,
     next_page: i64,
     // Only another screen read can request a continuation at screen speed.
     more: bool,
@@ -137,6 +140,7 @@ async fn ask(
     host: Host,
     refresh: bool,
     history: bool,
+    summary: Option<Value>,
     at: i64,
 ) -> bool {
     let service = service.clone();
@@ -148,6 +152,9 @@ async fn ask(
     let Ok(mut body) = (Mail::Pull { cursor, refresh }).into_wire(false) else {
         return false;
     };
+    if let Some(summary) = summary {
+        body["summary"] = summary;
+    }
     if let Some(history) = history {
         body["usage"] = history;
     }
@@ -165,6 +172,15 @@ async fn page(
 ) {
     let service = service.clone();
     let id = id.to_owned();
+    if remember && let Some(request) = sent.summary.take() {
+        let reader = service.clone();
+        let peer = id.clone();
+        let after = cursor.after;
+        if let Some(Some(reply)) = blocking(move || reader.peer_summary(&peer, request, after)).await {
+            send(relay, host, reply, at).await;
+            return;
+        }
+    }
     let Some(Some(mail)) = blocking(move || service.peer_page(&id, cursor, remember)).await else {
         return;
     };
@@ -364,7 +380,7 @@ pub async fn follow(
         connected = view.relay_connected;
         let mut deadline = None;
         let mut wake = |at: i64| deadline = Some(deadline.map_or(at, |old: i64| old.min(at)));
-        let looked = *looks.borrow();
+        let looked = looks.borrow().clone();
         let on_demand: BTreeSet<_> = hosts.keys().filter(|id| on_demand(&view, id)).cloned().collect();
         if connected && !hosts.is_empty() {
             if repair.due(now) {
@@ -457,13 +473,16 @@ pub async fn follow(
                 let sent = told.entry(id.clone()).or_default();
                 let interval = if sent.more { NEXT_PAGE } else { LOOK_AGAIN };
                 let due = pulled.get(id).is_none_or(|at| now.saturating_sub(*at) >= interval);
-                if (force || looking && due) && !view.away(&host.key) {
+                let different = sent.screen.as_deref() != looked.summary_key();
+                if (force || looking && looked.includes(id) && (due || different)) && !view.away(&host.key) {
+                    sent.screen = looked.summary_key().map(str::to_owned);
                     pulled.insert(id.clone(), now);
-                    sent.copying = false;
+                    if sent.screen.is_none() { sent.copying = false; }
                     // Don't ask twice at the same cursor if this page is
                     // slow. Only an advancing answer enables the fast pace.
                     sent.more = false;
-                    if ask(&service, &relay, id, host.clone(), force, looked.at_history(now), now).await {
+                    let summary = if looking { service.summary_pull(id, &looked) } else { None };
+                    if ask(&service, &relay, id, host.clone(), force, looked.at_history(now), summary, now).await {
                         service.asked(id, limits::now() as i64);
                     }
                 }
@@ -471,7 +490,9 @@ pub async fn follow(
                     // A screen read takes priority. Never include account
                     // hours or request a recount in the daily cursor probe.
                     if !view.away(&host.key) && view.confirmed_announcement(id).is_some() {
-                        let recent = pulled.get(id).copied().unwrap_or(0).saturating_add(LOOK_AGAIN);
+                        let recent = if sent.separate_copy { 0 } else {
+                            pulled.get(id).copied().unwrap_or(0).saturating_add(LOOK_AGAIN)
+                        };
                         if now >= sent.copy_at.max(recent) {
                             let worker = service.clone();
                             let peer = id.clone();
@@ -599,6 +620,17 @@ pub async fn follow(
                             }
                         }
                         Some("insights")=>{
+                            if value["action"] == "summary" {
+                                let sent = told.entry(id.clone()).or_default();
+                                if !sent.screen.as_ref().is_some_and(|key| value["key"] == *key) { continue; }
+                                let worker = service.clone();
+                                if let Some(ready) = blocking(move || worker.take_summary(&id, value, now)).await {
+                                    sent.more = !ready;
+                                    sent.separate_copy = true;
+                                }
+                                continue;
+                            }
+                            let summary=value.get("summary").cloned();
                             let hours=value.get("usage").cloned();
                             let Some((mail,packed))=Mail::from_wire(value)else{continue;};
                             let now=limits::now() as i64;
@@ -615,6 +647,7 @@ pub async fn follow(
                                     // One pending request per authenticated computer.
                                     let entry=told.entry(id.clone()).or_default();
                                     entry.pending = Some(cursor);
+                                    entry.summary = summary;
                                     entry.packed = packed;
                                     entry.resume = None;
                                     if refresh{
@@ -632,7 +665,10 @@ pub async fn follow(
                                     // The last nonempty page already confirms freshness.
                                     // An extra pull would only get an empty answer.
                                     if let Some(Some(_)) = blocking(move || worker.take_page_for_copy(&id_copy, mail, next)).await {
-                                        sent.more = more;
+                                        if next.is_none() {
+                                            sent.separate_copy = false;
+                                            sent.more = more;
+                                        }
                                         if more && let Some(at) = next {
                                             sent.copy_at = at;
                                         }

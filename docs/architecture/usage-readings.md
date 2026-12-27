@@ -133,6 +133,21 @@ A manual refresh can ask immediately. An ordinary read can ask again after
 The app reads every two seconds while waiting and every twenty seconds once
 caught up. Closing the view stops those reads.
 
+The desktop asks for a summary of today or the last 7, 30 or 90 days.
+For a long history the owner runs the same grouping queries as the reader,
+restricted to its own records and rollups, the selected days and filters.
+The preceding period contributes only the sums for the comparison. A change
+of period or filter can ask at once. Unchanged groups cost a digest check.
+The reader excludes that computer's records while using its groups, then
+ranks the combined rows. Partial figures carry a note. An older computer
+continues with record pages and the page stays updating until they arrive.
+
+A summary never advances the record cursor. A complete record copy takes
+over once it covers those groups. A summary that includes older rollups
+can cover more than the available pages. The groups are held only in memory
+and leave with the computer. For a retired computer, only the usage copied
+beforehand can be counted by a survivor.
+
 To keep a copy if a computer is lost or a rental ends, a reader checks once
 its last complete copy is a day old. On first contact the first check is due
 in a day. It waits for the other computer to be in reach and sends the ordinary
