@@ -331,6 +331,7 @@ pub const KEPT: &[Kept] = &[
     each("run/outbox/**", 64 * MB, DELIVERED),
     each("run/owned-data/mutations/*.json", 256, "A year"),
     each("run/owned-data/forward-origins/*.json", 256, "A year"),
+    whole("run/{settings-not-taken,settings-not-taken-earlier}.json", 2 * MB, "20 newer ones"),
     each("run/owned-data/edit-outbox/*.json", 256, "A year after it's settled"),
     theirs("run/owned-data/outgoing/", DELIVERED),
     theirs("run/owned-data/incoming/", "It's whole, or 7 days"),

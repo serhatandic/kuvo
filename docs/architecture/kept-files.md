@@ -247,6 +247,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/outbox/**` | one each | 64 MB | It's delivered, or can't be any more |
 | `run/owned-data/mutations/*.json` | one each | 256 KB | A year |
 | `run/owned-data/forward-origins/*.json` | one each | 256 KB | A year |
+| `run/{settings-not-taken,settings-not-taken-earlier}.json` | whole | 2 MB | 20 newer ones |
 | `run/owned-data/edit-outbox/*.json` | one each | 256 KB | A year after it's settled |
 | `run/owned-data/outgoing/` | by others | — | It's delivered, or can't be any more |
 | `run/owned-data/incoming/` | by others | — | It's whole, or 7 days |

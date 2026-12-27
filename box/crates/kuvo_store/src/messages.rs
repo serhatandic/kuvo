@@ -62,15 +62,18 @@ pub fn damaged(db: &Connection) -> Result<Option<i64>, Error> {
     Ok(state(db, "damaged")?.and_then(|at| at.parse().ok()))
 }
 
-/// Reads what a home's database last saved, whether or not Kuvo runs there. None: it has none.
+/// Reads what a home's database last saved, whether or not Kuvo runs there. None: it has none,
+/// or it's just being made.
 pub fn read_in<T>(home: &Path, read: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<Option<T>, Error> {
     let path = home.join(FOLDER).join(FILE);
     if !path.try_exists()? {
         return Ok(None);
     }
-    let db = sqlite::open_index(&path, BUSY)?;
+    let db = sqlite::open_saved(&path, BUSY)?;
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    crate::format::check_version(FAMILY, Some(&version.into()), 1, u32::try_from(STEPS.len()).unwrap_or(u32::MAX))?;
+    if crate::format::check_version(FAMILY, Some(&version.into()), 1, u32::try_from(STEPS.len()).unwrap_or(u32::MAX))? == 0 {
+        return Ok(None);
+    }
     read(&*db.unchecked_transaction()?).map(Some)
 }
 

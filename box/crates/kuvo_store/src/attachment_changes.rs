@@ -269,7 +269,7 @@ fn in_database(path: &Path, texts: &[&str], visit: &mut impl FnMut(&str)) -> Res
     if !path.try_exists()? {
         return Ok(());
     }
-    let db = sqlite::open_index(path, BUSY)?;
+    let db = sqlite::open_saved(path, BUSY)?;
     // (Its version and its text of one moment: it can be going on to the next version.)
     let db = db.unchecked_transaction()?;
     let found: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;

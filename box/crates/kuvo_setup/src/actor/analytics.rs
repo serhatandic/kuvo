@@ -542,7 +542,7 @@ mod tests {
         for act in [&on, &off, &first] {
             main.receive_forwarded_change(&from, Some(act), None).await.unwrap();
         }
-        main.keep_instructions("Use pnpm.".into()).await.unwrap();
+        main.keep_instructions("Use pnpm.".into(), None).await.unwrap();
         let after = switch(&main);
         assert!(!after.enabled);
         for restarted in [false, true] {
@@ -572,7 +572,7 @@ mod tests {
         }
         assert_eq!(changes::last(&main.link, &from, "instructions"), ahead);
         let on_there = switch(&main);
-        for request in [ComputerRequest::Instructions { text: "After.".into() }, ComputerRequest::Analytics { enabled: Some(false), noted: false, seen: 2 }, ComputerRequest::Analytics { enabled: Some(true), noted: false, seen: 3 }] {
+        for request in [ComputerRequest::Instructions { text: "After.".into(), seen: None }, ComputerRequest::Analytics { enabled: Some(false), noted: false, seen: 2 }, ComputerRequest::Analytics { enabled: Some(true), noted: false, seen: 3 }] {
             let (reply, mut answer) = tokio::sync::oneshot::channel();
             member.begin_computer_request(request, Submitter::Computer, reply).await.unwrap();
             for _ in 0..2 {

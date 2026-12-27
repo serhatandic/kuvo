@@ -1621,6 +1621,29 @@ fn cancelling_one_of_several_leaves_the_others(cx: &mut TestAppContext) {
     assert_eq!((now.cancelled_alone, now.cancelled), (["builder-2", "builder-1", "builder-3"].map(|name| format!("sb_{name}")).to_vec(), vec!["sub_builder-1".to_owned()]));
 }
 
+/// The button that leaves the sandbox alone is named for that, and it and Escape cancel nothing.
+#[gpui::test]
+fn the_question_about_cancelling_says_which_button_keeps_the_sandbox(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(builders(), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in.clone());
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_builder-2");
+    for escape in [false, true] {
+        click(cx, "computer-menu");
+        click(cx, "menu-item-Cancel Sandbox…");
+        let go = page.read_with(cx, |page, _| page.confirm_words()).map(|(.., go)| go);
+        assert_eq!((page.read_with(cx, |page, _| page.confirm_keep()), go.as_deref()), ("Keep Sandbox", Some("Cancel Sandbox")));
+        if escape {
+            cx.simulate_keystrokes("escape");
+        } else {
+            click(cx, "computers-confirm-cancel");
+        }
+        let now = stand_in.cloud_now().unwrap();
+        assert!(page.read_with(cx, |page, _| page.confirm_words()).is_none() && now.cancelled_alone.is_empty() && now.cancelled.is_empty());
+    }
+}
+
 /// Confirmed after the list changed under the question: nothing is sent, and that's said.
 #[gpui::test]
 fn a_cancellation_that_cant_be_sent_says_so(cx: &mut TestAppContext) {

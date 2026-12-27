@@ -551,12 +551,15 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
     await asks(lab, "PATCH", `kuvo/computers/${spare.key}`, { name: "Lab's Spare" });
     await asks(lab, "POST", "kuvo/work-queue/labels", { add: "Lab's", color: "mint" });
     await asks(lab, "POST", "kuvo/work-queue/labels", { change: label.id, color: "coral" });
+    await asks(lab, "POST", "kuvo/work-queue/labels", { add: "Review", color: "sky" });
     await asks(lab, "POST", "kuvo/models/starred", { providerID: "openai", id: "lab-one", starred: true });
     await lab.process.stop();
 
     await attic.leads(3, kuvo);
     await asks(attic, "PATCH", `kuvo/computers/${spare.key}`, { name: "Attic's Spare" });
     await asks(attic, "POST", "kuvo/work-queue/labels", { add: "Attic's", color: "pink" });
+    const { label: again } = await asks(attic, "POST", "kuvo/work-queue/labels", { add: "Review", color: "mint" });
+    await asks(attic, "POST", "kuvo/work-queue/labels", { remove: again.id });
     const from = relay.delivered.length;
     await lab.start();
     const all = { studio: "Lab's Studio", spare: "Attic's Spare", text: "From Lab, alone.", labels: ["Attic's pink", "Both coral", "Lab's mint"], stars: ["lab-one"] };
@@ -564,6 +567,9 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
       await until(() => JSON.stringify(has(each)) === JSON.stringify(all), () => `it has ${JSON.stringify(has(each))}`, 60_000, 250);
     }
     await until(() => !lab.link().changesUntold, "Lab goes on telling it", 60_000, 250);
+    const { rows } = JSON.parse(fs.readFileSync(path.join(lab.box.home, "run/settings-not-taken.json"), "utf8"));
+    assert.deepEqual(rows.map(row => [row.kind, row.field, row.value?.name ?? row.value]).sort(), [["queueLabels", again.id, "Review"], ["setupNames", spare.key, "Lab's Spare"]]);
+    assert.deepEqual(has(attic), all);
     const told = relay.delivered.slice(from).filter(mail => mail.from.equals(lab.address) && mail.to.equals(attic.address));
     t.diagnostic(`Lab to Attic: ${told.length} messages, ${told.reduce((all, mail) => all + mail.payload.length, 0)} bytes`);
   });
