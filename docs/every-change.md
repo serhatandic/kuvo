@@ -8,6 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Opening the model picker during a background check no longer starts Codex twice to read its version.
+- In the terminal, Option on Mac and AltGr on Windows now type symbols such as `~` on a Turkish keyboard and `@` on a German one.
 
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.
 
