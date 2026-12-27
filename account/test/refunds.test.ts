@@ -293,3 +293,21 @@ it("a failed machine on a shared plan survives a renewal arriving after expiry",
   assert.deepEqual([...boat().machines.values()].map(m => m.env.KUVO_RENTAL_ID), [sandbox.id]);
   assert.deepEqual(creem().refundsAsked(), []);
 });
+
+it("an empty payment list is retried across restart and the delayed charge is refunded once", async () => {
+  await setCapacity(1);
+  const r = await bound("delayed@example.com");
+  const payments = new Map(creem().payments);
+  creem().payments.clear();
+  boat().refuseCreates = forbidden;
+  await minute();
+  assert.equal(refundRow(r.sandboxId).refund, "due");
+  assert.equal(refundRow(r.sandboxId).refund_payments, null);
+  await restart();
+  for (const [id, payment] of payments) creem().payments.set(id, payment);
+  clock.advance(11 * MINUTE);
+  await minute();
+  await minute();
+  assert.equal(creem().refundsAsked().length, 1);
+  assert.equal(refundRow(r.sandboxId).refund, "done");
+});

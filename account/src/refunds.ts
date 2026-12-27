@@ -39,7 +39,7 @@ interface Owed {
   /** A payment for something it got: kept. */
   used(payment: CreemPayment): boolean;
   /** Its payments may not be listed yet: looked for again later. */
-  tooSoon: boolean;
+  waitForPayments: "empty" | "uncharged" | null;
   savePayments(chosen: string): void;
   /** Its subscription has ended and there are payments to give back: told with their being chosen, so once. */
   begun?(): void;
@@ -64,7 +64,7 @@ export async function refundFailedRentals(deps: Deps): Promise<void> {
       payments: rental.refund_payments,
       tries: rental.refund_tries,
       used: (payment) => ranIn(rental, payment),
-      tooSoon: false,
+      waitForPayments: "empty",
       savePayments: (chosen) => { deps.db.run("UPDATE rentals SET refund_payments = ?2 WHERE sandbox_id = ?1", id, chosen); },
       later: (at, tries) => { deps.db.run("UPDATE rentals SET refund_retry_at = ?2, refund_tries = ?3 WHERE sandbox_id = ?1", id, at, tries); },
       settled: (outcome, at) => {
@@ -108,7 +108,7 @@ export async function undoDoubledLicences(deps: Deps): Promise<void> {
       tries: refund_tries,
       // (A period that was over before the second came was paid for once.)
       used: (payment) => payment.periodEnd !== null && payment.periodEnd <= created_at,
-      tooSoon: deps.clock.now() - created_at < DAY,
+      waitForPayments: deps.clock.now() - created_at < DAY ? "uncharged" : null,
       savePayments: (chosen) => { deps.db.run("UPDATE doubled_licences SET refund_payments = ?2 WHERE subscription_id = ?1", id, chosen); },
       begun: () => post(deps, `kuvo-licence-twice-${id}`, licencePaidTwiceMail(email)),
       later: (at, tries) => { deps.db.run("UPDATE doubled_licences SET refund_retry_at = ?2, refund_tries = ?3 WHERE subscription_id = ?1", id, at, tries); },
@@ -143,11 +143,13 @@ async function refundOne(deps: Deps, owed: Owed): Promise<void> {
   // Chosen once: a retry or a restart refunds these, and never a payment made later.
   let chosen: Chosen;
   if (owed.payments === null) {
+    // A newly canceled rental can be visible before its charge. Never freeze
+    // an empty payment list as a decision that the buyer is owed nothing.
     chosen = Object.fromEntries(listed
       .filter((payment) => payment.status === "pending" ||
         ((payment.status === "paid" || payment.status === "partialRefund") && payment.amountPaid > 0 && !owed.used(payment)))
       .map((payment) => [payment.id, { askedAt: null }]));
-    if (owed.tooSoon && !Object.keys(chosen).length) {
+    if ((owed.waitForPayments === "empty" && !listed.length) || (owed.waitForPayments === "uncharged" && !Object.keys(chosen).length)) {
       owed.later(now + PENDING_CHECK, owed.tries);
       return;
     }
