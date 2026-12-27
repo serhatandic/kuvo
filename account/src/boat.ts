@@ -430,7 +430,14 @@ export class BoatProvider implements SandboxProvider {
   wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped("start a machine", this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
   renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped("renew a machine's lease", this.client.lease(machineId, ttlSeconds)); }
   exportManifest(machineId: string): Promise<ExportManifest> { return mapped("read a machine's snapshot", this.client.exportManifest(machineId)); }
-  release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped("delete a machine", this.client.delete(machineId)); }
+  async release(machineId: string, _reason: ReleaseReason): Promise<void> {
+    // DELETE returns a pending operation. Keep reconciling the same machine until
+    // the provider confirms removal, including after a lost answer or restart.
+    await mapped("delete a machine", this.client.delete(machineId));
+    if ((await this.inspect(machineId)).state !== "gone") {
+      throw new ProviderError("conflict", 60, false, { call: "confirm a machine's deletion" });
+    }
+  }
   alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
   checkAccess(): Promise<KeyAlarm[]> { return this.client.checkAccess(); }
 }

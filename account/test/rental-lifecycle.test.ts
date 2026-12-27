@@ -76,3 +76,34 @@ it("a restart clears an earlier service's premature export deadline only for a s
   assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
   assert.equal((await r.subscription()).sandbox.exportUntil, null);
 });
+
+it("a pending provider deletion stays tracked through a restart until the disk is gone", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  await minuteJob();
+  const exportUrl = `${r.path}/export?format=chunks-v1`;
+  const exportData = async () => call("GET", exportUrl, { token: r.token });
+  assert.equal((await exportData()).status, 200);
+  boat().holdDeletes = true;
+  clock.advance(3 * DAY);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.read()).phase, "deleting");
+  assert.equal((await r.read()).revoke, true);
+  assert.equal((await exportData()).status, 409);
+  assert.equal((await r.subscription()).sandbox.resumable, false);
+  await restart();
+  await minuteJob();
+  assert.equal(boat().calls.filter(c => c.method === "DELETE").length, 1, "honor pending deletion backoff across restart");
+  boat().holdDeletes = false;
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).phase, "deleted");
+  assert.equal(boat().machines.size, 0);
+  const calls = () => boat().calls.filter(c => c.path.includes(r.machine.id));
+  const done = calls().length;
+  await restart();
+  clock.advance(7 * DAY);
+  await minuteJob();
+  assert.equal(calls().length, done, "no further leases, refreshes or delete calls");
+});

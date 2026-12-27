@@ -580,7 +580,7 @@ export class Rentals {
     let row = this.row(id);
     const now = this.deps.clock.now();
     const paid = this.paid(row, now);
-    if (row.deleted_at !== null || (row.retry_at > now && paid)) return;
+    if (row.deleted_at !== null || (row.retry_at > now && (paid || (row.phase === "deleting" && row.machine_id !== null)))) return;
     const provider = this.provider(row);
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
@@ -648,7 +648,7 @@ export class Rentals {
       if (erase) {
         row = this.row(id);
         if (this.paid(row)) return;
-        this.update(id, "erase_requested=1");
+        this.update(id, "erase_requested=1, phase='deleting'");
         const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
         if (row.machine_id) await provider.release(row.machine_id, reason);
         this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);

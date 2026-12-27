@@ -122,6 +122,8 @@ export class FakeBoat {
   buildState = ""; stopState = "";
   /** boat refuses to delete sandboxes. */
   keepSandboxes = false;
+  /** A 202 with the machine and its snapshot still there, as while removal is pending. */
+  holdDeletes = false;
   /** This image goes as soon as a build has cleared up. */
   loseAfterClear = "";
   asBuilt() { this.image = { ...AS_BUILT }; }
@@ -308,7 +310,7 @@ export class FakeBoat {
       if (this.keepSandboxes) return fail(409, "sandbox_busy");
       // The worst boat could do: without the disk it's saving, the name has no image at all.
       for (const [name, image] of this.saved) if (image.status === "saving" && image.sourceSandboxId === id) this.saved.delete(name);
-      this.machines.delete(id!);
+      if (!this.holdDeletes) this.machines.delete(id!);
       const operation = sample("delete-sandbox.202");
       return reply(202, { ...operation, operation: { ...operation.operation, targetId: id } });
     }

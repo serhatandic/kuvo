@@ -584,7 +584,7 @@ which the stand-in `test/fake-boat.ts` answers with):
 | Lease (keep-alive) | `PATCH /sandboxes/:id {ttlSeconds}`: boat stops it that long from now unless renewed; the service renews two hours at a time each minute the guest heartbeats, never past the paid period |
 | Stop | `POST /sandboxes/:id/stop` → 202 (saving its disk) or 200 (already stopped) |
 | Start | `POST /sandboxes/:id/resume {type, ttlSeconds}` → 202; `409 sandbox_stopping` while a stop finishes |
-| Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202, can't be undone |
+| Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202 pending. Keep the machine ID until a read confirms removal |
 | Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour); each generation becomes one file of the export, `generation-NNNNNN.tar.zst`, base first; the whole chain with every chunk's size and digest, or nothing; boat's inventory (no size or digest) is left out |
 | Alarms | `GET /limits` (with `BOAT_ACCOUNT_KEY`): `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
 
