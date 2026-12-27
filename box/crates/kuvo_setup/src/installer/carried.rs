@@ -130,10 +130,10 @@ fn merge_labels(
     Ok(map)
 }
 
-/// The Marketplace registry is keyed by app ID or skill name. Main definitions (and removed
-/// skills) take precedence; only live additions are brought into it.
+/// The Marketplace registry is keyed by app ID or skill name. Main definitions take precedence; only
+/// live additions are brought into it. One that was removed from the setup before is one of them.
 fn merge_marketplace(main: Option<&Value>, offered: &Value) -> Result<Value, Error> {
-    use crate::marketplace_data::{MAX_BYTES, parse_installations, removal_for};
+    use crate::marketplace_data::{MAX_BYTES, parse_installations};
     let bad = |_| Error::Invalid("Marketplace installations");
     let mut main = parse_installations(main).map_err(bad)?;
     // A reference alone on a joining computer isn't available here.
@@ -141,15 +141,20 @@ fn merge_marketplace(main: Option<&Value>, offered: &Value) -> Result<Value, Err
         return Err(Error::Invalid("joining skill files"));
     }
     let offered = parse_installations(Some(offered)).map_err(bad)?;
-    for app in offered.apps {
-        if !main.removed_apps.contains(&app.id) && !main.apps.iter().any(|old| old.id == app.id) {
+    for mut app in offered.apps {
+        if !main.apps.iter().any(|old| old.id == app.id) {
+            // (As one added again: never with the sign-in of the one before.)
+            if main.removed_apps.remove(&app.id) && app.vault_header.is_none() && app.installation.is_none() {
+                app.installation = Some(new_installation()?);
+            }
             main.apps.push(app);
         }
     }
     for skill in offered.skills {
-        if removal_for(&main, &skill.name).is_none()
-            && !main.skills.iter().any(|old| old.name == skill.name)
-        {
+        if !main.skills.iter().any(|old| old.name == skill.name) {
+            if let Some(removed) = &mut main.removed_skills {
+                removed.retain(|old| old.name != skill.name || old.restored == Some(true));
+            }
             main.skills.push(skill);
         }
     }
@@ -162,6 +167,15 @@ fn merge_marketplace(main: Option<&Value>, offered: &Value) -> Result<Value, Err
         return Err(Error::Capacity);
     }
     Ok(value)
+}
+
+/// (A UUID, as the Marketplace gives an app that's added again.)
+fn new_installation() -> Result<String, Error> {
+    let mut id = crate::random::<16>()?;
+    id[6] = (id[6] & 0x0f) | 0x40;
+    id[8] = (id[8] & 0x3f) | 0x80;
+    let id = hex::encode(id);
+    Ok(format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]))
 }
 
 pub(crate) fn include(
@@ -279,4 +293,30 @@ pub(super) fn map_bots(files: &Files, work: &JoinedWork, key: &str) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_or_an_app_the_setup_deleted_before_comes_with_a_joining_computer() {
+        let skill = |name: &str, says: &str| {
+            use base64::Engine as _;
+            let text = format!("---\nname: {name}\ndescription: {says}\n---\n{says}\n");
+            let data = base64::engine::general_purpose::STANDARD.encode(&text);
+            json!({"name": name, "origin": "folder", "files": [{"path": "SKILL.md", "sha256": crate::marketplace_data::sha256_hex(text.as_bytes()), "data": data}]})
+        };
+        let app = |id: &str| json!({"id": id, "title": id, "category": "Custom", "summary": "Its own.", "url": format!("https://{id}.example/mcp"), "auth": "open", "origin": "custom"});
+        let main = json!({"format": 1, "apps": [app("kept")], "skills": [skill("kept", "The main's.")], "removedApps": ["notes", "gone"],
+            "removedSkills": [{"name": "review", "key": "a".repeat(36)}, {"name": "gone", "key": "b".repeat(36)}]});
+        let offered = json!({"format": 1, "apps": [app("notes"), app("kept"), app("new")], "skills": [skill("review", "Its own."), skill("kept", "Its own.")]});
+        let merged = crate::marketplace_data::parse_installations(Some(&merge_marketplace(Some(&main), &offered).unwrap())).unwrap();
+        assert_eq!(merged.apps.iter().map(|app| (app.id.as_str(), app.installation.is_some())).collect::<Vec<_>>(),
+            [("kept", false), ("notes", true), ("new", false)], "with no sign-in of the one before");
+        assert_eq!(merged.skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["kept", "review"]);
+        assert_eq!(json!(merged.skills[0]), skill("kept", "The main's."));
+        assert_eq!(merged.removed_apps, ["gone".to_owned()].into());
+        assert_eq!(merged.removed_skills.unwrap().iter().map(|old| old.name.as_str()).collect::<Vec<_>>(), ["gone"]);
+    }
 }

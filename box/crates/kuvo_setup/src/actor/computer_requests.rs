@@ -69,7 +69,8 @@ pub(crate) enum ComputerRequest {
     /// What this computer had of its own as it joined.
     ImportInstructions { text: String, more: bool },
     Subagents { before: Value, after: Value, seen: Option<u64> },
-    ImportSubagents { agents: Map<String, Value> },
+    /// `joined`: it brings them along, not late from before the setup kept them.
+    ImportSubagents { agents: Map<String, Value>, joined: bool },
     QueueUse { enabled: bool, seen: Option<u64> },
 }
 
@@ -95,9 +96,9 @@ impl ComputerRequest {
             let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
             return Outgoing { act: Act { id, at, area, method, item, body: of(json!({"enabled": enabled}), seen) }, grant: None };
         }
-        if let Self::ImportSubagents { agents } = self {
+        if let Self::ImportSubagents { agents, joined } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "import".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents}) }, grant: None };
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents, "joined":joined}) }, grant: None };
         }
         if let Self::Subagents { before, after, seen } = self {
             let (area, method, item) = ("subagents".into(), "PUT".into(), "library".into());
@@ -783,7 +784,7 @@ impl Owner {
         }
         if act.area == "subagents" && act.item == "import" {
             let answer = match act.body["agents"].as_object() {
-                Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
+                Some(agents) => self.keep_subagent_import(from, agents.clone(), act.body["joined"] == true).await.unwrap_or_else(|error| refused(503, &error.to_string())),
                 None => refused(400, "Send the subagents to import."),
             };
             return (answer, None);

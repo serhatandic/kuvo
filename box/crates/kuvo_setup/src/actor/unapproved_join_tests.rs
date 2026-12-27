@@ -117,7 +117,8 @@ async fn what_a_computer_approved_ends_when_it_is_unlinked() {
     setup.ask(&token, Some(&workshop)).await;
     let desk = setup.desk.clone();
     let answer = setup.main.unlink_computer(desk, crate::actor::Unlink::default(), Submitter::Computer).await.unwrap();
-    assert_eq!(answer.status, 200, "{}", answer.value);
+    // (There's no relay here to confirm it.)
+    assert_eq!((answer.status, &answer.value["removal"]["state"]), (202, &serde_json::json!("saving")), "{}", answer.value);
     assert!(!setup.join(&token, &workshop).await, "a computer that was unlinked let another one in");
 }
 

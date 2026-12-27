@@ -103,6 +103,74 @@ test("a removed computer never leads, though its main slept before it left word 
   assert.deepEqual(said, [[studio.key, [lab.key]], [spare.key, [lab.key]]]);
 });
 
+test("a removal isn't done before the relay has it, and still wins where the removed one led meanwhile", { timeout: 420_000 }, async t => {
+  const { studio, lab, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab"] });
+  await studio.start();
+  const operation = "r".repeat(21) + "A", route = `kuvo/computers/${lab.key}/unlink`;
+  const asks = async () => (await studio.ask("POST", route, { operation }, fromMac, 40_000));
+  await until(() => askedOf(leases, studio).some(call => call.action === "renew"), "Studio never led", 60_000, 250);
+  // The relay can't be reached as Lab is removed: that's said, and asking again says so too.
+  leases.unheard.add("renew");
+  for (let n = 0; n < 2; n++) {
+    const { status, json, text } = await asks();
+    assert.deepEqual([status, json.removal?.state], [202, "saving"], text);
+    assert.match(json.message, /^Kuvo couldn’t confirm this online yet, so Lab could still come back .* Keep Studio on and connected/);
+  }
+  // Studio sleeps before it is. Lab knows nothing of it, nor does the relay, so it leads.
+  await studio.process.stop();
+  leases.unheard.clear();
+  await lab.leads(2);
+  assert.equal(holder(), lab.key);
+  await studio.start();
+  await until(() => lab.link().setup.role === "primary" && lab.link().setup.id !== id && holder() === studio.key,
+    () => `Lab never let go: ${JSON.stringify([studio, lab].map(each => ({ setup: each.link().setup, untold: each.link().removalsUntold })))}`, 120_000, 250);
+  await studio.writes("Saved from Studio");
+  await studio.has("Saved from Studio");
+  assert.equal(fs.readFileSync(lab.work, "utf8"), "keep this work");
+  const done = await asks();
+  assert.deepEqual([done.status, done.json.removal.state, done.json.message], [200, "unlinked", undefined], done.text);
+});
+
+test("one that followed a removed computer goes on from there, and neither loses what was saved since", { timeout: 420_000 }, async t => {
+  const { studio, lab, spare, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab", "Spare"] });
+  await studio.start();
+  await until(() => askedOf(leases, studio).some(call => call.action === "renew"), "Studio never led", 60_000, 250);
+  leases.unheard.add("renew");
+  // It's to be erased, which can't be done where it is.
+  const { status, json, text } = await studio.ask("POST", `kuvo/computers/${lab.key}/unlink-and-wipe`, { operation: "e".repeat(21) + "A" }, fromMac, 40_000);
+  assert.deepEqual([status, json.removal?.state], [202, "saving"], text);
+  await studio.process.stop();
+  leases.unheard.clear();
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await lab.writes("Saved while Lab led");
+  await spare.has("Saved while Lab led");
+  await studio.start();
+  await until(() => studio.follows(spare, 3) && spare.follows(spare, 3) && holder() === spare.key,
+    () => `Spare never led: ${JSON.stringify([studio, lab, spare].map(each => ({ setup: each.link().setup, untold: each.link().removalsUntold })))}`, 240_000, 250);
+  for (const each of [studio, spare]) await each.has("Saved while Lab led");
+  await until(() => spare.knowsOf(lab), "Spare never heard that Lab was removed", 120_000, 250);
+  await until(async () => (await spare.ask("GET", "kuvo/computers")).json.wipePending?.some(row => row.key === lab.key && row.error), "nobody heard why Lab isn't erased", 120_000, 1000);
+  assert.equal(fs.readFileSync(lab.work, "utf8"), "keep this work");
+  assert.equal(lab.link().setup.role, "member");
+  assert.equal(lab.link().setup.id, id);
+});
+
+test("a removal is said to the relay once, before it's called done", { timeout: 420_000 }, async t => {
+  const { studio, lab, leases } = await usedInTurn(t, { names: ["Studio", "Lab", "Spare"] });
+  await studio.start();
+  await until(() => askedOf(leases, studio).some(call => call.action === "renew"), "Studio never led", 60_000, 250);
+  await pause(3_000);
+  const from = leases.calls.length;
+  await studio.removes(lab, false);
+  assert.deepEqual(askedOf(leases, studio, from).filter(call => call.removed).map(call => call.removed), [[lab.key]]);
+  await pause(10_000);
+  const said = askedOf(leases, studio, from).map(call => [call.action, call.bytes]);
+  t.diagnostic(`what the relay was told of it: ${JSON.stringify(said)}`);
+  assert.deepEqual(said.map(([action]) => action), ["renew", "remove"]);
+});
+
 test("a computer that was removed while it was off lets go as it comes back, though another leads that never heard", { timeout: 420_000 }, async t => {
   const { studio, lab, spare, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab", "Spare"] });
   await studio.start();

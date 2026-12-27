@@ -1246,6 +1246,11 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     const made = await ask("POST", "kuvo/settings/agents/agents/add", { was: form.revision ?? library.revision, values: { ...values, name, description } }, { "x-kuvo-from": "app" });
     assert.equal(made.status, 200, made.text);
   };
+  const deletes = async (ask, name) => {
+    const row = (await ask("GET", "kuvo/settings/agents")).json.groups.flatMap(group => group.rows).find(row => row.id === `agent-${name}`);
+    const gone = await ask("POST", `kuvo/settings/agents/${encodeURIComponent(row.id)}/delete`, { was: row.revision }, { "x-kuvo-from": "app" });
+    assert.equal(gone.status, 200, gone.text);
+  };
   const together = ["packer: The Mac's", "reviewer-2: The Mac's", "reviewer: Studio's"];
 
   const keys = [];
@@ -1272,6 +1277,11 @@ test("a Mac that was removed is on its own with all it had, also when it was off
     if (!off) {
       await makes(app, "packer", "The Mac's");
       await makes(app, "reviewer", "The Mac's");
+      // (Studio had one of each name before: what the Mac brings is no copy of those.)
+      for (const name of ["reviewer", "packer"]) {
+        await makes(main, name, "An earlier one");
+        await deletes(main, name);
+      }
       await makes(main, "reviewer", "Studio's");
     } else assert.deepEqual(subagents(mac), together, "it keeps the copy it had");
     for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);

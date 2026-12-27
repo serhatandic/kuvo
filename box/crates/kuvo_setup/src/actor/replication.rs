@@ -353,20 +353,22 @@ impl Owner {
         if let Some((seen, takeover_in)) = observation.as_ref()
             && takeover_in == &0
             && lease::Client::expired(seen)
-            && (setup.role == Role::Member || seen.holder == own.public)
+            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some())
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
             && !(setup.role == Role::Member && self.went_on_without_us())
         {
             // Prefer a member with the complete library, but the missing
             // files may be on the very computer whose lease just expired.
-            let grace = if setup.role == Role::Member {
+            // (One that followed the removed computer has what was saved since: it goes first.)
+            let after_others = self.led_by_removed().is_some() && self.roster()?.boxes.len() > 1;
+            let grace = if setup.role == Role::Member || after_others {
                 self.lease.skill_grace(seen.term)
             } else {
                 Duration::ZERO
             };
             if grace.is_zero()
-                || tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
+                || !after_others && tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
             {
                 observation = self
                     .lease
@@ -410,7 +412,7 @@ impl Owner {
             != prior;
         let takeover_in = observation.as_ref().map_or(2000, |(_, wait)| *wait);
         self.next = if self.lease_needed() {
-            let wait = if self.relay_roster_dirty() {
+            let wait = if self.relay_roster_dirty() && (in_charge || self.led_by_removed().is_none()) {
                 Duration::from_secs(2)
             } else {
                 self.lease.next_observation(in_charge, takeover_in)
