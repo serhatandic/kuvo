@@ -1310,7 +1310,7 @@ impl Tooltip {
     }
 
     /// Show a shortened name in full. Symbols in page titles and file names aren't shortcuts.
-    pub(crate) fn label(text: SharedString) -> Self {
+    pub fn label(text: SharedString) -> Self {
         Self { text, literal: true, shortcut: None, detail: None }
     }
 

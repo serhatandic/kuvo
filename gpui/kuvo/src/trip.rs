@@ -5,10 +5,11 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ClickEvent, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui::{AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
-use kuvo_box::moves::{Beside, Moving, Target};
-use kuvo_box::project_place::{Home, Landing};
+use kuvo_box::moves::{Beside, Moving, Stays, Target};
+use kuvo_box::project_place::Landing;
+use kuvo_ui::menu::Tooltip;
 use kuvo_ui::small::{Checkbox, spinner};
 use kuvo_ui::theme::space;
 use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconName, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
@@ -22,6 +23,9 @@ const UNDER_LABEL: gpui::Pixels = px(24.);
 /// How much of a command is said.
 const COMMAND: usize = 48;
 
+/// How many sessions or files are named before the rest are counted.
+const NAMES: usize = 3;
+
 /// What a conversation knows of its trips.
 pub(crate) struct Shown<'a> {
     pub moves: &'a Entity<MovesView>,
@@ -34,7 +38,7 @@ pub(crate) struct Shown<'a> {
 
 impl Shown<'_> {
     /// The one card there's to say, the most pressing first: a question, what went wrong, what's
-    /// under way, then what came home, what waits to, and that it arrived.
+    /// under way, then what came home, and that it arrived.
     pub(crate) fn card(&self, cx: &App) -> Option<AnyElement> {
         let (view, target) = (self.moves.read(cx), self.target);
         let ended = view.trip_notice(target);
@@ -42,15 +46,14 @@ impl Shown<'_> {
         let notice = if let Some(asking) = view.asking(target) {
             question(self.moves, target, asking, cx)
         } else if let Some(ended) = ended.filter(|ended| !matches!(ended, Ended::Done { .. })) {
-            ending(self.moves, target, ended, view.is_retrying())
+            ending(self.moves, target, ended, view.is_retrying(), cx)
         } else if let Some(moving) = view.trip_under_way(target) {
             under_way(self.moves, target, moving, view.is_canceling(target), self.client, cx)
         } else if let Some(landing) = place.landing().filter(|landing| !landing.quiet) {
             self.landed(landing, place.acting(), cx)
-        } else if let Some(home) = place.project().and_then(|project| project.home.as_ref()).filter(|home| home.state == "changed") {
-            self.waits_away(home, view.is_coming(target))
         } else {
-            ending(self.moves, target, ended?, false)
+            // (Away, nothing is said of it: home again is picking that computer in Runs on.)
+            ending(self.moves, target, ended?, false, cx)
         };
         Some(div().pb(space::S2).child(notice).into_any_element())
     }
@@ -60,17 +63,6 @@ impl Shown<'_> {
         let place = self.place.read(cx);
         let landing = place.landing().filter(|landing| landing.quiet)?;
         Some(Said::new("landing", tone(&landing.state), landing.words.clone()).trailing(self.actions(landing, place.acting(), true)))
-    }
-
-    /// What changed there, and the one way to have it here.
-    fn waits_away(&self, home: &Home, coming: bool) -> Notice {
-        let words = home.words.clone().unwrap_or_else(|| format!("Its changes aren’t on {} yet", home.name));
-        let (moves, target, client, to) = (self.moves.clone(), self.target.clone(), self.client.clone(), home.clone());
-        Notice::inline("trip-home", Tone::Info, words).callout().wraps().detail_opt(home.why.clone().filter(|_| !home.can)).trailing(
-            Button::new("trip-bring-home", "Bring Home").primary().size(ButtonSize::Small).loading(coming).disabled(coming || !home.can).on_click(move |_, window, cx| {
-                moves.update(cx, |moves, cx| moves.bring_home(&target, &to, client.clone(), window, cx));
-            }),
-        )
     }
 
     /// The files at home: on their way into the folder, there, or taken out again.
@@ -121,13 +113,10 @@ fn question(moves: &Entity<MovesView>, target: &Target, asking: &Asking, cx: &Ap
     let mut boxes = div().flex().flex_col().gap(space::S2).pt(space::S0_5);
     if !working.is_empty() {
         let (moves, target) = (moves.clone(), target.clone());
-        let check = Checkbox::new("trip-others", asking.others).label(others(working.len(), place.home)).on_change(move |on, _, cx| {
+        let check = Checkbox::new("trip-others", asking.others).label(others(&working, &project.name, place.home)).on_change(move |on, _, cx| {
             moves.update(cx, |moves, cx| moves.tick(&target, |asking| asking.others = on, cx));
         });
-        let names = working.iter().map(|other| other.title.as_str()).collect::<Vec<_>>().join(", ");
-        boxes = boxes.child(div().flex().flex_col().gap(px(1.)).child(check).child(
-            div().pl(UNDER_LABEL).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(names),
-        ));
+        boxes = boxes.child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(check).children(names(&working, cx)));
     }
     if let Some(env) = &project.env {
         let (moves, target) = (moves.clone(), target.clone());
@@ -172,16 +161,20 @@ fn under_way(moves: &Entity<MovesView>, target: &Target, moving: Option<&Moving>
     notice
 }
 
-fn ending(moves: &Entity<MovesView>, target: &Target, ended: &Ended, retrying: bool) -> Notice {
+fn ending(moves: &Entity<MovesView>, target: &Target, ended: &Ended, retrying: bool, cx: &App) -> Notice {
     let (moves, target) = (moves.clone(), target.clone());
     match ended {
-        Ended::Done { title, message, note, .. } => {
+        Ended::Done { title, message, note, stays, .. } => {
             let (title, message) = match title {
                 Some(title) => (title, Some(message)),
                 None => (message, None),
             };
             let detail = [message, note.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
-            Notice::inline("trip-there", Tone::Success, title.clone()).callout().wraps().detail(detail)
+            let notice = Notice::inline("trip-there", Tone::Success, title.clone()).callout().wraps().detail(detail);
+            match stays.as_ref().and_then(|stays| stayed_line(stays, cx)) {
+                Some(line) => notice.below(line),
+                None => notice,
+            }
         }
         Ended::Tracking { message, .. } => Notice::inline("trip-unknown", Tone::Warning, "Couldn’t check how far it is").callout().wraps().detail(*message).trailing(
             Button::new("trip-dismiss", "Dismiss").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| moves.update(cx, |moves, cx| moves.dismiss_trip(&target, cx))),
@@ -198,13 +191,63 @@ fn buttons(all: impl IntoIterator<Item = Button>) -> AnyElement {
     div().flex().flex_none().items_center().gap(space::S1).children(all).into_any_element()
 }
 
-fn others(count: usize, home: bool) -> SharedString {
-    let verb = if home { "Bring" } else { "Take" };
-    match (count, home) {
-        (1, true) => "Bring the other one home too".into(),
-        (1, false) => "Take the other one along too".into(),
-        _ => format!("{verb} the other {count} {} too", if home { "home" } else { "along" }).into(),
+/// `Also take “Dark mode”`, `Also take the 2 other sessions working in Website`.
+fn others(working: &[&Beside], project: &str, home: bool) -> String {
+    let verb = if home { "bring" } else { "take" };
+    match working {
+        [one] => format!("Also {verb} “{}”", one.title),
+        _ => format!("Also {verb} the {} other sessions working in {project}", working.len()),
     }
+}
+
+/// Which they are, a line each, where their checkbox only counts them.
+fn names(working: &[&Beside], cx: &App) -> Option<AnyElement> {
+    if working.len() < 2 {
+        return None;
+    }
+    // (One more line would only say "and 1 more".)
+    let shown = if working.len() <= NAMES + 1 { working.len() } else { NAMES };
+    let rest = &working[shown..];
+    let more = (!rest.is_empty()).then(|| {
+        let all = SharedString::from(rest.iter().map(|other| other.title.as_str()).collect::<Vec<_>>().join("\n"));
+        div().id("trip-more-names").debug_selector(|| "trip-more-names".into()).child(format!("and {} more", rest.len())).tooltip(move |_, cx| Tooltip::label(all.clone()).build(cx))
+    });
+    Some(
+        div().debug_selector(|| "trip-names".into()).w_full().min_w_0().pl(UNDER_LABEL).flex().flex_col().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted)
+            .children(working[..shown].iter().map(|other| div().w_full().min_w_0().truncate().child(other.title.clone())))
+            .children(more)
+            .into_any_element(),
+    )
+}
+
+/// `Not taken along: .env, assets/latest, vendor/theme and 3 more`
+fn stayed(stays: &Stays) -> Option<String> {
+    let count = stays.count.max(stays.files.len());
+    let shown = if count <= NAMES + 1 && stays.files.len() == count { count } else { NAMES.min(stays.files.len()) };
+    let (files, rest) = (&stays.files[..shown], count - shown);
+    Some(match (files, rest) {
+        ([], 0) => return None,
+        ([], 1) => "Not taken along: 1 file".into(),
+        ([], rest) => format!("Not taken along: {rest} files"),
+        ([one], 0) => format!("Not taken along: {one}"),
+        ([before @ .., last], 0) => format!("Not taken along: {} and {last}", before.join(", ")),
+        (files, rest) => format!("Not taken along: {} and {rest} more", files.join(", ")),
+    })
+}
+
+/// That, quietly under what's said; every name it was told, where the line leaves some out.
+fn stayed_line(stays: &Stays, cx: &App) -> Option<AnyElement> {
+    let words = stayed(stays)?;
+    let left_out = stays.count.saturating_sub(stays.files.len());
+    let all = (stays.files.len() > NAMES + 1).then(|| {
+        let more = (left_out > 0).then(|| format!("and {left_out} more"));
+        SharedString::from(stays.files.iter().cloned().chain(more).collect::<Vec<_>>().join("\n"))
+    });
+    Some(
+        div().id("trip-stays").debug_selector(|| "trip-stays".into()).w_full().min_w_0().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(words)
+            .when_some(all, |line, all| line.tooltip(move |_, cx| Tooltip::label(all.clone()).build(cx)))
+            .into_any_element(),
+    )
 }
 
 /// `.env`, `.env and .env.local`, `.env and 3 more files`.
@@ -233,5 +276,29 @@ fn stops(commands: &[&str]) -> Option<String> {
         [one] => Some(format!("“{}” stops.", short(one))),
         [one, two] => Some(format!("“{}” and “{}” stop.", short(one), short(two))),
         [one, rest @ ..] => Some(format!("“{}” and {} more commands stop.", short(one), rest.len())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_checkbox_says_who_else_goes() {
+        let other = |title: &str| Beside { id: title.into(), title: title.into(), working: true };
+        let (dark, blog) = (other("Dark mode for the settings page"), other("Move the blog"));
+        assert_eq!(others(&[&dark], "Website", false), "Also take “Dark mode for the settings page”");
+        assert_eq!(others(&[&dark, &blog], "Website", false), "Also take the 2 other sessions working in Website");
+        assert_eq!(others(&[&dark, &blog], "Website", true), "Also bring the 2 other sessions working in Website");
+    }
+
+    #[test]
+    fn what_stayed_is_named_briefly_and_only_where_something_did() {
+        let said = |files: &[&str], count| stayed(&Stays { files: files.iter().map(|file| (*file).to_owned()).collect(), count });
+        assert_eq!(said(&[], 0), None);
+        assert_eq!(said(&[".env"], 1).unwrap(), "Not taken along: .env");
+        assert_eq!(said(&[".env", "a", "b", "c"], 4).unwrap(), "Not taken along: .env, a, b and c");
+        assert_eq!(said(&[".env", "a", "b", "c", "d"], 24).unwrap(), "Not taken along: .env, a, b and 21 more");
+        assert_eq!(said(&[".env"], 0).unwrap(), "Not taken along: .env", "a count left out");
     }
 }
