@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Sandbox exports now restore databases and disk images with empty regions. If one file is missing from a complete snapshot, the archive names it and keeps the other files.
 - If a sandbox deletion request never reached the provider, a paid renewal keeps the same computer and files once Kuvo confirms the disk is still there.
 
 - An early payment failure no longer cuts short a paid sandbox month. Scheduling cancellation can’t turn a failed renewal into another paid month.

@@ -122,15 +122,23 @@ ID may differ. Each ASCENC1 frame must authenticate under the matching layer key
 and `snapshot-frame:<source ID>`. The transport digest covers the original chunk.
 Without seals the same checks on the chain, digests and inventory still apply.
 
-The computer uses anonymous temporary files for the current compressed layer and
-the final tar. It never extracts guest paths locally. It checks space for both and
-for the destination copy. A transient download failure retries that object once.
-Expired links are replaced only for the same inventory object, layer identities,
-keys and chunk digests. Logs identify the failing step without names or addresses.
-A missing source, duplicate version or failed integrity check stops the export.
-Hard links recover their contents from the same layer even if the original was
-deleted. The archive lists skipped entries such as pipes and links outside home,
-and the saved status gives their count. There is no independent
+The computer fetches up to three chunks of a layer at once into anonymous files
+and joins them in order. Only the chunk being appended takes space twice.
+It checks space for that scratch work, the full tar and the destination copy.
+It never extracts guest paths locally. A transient download failure retries
+that object once. Expired links are replaced only for the same inventory object,
+layer identities, keys and chunk digests. Logs identify the failing step without
+names or addresses.
+
+Both passes use `layers/member.rs` to read logical names, sizes and contents.
+For PAX sparse 1.0, 0.1, 0.0 and old GNU sparse files, the buyer validates the
+extent map and streams zeros into holes. Each file must fit its full size in the
+inventory. Hard links recover their contents from the same layer even if the
+original was deleted or replaced. A missing layer, duplicate version, cut tar or
+failed integrity check stops the export. A missing file in a complete layer or
+an invalid sparse map with an intact entry boundary goes in the archive's list
+of skipped files alongside pipes and links outside home. The saved status
+gives their count. There is no independent
 inventory digest in the provider's response. The signed inventory is authoritative
 for deletions, which have no markers inside the individual tar files.
 

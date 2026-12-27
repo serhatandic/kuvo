@@ -36,10 +36,79 @@ function contents(bytes) {
   return files;
 }
 
+const home = "__system__/home/kuvo/";
+const long = "dir/" + "a".repeat(128);
+const holes = Buffer.from([0, 0, 65, 66, 0, 0, 0, 67, 0, 0, 0]);
+// The tar's byte count covers the map and the stored extents, not the logical file.
+function member(name, data, type = "0", patch = () => {}) {
+  const raw = gunzipSync(tar({ [name]: Buffer.from(data) })).subarray(0, -1024);
+  raw.write(type, 156);
+  patch(raw);
+  raw.fill(32, 148, 156);
+  const sum = raw.subarray(0, 512).reduce((a, b) => a + b, 0);
+  raw.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+  return raw;
+}
+function pax(fields) {
+  return member("PaxHeader", fields.map(field => {
+    const n = Buffer.byteLength(field) + 2;
+    let length = n;
+    while (length !== n + String(length).length) length = n + String(length).length;
+    return length + " " + field + "\n";
+  }).join(""), "x");
+}
+function sparse(name, lines, data, size = holes.length) {
+  const map = Buffer.alloc(512 * Math.ceil(Buffer.byteLength(lines) / 512));
+  map.write(lines);
+  return Buffer.concat([
+    pax(["GNU.sparse.major=1", "GNU.sparse.minor=0", "GNU.sparse.name=" + home + name, "GNU.sparse.realsize=" + size]),
+    member("GNUSparseFile.0/placeholder", Buffer.concat([map, Buffer.from(data)])),
+  ]);
+}
+const badMaps = {
+  overlap: "2\n2\n2\n3\n1\n", past: "1\n10\n3\n", extra: "1\n0\n2\n", short: "1\n0\n4\n",
+  overflow: "1\n18446744073709551615\n3\n", count: "9999999999\n", unsorted: "2\n7\n2\n0\n1\n",
+  unfinished: "2\n2\n3\n7\n",
+};
+const runs = Array.from({length:128}, (_, i) => `${2 * i + 1}\n1\n`);
+function sparseMembers(generation) {
+  if (generation === 3) return [
+    sparse("replaced", "3\n2\n2\n7\n1\n11\n0\n", "ABC"),
+    member(home + "earlier", "", "1" + home + "replaced"),
+  ];
+  if (generation !== 6) return [];
+  return [
+    sparse("replaced", "1\n1\n1\n", "X", 3),
+    sparse("empty", "1\n65536\n0\n", "", 65536),
+    sparse("many", runs.length + "\n" + runs.join(""), "X".repeat(runs.length), 256),
+    sparse("wrong-size", "1\n0\n3\n", "ABC", 12),
+    sparse(long, "2\n2\n2\n7\n1\n", "ABC"),
+    pax(["GNU.sparse.size=11", "GNU.sparse.numblocks=2", "GNU.sparse.offset=2", "GNU.sparse.numbytes=2",
+      "GNU.sparse.offset=7", "GNU.sparse.numbytes=1"]), member(home + "v00", "ABC"),
+    pax(["GNU.sparse.size=11", "GNU.sparse.name=" + home + "v01", "GNU.sparse.numblocks=2",
+      "GNU.sparse.map=2,2,7,1"]), member("GNUSparseFile.0/old", "ABC"),
+    member(home + "legacy", "ABC", "S", h => {
+      h.write("ustar  \0", 257);
+      h.write("00000000002\0" + "00000000003\0" + "00000000013\0" + "00000000000\0", 386);
+      h.write("00000000013\0", 483);
+    }),
+    member(home + "legacy-bad", "ABC", "S", h => {
+      h.write("ustar  \0", 257);
+      h.write("bad size", 483);
+    }),
+    ...Object.entries(badMaps).map(([name, lines]) => sparse(name, lines, "ABC")),
+    pax(["path=" + home + "pax", "size=3"]), member("unused", "END", "0", h => h.write("00000000000\0", 124)),
+    member("././@LongLink", home + "gnu\0", "L"),
+    // A long-name placeholder may end in the middle of a UTF-8 code point.
+    member("unused", "END", "0", h => { h.fill(65, 0, 99); h[99] = 0xc3; }),
+  ];
+}
+
 test("the buying computer opens sealed snapshots into ordinary files and refuses damaged frames", { timeout: 90000 }, async t => {
   let setupId, manifest, storageBytes, inventory, expire, refreshed;
   let chunksRead = 0, manifests = 0, changeInventory = false;
   const faults = new Set();
+  let overlap, waiting;
   const storage = http.createServer((req,res) => {
     assert.ok(!req.headers.authorization);
     if (faults.delete(req.url)) {
@@ -53,6 +122,15 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     if (expire && !refreshed && req.url === "/1") { refreshed = true; return res.writeHead(403).end(); }
     if (req.url === "/inventory") return res.end(inventory);
     chunksRead++;
+    if (overlap === false && ["/0", "/1"].includes(req.url)) {
+      if (!waiting) {
+        const timeout = setTimeout(() => { waiting = undefined; res.end(storageBytes[Number(req.url.slice(1))]); }, 1000);
+        waiting = () => { clearTimeout(timeout); res.end(storageBytes[Number(req.url.slice(1))]); };
+        return;
+      }
+      overlap = true;
+      waiting();
+    }
     res.end(storageBytes[Number(req.url.slice(1))]);
   });
   await new Promise(resolve => storage.listen(0, "127.0.0.1", resolve));
@@ -88,6 +166,15 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     if (damage === "wrong-link") files["__system__/home/kuvo/current"] = { ...item(6, 3), kind: "hardlink", target: "__system__/home/kuvo/b" };
     if (damage === "orphan") files["__system__/home/kuvo/current"] = item(6, 7);
     if (damage === "missing") files["__system__/home/kuvo/missing"] = item(1, 4);
+    if (damage === "sparse") {
+      files[home + "earlier"] = item(3, holes.length);
+      for (const name of [long, "v00", "v01", "legacy", ...Object.keys(badMaps)]) files[home + name] = item(6, holes.length);
+      for (const name of ["replaced", "gnu", "pax"]) files[home + name] = item(6, 3);
+      files[home + "empty"] = item(6, 65536);
+      files[home + "many"] = item(6, 256);
+      files[home + "wrong-size"] = item(6, 11);
+      files[home + "legacy-bad"] = item(6, 11);
+    }
     if (damage === "odd") {
       files["__system__/home/kuvo/pipe"] = { ...item(6, 0), kind: "fifo" };
       files["__system__/home/kuvo/kept"] = item(3, 7);
@@ -141,6 +228,9 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         add("c", "two");
       }
       if (damage === "duplicate" && i === 6) add("src/file.txt","revision X");
+      if (damage === "duplicate-sparse" && i === 6) {
+        archive = Buffer.concat([archive.subarray(0,-1024), sparse("src/file.txt", badMaps.overlap, "ABC", 10), Buffer.alloc(1024)]);
+      }
       if (damage === "odd" && i === 3) {
         add("kept","","1__system__/home/kuvo/gone.txt");
         add("earlier","","1__system__/home/kuvo/src/file.txt");
@@ -150,6 +240,8 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         add("outside","","2../../etc/passwd");
         add("bad-size","content");
       }
+      if (damage === "sparse") archive = Buffer.concat([archive.subarray(0,-1024), ...sparseMembers(i), Buffer.alloc(1024)]);
+      if (damage === "cut-tar" && i === 5) archive = archive.subarray(0,-1024);
       const layer = zstdCompressSync(archive);
       const half = i === 2 && large ? layer.length - 64 : Math.floor(layer.length / 2);
       const chunks = [layer.subarray(0, half), layer.subarray(half)].map((part, j) => {
@@ -223,12 +315,44 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
   assert.ok(contents(big.bytes).get("large.bin")?.equals(large));
   assert.equal((await ask("POST", route + "/saved", { bytes: big.bytes.length }, app)).json.state, "saved");
   large = undefined;
-  for (const damage of ["duplicate","old-list","wrong-id"]) await t.test(damage, async () => {
+  await t.test("overlapping chunk requests preserve byte order", async () => {
+    seed();
+    overlap = false;
+    const reply = await ask("GET", route + "/file", undefined, app);
+    assert.equal(reply.status, 200);
+    assert.equal((await ask("POST", route + "/saved", {bytes:reply.bytes.length}, app)).json.state, "saved");
+    assert.equal(overlap, true);
+  });
+  await t.test("sparse files, changed versions, long names and same-layer hard links", async () => {
+    seed("sparse");
+    const before = chunksRead;
+    assert.equal((await ask("GET", route + "/file", undefined, {...app, "x-kuvo-export-space":"60000"})).status, 503);
+    assert.equal(chunksRead, before);
+    const reply = await ask("GET", route + "/file", undefined, app);
+    assert.equal(reply.status, 200);
+    const saved = await ask("POST", route + "/saved", {bytes:reply.bytes.length}, app);
+    const files = contents(reply.bytes);
+    for (const name of ["earlier", "v00", "v01"]) assert.deepEqual(files.get(name), holes, name);
+    assert.deepEqual(spawnSync("tar", ["-xOf", "-", long], {input:reply.bytes}).stdout, holes);
+    assert.deepEqual(files.get("legacy"), Buffer.from([0,0,65,66,67,0,0,0,0,0,0]));
+    assert.deepEqual(files.get("replaced"), Buffer.from([0,88,0]));
+    assert.ok(files.get("empty")?.equals(Buffer.alloc(65536)));
+    assert.deepEqual(files.get("many"), Buffer.from("\0X".repeat(runs.length)));
+    for (const name of ["gnu", "pax"]) assert.equal(files.get(name)?.toString(), "END");
+    const report = files.get("Kuvo skipped files.txt").toString();
+    const skipped = [...Object.keys(badMaps), "wrong-size", "legacy-bad"];
+    for (const name of skipped) {
+      assert.ok(!files.has(name));
+      assert.ok(report.includes(JSON.stringify(name)));
+    }
+    assert.ok(saved.json.words.includes(skipped.length + " files skipped"));
+  });
+  for (const damage of ["duplicate","duplicate-sparse","old-list","wrong-id","cut-tar"]) await t.test(damage, async () => {
     seed(damage);
     const reply = await ask("GET", route + "/file", undefined, app);
     assert.equal(reply.status,503);
   });
-  for (const damage of ["odd","kind","orphan","wrong-link"]) await t.test(damage, async () => {
+  for (const damage of ["odd","kind","orphan","wrong-link","missing"]) await t.test(damage, async () => {
     seed(damage);
     const reply = await ask("GET", route + "/file", undefined, app);
     assert.equal(reply.status,200);
@@ -243,6 +367,9 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         assert.ok(!files.has(name));
         assert.ok(report?.includes(name));
       }
+    } else if (damage === "missing") {
+      assert.ok(report?.includes("missing"));
+      assert.ok(!files.has("missing"));
     } else {
       assert.ok(!files.has("current"));
       assert.ok(report?.includes("current"));
@@ -251,7 +378,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     assert.match(saved.json.words,damage === "odd" ? /3 files skipped/ : /1 file skipped/);
     assert.doesNotMatch(saved.json.words,/verified/);
   });
-  for (const damage of ["short", "length", "tag", "swap", "key", "magic", "source", "missing", "inventory"]) {
+  for (const damage of ["short", "length", "tag", "swap", "key", "magic", "source", "inventory"]) {
     seed(damage);
     assert.equal((await ask("POST", route, {}, app)).status, 503, damage);
     assert.deepEqual(fs.readdirSync(path.join(owner.home,"exports")), []);
