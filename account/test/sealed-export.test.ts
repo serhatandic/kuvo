@@ -51,6 +51,10 @@ it("only the purchasing setup gets a sealed export and old boxes receive an expl
   boat().exportUnknownPath = true;
   assert.ok((await get("chunks-v2")).json.error === "export_key_missing");
   boat().exportUnknownPath = false;
+  boat().staleInventory = true;
+  const stale = await get("chunks-v2");
+  assert.ok(stale.status >= 400 && !stale.json?.entries);
+  boat().staleInventory = false;
   boat().exportSealed = false;
   assert.equal((await get("chunks-v1")).status, 200);
   const plain = await get("chunks-v2");

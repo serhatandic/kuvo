@@ -5,6 +5,7 @@
 // The one file that knows boat: its settings, sizes, states and errors become the provider seam's
 // (providers.ts) here, and nowhere else.
 import type { Db } from "./db.ts";
+import { sha256Hex } from "./crypto.ts";
 import type { PlanId } from "./plans.ts";
 import { EXPORT_FORMAT, EXPORT_LIMITS, MissingExportKey, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import {
@@ -247,7 +248,8 @@ export class BoatClient {
     const snapshot = (await this.request("GET", `${this.path(id)}/snapshots/latest`)).snapshot;
     if (!snapshot || snapshot.sandboxId !== id || snapshot.status !== "completed" || typeof snapshot.id !== "string") throw new BoatError(409, 30);
     const manifest = await this.request("GET", `/snapshots/${encodeURIComponent(snapshot.id)}/download`);
-    if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download") throw new Error("Boat snapshot mismatch");
+    if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download" ||
+        manifest.generation !== snapshot.generation) throw new Error("Boat snapshot mismatch");
     const url = (given: unknown) => {
       if (typeof given !== "string" || given.length > 4096) throw new Error("Invalid snapshot URL");
       // URL's exception carries its complete input, including a signed query.
@@ -291,7 +293,18 @@ export class BoatClient {
       return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk),
         sourceId, ...(keys ? { seal: { snapshotId: sourceId, key: keys[sourceId] } } : {}) };
     });
-    const inventory = { snapshotId: snapshot.id, url: url(manifest.inventory?.signedUrl) };
+    // The provider may supply a chain or a generation in the inventory path.
+    // A cloned layer's storage ID cannot identify the final file list. Pin the
+    // inventory object itself on refresh, without forwarding the storage path.
+    const index = manifest.inventory;
+    if (typeof index?.r2Key !== "string" || !index.r2Key.length || index.r2Key.length > 4096) throw new Error("Invalid snapshot inventory");
+    const chain = /(?:^|\/)chains\/([^/]+)\//.exec(index.r2Key)?.[1];
+    const generation = /(?:^|\/)inventory[-/](\d+)\.json\.zst$/.exec(index.r2Key)?.[1];
+    if ((chain && snapshot.chainId && chain !== snapshot.chainId) ||
+        (generation !== undefined && Number(generation) !== manifest.generation) ||
+        (index.generation !== undefined && index.generation !== manifest.generation) ||
+        (index.snapshotId !== undefined && index.snapshotId !== snapshot.id)) throw new Error("Snapshot inventory mismatch");
+    const inventory = { snapshotId: snapshot.id, objectId: sha256Hex(index.r2Key), url: url(index.signedUrl) };
     return checkExportManifest({ format: EXPORT_FORMAT, layout: "tar-zstd", expiresInSeconds: manifest.expiresInSeconds, inventory, entries });
   }
   /** An account read, with the account key only. */

@@ -33,7 +33,7 @@ export interface ExportManifest {
   format: typeof EXPORT_FORMAT | typeof LEGACY_EXPORT_FORMAT;
   layout?: "tar-zstd";
   expiresInSeconds?: number;
-  inventory?: { snapshotId: string; url: string };
+  inventory?: { snapshotId: string; objectId: string; url: string };
   entries: ExportEntry[];
 }
 
@@ -107,10 +107,12 @@ export function checkExportManifest(given: unknown): ExportManifest {
   if (manifest.layout) {
     const id = manifest.inventory?.snapshotId;
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new InvalidExport("inventory");
+    const objectId = manifest.inventory?.objectId;
+    if (typeof objectId !== "string" || !SHA256.test(objectId)) throw new InvalidExport("inventory");
     const lifetime = manifest.expiresInSeconds;
     if (lifetime !== undefined && (!Number.isSafeInteger(lifetime) || lifetime < 1)) throw new InvalidExport("expiry");
     return { format: manifest.format, layout: manifest.layout, expiresInSeconds: lifetime,
-      inventory: { snapshotId: id, url: link(manifest.inventory?.url) }, entries };
+      inventory: { snapshotId: id, objectId, url: link(manifest.inventory?.url) }, entries };
   }
   return { format: manifest.format, entries };
 }

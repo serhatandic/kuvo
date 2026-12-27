@@ -78,6 +78,7 @@ export class FakeBoat {
   exportSealed = false;
   exportMissingKey = false;
   exportUnknownPath = false;
+  staleInventory = false;
   exportInventory: Record<string, number> = {};
   #inventory = Buffer.alloc(0);
   exportLayers: Buffer[] = [];
@@ -344,14 +345,15 @@ export class FakeBoat {
       this.#inventory = zstdCompressSync(Buffer.from(JSON.stringify({files})));
       return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, kind: last ? "incremental" : "base", chunks,
         snapshotDeks: this.exportSealed ? snapshotDeks : undefined,
-        inventory: { r2Key: "chains/x/inventory-0.json.zst", signedUrl: `${this.exportChunkOrigins[0] ?? this.base}/export-inventory?sig=fixture` } });
+        inventory: { r2Key: `chains/chain_0/inventory-${this.staleInventory ? 0 : last}.json.zst`, signedUrl: `${this.exportChunkOrigins[0] ?? this.base}/export-inventory?sig=fixture` } });
     }
     if (resource !== "sandboxes") return fail(404, "not_found");
     const machine = this.machines.get(id!);
     if (!machine) return fail(404, "not_found");
     if (method === "GET" && action === "snapshots") {
       const latest = sample("latest-snapshot.200");
-      return reply(200, { ...latest, snapshot: { ...latest.snapshot, id: `snapshot-${id}`, sandboxId: id } });
+      const generation = (this.exportLayers.length || this.exportGenerations) - 1;
+      return reply(200, { ...latest, snapshot: { ...latest.snapshot, generation, kind: generation ? "incremental" : "base", id: `snapshot-${id}`, sandboxId: id } });
     }
     if (method === "GET" && action === undefined) {
       // A new machine is ready by the time anyone looks again.
