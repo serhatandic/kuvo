@@ -198,3 +198,20 @@ it("a first payment still being retried never shows as paid without a sandbox", 
   await deliver(creem().setStatus(subscriptionId, "past_due"));
   assert.equal(await status(), "paid", "a later failed renewal never undoes a paid checkout");
 });
+
+it("a restart after fencing a stop and before sending it still lets the next wake through", async () => {
+  const r = await joined();
+  // Last committed statement before issuing the stop. The service went down
+  // before it could send the request or record a provider error.
+  db().run("UPDATE rentals SET phase='stopping', ready_to_stop=1, heart_at=? WHERE sandbox_id=?", clock.now(), r.sandboxId);
+  await restart();
+  assert.equal((await r.own("wake")).status, 202);
+  for (let i = 0; i < 3; i++) {
+    clock.advance(MINUTE);
+    await minuteJob();
+  }
+  assert.equal((await r.read()).phase, "starting");
+  assert.equal(r.machine.state, "ready");
+  assert.deepEqual(boat().calls.filter(c => c.method === "POST" && c.path.startsWith("/sandboxes/")).map(c => c.path),
+    [`/sandboxes/${r.machine.id}/stop`, `/sandboxes/${r.machine.id}/resume`]);
+});

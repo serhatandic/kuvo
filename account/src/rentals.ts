@@ -142,6 +142,9 @@ export class Rentals {
       WHERE ended_at IS NOT NULL AND deleted_at IS NULL AND erase_requested=0 AND sandbox_id IN
         (SELECT s.id FROM sandboxes s JOIN subscriptions sub ON sub.id=s.subscription_id
          WHERE s.state='live' AND s.ends_at IS NULL AND sub.status='active')`);
+    // A stop is fenced before the request goes out. On restart its outcome is
+    // uncertain. Inspect first, and retry only if the machine still reads running.
+    deps.db.run("UPDATE rentals SET retry_at=? WHERE phase='stopping' AND retry_at=0 AND deleted_at IS NULL", deps.clock.now());
     // The broker URL, template or other provider settings may have changed.
     // Only creates started in this process have a reproducible request body.
     this.inheritedClaims = new Set(deps.db.all<{ claim_hash: string }>(

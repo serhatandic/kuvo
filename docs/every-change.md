@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A sandbox can wake again if the account service restarted just as it was going to sleep.
 - Kuvo no longer says a sandbox was paid for while its first payment is still being retried.
 - A provider reply about a different sandbox can no longer take away access to your files.
 - A new sandbox that stopped while your main computer was away wakes to finish joining when the invitation arrives.
