@@ -100,6 +100,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you’ve bought several sandboxes together, you can cancel just one: it works until the end of what you paid for, and the others go on and renew without it. Before, cancelling one ended all of them. An older version of Kuvo cancels none of them, and says it couldn’t.
 - When Kuvo asks whether to cancel a sandbox or your licence, the other button says Keep Sandbox or Keep Licence.
 - Changing the plan of sandboxes you bought together names every one that changes and what they cost together.
+- You can switch a sandbox between monthly and yearly billing without changing its size. Plans says when the change starts and that you’re charged then, and lets you take back a change that’s waiting for the renewal.
+- An email that waited to be sent no longer says your sandbox or licence stopped once you’ve renewed it.
 - A cancelled sandbox says until when it works, not that it renews.
 - Moving a sandbox to a bigger plan needs only the room it adds, so Plans offers it even when a new sandbox of that size is sold out.
 - If you cancel a sandbox right after paying, you still get it for the time you paid for.

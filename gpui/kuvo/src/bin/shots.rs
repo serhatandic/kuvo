@@ -1662,6 +1662,8 @@ const SCREENS: &[Screen] = &[
     buy_screen("p1-several-cancelled", false, p1_several_page),
     buy_screen("p1-several-change", false, p1_several_change),
     buy_screen("p1-several-change-narrow", true, p1_several_change),
+    buy_screen("p1-change-billing", false, p1_change_billing),
+    buy_screen("p1-change-billing-narrow", true, p1_change_billing),
     // Add a Computer while computers from Kuvo are sold, and while they aren't.
     Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
     Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
@@ -4217,6 +4219,14 @@ fn p1_several_cancel(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 fn p1_several_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     workspace.show_in_computers("plans:sub_builder-1", window, cx);
+}
+/// A sandbox's own size billed yearly instead of monthly.
+fn p1_change_billing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("plans:sub_ci-runner", window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.set_billing(kuvo_box::plans::Billing::Yearly, cx));
+    }
 }
 /// Plans while sales are paused, signed in, having asked to be told when they're on sale.
 fn p1_paused_waitlisted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8365,6 +8375,9 @@ fn main() -> anyhow::Result<()> {
                     let mut rented: Vec<Sandbox> = ["builder-1", "builder-2", "builder-3"].map(|name| Sandbox::new(name, "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z").with("builder-1")).into();
                     rented[1].ends = screen.slug == "p1-several-cancelled";
                     cloud = Cloud::signed_in(rented, Licence::Included);
+                }
+                if screen.slug.starts_with("p1-change-billing") {
+                    cloud = Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z")], Licence::Included);
                 }
                 if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
                     cloud = Cloud::signed_in(Vec::new(), Licence::None);

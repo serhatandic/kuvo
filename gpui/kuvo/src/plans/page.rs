@@ -74,6 +74,8 @@ fn next_check(read: &kuvo_box::Result<CheckoutRead>) -> std::time::Duration {
 pub struct PlansView {
     account: Entity<Account>,
     billing: Billing,
+    /// Whether someone picked that; till then it follows the plan being changed.
+    billing_picked: bool,
     choice: Option<Choice>,
     /// A sandbox's subscription whose plan this changes (none: a new purchase).
     changing: Option<String>,
@@ -112,7 +114,10 @@ impl EventEmitter<PlansEvent> for PlansView {}
 
 impl PlansView {
     pub fn new(account: Entity<Account>, cx: &mut Context<Self>) -> PlansView {
-        let observed = cx.observe(&account, |_, _, cx| cx.notify());
+        let observed = cx.observe(&account, |this, _, cx| {
+            this.follow_billing(cx);
+            cx.notify();
+        });
         // (Kuvo quits: a spot nobody waits for any more is given back. Paid all the same, the sandbox comes.)
         let quits = cx.on_app_quit(|this, cx| {
             let (client, _) = this.client(cx);
@@ -126,6 +131,7 @@ impl PlansView {
         PlansView {
             account,
             billing: Billing::Monthly,
+            billing_picked: false,
             choice: None,
             changing: None,
             step: Step::Choosing,
@@ -154,12 +160,22 @@ impl PlansView {
             self.choice = None;
             self.problem = None;
         }
-        if let Some(subscription) = changing.as_deref().and_then(|id| self.account.read(cx).subscription(id).cloned()) {
-            self.billing = subscription.billing;
-        }
         self.changing = changing;
+        self.billing_picked = false;
+        self.follow_billing(cx);
         self.account.update(cx, |account, cx| account.refresh(cx));
         cx.notify();
+    }
+
+    /// Changing a plan, the switch says how it's billed, also once that's only read or turns out to be
+    /// different, until someone picks.
+    fn follow_billing(&mut self, cx: &App) {
+        if self.billing_picked {
+            return;
+        }
+        if let Some(subscription) = self.changing.as_deref().and_then(|id| self.account.read(cx).subscription(id)) {
+            self.billing = subscription.billing;
+        }
     }
 
     pub fn pick(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
@@ -180,6 +196,7 @@ impl PlansView {
 
     pub fn set_billing(&mut self, billing: Billing, cx: &mut Context<Self>) {
         self.billing = billing;
+        self.billing_picked = true;
         cx.notify();
     }
 
