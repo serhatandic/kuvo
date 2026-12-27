@@ -1,0 +1,78 @@
+// Real account routes, minute job and SQLite. The payment service and provider run on loopback.
+// The guest registers and its owner confirms the join. Peer enrollment runs in rust-rental.test.mjs.
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { boat, buy, call, clock, creem, DAY, db, deliver, HOUR, mail, MINUTE, minuteJob, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
+
+useService({}, true);
+
+async function joined() {
+  await setCapacity(6);
+  const email = "tenant@example.com";
+  const token = await signIn(email);
+  const { sandboxId, subscriptionId } = await buy(token, "starter");
+  const path = `/v1/rentals/${sandboxId}`;
+  const read = async () => (await call("GET", path, { token })).json;
+  const subscription = async () => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
+  const own = (action: string, body?: object) => call("POST", `${path}/${action}`, { token, body });
+  const setupId = "setup-owner";
+  assert.equal((await own("bind", { setupId })).status, 200);
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const { computerKey } = await read();
+  assert.equal((await own("bind", { setupId, computerKey, invitation: "opaque" })).status, 200);
+  assert.equal((await own("joined", { setupId, computerKey })).status, 200);
+  await minuteJob();
+  const [machine] = boat().machines.values();
+  return { email, token, sandboxId, subscriptionId, path, read, subscription, own, computerKey, machine };
+}
+
+it("a missed renewal and an unavailable billing service cannot erase a paid disk", async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  creem().renew(r.subscriptionId); // The payment succeeded but its event never arrived.
+  await restart();
+  creem().failing = true;
+  await minuteJob();
+  assert.equal((await r.read()).exportUntil, null);
+  assert.equal((await r.subscription()).sandbox.state, "ready");
+  clock.advance(3 * DAY + MINUTE);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id), "the last paid period alone cannot authorize deletion");
+  assert.equal(r.machine.state, "archived", "no more compute until payment is known");
+  assert.equal((await r.read()).revoke, false);
+  creem().failing = false;
+  clock.advance(HOUR + MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.equal((await r.subscription()).sandbox.computerKey, r.computerKey);
+  assert.equal((await r.own("wake")).status, 202);
+  await minuteJob();
+  assert.equal(r.machine.state, "ready");
+  assert.equal(creem().sub(r.subscriptionId).status, "active");
+  assert.equal(mail.to(r.email).some(m => m.subject.endsWith("has ended")), false);
+});
+
+it("the first minute after a silent renewal finds it without stopping the computer", async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  creem().renew(r.subscriptionId);
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.equal(r.machine.state, "ready");
+  assert.equal((await r.subscription()).periodEnd, new Date(creem().sub(r.subscriptionId).periodEnd).toISOString());
+});
+
+it("a restart clears an earlier service's premature export deadline only for a still renewing plan", async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  // An older service recorded expiry before checking renewal.
+  db().run("UPDATE rentals SET ended_at=?, phase='export' WHERE sandbox_id=?", clock.now(), r.sandboxId);
+  creem().renew(r.subscriptionId);
+  clock.advance(4 * DAY);
+  await restart();
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.deepEqual([...boat().machines.keys()], [r.machine.id]);
+  assert.equal((await r.subscription()).sandbox.exportUntil, null);
+});

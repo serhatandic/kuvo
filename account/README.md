@@ -184,8 +184,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
   (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
   renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
-  cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job reads back
-  any subscription whose period ended an hour ago without word. Payments arriving while the
+  cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
+  at the end of the paid period and retries hourly. While the last known plan is active
+  but its renewal is unconfirmed, compute stops and the disk stays. A missing renewal
+  event alone starts neither an export deadline nor deletion. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
   subscription again before fulfilling the order, even if no further webhook arrives.

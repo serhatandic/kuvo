@@ -135,6 +135,13 @@ export class Rentals {
   private readonly providers: ProviderRegistry;
   constructor(deps: Deps) {
     this.deps = deps; this.providers = deps.providers;
+    // Earlier services started an export window even while an active subscription
+    // was waiting for renewal confirmation. It was never an instruction to erase.
+    deps.db.run(`UPDATE rentals SET ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0,
+        phase=CASE WHEN phase='export' THEN 'sleeping' ELSE phase END
+      WHERE ended_at IS NOT NULL AND deleted_at IS NULL AND erase_requested=0 AND sandbox_id IN
+        (SELECT s.id FROM sandboxes s JOIN subscriptions sub ON sub.id=s.subscription_id
+         WHERE s.state='live' AND s.ends_at IS NULL AND sub.status='active')`);
     // The broker URL, template or other provider settings may have changed.
     // Only creates started in this process have a reproducible request body.
     this.inheritedClaims = new Set(deps.db.all<{ claim_hash: string }>(
@@ -535,6 +542,40 @@ export class Rentals {
     }
     this.update(id, "machine_id=?, phase='getting_ready'", machine.id);
   }
+  /** With no current lease, keep the disk stopped both during an export and while billing catches up. */
+  private async keepStopped(row: Row, provider: SandboxProvider, now: number, phase: "export" | "sleeping") {
+    const id = row.id;
+    if (!row.machine_id) return;
+    const info = await provider.inspect(row.machine_id);
+    // An answer about an old period may arrive after payment.
+    if (this.paid(this.row(id))) return;
+    if (info.state === "gone") {
+      if (phase !== "export") throw new Error("Missing machine during renewal");
+      // The provider deleted it already: nothing is left to keep or export.
+      this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
+      this.drainRefusals.delete(id);
+      return;
+    }
+    // (Started to hand main over: it runs until it says it's main no more, or its time is up,
+    // even once the computer it hands over to says it holds main, so that it hears that one took
+    // over and what it wrote reaches it. It's started only while it's still kept for main.)
+    const handingOver = phase === "export" && row.handover_until !== null && row.handover_until > now && provider.wake !== undefined;
+    if (info.state === "running" && provider.capabilities.sleep && !handingOver) {
+      await provider.sleep!(row.machine_id);
+      this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL");
+    } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
+      await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
+      this.update(id, "stopped_at=NULL");
+    } else if (info.state === "stopped") {
+      if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
+      // Refresh stopped disk mid-export window too, so a full window is actually retained.
+      else if (now - row.stopped_at >= this.refreshAfter(provider)) {
+        await provider.wake!(row.machine_id, row.plan, 60);
+        this.update(id, "stopped_at=NULL, refreshed=1");
+      }
+    }
+    if (!this.paid(this.row(id))) this.update(id, "phase=?", phase);
+  }
   private async step(id: string) {
     let row = this.row(id);
     const now = this.deps.clock.now();
@@ -546,6 +587,12 @@ export class Rentals {
     if (paid && row.ended_at !== null) {
       this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase='failed' THEN phase ELSE 'sleeping' END");
       row = this.row(id);
+    }
+    // An active plan past its last known period may already have renewed.
+    // Fence work, but only an actual end can start the export and erase clock.
+    if (!paid && row.state === "live" && row.sub_status === "active" && !row.erase_requested) {
+      await this.keepStopped(row, provider, now, "sleeping");
+      return;
     }
     if (!paid) {
       // The window begins at expiry, not the last stop. Never resurrect deleted disk under the old key.
@@ -607,32 +654,7 @@ export class Rentals {
         this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
         this.drainRefusals.delete(id);
       } else if (row.machine_id) {
-        const info = await provider.inspect(row.machine_id);
-        if (info.state === "gone") {
-          // The provider deleted it already: nothing is left to keep or export.
-          this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
-          this.drainRefusals.delete(id);
-          return;
-        }
-        // (Started to hand main over: it runs until it says it's main no more, or its time is up,
-        // even once the computer it hands over to says it holds main, so that it hears that one took
-        // over and what it wrote reaches it. It's started only while it's still kept for main.)
-        const handingOver = row.handover_until !== null && row.handover_until > now && provider.wake !== undefined;
-        if (info.state === "running" && can.sleep && !handingOver) {
-          await provider.sleep!(row.machine_id);
-          this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL");
-        } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
-          await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
-          this.update(id, "stopped_at=NULL");
-        } else if (info.state === "stopped") {
-          if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
-          // Refresh stopped disk mid-export window too, so a full window is actually retained.
-          else if (now - row.stopped_at >= refresh) {
-            await provider.wake!(row.machine_id, row.plan, 60);
-            this.update(id, "stopped_at=NULL, refreshed=1");
-          }
-        }
-        this.update(id, "phase='export'");
+        await this.keepStopped(row, provider, now, "export");
       } else if (!neverMade) this.update(id, "phase='export'");
       return;
     }

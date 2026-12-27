@@ -135,7 +135,7 @@ it("in the gap before its renewal is read back it's still live: the Mac's calls 
   await minuteJob();
   // (The gap: its period is over, Creem hasn't said it renewed, and nothing has ended it.)
   assert.equal(db().get<{ state: string }>("SELECT state FROM sandboxes WHERE id = ?", r.sandboxId)!.state, "live");
-  assert.notEqual(db().get<{ ended_at: number | null }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.ended_at, null);
+  assert.equal(db().get<{ ended_at: number | null }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.ended_at, null);
   assert.equal((await r.accountCall(MAC)).status, 200);
   assert.equal(r.state().is_main, 1);
 });
