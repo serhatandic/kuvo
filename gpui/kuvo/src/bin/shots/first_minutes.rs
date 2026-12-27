@@ -136,6 +136,10 @@ impl Play<'_> {
     /// The way on, and the app as it is a moment after it has closed around him.
     fn starts(&mut self, moment: f32) -> anyhow::Result<()> {
         self.plans()?;
+        self.closes(moment)
+    }
+
+    fn closes(&mut self, moment: f32) -> anyhow::Result<()> {
         self.with(|opening, cx| opening.start(cx));
         let app = self.app.clone().expect("the app");
         app.update(self.cx, |app, cx| app.read_bots_at_once(cx));
@@ -346,8 +350,7 @@ fn plays(play: &mut Play, state: &str) -> anyhow::Result<()> {
             play.press("agent-codex-cli");
             play.mac.set_chief(|chief| chief.comes = Some("Codex".into()));
             play.goes_on(0.4)?;
-            play.with(|opening, cx| opening.start(cx));
-            play.goes_on(2.6)
+            play.closes(2.6)
         }
         "over-app" => {
             play.starts(2.4)?;

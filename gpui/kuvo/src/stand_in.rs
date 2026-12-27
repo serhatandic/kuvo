@@ -4306,7 +4306,10 @@ impl State {
         for (session, name, folder, bot) in theirs {
             if !self.sessions.contains_key(&session) {
                 self.sessions.insert(session.clone(), json!({ "kind": "bot", "directory": folder, "title": name, "created": now, "updated": now, "bot": bot }));
-                self.models.insert(session.clone(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+                // (Chief's is told below, once he has one.)
+                if session != bots::CHIEF {
+                    self.models.insert(session.clone(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+                }
                 self.messages.insert(session.clone(), bots::conversation(&session, now).unwrap_or_default());
                 changed = true;
             }
