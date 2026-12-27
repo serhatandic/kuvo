@@ -557,6 +557,17 @@ command via A or 15,500 direct, with the separate limit above for the
 end. The engine test asks for the second command after the source has
 118 newer commands and checks both the start and the result against that step.
 
+The measurements above include `session.background.updated`, which the
+transcript ignored. A conversation following `changes=append` now skips
+those notices. In the same quiet Codex run with 120 commands, streaming
+fell from 1,054,950 to 986,593 bytes via A and from 1,703,482 to 1,635,509
+directly. The turn ends took 8,595 and 9,707 bytes respectively.
+
+In `agents-session-reads.test.mjs`, one command sent two background notices
+to the append transcript before the change and none after. Ordinary
+subscriptions still received notices, Activity listed and cleared the
+command, and `session.activity.updated` still supplied the bot's running line.
+
 ### Starting a computer
 
 A lease renewal could repeat three signed documents just sent on the same

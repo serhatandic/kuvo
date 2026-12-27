@@ -1291,6 +1291,9 @@ owner sends the following forms. A beta 104 owner ignores the request and a beta
 never asks. A reader accepts ordinary events alongside these forms, including an ordinary
 tool event when the owner couldn't read its labels in time.
 
+- The append transcript can omit `session.background.updated`. Activity follows the command
+  list on `kuvo/work/background/:session/events`. The running turn's line still arrives as
+  `session.activity.updated`. Subscriptions without the opt-in keep the background notices.
 - A text or reasoning end can give `textCheck` in place of the block's words. A step end
   with `marked: true` finishes the displayed step in place.
 - A call or result can give `tool`, the page's labeled tool part. The call replaces the

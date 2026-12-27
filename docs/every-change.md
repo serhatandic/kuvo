@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- Watching a fast sequence of commands on another computer uses less data. Kuvo can show each command’s label without downloading the conversation again.
+- Watching commands on another computer uses less data. Kuvo gets each label without downloading the conversation again and skips extra updates that Activity already receives.
 - Finishing a long reply on another computer uses less data. Starting a computer also avoids sending the same setup details twice.
 - Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
 - Side chat tabs come back even if you hide the panel before their list arrives.
