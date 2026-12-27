@@ -1,5 +1,6 @@
 // The update command admits only signed manifests and checks the selected pack before staging.
 // Each scenario uses freshly generated test signing keys and isolated local packs.
+import { saveRunning } from "./running-work.mjs";
 import { doneRow } from "./done-store.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -2687,24 +2688,6 @@ esac
 
 // The stored bridge (a TypeScript release older computers update through) stages the signed Rust pack.
 // Add the test producer's part without racing the actual engine/agent background writers.
-async function menuBackground(file, sessions) {
-  const folder = path.dirname(file), lock = path.join(folder, ".background.lock");
-  fs.mkdirSync(folder, { recursive: true });
-  await until(() => {
-    try { fs.mkdirSync(lock); return true; }
-    catch (error) { if (error.code === "EEXIST") return false; throw error; }
-  }, "the background writer's lock", 3000);
-  const temporary = file + `.menu-fixture-${process.pid}`;
-  try {
-    const kept = fs.existsSync(file) ? readJSON(file) : {};
-    write(temporary, encode({ ...kept, fixture: { folders: [], sessions } }));
-    fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-    fs.rmdirSync(lock);
-  }
-}
-
 // (It starts 25 agents' turns one after another, over a second each: its time is for those.)
 test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 120000 }, async t => {
   // (On the Rust box the conversations are the coding agents', on the scripted Antigravity: their turns
@@ -2770,16 +2753,15 @@ test("the Helper menu counts local turns, asks and background work and follows c
   // (The scripted Antigravity's account has its plan's rings.)
   assert.deepEqual(initial.rings.filter(ring => ring.service !== "antigravity"), []);
   assert.equal((await request(resident, "POST", "kuvo/box/at-work", {})).status, 405);
-  const background = path.join(here.home, "run/work/background.json");
   const task = id => ({ tasks: [{ id, since: Date.now() }] });
-  await menuBackground(background, {
+  saveRunning(here.home, {
     ses_backgroundOnly: task("task_finished"), [work[1].id]: task("task_alreadyCounted"),
     ses_expired: { tasks: [{ id: "task_expired", since: now - 7 * 3_600_000 }] },
   });
   const withBackground = await read();
   assert.equal(withBackground.background, 1);
   assert.equal(withBackground.working, 25, "the working session outside the first twenty is counted once");
-  await menuBackground(background, {});
+  saveRunning(here.home, {});
   const events = await openLine(resident, "", "kuvo/box/at-work/events", {}, 20_000);
   try {
     assert.equal(events.status, 200);
@@ -2795,7 +2777,7 @@ test("the Helper menu counts local turns, asks and background work and follows c
     assert.equal(changed.value.background, 0);
     assert.equal(changed.value.busy, true);
     // A retained background task can outlive the session row.
-    await menuBackground(background, { ses_backgroundOnly: task("task_background") });
+    saveRunning(here.home, { ses_backgroundOnly: task("task_background") });
     do { changed = await frames.next(); assert.equal(changed.done, false); } while (changed.value.background !== 1);
     assert.equal(changed.value.working, 24);
   } finally { events.close(); }
@@ -2961,9 +2943,8 @@ test("the Helper menu counts a known session's background work, without calling 
   here.agents.seed(session.id, { title: session.title, directory: folder });
   write(path.join(folder, "bot.json"), encode({ kuvo: 1, id: bot, name: "Background bot" }));
   write(path.join(folder, "session"), session.id);
-  const file = path.join(here.home, "run/work/background.json");
   const task = id => ({ tasks: [{ id, since: Date.now() }] });
-  await menuBackground(file, { [session.id]: task("task_local"), ses_orphan: task("task_orphan") });
+  saveRunning(here.home, { [session.id]: task("task_local"), ses_orphan: task("task_orphan") });
   const resident = await here.start().ready();
   const read = async () => {
     const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
@@ -2984,7 +2965,7 @@ test("the Helper menu counts a known session's background work, without calling 
     const frames = events.frames();
     const first = (await frames.next()).value;
     assert.deepEqual([first.working, first.background, first.busy], [0, 2, true]);
-    await menuBackground(file, {});
+    saveRunning(here.home, {});
     // The engine's next session event observes the new background inventory too (the Rust box
     // follows the inventory itself).
     let changed;

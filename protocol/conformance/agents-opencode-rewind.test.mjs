@@ -10,6 +10,7 @@ import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, star
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
 
 import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 const binary = boxBinary();
 const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
@@ -51,9 +52,7 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
       const read = await call("GET", route + "/message?order=asc");
       const rows = read.json?.data ?? [];
       if (rows.filter(row => row.type === "idle").length !== count) return;
-      try {
-        if (Array.isArray(JSON.parse(fs.readFileSync(agentFile, "utf8")).snapshots?.[id]?.files)) return rows;
-      } catch {}
+      if (undoNoted(path.dirname(agentFile), id)) return rows;
     }, () => `Turn ${id} did not finish. ${JSON.stringify(heard())}\n${box.log()}`, 30000);
     await send("msg_keep", "Retain these words");
     await settled("msg_keep", 1);

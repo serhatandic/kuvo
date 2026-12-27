@@ -25,7 +25,9 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    project_starts::claude_start::{self, ClaudeStart},
     hold::{
+        INSTRUCTIONS,
         AgentProcess, Controller, Directory, Exit, HoldKind, Limits, Metadata, Output, Start,
         TurnNote,
     },
@@ -102,6 +104,8 @@ struct Pipe {
     program: Option<u64>,
     subagents: crate::custom_subagents::ClaudeSettings,
     skills: Skills,
+    /// What it's started with in a project that's held, by its key: none as always.
+    project: Option<String>,
     /// A bot's: started with Claude Code's own memory off.
     bot: bool,
     /// The tools this Claude Code was told, as the relay tells them apart: none yet.
@@ -197,6 +201,12 @@ impl Pipe {
                     .and_then(|value| serde_json::from_value(value).ok())
                     .unwrap_or_default(),
             },
+            project: controller
+                .welcome
+                .meta
+                .get("claudeProject")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             bot: controller.welcome.meta.get("claudeBot") == Some(&Value::Bool(true)),
             tools: None,
             deferred: Vec::new(),
@@ -376,7 +386,7 @@ impl Recovery {
         let instructions = controller
             .welcome
             .meta
-            .get("claudeInstructions")
+            .get(INSTRUCTIONS)
             .and_then(Value::as_str)
             .map(str::to_owned);
         let saved_children = child_checkpoints(&controller.welcome.meta);
@@ -1536,7 +1546,7 @@ impl Actor {
 
     async fn start(
         &mut self,
-        input: TurnInput,
+        mut input: TurnInput,
         sink: Arc<dyn TurnSink>,
         mut stop: watch::Receiver<()>,
     ) -> io::Result<()> {
@@ -1678,6 +1688,12 @@ impl Actor {
             () = start_cancelled(&input.start_cancel, &mut stop) => return Err(stopped()),
             compact_at = self.compact_at(&model.id, input.bot) => compact_at?,
         };
+        // What the project would start by itself waits for the person's yes, asked about anew
+        // each turn: a yes or a change counts from the next one.
+        let project = claude_start::at_turn(&self.program.home, &self.directory, &self.session).await?;
+        if !project.instructions.is_empty() {
+            input.instructions = format!("{}\n\n{}", input.instructions, project.instructions);
+        }
         let instructions_changed = self
             .instructions
             .as_ref()
@@ -1686,7 +1702,10 @@ impl Actor {
         // hears of the plan's limits would count for the wrong account (or none), so it starts
         // again, going on with its conversation.
         let sign_in = self.program.sign_in_mark().await;
-        let subagents = sink.custom_subagents().await?.claude();
+        let mut subagents = sink.custom_subagents().await?.claude();
+        for (name, agent) in &project.agents {
+            subagents.agents.entry(name).or_insert_with(|| agent.clone());
+        }
         let set = crate::skills::for_turn(&self.program.home, &self.directory, sink.as_ref()).await?;
         let skills = Skills {
             plugin: set.plugin(&self.program.home).await?,
@@ -1697,6 +1716,7 @@ impl Actor {
                 || instructions_changed
                 || pipe.subagents != subagents
                 || pipe.skills != skills
+                || pipe.project != project.key
                 || pipe.bot != input.bot
                 || pipe.sign_in != sign_in
                 || pipe.program != Some(self.program.updates())
@@ -1715,6 +1735,7 @@ impl Actor {
                 plan,
                 subagents,
                 skills,
+                project,
                 input.bot,
                 &input.start_cancel,
                 &mut stop,
@@ -2595,6 +2616,7 @@ impl Actor {
         plan: bool,
         subagents: crate::custom_subagents::ClaudeSettings,
         skills: Skills,
+        project: ClaudeStart,
         bot: bool,
         cancel: &CancellationToken,
         stop: &mut watch::Receiver<()>,
@@ -2633,7 +2655,7 @@ impl Actor {
         let (start, _staged) = tokio::task::spawn_blocking(move || {
             turn_launch(
                 program, session, directory, provider, native, resume, resume_at, compact_at, plan,
-                subagents, skills, bot,
+                subagents, skills, project, bot,
             )
         })
         .await??;
@@ -2660,7 +2682,7 @@ impl Actor {
                     .note(Metadata::from_iter([
                         ("claudeReconnect".into(), Value::Bool(pipe.can_reconnect)),
                         (
-                            "claudeInstructions".into(),
+                            INSTRUCTIONS.into(),
                             Value::String(instructions.to_owned()),
                         ),
                         (
@@ -3486,6 +3508,7 @@ impl Actor {
             turn.sink.save_state(self.state.clone()).await?;
         }
         let mut events = events;
+        let mut took = false;
         if main {
             // Said as Claude Code takes up each message it was sent. (A result names them only once
             // it's over: enough where it didn't say.)
@@ -3497,6 +3520,7 @@ impl Actor {
             } else {
                 message["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
             };
+            took = !taken.is_empty();
             let mut read = Vec::new();
             turn.steered.retain(|sent| {
                 let still = !taken.contains(&sent.native.as_str());
@@ -3626,7 +3650,10 @@ impl Actor {
         }
         if message["type"] != "result" {
             if self.deadline.is_some() && !turn.stop.stopping() {
-                self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
+                // At work again, on what it was sent as it answered: this ends with a result of its
+                // own, however long a call of it says nothing.
+                let works = took || matches!(message["type"].as_str(), Some("assistant" | "stream_event" | "user"));
+                self.deadline = (!works).then(|| Instant::now() + MISSED_TIMEOUT);
             }
             return Ok(());
         }
@@ -4222,6 +4249,7 @@ fn turn_launch(
     plan: bool,
     subagents: crate::custom_subagents::ClaudeSettings,
     skills: Skills,
+    project: ClaudeStart,
     bot: bool,
 ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
     let mut env = program.environment(true);
@@ -4265,8 +4293,27 @@ fn turn_launch(
     }
     // A skill removed in Marketplace is gone for Claude Code too, also one it finds itself (its
     // built-in ones, ~/.claude/skills): its files stay where they are.
-    if let Some(settings) = hidden_skills(&skills.hidden) {
-        command.extend(["--settings".into(), settings.to_string().into()]);
+    // (One `--settings`: of several, Claude Code takes only the last.)
+    let mut settings = project.settings;
+    if let Some(Value::Object(hidden)) = hidden_skills(&skills.hidden) {
+        for (name, value) in hidden {
+            match (settings.get_mut(&name), value) {
+                (Some(Value::Object(kept)), Value::Object(more)) => kept.extend(more),
+                (_, value) => drop(settings.insert(name, value)),
+            }
+        }
+    }
+    if !settings.is_empty() {
+        command.extend(["--settings".into(), Value::Object(settings).to_string().into()]);
+    }
+    if let Some(sources) = project.sources {
+        command.push(format!("--setting-sources={sources}").into());
+    }
+    if let Some(folder) = &project.folder {
+        command.extend(["--add-dir".into(), folder.clone()]);
+    }
+    if let Some(plugin) = &project.plugin {
+        command.extend(["--plugin-dir".into(), plugin.clone()]);
     }
     if bot {
         command.push(format!("--disallowedTools={NOT_FOR_BOTS}").into());
@@ -4299,6 +4346,9 @@ fn turn_launch(
         .or_insert_with(|| "sdk-ts".into());
     env.insert("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into());
     env.insert("OPENCODE_SESSION_ID".into(), session.clone().into());
+    if project.folder.is_some() {
+        env.insert("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD".into(), "1".into());
+    }
     // A bot has one memory, Kuvo's, whichever agent runs it: Claude Code's own (auto memory,
     // its MEMORY.md and memory folder for the workspace) is off for this run, and only for bots.
     if bot {
@@ -4329,7 +4379,13 @@ fn turn_launch(
     }
     if let Some(plugin) = &skills.plugin {
         meta["claudeSkills"] = json!(plugin);
-        meta["kuvoSkillSets"] = json!([plugin]);
+    }
+    let plugins: Vec<_> = skills.plugin.iter().chain(&project.plugin).collect();
+    if !plugins.is_empty() {
+        meta["kuvoSkillSets"] = json!(plugins);
+    }
+    if let Some(key) = project.key {
+        meta["claudeProject"] = json!(key);
     }
     if !skills.hidden.is_empty() {
         meta["claudeHiddenSkills"] = json!(skills.hidden);

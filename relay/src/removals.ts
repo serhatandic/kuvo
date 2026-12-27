@@ -1,7 +1,8 @@
 // What a setup's main left for a computer it removed, until that one has heard it: encrypted for that
 // computer and signed inside by the main, so the relay can't read, change or make one. One small file
-// for each setup that has any, and nothing for one that has none. Leases never wait for anything here,
-// and where a file can't be read or written, it's as if nothing was left.
+// for each setup that has any, and nothing for one that has none. Leases never wait for anything here
+// but a main's list that may bring one of these back (`WITHIN_MS` at most), and where a file can't be
+// read or written, it's as if nothing was left.
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { readFile, rm, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -180,6 +181,9 @@ export class Removals {
 
   /** Whether a removed computer of this setup said something, as far as it's known without a look. */
   anySaid(setup: string): boolean { return this.kept.get(setup)?.done === true; }
+
+  /** Whether anything was left for a computer of this setup's, as far as it's known without a look. */
+  hasAny(setup: string): boolean { return this.kept.has(setup); }
 
   /** Deletes what's a year old, and reads what this run hasn't yet: a few setups at a time. */
   async settle() {

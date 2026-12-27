@@ -108,6 +108,14 @@
       ],
       "why": "The native Mac resident does not advertise this machine-only capability."
     },
+    "projects.starts": {
+      "kinds": ["machine", "mac"],
+      "why": "Advertised where agents run; the route fixture has none. agents-project-starts covers it."
+    },
+    "projects.starts.saved": {
+      "kinds": ["machine", "mac"],
+      "why": "Advertised where agents run; the route fixture has none. agents-project-starts covers it."
+    },
     "rental.guest": {
       "kinds": ["machine", "mac"],
       "why": "Only rental guests advertise this feature; neither fixture is a rental."

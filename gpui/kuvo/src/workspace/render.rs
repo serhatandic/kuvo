@@ -129,16 +129,11 @@ impl Render for Workspace {
                 .child(crate::chrome::plain_bar("window-waiting-title-bar", title_bar::HEIGHT))
                 .child(div().flex_1().flex().items_center().justify_center().pb(px(96.)).child(words));
         }
-        if std::mem::take(&mut self.focus_landing) {
+        let focus_landing = std::mem::take(&mut self.focus_landing);
+        if focus_landing {
             window.focus(&self.landing.focus_handle(cx), cx);
         }
-        // The first run done: you land in Chief's conversation, once the box names it (a box from
-        // before names none: its landing view stays), unless you've gone elsewhere meanwhile.
-        if self.chief_after_first_run {
-            if self.area != Area::Sessions || !matches!(self.open, Open::Landing) || self.open_chief(window, cx) || self.bots_read(cx) {
-                self.chief_after_first_run = false;
-            }
-        }
+        self.open_chief_first(focus_landing, window, cx);
 
         // Bots' main view on screen or not, whichever way the window got there.
         let groups_on_screen = self.area == Area::Bots && self.bot_chat().is_none() && !self.client.gate().is_held();
@@ -251,6 +246,9 @@ impl Render for Workspace {
             // Last time's conversation, till the list says whether it's there: nothing yet, not
             // the landing view first.
             _ if self.restoring.session.is_some() => div().debug_selector(|| "restoring".into()).size_full().into_any_element(),
+            // Chief's, till the box says it's there: as that conversation itself starts out.
+            _ if self.awaits_chief() => div().debug_selector(|| "awaiting-chief".into()).size_full().flex().flex_col()
+                .child(kuvo_ui::LoadingLabel::new("loading", "Loading the conversation…").fill()).into_any_element(),
             _ => landing::render(self, window, cx),
         } };
         let sessions_visible = layout.sidebar.is_some() && !compact && !self.settings_in_column() && !self.client.gate().is_held();

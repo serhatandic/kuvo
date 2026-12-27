@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
+import { browserMcp, indexOf, said, openView } from "./browser-mcp.mjs";
 import { toolDoor } from "./tool-door.mjs";
 import { chosen, saveSettings } from "./settings-store.mjs";
 
@@ -305,19 +306,6 @@ test("a failed first browser download reports why and observes its retry time",{
   assert.equal(downloads(source).length,count,"The download is not retried during backoff");
 });
 
-async function browserMcp(box, session = "ses_browser", key = "@engine") {
-  const { boxBinary, launch } = await import("./adapter.mjs");
-  const { createInterface } = await import("node:readline");
-  const fs = await import("node:fs");
-  const binary=boxBinary();
-  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,key),KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
-  const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
-  async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
-  await mcp("initialize",{protocolVersion:"2025-06-18"});
-  return {client,call:(name,args={},onProgress)=>mcp("tools/call",{name,arguments:args,_meta:{"ai.opencode/sessionID":session,...(onProgress?{progressToken:"browser-test"}:{})}},onProgress),close:async()=>{client.child.stdin.end();await client.exited;}};
-}
-function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
-function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
 async function webPage(t,requests=[],download, cookies=[]){
   const http=await import("node:http"),{once}=await import("node:events");
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
@@ -675,7 +663,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     const code=mcp.call("browser_ask_code",{index:indexOf(page,/name="code"/),prompt:"Fixture code"});
     const codeAsk=await until(async()=>{const result=await ask("GET","kuvo/asks");return result.json?.asks?.find(a=>a.kind==="code");},"No code ask",20000);
     assert.equal((await ask("POST",`kuvo/asks/${codeAsk.id}`,{answer:"code",code:"123456"})).status,200);
-    page=said(await code);assert.match(page,/Filled the code/);assert.doesNotMatch(page,/123456/);
+    page=said(await code);assert.match(page,/Typed the code/);assert.doesNotMatch(page,/123456/);
     const closed=said(await mcp.call("browser_tabs",{action:"close",tab:loginTab}));
     assert.match(closed,/Closed tab/);
     const remaining=await until(async()=>{const tabs=said(await mcp.call("browser_tabs"));return !/Ask fixture/.test(tabs)&&tabs;},"Closed tab stayed in the list",10000);
@@ -1656,20 +1644,6 @@ test("real Chrome keeps its tabs current as pages rename themselves, follow link
 });
 
 // Tiny WebSocket client for the same authenticated loopback boundary as the app.
-async function openView(record,app=false,query=""){
-  const net=await import("node:net"),crypto=await import("node:crypto"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
-  const socket=net.createConnection(record.port,"127.0.0.1");let bytes=Buffer.alloc(0),upgraded=false,problem;const messages=[];
-  socket.on("data",chunk=>{
-    bytes=Buffer.concat([bytes,chunk]);
-    if(!upgraded){const end=bytes.indexOf("\r\n\r\n");if(end<0)return;const head=bytes.subarray(0,end).toString();if(!/^HTTP\/1\.1 101/.test(head)){problem=head;return;}bytes=bytes.subarray(end+4);upgraded=true;}
-    for(;;){if(bytes.length<2)return;let length=bytes[1]&127,offset=2;if(length===126){if(bytes.length<4)return;length=bytes.readUInt16BE(2);offset=4;}else if(length===127){if(bytes.length<10)return;length=Number(bytes.readBigUInt64BE(2));offset=10;}if(bytes.length<offset+length)return;const payload=bytes.subarray(offset,offset+length),opcode=bytes[0]&15;bytes=bytes.subarray(offset+length);if(opcode===1){for(const line of payload.toString().split("\n").filter(Boolean))messages.push(JSON.parse(line));}else if(opcode===2)messages.push({binary:Buffer.from(payload)});}
-  });
-  socket.on("error",error=>problem=error.message);
-  await once(socket,"connect");socket.write(`GET /kuvo/browser/view${query} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n${app?"X-Kuvo-From: app\r\n":""}\r\n`);
-  await until(()=>{if(problem)throw new Error(problem);return upgraded;},"View socket did not open",15000);
-  return {send(message){const payload=Buffer.from(JSON.stringify(message)+"\n");const mask=crypto.randomBytes(4),head=payload.length<126?Buffer.from([0x81,0x80|payload.length]):Buffer.from([0x81,0xfe,payload.length>>8,payload.length&255]);for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];socket.write(Buffer.concat([head,mask,payload]));},until:predicate=>until(()=>{if(problem)throw new Error(problem);const index=messages.findIndex(predicate);return index<0?null:messages.splice(index,1)[0];},()=> "No matching browser view message; received "+JSON.stringify(messages.filter(m=>!m.binary).slice(-12)),15000),has:predicate=>messages.some(predicate),close:async()=>{if(socket.destroyed)return;const closed=once(socket,"close");const mask=crypto.randomBytes(4);socket.write(Buffer.concat([Buffer.from([0x88,0x80]),mask]));socket.end();const timer=setTimeout(()=>socket.destroy(),1000);try{await closed;}finally{clearTimeout(timer);}}};
-}
-
 test("site data lists and removes only matching sites without starting Chrome", {timeout:60000}, async t=>{
   const {computer}=await bench(t);
   const fs=await import("node:fs"),{DatabaseSync}=await import("node:sqlite");
@@ -1944,7 +1918,7 @@ const answer=async({id,method,params,sessionId})=>{
         }
       }
       if(expression.includes("return kindOf(element);")) value=expression.includes('"index":2')?"password":"text";
-      if(expression.includes("element.setAttribute('data-kuvo-secret', '')")){
+      if(expression.includes("'value').set.call(element, value)")){
         // The CDP stand-in sees only synthetic fixture inputs. Record a
         // boolean, never the value the browser's fill script received.
         const correct=expression.includes('"value":"fixture-vault-password"');
@@ -2661,9 +2635,12 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
 const stableCases={timeout:90000,skip:process.platform==="win32"};
 
 test("the final browser fill checks the port of the document that owns the field", () => {
-  const script = JSON.parse(readFileSync(new URL("../../box/resources/browser/config.json", import.meta.url), "utf8")).scripts.fill;
-  const fill = new Function("find", "index", "site", "kindOf", "wanted", "viewOf", "value", script);
+  const { scripts } = JSON.parse(readFileSync(new URL("../../box/resources/browser/config.json", import.meta.url), "utf8"));
+  const fill = new Function("find", "index", "refusal", "viewOf", "value", scripts.fill);
+  const refusal = new Function("site", "wanted", `${scripts.find}\nreturn refusal;`);
   class Input {
+    localName = "input";
+    type = "password";
     ownerDocument = { location: new URL("https://example.org:8443/login") };
     set value(value) { this.filled = value; }
     scrollIntoView() {}
@@ -2672,7 +2649,7 @@ test("the final browser fill checks the port of the document that owns the field
     setAttribute() {}
   }
   const field = new Input();
-  const run = site => fill(() => field, 1, site, () => "password", "password", () => ({HTMLInputElement:Input, Event}), "fixture");
+  const run = site => fill(() => field, 1, refusal(site, "password"), () => ({HTMLInputElement:Input, Event}), "fixture");
   assert.match(run("example.org"), /nothing was filled/);
   assert.equal(field.filled, undefined);
   assert.equal(run("example.org:8443"), "ok");
@@ -3762,6 +3739,36 @@ for (const approval of ["fullAccess", "askFirst"]) test(`A watch asks once for i
   const reading = () => wakesOf(box.home,session).watches[0]?.reading;
   await until(() => reading()?.last, "The approved command did not run after restart", 20000);
   assert.deepEqual(await sessionAsks(next,session),[]);
+});
+
+test("A subagent's watch is asked about in the conversation it works for, also with Full Access", async t => {
+  const { until } = await import("./adapter.mjs");
+  const { sessionAsks, answerSessionAsk } = await import("./claude.mjs");
+  const { wakesOf } = await import("./wakes.mjs");
+  const { computer } = await bench(t);
+  const box = await computer("Watch");
+  const session = "ses_watch", child = "ses_watchChild";
+  await confirmModes(box);
+  // (Its role asks before commands, which Full Access where it was started doesn't undo.)
+  saveSettings(box.home,{agents:{careful:{description:"Looks things up",mode:"subagent",permissions:[{action:"shell",resource:"*",effect:"ask"}]}}});
+  box.agents.seed(session, {directory:box.home, metadata:{kuvo:{approval:"fullAccess", applied:"fullAccess"}}});
+  box.agents.seed(child, {directory:box.home, parent:session, agent:"careful"});
+  const record = await box.start().ready(), ask = box.connect(record);
+  await ask("GET","kuvo/info");
+  const name = "watch_for_change", args = {every:"5m",check:"echo watched",note:"Tell me"};
+  await box.agents.holdTurn(session,{name,args});
+  for (const [answer, watches] of [["reject", 0], ["once", 1]]) {
+    const pending = ask("POST","kuvo/agent-tools",{session:child,name,arguments:args});
+    const card = await until(async () => (await sessionAsks(record,session))[0], "No watch approval", 10000);
+    assert.deepEqual(card.resources,[args.check]);
+    assert.equal(wakesOf(box.home,session).watches.length,0);
+    await answerSessionAsk(record,session,card.id,{answer});
+    const result = await pending;
+    assert.equal(result.json.isError,answer === "reject",result.text);
+    assert.equal(wakesOf(box.home,session).watches.length,watches);
+  }
+  assert.equal(wakesOf(box.home,child).watches.length,0);
+  await box.agents.finishTurn(session);
 });
 
 for (const approval of ["fullAccess", "askFirst"]) test(`Restoring an agent tab respects current permissions in ${approval}`, tabCases, async t => {

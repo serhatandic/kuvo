@@ -323,6 +323,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
             let mut old = (tab.0 == "storage").then(|| ctx.settings.old_sessions.changed.subscribe());
             let mut room = (tab.0 == "storage").then(|| ctx.settings.worktrees.job_changes());
             let mut sizes = (tab.0 == "storage").then(|| ctx.settings.measurement.changes());
+            let mut trees = (tab.0 == "storage").then(|| kuvo_store::work::WORKTREES.changes(&ctx.settings.home.join("run")));
             let mut setup = matches!(tab.0, "accounts" | "overview" | "vault").then(|| ctx.settings.setup.clone());
             let mut peer = matches!(tab.0, "overview" | "vault").then(|| ctx.settings.peers.clone());
             let mut sessions = (tab.0 == "storage").then(|| ctx.settings.sessions.clone());
@@ -371,6 +372,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                         _ = watched(&mut old) => {},
                         _ = watched(&mut room) => {},
                         _ = watched(&mut sizes) => {},
+                        _ = watched(&mut trees) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => {
                             if !result { setup = None; }
                             ctx = ctx.for_tab(tab.0).await;

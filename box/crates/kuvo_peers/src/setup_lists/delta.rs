@@ -709,6 +709,8 @@ impl SendState {
 }
 
 const JOURNAL_FILE: &str = "lists-deltas-v1.jsonl";
+/// At least this much, and as much as the full copy has: writing that whole costs no more than the
+/// changes did.
 const JOURNAL_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -780,10 +782,12 @@ impl Journals {
         let mut bytes = serde_json::to_vec(entry).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let length = self.0.get(&key).copied().unwrap_or(0);
-        if length.saturating_add(bytes.len() as u64) >= JOURNAL_LIMIT {
+        let whole = copy_path(run, &key, LIST_FILE);
+        let limit = fs::metadata(&whole).map_or(0, |whole| whole.len()).max(JOURNAL_LIMIT);
+        if length.saturating_add(bytes.len() as u64) >= limit {
             // Checkpoint first: if interrupted before removing the journal,
             // all its old revisions are skipped by replay.
-            copy.keep(&copy_path(run, &key, LIST_FILE))?;
+            copy.keep(&whole)?;
             // The new seed is already durable; a cleanup failure cannot
             // invalidate it. Replay skips all earlier journal revisions.
             if let Err(error) = self.clear(run, key) {

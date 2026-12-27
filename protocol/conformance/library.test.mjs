@@ -1,8 +1,10 @@
 // Library and Artifacts conformance:
 // The box answers the routes, bytes, diffs, streams, and format refusals.
+import { saveCopy, savedCopy } from "./peer-copies.mjs";
+import { runningFolder } from "./running-work.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -23,7 +25,7 @@ test("an unused artifact store and empty background inventory do not write files
   const ask = box.connect(await box.start().ready());
   const artifactRoot = path.join(box.home, "artifacts");
   assert.equal(existsSync(artifactRoot), false);
-  assert.equal(existsSync(path.join(box.home, "run/work/background.json")), false);
+  assert.ok(!existsSync(runningFolder(box.home)) || !readdirSync(runningFolder(box.home)).length);
   const library = await ask("GET", "kuvo/library");
   assert.equal(library.status, 200, library.text);
   assert.equal(existsSync(artifactRoot), false, "a Library with no artifacts needs no artifact record");
@@ -66,7 +68,7 @@ test("a followed solo Library notices an outside file disappear", { timeout: 400
 test("artifacts routes: scopes, versions, bytes, prose/code diffs, pin, restore and storage", async t => {
   const { computer } = await bench(t);
   const box = await computer("Artifacts");
-  const project = path.join(realpathSync(box.home), "project");
+  const project = path.join(realpathSync(box.home), "../project");
   const bots = path.join(realpathSync(box.home), "bots");
   mkdirSync(project, { recursive: true });
   mkdirSync(path.join(bots, "bot_ada", "workspace"), { recursive: true });
@@ -503,7 +505,7 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
     { id: libId(localBrief), path: localBrief, name: "brief.pdf", kind: "document", type: "application/pdf", how: "shown", bot: "bot_ada", session: "ses_near", at: new Date(now - 3.75 * 3600000).toISOString() },
   ]);
 
-  // Lab (member) is away with kept library-v1.json, outputs-v1.json, and lists-v1.json (delegated session);
+  // Lab (member) is away with a kept Library, outputs-v1.json, and lists-v1.json (delegated session);
   // Spare is connected on the relay with its mail held so its first copy hasn't arrived yet -> pendingComputers.
   const catalog = { agents: [], offered: { known: { engine: false, agents: false }, models: [] } };
   save("run/peer-agents.json", {
@@ -516,7 +518,7 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
     sessions: [{ id: "ses_far", facts: { kind: "chat", directory: "/scratch", title: "Delegated", created: 10, updated: 20, parent: "ses_near" }, actions: ["open", "manage"] }],
     projects: [], queues: [], waiting: [], catalog,
   });
-  save(`run/peers/${member.key}/library-v1.json`, {
+  saveCopy(near.home, member.key, "library", {
     at: seen, seen,
     items: [{
       id: "lib_" + "a".repeat(24), name: "brief.pdf", kind: "document", type: "application/pdf",
@@ -607,15 +609,15 @@ test("an output change doesn't republish an unchanged Library to another compute
   };
   // (The outputs are asked for as they're shown, never copied, #5206.)
   const outputs=async()=>(await askReceiver("GET","kuvo/setup/outputs?session=ses_notes")).json?.artifacts;
-  await until(async()=>copy("library-v1.json")?.items?.length===2 && (await outputs())?.length===1,"The initial Library and the sender's outputs never arrived.");
+  await until(async()=>savedCopy(receiver.home, main.key, "library")?.items?.length===2 && (await outputs())?.length===1,"The initial Library and the sender's outputs never arrived.");
   assert.equal(copy("outputs-v1.json"),null,"The outputs were copied.");
-  const seen=copy("library-v1.json").seen;
+  const seen=savedCopy(receiver.home, main.key, "library").seen;
   const pinned=await ask("POST",`kuvo/artifacts/${id}/pin`,{pinned:true});
   assert.equal(pinned.status,200,pinned.text);
   await until(async()=>(await outputs())?.[0]?.pinned===true,"The pinned output never showed on the other computer.");
-  assert.equal(copy("library-v1.json").seen,seen,"An unchanged Library was sent again.");
+  assert.equal(savedCopy(receiver.home, main.key, "library").seen,seen,"An unchanged Library was sent again.");
   rmSync(loose);
-  await until(()=>copy("library-v1.json")?.items?.find(item=>item.id===libId(loose))?.there===false,"The disappeared file was never reflected in the peer Library.");
+  await until(()=>savedCopy(receiver.home, main.key, "library")?.items?.find(item=>item.id===libId(loose))?.there===false,"The disappeared file was never reflected in the peer Library.");
 });
 
 test("Marketplace migrations remove old owned MCP projections, not independent servers", {timeout:30000}, async t => {

@@ -190,6 +190,7 @@ pub async fn run(
     // (What needs them says to ask again until they're in.)
     kuvo_store::messages::done::old_files::start(home);
     kuvo_store::messages::done::old_receipts::start(home);
+    tokio::spawn(kuvo_store::replaced::follow(home.to_owned()));
     tokio::spawn({
         let home = home.to_owned();
         async move { kuvo_store::messages::done::keep_ending(&home).await }
@@ -457,9 +458,8 @@ pub async fn run(
             .map(|key| kuvo_wire::keys::encode(key))
             .unwrap_or_default(),
     );
-    let engine_turns = opencode.as_ref().map(|server| {
-        usage::follow_engine_turns(limits.clone(), home.to_owned(), server)
-    });
+    let engine_turns = opencode.iter().flat_map(|server| [Some(server), server.held()]).flatten()
+        .map(|server| usage::follow_engine_turns(limits.clone(), home.to_owned(), server)).collect::<Vec<_>>();
     stamp("Checking coding-agent accounts");
     kuvo_keeper::note_startup(home, generation, "Checking coding-agent accounts");
     let standalone_plans = kuvo_services::usage::standalone::Readers::for_home(home, &account);
@@ -492,6 +492,11 @@ pub async fn run(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),
     );
+    vault.attach_person_waits(sessions.person_waits().clone());
+    browser_asks.attach_person_waits(sessions.person_waits().clone());
+    if let Some(tools) = &browser_tools {
+        tools.attach_person_waits(sessions.person_waits().clone());
+    }
     let saved_sessions = sessions.clone();
     let unsettled = kuvo_work::work::unsettled(home);
     sessions.expect_settled(unsettled.clone());
@@ -499,7 +504,13 @@ pub async fn run(
     if let Err(error) = kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac).since() {
         eprintln!("Kuvo could not keep the approvals start time: {error}");
     }
-    tokio::spawn(sessions.clone().settle_arrays());
+    tokio::spawn({
+        let sessions = sessions.clone();
+        async move {
+            sessions.clone().settle_arrays().await;
+            sessions.take_in_undo_notes().await;
+        }
+    });
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
@@ -532,10 +543,10 @@ pub async fn run(
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
-        // What its coding agents keep going, for the work routes and those that read the file.
+        // What its coding agents keep going, for the work routes and those that read it.
         let _published = sessions
             .background()
-            .publish(home.join("run/work/background.json"));
+            .publish(home.join("run").join(kuvo_store::background::FOLDER));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
         let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);
@@ -1110,6 +1121,7 @@ pub async fn run(
         sessions.clone(),
     );
     approvals.register(&mut routes);
+    agents::project_starts::register(home, &account, &mut routes);
     let approvals_kept = approvals.keep();
     let kept_awake = work_settings.keep_awake(sessions.clone());
     let engine_reader = usage::engine_reader(home, &account);
@@ -1967,7 +1979,7 @@ pub async fn run(
         watch.abort();
     }
     engine_usage_watch.abort();
-    if let Some(task) = engine_turns {
+    for task in engine_turns {
         task.abort();
     }
     if let Some(task) = cursor_watch {

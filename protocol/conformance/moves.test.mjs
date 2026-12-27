@@ -1,4 +1,5 @@
 // Both residents read the same move journals and outcomes through the client routes.
+import { saveRunning } from "./running-work.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -3257,14 +3258,10 @@ test("a conversation stays home while its background work is running", { timeout
   here.agents.seed(child, { directory, parent: id });
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
   await readyToMove(source, id, member);
-  const working = path.join(here.home, "run/work/background.json");
-  // A second background publisher owns this fixture part; the engine may independently
-  // finish its initial scan and rewrite only its own part.
   const running = (session, started) => ({
-    fixture: { sessions: { [session]: { commands: [{ id: "cmd_background", command: "npm run dev", started }],
-      subagents: [], tasks: [] } }, folders: [] },
+    [session]: { commands: [{ id: "cmd_background", command: "npm run dev", started }], subagents: [], tasks: [] },
   });
-  write(working, JSON.stringify(running(id, Date.now())));
+  saveRunning(here.home, running(id, Date.now()));
   const why = "“Trip plans” has a command running. Wait for it to finish, or stop it, then move “Trip plans”.";
   const places = await until(async () => {
     const reply = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
@@ -3282,9 +3279,7 @@ test("a conversation stays home while its background work is running", { timeout
   const moves = path.join(here.home, "run/moves");
   assert.ok(!fs.existsSync(moves) || !fs.readdirSync(moves).some(name => /^mov_/.test(name)));
 
-  const rootOld = running(id, Date.now() - 7 * 3600_000);
-  Object.assign(rootOld.fixture.sessions, running(child, Date.now()).fixture.sessions);
-  write(working, JSON.stringify({ ...readJSON(working), ...rootOld }));
+  saveRunning(here.home, { ...running(id, Date.now() - 7 * 3600_000), ...running(child, Date.now()) });
   const started = await move();
   assert.equal(started.status, 202, started.text);
   const file = path.join(moves, started.json.move.id + ".outcome.json");
@@ -4014,8 +4009,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   const outgoing = mailBetween(relay, codec, here, there);
   const incoming = mailBetween(relay, codec, there, here);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const announcements = [];
-  let first, retry, lastReceipt, acceptedReceipts = 0, announced = false, blockAccepted = true;
+  let first, retry, lastReceipt, acceptedReceipts = 0, blockAccepted = true;
   t.after(relay.intercept(from, to, packet => {
     const letter = outgoing.read(packet)?.letter;
     if (letter?.id === id) first ??= letter;
@@ -4023,10 +4017,6 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   }));
   t.after(relay.intercept(to, from, packet => {
     const mail = incoming.read(packet);
-    if (mail?.agents || mail?.agentsDelta) {
-      announcements.push(mail);
-      if (announcedBy(announcements).at(-1).list?.some(agent => agent.session === recipient)) announced = true;
-    }
     const receipt = mail?.delivered;
     if (receipt?.id === id) {
       lastReceipt = receipt;
@@ -4079,10 +4069,13 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   assert.ok(fs.existsSync(pending), "The source still has no acknowledgment of the agent's accepted prompt");
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination stayed on the relay");
-  announced = false;
+  const afterStop = relay.delivered.length;
   const restarted = there.start();
   await restarted.ready();
-  await until(() => announced, () => "The restarted destination did not announce its conversation\n" + restarted.log(), 15000);
+  // (Where nothing changed, it only says that what it told before still holds.)
+  await until(() => toldAgain(here, member, incoming, afterStop)
+    && announcedAgents(here.home)[member.key].list.some(agent => agent.session === recipient),
+    () => "The source did not hear that the restarted destination has the conversation\n" + restarted.log(), 15000);
   assert.ok(fs.existsSync(pending), "The successful receipt stays blocked until the destination is back");
   const beforeReplay = acceptedReceipts;
   blockAccepted = false;

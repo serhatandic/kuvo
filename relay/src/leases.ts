@@ -44,6 +44,8 @@ const SETTLE_AT_ONCE = 32;
 const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 
 type Roster = Record<string, string>;
+type Change = { action: string; setup: string; computer: string; sign: string; at: number };
+type Signed = { relayHost: boolean; mayStart: () => boolean };
 type Lease = { holder: string; term: number; starts: number; expires: number; high: number; roster: Roster; lastWrite: number; relayHost: boolean };
 // What a routine renewal moved, over the setup's record on disk.
 type Renewal = Pick<Lease, 'term' | 'expires' | 'lastWrite' | 'relayHost'>;
@@ -129,6 +131,8 @@ export class SetupLeases {
   private readonly inDoubt = new Map<string, Lease | undefined>();
   // Setups with a save under way: their other changes wait, in order.
   private readonly turns = new Map<string, { tail: Promise<unknown>; waiting: number }>();
+  // Setups whose computers were compared with those their mains removed, since this run started.
+  private readonly compared = new Set<string>();
   private saving = 0;
   private writers = WRITERS;
   private readonly waitingToWrite: (() => void)[] = [];
@@ -327,7 +331,7 @@ export class SetupLeases {
     const pass = passes.find(pass => secret.length === PASS_LENGTH && timingSafeEqual(pass.secret, secret));
     if (!pass || !counter(at) || Math.abs(at - this.now()) > MAX_SKEW_MS) return undefined;
     const { setup, computer, sign, term } = pass;
-    const { made, lease, now } = await this.inTurn(setup, () => this.change({ term, high: 0 }, { action: 'renew', setup, computer, sign, at }));
+    const { made, lease, now } = await this.inTurn(setup, () => this.changeWithoutRemoved({ term, high: 0 }, { action: 'renew', setup, computer, sign, at }));
     if (!made || !lease || now === undefined) return undefined;
     return { expires: lease.expires, remaining: Math.max(0, lease.expires - now) };
   }
@@ -365,7 +369,7 @@ export class SetupLeases {
     if (action === 'removal') return reply(...await this.aboutRemovals(setup, computer, sign));
 
     const { status, lease, made, now: decided = now } = await (action === 'read' ? this.read(setup, computer, sign)
-      : this.inTurn(setup, () => this.change(body, { action, setup, computer, sign, at }, { relayHost, mayStart })));
+      : this.inTurn(setup, () => this.changeWithoutRemoved(body, { action, setup, computer, sign, at }, { relayHost, mayStart })));
     if (status !== 200) return reply(status, {});
     if (!lease) return reply(200, { lease: null });
     const passes = made && lease.holder === computer && lease.starts <= decided && typeof body.connection === 'string'
@@ -437,16 +441,34 @@ export class SetupLeases {
     return lease && lease.roster[computer] !== sign ? { status: 403 } : { status: 200, lease };
   }
 
+  // A change by the rules below, without the computers a main removed: one that took over from before it
+  // heard still lists them, and they could lead then. They never come back with the keys they had. What was
+  // removed is looked up only as the list gets longer, and once in each run; when it can't be read, the
+  // change is as asked, and the next one looks again.
+  private changeWithoutRemoved(body: ObjectValue, by: Change, signed?: Signed): Outcome | Promise<Outcome> {
+    const { action, setup, computer, sign } = by, lease = this.load(setup);
+    if (!lease || !this.removals.hasAny(setup) || action !== 'renew' && action !== 'transfer'
+      || lease.holder !== computer || lease.roster[computer] !== sign) return this.change(body, by, signed);
+    const roster = signed ? authorizedRoster(body.roster, computer, sign) : lease.roster;
+    if (!roster || this.compared.has(setup) && Object.keys(roster).every(each => lease.roster[each] === roster[each])) return this.change(body, by, signed);
+    return this.removals.of(setup).then(removed => {
+      if (removed) this.compared.add(setup);
+      else this.compared.delete(setup);
+      const left = Object.entries(roster).filter(([each, sign]) => each === computer || removed?.[each]?.sign !== sign);
+      return this.change(body, by, signed, Object.fromEntries(left));
+    });
+  }
+
   // One change, in its setup's turn: the lease as it is after it (or as it was, when the change isn't
   // this computer's to make). Without `signed`, a renewal with a pass: the roster stays as it is.
-  private change(body: ObjectValue, { action, setup, computer, sign, at }: { action: string; setup: string; computer: string; sign: string; at: number },
-    signed?: { relayHost: boolean; mayStart: () => boolean }): Outcome | Promise<Outcome> {
+  // `without`: its roster, where some are taken out.
+  private change(body: ObjectValue, { action, setup, computer, sign, at }: Change, signed?: Signed, without?: Roster): Outcome | Promise<Outcome> {
     const { term, high, target } = body;
     const now = this.now();
     const lease = this.load(setup);
     if (lease && lease.roster[computer] !== sign) return { status: 403 };
     if (this.closing) return { status: 503 };
-    const roster = signed ? authorizedRoster(body.roster, computer, sign) : lease?.roster;
+    const roster = without ?? (signed ? authorizedRoster(body.roster, computer, sign) : lease?.roster);
     const relayHost = signed?.relayHost ?? lease?.relayHost === true;
     let updated: Lease | undefined;
     if (signed && !lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {

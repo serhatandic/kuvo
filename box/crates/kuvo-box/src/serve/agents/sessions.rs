@@ -1155,7 +1155,8 @@ impl AgentSessionSource for Inventory {
     fn takes_steers<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async move {
             let session = self.session(id).await?.ok_or(io::ErrorKind::NotFound)?;
-            Ok(self.runs()?.takes_steers(session.get("model").unwrap_or(&Value::Null)))
+            // (While a call of Kuvo's own waits for the person, what they write is its answer.)
+            Ok(self.store.person_waits().holds(id) || self.runs()?.takes_steers(session.get("model").unwrap_or(&Value::Null)))
         })
     }
 

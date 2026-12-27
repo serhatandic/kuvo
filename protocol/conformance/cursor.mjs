@@ -256,6 +256,15 @@ const makeAgent = (agentId, options) => ({
     let cancelled = false;
     let releaseHang = null;
     const cancelSignal = { get aborted() { return cancelled; } };
+    // The tools it runs now, and what waits for them to be over.
+    const calls = new Set();
+    let ended = false, stepOver = [];
+    const callsOver = () => { for (const go of stepOver.splice(0)) go(); };
+    const sayUpdate = async (update) => {
+      if (update.type === "tool-call-started") calls.add(update.callId);
+      await sendOptions.onDelta({ update });
+      if (update.type === "tool-call-completed" && calls.delete(update.callId) && !calls.size) callsOver();
+    };
     const runPromise = (async () => {
       for (const step of spec.steps ?? []) {
         if (cancelled) return { status: "cancelled" };
@@ -273,11 +282,11 @@ const makeAgent = (agentId, options) => ({
           await new Promise((resolve) => setTimeout(resolve, step.wait));
           continue;
         }
-        await sendOptions.onDelta({ update: step });
+        await sayUpdate(step);
       }
       if (cancelled) return { status: "cancelled" };
       return spec.result ?? { status: "finished" };
-    })();
+    })().finally(() => { ended = true; callsOver(); });
     return {
       wait: () => runPromise,
       async steer(message) {
@@ -286,10 +295,13 @@ const makeAgent = (agentId, options) => ({
         const steerScripts = readJson(scriptFile, {});
         const steerEntry = Object.entries(steerScripts).find(([key]) => message.includes(key))?.[1];
         const steerSpec = Array.isArray(steerEntry) ? { steps: steerEntry } : steerEntry;
-        // The turn has the message once its step ends ({until}), and what it says to it comes after.
+        // As the SDK, it answers once the turn has the message: when the tools it runs are over
+        // ({until}: only then), and what it says to it comes after.
         const steps = steerSpec?.steps ?? [];
         const held = steps[0]?.until;
         if (held && await waitFile(held, cancelSignal) === "aborted" || cancelled) return "revert_to_followup";
+        if (!held && calls.size) await new Promise((resolve) => stepOver.push(resolve));
+        if (ended || cancelled) return "revert_to_followup";
         setImmediate(async () => {
           for (const step of steps) if (!cancelled && step?.type) await sendOptions.onDelta({ update: step });
         });
@@ -299,6 +311,7 @@ const makeAgent = (agentId, options) => ({
         cancelled = true;
         log({ op: "cancel", agentId });
         releaseHang?.();
+        callsOver();
       },
     };
   },
@@ -318,6 +331,7 @@ export const Agent = {
       model: options?.model,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mcpServers: options?.mcpServers,
     });
     if (existsSync(join(root, "hold-create"))) await waitFile("finish-create");
@@ -330,6 +344,7 @@ export const Agent = {
       agentId: id,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
@@ -349,7 +364,7 @@ export function seedCursorAuth(home, apiKey = "key-fixture-1") {
   );
 }
 
-export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state } = {}) {
+export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state, metadata } = {}) {
   write(
     path.join(home, "agents/sessions", id, "session.json"),
     JSON.stringify({
@@ -357,7 +372,7 @@ export function seedCursorSession(home, id, { directory = home, model = "compose
       title: "Cursor fixture",
       projectID: "fixture",
       agent: "build",
-      ...(permissions && { permissions }),
+      ...(permissions && { permissions }), ...(metadata && { metadata }),
       location: { directory },
       model: { providerID: CURSOR_PROVIDER, id: model, ...(variant && { variant }) },
       time: { created: 1, updated: 1 },

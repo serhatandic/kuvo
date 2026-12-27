@@ -48,14 +48,11 @@ fn start_library(
 }
 
 async fn received(home: &Path, peer: u8, mut changes: watch::Receiver<u64>) -> String {
-    let path = home
-        .join("run/peers")
-        .join(encode(&public(peer)))
-        .join(LIBRARY_FILE);
-    while !path.exists() {
+    let folder = home.join("run/peers").join(encode(&public(peer)));
+    let copy = loop {
+        if let Some(copy) = kept_library(&folder) { break copy; }
         changes.changed().await.unwrap();
-    }
-    let copy: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    };
     let items = copy["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     items[0]["name"].as_str().unwrap().to_owned()

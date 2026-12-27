@@ -355,6 +355,27 @@ impl Snapshots {
         packed
     }
 
+    /// Whether there's a store that doesn't know yet all it has to keep, or one to be joined to its
+    /// repository's: what the conversations note is asked for then.
+    pub(crate) fn any_without_roots(&self) -> io::Result<bool> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let store = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(GONE) || !store.join("HEAD").is_file() {
+                continue;
+            }
+            // (One that can't be read is said as it's looked after.)
+            if is_earlier(&store) || Roots::read(&store).map_or(true, |roots| !roots.compacted) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Look after every store: packed, and gone with their repository. `named`: the folders
     /// conversations name, every one a snapshot is taken in (none if they couldn't be read,
     /// and then no store from before goes).

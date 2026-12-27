@@ -220,7 +220,8 @@ impl SetupHandle {
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let setup = self.marketplace_setup().filter(&valid).ok_or(Error::Conflict)?;
+                // (Not `filter(&valid)`: clippy's needless_borrows_for_generic_args never ends on it.)
+                let setup = self.marketplace_setup().filter(|setup| valid(setup)).ok_or(Error::Conflict)?;
                 if setup.sequence >= doc.n {
                     let value = setup.value.ok_or(Error::Conflict)?;
                     if setup.sequence == doc.n
@@ -351,7 +352,7 @@ impl Owner {
         let mut next = self.link.clone();
         next.shared.extend(given);
         next.note_kept_skills(kept);
-        next.check_capacity(self.link.room())?;
+        next.fit(self.link.room())?;
         self.commit(next).await?;
         Ok(Response::ok(json!({})))
     }

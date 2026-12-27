@@ -1,7 +1,7 @@
 //! Per-session Cursor actor owning its held Bun worker process and active turn.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{Controller, HoldKind, Limits, Metadata, RequestId, Start, TurnNote},
+    project_starts::cursor_start,
     rpc::{Failure, Framing, Incoming, Options as RpcOptions, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
@@ -108,7 +109,8 @@ enum Command {
         Arc<dyn TurnSink>,
         oneshot::Sender<io::Result<Arc<dyn ActiveTurn>>>,
     ),
-    Steer(u64, Prompt, oneshot::Sender<io::Result<Steer>>),
+    /// The first says the SDK was given it, the second what became of it.
+    Steer(u64, Prompt, oneshot::Sender<()>, oneshot::Sender<io::Result<Steer>>),
     /// The turn with this run has the message with this ID.
     Took(u64, String),
     Interrupt(u64, oneshot::Sender<io::Result<()>>),
@@ -168,10 +170,14 @@ struct TurnHandle {
 
 impl ActiveTurn for TurnHandle {
     fn steer(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
+        self.steer_handing(prompt, oneshot::channel().0)
+    }
+
+    fn steer_handing(&self, prompt: Prompt, handed: oneshot::Sender<()>) -> AdapterCall<'_, Steer> {
         let (run, commands) = (self.run, self.commands.clone());
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
-            if commands.send(Command::Steer(run, prompt, tx)).await.is_err() {
+            if commands.send(Command::Steer(run, prompt, handed, tx)).await.is_err() {
                 return Ok(Steer::Declined);
             }
             rx.await.unwrap_or(Ok(Steer::Declined))
@@ -404,7 +410,7 @@ impl Actor {
                     let Some(cmd) = cmd else { break };
                     match cmd {
                         Command::Start(i, s, r) => { let _ = r.send(self.start_turn(i, s).await); }
-                        Command::Steer(run, prompt, r) => { self.steer(run, prompt, r); }
+                        Command::Steer(run, prompt, handed, r) => { self.steer(run, prompt, handed, r); }
                         Command::Took(run, message) => { self.took(run, message).await; }
                         Command::Interrupt(run, r) => { let _ = r.send(self.interrupt(run).await); }
                         Command::Prepare(r) => { let _ = r.send(self.prepare_replacement().await); }
@@ -552,17 +558,31 @@ impl Actor {
         let (resolved_bun, runtime_dir) = tokio::select! { res = self.shared.ensure_runtime() => res?, _ = cancel.cancelled() => return Err(stopped()) };
 
         let approving = permissions == PermissionMode::ApproveAll;
-        let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
+        let (mut mcp, mut tools_hash) = self.build_mcp_servers().await?;
         let mut agents = sink.custom_subagents().await?.cursor();
-        if !agents.is_empty() {
-            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
-        }
+        let own: HashSet<String> = agents.keys().cloned().collect();
         let skills = crate::skills::for_turn(&self.shared.home, &self.directory, sink.as_ref())
             .await?
             .plugin(&self.shared.home)
             .await?;
+        // What the project would start by itself waits for the person's yes, asked about anew each turn.
+        let project = cursor_start::at_turn(&self.shared.home, &self.directory, &self.session_id, skills.clone(), mcp.clone()).await?;
+        if !project.servers.is_empty() {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &project.servers))?));
+            mcp.extend(project.servers);
+        }
+        for (name, agent) in project.agents {
+            agents.entry(name).or_insert(agent);
+        }
+        let instructions = [instructions, project.instructions].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if !agents.is_empty() {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
+        }
         if let Some(skills) = &skills {
             tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &skills))?));
+        }
+        if project.held {
+            tools_hash = hex::encode(Sha256::digest(format!("{tools_hash} without the project's files")));
         }
         let restart = self.worker.as_ref().is_none_or(|w| {
             w.rpc.is_closed()
@@ -606,16 +626,18 @@ impl Actor {
             };
             let cat = self.shared.catalog_result(&credential, raw)?;
             // A subagent with a Cursor model of its own runs under the same rules.
-            for agent in agents.values_mut() {
-                if let Some(id) = agent["model"]["id"].as_str().map(str::to_owned)
-                    && let Ok(full) = self.shared.validated_selection(&cat, &ModelRef { provider: model.provider.clone(), id, variant: None })
-                {
-                    agent["model"] = full;
+            for (name, agent) in &mut agents {
+                let Some(id) = agent["model"]["id"].as_str().map(str::to_owned) else { continue };
+                match self.shared.validated_selection(&cat, &ModelRef { provider: model.provider.clone(), id, variant: None }) {
+                    Ok(full) => agent["model"] = full,
+                    // (A project's agent may name another agent's model.)
+                    Err(_) if !own.contains(name) => agent["model"] = json!("inherit"),
+                    Err(_) => {}
                 }
             }
             (self.shared.validated_selection(&cat, &model)?, self.shared.withdrawn_effort(&cat, &model))
         };
-        let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
+        let mut options = self.agent_options(&api_key, &selection, approving, project.held, &mcp);
         if let Some(skills) = &skills { options["local"]["dirs"] = json!([skills]); }
         if !agents.is_empty() {
             options["agents"] = Value::Object(agents);
@@ -906,14 +928,17 @@ impl Actor {
         api_key: &str,
         selection: &Value,
         approving: bool,
+        held: bool,
         mcp: &Map<String, Value>,
     ) -> Value {
         let folder = self.folder();
+        // (`plugins` has the project's own too: no source has only the person's.)
+        let sources: &[&str] = if held { &["user", "team", "mdm"] } else { &["project", "user", "team", "mdm", "plugins"] };
         let mut obj = json!({
             "model": selection, "name": "Kuvo: session", "mode": "agent", "apiKey": api_key,
             "local": {
                 "cwd": self.directory.to_string_lossy(), "autoReview": !approving,
-                "settingSources": ["project", "user", "team", "mdm", "plugins"],
+                "settingSources": sources,
                 "sandboxOptions": { "enabled": !approving }, "enableAgentRetries": true,
                 "store": { "root": folder.store().to_string_lossy() },
             },
@@ -962,7 +987,10 @@ impl Actor {
             None if self.state.get("cursorInstructed") == Some(&Value::Bool(true)) => None,
             None => Some(""),
         };
-        let mut pending = None;
+        // (Kept as they are now, also where only a held project's part went, which isn't said.)
+        let mut pending = sent.filter(|sent| *sent != instructions && !sent.is_empty()).map(|_| instructions.to_owned());
+        let sent = sent.map(|sent| crate::told::still(sent, instructions));
+        let sent = sent.as_deref();
         if sent != Some(instructions)
             && (!instructions.is_empty() || sent.is_some_and(|s| !s.is_empty()))
         {
@@ -987,7 +1015,7 @@ impl Actor {
 
     /// A message for the turn under way, at its next step (`Run.steer`). An older worker or
     /// SDK without it declines, so the message waits for the next turn as before.
-    fn steer(&mut self, run: u64, prompt: Prompt, reply: oneshot::Sender<io::Result<Steer>>) {
+    fn steer(&mut self, run: u64, prompt: Prompt, handed: oneshot::Sender<()>, reply: oneshot::Sender<io::Result<Steer>>) {
         let Some(text) = steer_text(&prompt) else {
             let _ = reply.send(Ok(Steer::Declined));
             return;
@@ -1012,9 +1040,15 @@ impl Actor {
             let message = prompt.id;
             // Without a limit of its own: the SDK holds the message until the turn has it or
             // ends, so giving up earlier would send it twice.
-            let answer = rpc
-                .request("steer", Some(json!({ "run": run, "text": text, "message": message })), None)
-                .await;
+            let steer = rpc.request("steer", Some(json!({ "run": run, "text": text, "message": message })), None);
+            // The worker takes what it's asked in order, so its answer to this one (a refusal from
+            // one of an earlier Kuvo) says the SDK was given the message.
+            let given = async {
+                if let Ok(_) | Err(Failure::Refused(_)) = rpc.request("handed", None, Some(Duration::from_secs(10))).await {
+                    let _ = handed.send(());
+                }
+            };
+            let (answer, ()) = tokio::join!(biased; steer, given);
             let steer = match answer {
                 Ok(answer) if answer["outcome"].as_str() == Some("complete_delivered") => {
                     let _ = commands.send(Command::Took(run, message)).await;
@@ -1434,7 +1468,7 @@ mod tests {
     /// The computer's servers as the host has them now.
     struct Host(Mutex<ComputerServers>);
     impl ServerHost for Host {
-        fn servers<'a>(&'a self, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
+        fn servers<'a>(&'a self, _: &'a str, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
             let found = self.0.lock().unwrap().clone();
             async move { found }.boxed()
         }

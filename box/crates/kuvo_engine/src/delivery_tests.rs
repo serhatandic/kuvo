@@ -893,10 +893,34 @@ async fn a_conversations_messages_go_in_order_through_its_lane() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(other.asked(), ["msg_first", "msg_first", "msg_second", "msg_third"]);
+    // (Its computer has the last one before its receipt is saved here.)
     for operation in operations {
-        let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
-        assert_eq!(receipt["status"], "committed", "{receipt}");
+        let mut receipt = Followed::open(&dispatcher, &format!("kuvo/data/messages/{operation}/events")).await;
+        let settled = receipt.until("the message settled", |line| line["status"] != "pending").await;
+        assert_eq!(settled["status"], "committed", "{settled}");
     }
+}
+
+/// The clock was set back while messages wait, and Kuvo started again since: the next one still
+/// comes after them.
+#[tokio::test]
+async fn a_message_sent_after_the_clock_was_set_back_waits_behind_the_earlier_ones() {
+    let (home, dispatcher) = held_for(Answering::new(&[Answers::NotNow]));
+    let mut waiting = Vec::new();
+    for id in ["msg_first", "msg_second"] { waiting.push(hold(&dispatcher, id, id).await); }
+    drop(dispatcher);
+    // (As if both were sent an hour ahead of now, when the clock was.)
+    for operation in &waiting {
+        let file = home.path().join("run/owned-data/outbox").join(format!("{operation}.json"));
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept["at"] = json!(kept["at"].as_u64().unwrap() + 3_600_000);
+        std::fs::write(&file, kept.to_string()).unwrap();
+    }
+    let dispatcher = box_at(home.path(), Answering::new(&[Answers::NotNow]));
+    for id in ["msg_third", "msg_fourth"] { hold(&dispatcher, id, id).await; }
+    let (_, shown) = request(&dispatcher, Method::GET, &format!("kuvo/sessions/{SESSION}/delivery?computer={}", other_key()), json!({})).await;
+    let order: Vec<_> = shown["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(order, ["msg_first", "msg_second", "msg_third", "msg_fourth"]);
 }
 
 /// The receiving box writes the refusal's reason at both its admission and action boundaries.

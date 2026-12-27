@@ -128,6 +128,18 @@ pub struct PrimaryBot {
     pub ready: bool,
 }
 
+/// How the setup stands about its Chief, for one that isn't listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PrimaryDecision {
+    /// It has none, or this computer can't say.
+    #[default]
+    None,
+    /// None yet: it gets one once the first run is had.
+    AfterWelcome,
+    /// The setup's Chief, by its id, wherever it lives.
+    Named(String),
+}
+
 /// Your personalities as they change (`SetupHandle::personality_changes`).
 pub struct PersonalityChanges {
     views: watch::Receiver<View>,
@@ -181,6 +193,10 @@ impl SetupHandle {
     /// The Chief this computer is to make, or made: see `PrimaryBot`.
     pub fn primary_bot(&self) -> Option<PrimaryBot> {
         self.views.borrow().primary_bot.clone()
+    }
+
+    pub fn primary_decision(&self) -> PrimaryDecision {
+        self.views.borrow().primary_decision.clone()
     }
 
     pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
@@ -577,6 +593,7 @@ pub(crate) struct View {
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
     primary_bot: Option<PrimaryBot>,
+    primary_decision: PrimaryDecision,
 }
 
 pub(crate) struct Request {
@@ -731,6 +748,8 @@ struct Owner {
     forwarded_handover: Option<Handover>,
     next: Option<Instant>,
     next_edits: Option<Instant>,
+    /// The last edit told to the main computer, by its turn (`flush_edits`).
+    edits_told: (i64, String),
     next_digest: Instant,
     // The last complete inventory from each sender. Only an exact heartbeat
     // match can replay it through the ordinary document comparison.

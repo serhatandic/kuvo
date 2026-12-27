@@ -324,18 +324,62 @@ impl Native {
         let session = &part.conversation;
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changes = source.message_changes().ok_or(GroupChatError::Unsupported)?;
-        let prompt = task_prompt(part)?;
-        // Its conversation can have other work first.
-        while !source.has_message(session, &prompt).await? {
-            changes.changed().await.map_err(|_| GroupChatError::Missing)?;
+        let mut prompt = task_prompt(part)?;
+        for cuts in 1.. {
+            // Its conversation can have other work first.
+            while !source.has_message(session, &prompt).await? {
+                changes.changed().await.map_err(|_| GroupChatError::Missing)?;
+            }
+            let end = voice::turn_end(&self.engine, session, &prompt).await?;
+            match end.outcome {
+                Settlement::NoReply => return Ok(TaskStatus::Completed),
+                // Nobody meant to stop it, so it's still the same part.
+                Settlement::Cancelled if end.cut && cuts <= CUTS => prompt = self.go_on(part, cuts).await?,
+                Settlement::Cancelled if !end.cut => return Ok(TaskStatus::Cancelled),
+                _ => break,
+            }
         }
-        Ok(match voice::turn_end(&self.engine, session, &prompt, false).await? {
-            Settlement::NoReply => TaskStatus::Completed,
-            Settlement::Cancelled => TaskStatus::Cancelled,
-            Settlement::Failed | Settlement::Unavailable | Settlement::Skipped => TaskStatus::Failed,
-        })
+        Ok(TaskStatus::Failed)
+    }
+
+    /// Has a part whose turn was cut off go on in the next one. Its message has the same id each
+    /// time, so a computer that restarts again meanwhile sends it once.
+    async fn go_on(&self, part: &GroupChatAssignment, cuts: u32) -> Reply<String> {
+        let session = &part.conversation;
+        let id = format!("msg_{}", &digest(&("group_chat-task-cut", part, cuts))?[..36]);
+        loop {
+            let sent = match self.recipient(&part.assignment, session).await {
+                Ok(()) => {
+                    let agents = self.engine.agents_wake_engine().ok_or(GroupChatError::Unsupported)?;
+                    agents
+                        .tell(
+                            session,
+                            BoxMessage {
+                                id: id.clone(),
+                                text: "[Group chat assignment] Your turn on this assignment was cut off before it was done, and nobody meant to stop the work. Go on with it from there, unless you were told otherwise since. See first what you already did, so nothing is done twice.".into(),
+                                from: "Group Chat",
+                                words: "Go on with the part that was cut off",
+                                steer: false,
+                                files: vec![],
+                                metadata: Some(json!({"kuvo":{"groupChatTask":part.task,"groupChatPart":part,"informationOnly":false}})),
+                            },
+                        )
+                        .await
+                        .is_ok()
+                }
+                Err(GroupChatError::Unavailable(_)) => false,
+                Err(error) => return Err(error),
+            };
+            if sent {
+                return Ok(id);
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
     }
 }
+
+/// How often a part whose turn is cut off goes on by itself.
+const CUTS: u32 = 5;
 
 fn answer(reply: Option<MailKind>) -> Reply<()> {
     match reply {

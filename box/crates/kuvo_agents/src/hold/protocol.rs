@@ -7,6 +7,10 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 
 pub type Metadata = Map<String, Value>;
 
+/// What an agent was told at its start: only the holder keeps it, for the next box to connect. It
+/// can be 100 KB, and nothing reads it from the record's file.
+pub const INSTRUCTIONS: &str = "claudeInstructions";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HoldKind {

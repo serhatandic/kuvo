@@ -672,6 +672,30 @@ test("the main that comes after one hears what a removed computer said to that o
 });
 
 // Alone, it says it once and is quiet from then on, whenever the other comes back.
+test("a removed computer never leads, though one that took over still had it in its list", { timeout: 420_000 }, async t => {
+  const { studio, lab, spare, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab", "Spare"] });
+  await studio.start();
+  await studio.removes(lab, false);
+  await until(() => leases.removals.get(id)?.[lab.key], "Studio left nothing for Lab", 60_000, 250);
+  await studio.process.stop();
+  await spare.leads(2);
+  const from = leases.calls.length;
+  await until(() => askedOf(leases, spare, from).some(call => call.action === "renew"), "Spare never renewed", 60_000, 250);
+  await spare.process.stop();
+  // Lab is back with nobody else there, and Spare's lease ended long ago.
+  leases.advance(400_000);
+  const asked = leases.calls.length;
+  await lab.start();
+  await until(() => askedOf(leases, lab, asked).length >= 4, "Lab never asked who leads", 120_000, 250);
+  assert.deepEqual([holder(), lab.link().setup.role], [spare.key, "member"], "Lab leads");
+  await studio.start();
+  await spare.start();
+  await until(() => studio.follows(spare, 2) && spare.knowsOf(lab), "Spare never heard that Lab was removed", 120_000, 250);
+  await until(() => lab.link().setup.role === "primary" && lab.link().setup.id !== id, "Lab never let go", 120_000, 250);
+  await studio.writes("Saved from Studio");
+  for (const each of [studio, spare]) await each.has("Saved from Studio");
+});
+
 test("a lost main computer is erased as it comes back, by the only one that's left, which says nothing more until somebody looks", {
   skip: process.platform === "win32", timeout: 420_000,
 }, async t => {
@@ -797,6 +821,10 @@ test("computers on an earlier Kuvo are removed and remove others as before, and 
 
   // Studio is off as the last one, updated by now, removes it, and is on an earlier Kuvo as it's back.
   await spare.process.stop();
+  // (Beta.104 stays connected for ten minutes after an erase, as the erased one may ask once more. They're over here.)
+  const { removalsUnheard = {}, ...later } = spare.link();
+  assert.ok(Object.entries(removalsUnheard).every(([key, until]) => key === lab.key && until < Date.now() + 10 * 60_000), JSON.stringify(removalsUnheard));
+  seedEarlierSetup(path.join(spare.box.home, "run/link.json"), later);
   await spare.start();
   await until(() => spare.removes(studio, true).then(() => true, () => false), "Spare couldn't remove Studio", 90_000, 2000);
   await until(() => leases.removals.get(id)?.[studio.key], "Spare left nothing for Studio", 60_000, 250);
@@ -805,7 +833,9 @@ test("computers on an earlier Kuvo are removed and remove others as before, and 
   await studio.start(earlier);
   await pause(30_000);
   assert.equal(fs.readFileSync(studio.work, "utf8"), "keep this work");
-  assert.deepEqual([askedOf(leases, spare).length, relay.connections().open <= 1], [quiet, true], "Spare says something by itself");
+  const whose = relay.connections().whose.map(address => address === null ? "nobody" : address.equals(spare.address) ? "Spare" : address.equals(studio.address) ? "Studio" : "another");
+  t.diagnostic(`connected to the relay: ${whose.join(", ")}`);
+  assert.deepEqual([askedOf(leases, spare).length, whose.filter(name => name !== "Studio")], [quiet, []], "Spare says something by itself");
   await studio.process.stop();
   await studio.start();
   await until(() => !fs.existsSync(studio.work), "Studio was never erased", 60_000, 250);

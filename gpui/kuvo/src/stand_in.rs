@@ -78,6 +78,8 @@ pub struct Seen {
 /// What a conversation's follower follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Followed {
+    ProjectStarts,
+    ProjectChoices,
     Wakes,
     Outputs,
     OutputPictures,
@@ -105,6 +107,8 @@ struct State {
     /// What it says of removing Kuvo from its computer (`kuvo/removal`, #5111), and whether a
     /// removal was asked: none, it doesn't describe one.
     removal: Option<Value>,
+    project_starts: HashMap<String, Value>,
+    project_refusal: Option<u16>,
     removal_asked: Option<Value>,
     /// It stands in for a box on another computer.
     elsewhere: bool,
@@ -1939,6 +1943,11 @@ impl StandIn {
         state.sync_bots();
     }
 
+    /// No Chief yet: the box says it's still being made (`with_chief` makes it).
+    pub fn chief_coming(&self) {
+        self.state().bots.primary_coming = true;
+    }
+
     /// Chief as the box keeps it, changed (a sign-in, a step done); those following hear it.
     pub fn set_chief(&self, change: impl FnOnce(&mut bots::Primary)) {
         let mut state = self.state();
@@ -2632,6 +2641,11 @@ impl StandIn {
         let mut state = self.state();
         state.browser.pages = pages.clone();
         state.browser.say(browser::fact("Kuvo.pages", &pages));
+    }
+
+    /// What waited on the person for a page (`id`) is over: its open socket says so.
+    pub fn browser_ask_closed(&self, id: &str) {
+        self.state().browser.say(browser::fact("Kuvo.askClosed", &json!({ "id": id })));
     }
 
     /// A page's size is now `viewport` (`{targetId, width, height, scale, by}`): its open socket says so.
@@ -3643,6 +3657,26 @@ impl StandIn {
     }
 }
 
+/// A step only the person can do on a page of its browser (`page`: its tab), as the box words it.
+pub fn page_step(id: &str, page: &str) -> Value {
+    let choice = |answer: &str, title: &str| json!({ "answer": answer, "title": title, "named": null, "placeholder": null, "help": null, "spoken": null });
+    json!({
+        "id": id, "kind": "permission", "keys": { "return": "once" }, "session": "ses_limits", "title": "Do one step on bank.example",
+        "message": "Approve the transfer in the security check", "command": null, "files": [], "resources": [],
+        "choices": [choice("once", "Done"), choice("reject", "I Can’t Now")],
+        "shown": { "about": "page", "why": "Approve the transfer in the security check", "page": page }
+    })
+}
+
+/// A code only the person has, for a page of its browser, as the box words it.
+pub fn page_code(page: &str) -> Value {
+    json!({
+        "kind": "browser", "id": "browser_code", "session": "ses_limits", "title": "Enter the code bank.example sent you",
+        "shown": { "about": "page", "yes": "Enter Code", "no": "I Can’t Now", "note": "The code goes into the page, not the chat.", "page": page },
+        "questions": [{ "key": "code", "question": "Code", "masked": false, "multiple": false, "required": true, "custom": true }]
+    })
+}
+
 /// A permission waiting in the rate limits' conversation: to install Redis's client.
 pub fn redis_permission() -> Value {
     json!({
@@ -4358,6 +4392,16 @@ impl State {
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
+            Followed::ProjectStarts => {
+                let mut value = self.project_starts.get(session).cloned().unwrap_or_else(|| json!({
+                    "folder":session, "agents":[], "entries":[], "asks":false, "held":false, "followsFurther":false
+                }));
+                let entries = value.as_object_mut().unwrap().remove("entries").unwrap();
+                value["changed"] = entries;
+                value["gone"] = json!([]);
+                value
+            }
+            Followed::ProjectChoices => json!({"changed":[], "gone":[]}),
             Followed::Wakes => self.wake_schedule(session),
             Followed::Outputs => self.outputs_of(session, false, None),
             Followed::OutputPictures => self.outputs_of(session, true, None),
@@ -4817,6 +4861,13 @@ fn model_name(model: &Value) -> Option<String> {
 }
 
 impl StandIn {
+    /// Set the folder's next full snapshot. A change made on disk can precede its notification.
+    pub fn project_starts(&self, project: Value, refuse: Option<u16>) {
+        let mut state = self.state();
+        state.project_starts.insert(project["folder"].as_str().unwrap().to_owned(), project);
+        state.project_refusal = refuse;
+    }
+
     fn route(&self, request: &Request) -> Result<Response> {
         let path = request.path.as_str();
         let route = request.route();
@@ -4824,6 +4875,28 @@ impl StandIn {
         let mut state = self.state();
         state.seen.push(Seen { method: method.into(), path: path.into(), body: request.body.clone() });
         let segments: Vec<&str> = route.split('/').collect();
+        if route == "kuvo/project-starts" && method == "POST" {
+            if let Some(status) = state.project_refusal.take() {
+                return answer(status, json!({"message":"Couldn’t save your answer."}));
+            }
+            let body = request.body.as_ref().unwrap();
+            let folder = body["folder"].as_str().unwrap();
+            let Some(mut now) = state.project_starts.get(folder).cloned() else {
+                return answer(404, json!({"message":"That folder is gone."}));
+            };
+            for reply in body["answers"].as_array().unwrap() {
+                let Some(entry) = now["entries"].as_array_mut().unwrap().iter_mut().find(|e| e["digest"] == reply["digest"]) else {
+                    return answer(409, json!({"message":"The project changed."}));
+                };
+                entry["state"] = reply["answer"].clone();
+                entry["new"] = false.into();
+            }
+            now["asks"] = now["entries"].as_array().unwrap().iter().any(|e| e["state"] == "undecided" && e["asks"] == true).into();
+            now["held"] = now["entries"].as_array().unwrap().iter().any(|e| e["state"] != "yes" && e["asks"] == true).into();
+            state.project_starts.insert(folder.to_owned(), now.clone());
+            state.told(folder, Followed::ProjectStarts);
+            return answer(200, now);
+        }
         if route == "kuvo/removal" && let Some(sheet) = state.removal.clone() {
             return match method {
                 "POST" => {
@@ -6949,7 +7022,10 @@ impl StandIn {
             return Ok(Stream { status: 404, content_type: Some("application/json".into()), reader: Box::new(std::io::Cursor::new(json!({ "message": "Not found." }).to_string().into_bytes())), closer: Closer::nothing() });
         }
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
+        let folder = query(&request.path, "folder").map(decoded);
         let followed = match parts.as_slice() {
+            ["kuvo", "project-starts", "events"] => folder.as_deref().map(|folder| (folder,Followed::ProjectStarts)),
+            ["kuvo", "project-starts", "saved", "events"] => Some(("",Followed::ProjectChoices)),
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
             ["kuvo", "sessions", session, "suggestion", "events"] => Some((*session, Followed::Suggestion)),
             ["kuvo", "sessions", session, "queue" | "delivery", "events"] => Some((*session, Followed::Queue)),

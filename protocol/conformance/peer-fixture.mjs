@@ -56,7 +56,8 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
   adjustMembership(shared.membershipAndAccess.value);
   const checkpoint = main.signed("setup-checkpoint", { id, shared, archives: [] });
   const hash = createHash("sha256").update(checkpoint.d).digest("base64url");
-  const save = (file, value) => write(path.join(home, file), JSON.stringify(value));
+  const save = (file, value) => file === "run/link.json" ? seedEarlierSetup(path.join(home, file), value)
+    : write(path.join(home, file), JSON.stringify(value));
   save("folder-version.json", { version: 23 });
   save("run/setup-checkpoints/" + hash + ".json", checkpoint);
   seedEarlierSetup(path.join(home, "run/link.json"), {

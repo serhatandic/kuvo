@@ -3911,6 +3911,27 @@ fn a_long_related_title_stays_inside_its_column(cx: &mut TestAppContext) {
     }
 }
 
+/// However many lines an item's title takes, all of it is there, from its first word: in a narrow
+/// window its page scrolls, and the title doesn't.
+#[gpui::test]
+fn a_long_title_is_whole_in_a_narrow_window(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let long = "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes ".repeat(4);
+    stand_in.work_item_fixture("wqi_244", json!({ "title": long.trim() }), None);
+    let (_, _, cx) = queue(cx, &stand_in);
+    cx.simulate_resize(size(px(760.), px(900.)));
+    cx.run_until_parked();
+    click(cx, "item-wqi_244");
+    let title = bounds(cx, "item-title").unwrap();
+    // Typed at its very top left, a word is the title's first.
+    cx.simulate_click(title.origin + gpui::point(px(2.), px(6.)), Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_input("Again: ");
+    keys(cx, "cmd-enter");
+    let saved = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_244").remove(0)["title"].clone();
+    assert!(saved.as_str().unwrap().starts_with("Again: Switching to Rust"), "{saved}");
+}
+
 /// An item's title starts level with "Properties" beside it, with no number over it (the bar
 /// above says it), short or wrapped over lines; narrow, the column goes under and the title stays first.
 #[gpui::test]

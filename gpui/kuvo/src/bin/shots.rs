@@ -40,6 +40,8 @@ mod usage_card;
 mod plan_caps;
 
 /// The bots and group chats pinned on top of the list, in every state (`pins-*`).
+#[path = "shots/group_faces.rs"]
+mod group_faces;
 #[path = "shots/pins.rs"]
 mod pins;
 
@@ -75,6 +77,8 @@ mod every_account;
 mod everywhere;
 #[path = "shots/updates.rs"]
 mod every_updates;
+#[path = "shots/project_starts.rs"]
+mod project_starts;
 #[path = "shots/permissions.rs"]
 mod every_permission;
 #[path = "shots/own.rs"]
@@ -1001,6 +1005,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-why", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-code", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-open", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-folded", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-several", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-code", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-code-open", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-gone", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-narrow", width: 640., height: 760., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-narrow-open", width: 640., height: 760., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-away", width: 1340., height: 840., session: Some("ses_releases"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-step", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-away", width: 1280., height: 820., session: Some("ses_releases"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-taken-back", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2524,6 +2538,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pins-bots-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-one-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-narrow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    // One alone on top, in the middle: at each width, with a long name, with group chats below, another dragged beside it.
+    Screen { slug: "pins-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-smallest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-wide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-strip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-long-name", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-group-chats", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-dragging", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-then-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     // The + over the list, pressed.
     Screen { slug: "bots-add-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
@@ -5357,6 +5380,17 @@ fn panel_file_unknown(workspace: &mut Workspace, window: &mut Window, cx: &mut C
     panel_preview(workspace, "archive.bin", false, window, cx);
 }
 
+/// A made-up page with a security check on it: a heading, two lines and a button, as plain blocks.
+fn asked_page_picture(width: u32, height: u32) -> image::RgbImage {
+    let mut picture = image::RgbImage::from_pixel(width, height, image::Rgb([250, 250, 250]));
+    for (x, y, w, h, color) in [(60, 90, 220, 22, [40, 44, 52]), (60, 130, 360, 10, [170, 174, 182]), (60, 150, 300, 10, [170, 174, 182]), (60, 200, 360, 120, [232, 234, 240]), (60, 350, 150, 38, [52, 96, 200])] {
+        for (px, py) in (x..x + w).flat_map(|px| (y..y + h).map(move |py| (px, py))) {
+            if px < width && py < height { picture.put_pixel(px, py, image::Rgb(color)); }
+        }
+    }
+    picture
+}
+
 /// Another computer's browser, live (its page's picture comes after it opens).
 fn panel_browser(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Browser(0), cx);
@@ -6980,6 +7014,10 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-allow-unknown", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| permissions.known = false) },
     FirstRunScreen { slug: "first-run-allowed", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| (permissions.screen_recording, permissions.accessibility, permissions.full_disk_access) = (true, true, true)) },
     // Done: the window's own landing view, with its usual session default.
+    // Its end leads to Chief's conversation: still being made, then there.
+    FirstRunScreen { slug: "first-run-chief-coming", scenario: Scenario::Nothing, size: (1280., 820.), before: StandIn::chief_coming, then: past_welcome, after: nothing_before },
+    FirstRunScreen { slug: "first-run-chief", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| stand_in.with_chief(false), then: past_welcome, after: nothing_before },
+    FirstRunScreen { slug: "first-run-chief-coming-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: StandIn::chief_coming, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
 ];
@@ -7032,6 +7070,12 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
             cx.run_until_parked();
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
+            if screen.slug.starts_with("first-run-chief-coming") {
+                // ("Loading…" is quiet its first moment, on the wall's clock: drawn past it.)
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             let image = cx.capture_screenshot(any)?;
             let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
             image.save(out.join(&name))?;
@@ -7184,13 +7228,13 @@ macro_rules! setup_screens {
 }
 
 fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
-    SCREENS.iter().filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
+    SCREENS.iter().chain(project_starts::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
 }
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1515);
-    for screen in SCREENS {
+    assert_eq!(screens(&[]).count(), 1528 + project_starts::SCREENS.len());
+    for screen in SCREENS.iter().chain(project_starts::SCREENS) {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
         assert!(std::ptr::eq(found.next().unwrap(), screen), "{}", screen.slug);
@@ -7313,13 +7357,13 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" | "p1-cloud-wide" => 420.,
-                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" | "queue-item-long-title-narrow" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "pins-alone-strip" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -7327,6 +7371,13 @@ fn main() -> anyhow::Result<()> {
             // (After your settings are read: the theme named, for light and dark.)
             cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else if screen.slug == "column-first-day" { column::first_day(NOW) } else { StandIn::at(Replies::Never, NOW) };
+            if screen.slug.starts_with("project-starts-") {
+                project_starts::fill(&stand_in);
+                if screen.slug.starts_with("project-starts-away") {
+                    stand_in.share_setup_lists();
+                    project_starts::fill(&stand_in.peer_box("key_devbox").unwrap());
+                }
+            }
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
             // (Kept to print on into the running-output screens' command.)
@@ -8054,6 +8105,26 @@ fn main() -> anyhow::Result<()> {
                 ask["shown"] = serde_json::json!({ "title": ask["title"], "line": "In Fix the upload tests: Codex says: “The tests need a fresh database”", "about": "command", "waits": true,
                     "from": { "name": "Codex", "provider": "codex-cli" }, "in": { "session": "ses_api", "title": "Fix the upload tests" } });
                 stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            // A step or a code on a page of its browser, which opens beside the chat.
+            _ if screen.slug.starts_with("asked-page") => {
+                use kuvo::stand_in::{page_code, page_step};
+                let page = |id: &str, url: &str, title: &str| serde_json::json!({ "targetId": id, "url": url, "title": title, "loading": false, "canGoBack": false, "canGoForward": false, "working": false });
+                let asks = match screen.slug {
+                    "asked-page-several" => vec![page_step("step", "P"), page_code("P")],
+                    "asked-page-gone" => vec![page_step("step", "GONE")],
+                    code if code.starts_with("asked-page-code") => vec![page_code("P")],
+                    _ => vec![page_step("step", "P")],
+                };
+                if screen.slug == "asked-page-away" {
+                    stand_in.share_setup_lists();
+                    stand_in.peer_box("key_devbox").expect("devbox").set_asks("ses_releases", asks);
+                } else {
+                    stand_in.set_elsewhere(true);
+                    stand_in.browser_overview();
+                    stand_in.browser_pages(serde_json::json!({ "active": "N", "pages": [page("N", "https://news.example/", "News"), page("P", "https://bank.example/transfer/check", "Security check")] }));
+                    stand_in.set_asks("ses_limits", asks);
+                }
             },
             "asking-step" => {
                 let mut ask = kuvo::stand_in::redis_permission();
@@ -9114,6 +9185,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(view) = workspace.conversation() {
                         let card = view.read(cx).asks().clone();
+                        if let Some(scene) = screen.slug.strip_prefix("project-starts-") {
+                            project_starts::draw(&card, scene, cx);
+                        }
                         if screen.slug == "asking-failed" {
                             agents.set_down(true);
                         }
@@ -9142,7 +9216,7 @@ fn main() -> anyhow::Result<()> {
                             view.update(cx, |view, cx| view.change_answer("msg_ask_a", window, cx));
                         }
                         // (It asked, then its computer went away.)
-                        if screen.slug == "asking-away" {
+                        if matches!(screen.slug, "asking-away" | "asked-page-away") || screen.slug.starts_with("project-starts-away") {
                             agents.peer_box("key_devbox").expect("devbox").set_down(true);
                             agents.setup_away("key_devbox", NOW - 23. * 60_000., false);
                             let nearest = workspace.client().clone();
@@ -9174,6 +9248,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(panel) = screen.panel {
                         panel(workspace, window, cx);
+                        if let Some(state) = screen.slug.strip_prefix("project-starts-settings-") {
+                            project_starts::permission_state(workspace, state, cx);
+                        }
                     }
                 });
             })?;
@@ -9404,6 +9481,23 @@ fn main() -> anyhow::Result<()> {
                     printing.set_running("ses_dark", false);
                     read_again(&mut cx)?;
                 }
+            }
+            if screen.slug.starts_with("asked-page-") && screen.slug.ends_with("-open") || matches!(screen.slug, "asked-page-folded" | "asked-page-gone") {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().expect("the conversation").read(cx).asks().clone();
+                    card.update(cx, |card, cx| {
+                        card.open_page(window, cx);
+                        if screen.slug.ends_with("-folded") { card.fold(cx); }
+                    });
+                })?;
+                cx.run_until_parked();
+                let (width, height) = (480, 700);
+                let picture = asked_page_picture(width, height);
+                let mut jpeg = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&picture).expect("a picture");
+                shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": width, "height": height, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                cx.run_until_parked();
             }
             if screen.slug == "panel-browser-tabs" {
                 use base64::Engine as _;
@@ -10070,6 +10164,23 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 println!("{}: a frame in {:?}", screen.slug, started.elapsed());
             }
+            if screen.slug.starts_with("project-starts-focus") {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().unwrap().read(cx).asks().clone();
+                    card.update(cx, |card, cx| card.open(window, cx));
+                })?;
+                cx.run_until_parked();
+                // The fold control, then Keep Off.
+                for _ in 0..2 {
+                    cx.update_window(any, |_, window, cx| {
+                        let keystroke = gpui::Keystroke::parse("tab").unwrap();
+                        window.dispatch_keystroke(keystroke.clone(), cx);
+                        mouse(window, cx, gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                    })?;
+                    cx.run_until_parked();
+                }
+            }
             if screen.slug == "chrome-menu" || screen.slug == "chrome-maximized" {
                 cx.update_window(any, |_, window, cx| {
                     if screen.slug == "chrome-menu" {
@@ -10142,7 +10253,7 @@ fn main() -> anyhow::Result<()> {
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
-    group_faces_shots(&mut cx, &only, &out)?;
+    group_faces::shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {
         drifted.push(("first run, launch, home, dots, pieces or group faces", later));
@@ -10163,47 +10274,6 @@ fn stopped_on_drift(drifted: &[(&str, Vec<String>)]) -> anyhow::Result<()> {
         }
     }
     anyhow::bail!("{} drew what the box can't send: the stand-in has drifted from the box", if drifted.len() == 1 { "A screen".to_owned() } else { format!("{} screens", drifted.len()) })
-}
-
-/// Group chats' faces in the Bots sidebar (`faces1128-groups`): chats of 3 bots (unread), 2 and
-/// 5 (one on another computer), in light and dark.
-fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    let slug = "faces1128-groups";
-    if !only.is_empty() && !only.iter().any(|wanted| wanted == slug) {
-        return Ok(());
-    }
-    for appearance in [Appearance::Light, Appearance::Dark] {
-        cx.update(|cx| {
-            Theme::set_appearance(appearance, cx);
-            use kuvo::yours::{Change, change};
-            change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
-            change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
-        });
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.set_usage_sample(UsageSample::Cards);
-        let client = BoxClient::new(stand_in);
-        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
-        let any = window.into();
-        cx.update_window(any, |root, window, cx| {
-            let workspace = root.downcast::<Workspace>().expect("the workspace");
-            workspace.update(cx, |workspace, cx| {
-                workspace.set_now(NOW, cx);
-                workspace.read_at_once(cx);
-                pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
-            });
-        })?;
-        cx.run_until_parked();
-        cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
-        cx.update_window(any, |_, window, _| window.refresh())?;
-        cx.run_until_parked();
-        let image = cx.capture_screenshot(any)?;
-        let name = format!("{slug}-{}.png", appearance.slug());
-        image.save(out.join(&name))?;
-        println!("{name}: {}x{}", image.width(), image.height());
-        cx.update_window(any, |_, window, _| window.remove_window())?;
-        cx.run_until_parked();
-    }
-    Ok(())
 }
 
 /// The quiet dots (`dots1127-*`): the sidebar's foot with a grey dot, a blue dot and none; the Bots list;

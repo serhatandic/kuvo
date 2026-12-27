@@ -153,11 +153,13 @@ fn valid_copy_hash(hash: &str) -> bool {
 
 fn kinds_kept_whole(kind: Kind) -> bool { matches!(kind, Kind::Memory | Kind::Skill) }
 
-/// Whether its last copy goes some time after its file did.
-fn goes_with_its_file(artifact: &Artifact) -> bool {
+/// Whether it goes some time after its file did.
+fn goes_with_its_file(artifact: &ArtifactHeader) -> bool {
     artifact.pinned.is_none() && artifact.shown.is_none() && !kinds_kept_whole(artifact.kind)
-        && artifact.versions.iter().any(|version| version.kept)
 }
+
+/// So many files at once, with what else needs the store in between.
+const AT_ONCE: usize = 200;
 
 impl ArtifactStore {
     pub fn open(root: impl AsRef<Path>, options: StoreOptions) -> Result<Self, StoreError> {
@@ -428,13 +430,18 @@ impl ArtifactStore {
         let Some(inner) = self.history() else { return Ok(Vec::new()) };
         let files = inner.lock().unwrap().artifacts.go_with_their_file()?;
         // (Looked at without holding the store: a file may be on a slow disk.)
-        let seen = files.into_iter().map(|(id, path, gone)| (id, is_gone(Path::new(&path)), gone)).collect();
-        inner.lock().unwrap().note_gone(seen)
+        let long_ago = inner.lock().unwrap().kept_since();
+        let seen: Vec<_> = files.into_iter().map(|(id, path, gone)| (id, is_gone(Path::new(&path)), gone))
+            .filter(|(_, gone, since)| *gone != since.is_some() || since.as_ref().is_some_and(|since| *since <= long_ago)).collect();
+        let mut due = Vec::new();
+        for seen in seen.chunks(AT_ONCE) { due.extend(inner.lock().unwrap().note_gone(seen)?); }
+        Ok(due)
     }
-    /// Clears what's kept of the files in `due`, but for those `named` in a conversation.
+    /// Forgets the files in `due`, but for those `named` in a conversation.
     pub(super) fn clear_gone(&self, due: &[Due], named: &BTreeSet<String>) -> Result<(), StoreError> {
         let inner = self.inner()?;
-        for file in due { inner.lock().unwrap().clear_gone(&file.id, named.contains(&file.id))?; }
+        for due in due.chunks(AT_ONCE) { inner.lock().unwrap().clear_gone(due, named)?; }
+        if !due.is_empty() { inner.lock().unwrap().artifacts.forget_scopes()?; }
         Ok(())
     }
     pub async fn image_preview(&self, id: &str, n: u64) -> Option<Option<Vec<u8>>> {

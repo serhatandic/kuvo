@@ -24,6 +24,7 @@ mod installed_app;
 mod pins;
 mod project_place;
 mod project_removal;
+mod project_starts;
 mod project_remote;
 mod remove_kuvo;
 mod conversation_find;
@@ -122,6 +123,9 @@ fn extend_primary_bot(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         });
         fields.0.to_mut().push(shape::Field {
             name: "primaryOnboardingDone".into(), optional: true, shape: serde_json::from_str(r#""bool""#)?,
+        });
+        fields.0.to_mut().push(shape::Field {
+            name: "primaryComing".into(), optional: true, shape: serde_json::from_str(r#"{"literal":true}"#)?,
         });
         // What a client draws around Chief's conversation: the sign-in in its composer's place
         // (before any coding agent is), its starter words and getting-started checklist.
@@ -354,6 +358,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     project_removal::extend(&mut answers)?;
     project_remote::extend(&mut answers)?;
     project_place::extend(&mut answers)?;
+    project_starts::extend(&mut answers)?;
     remove_kuvo::extend(&mut answers)?;
     installed_app::extend(&mut answers)?;
     queue_edit::extend(&mut answers)?;

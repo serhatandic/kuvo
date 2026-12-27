@@ -216,7 +216,7 @@ impl CommandSource for Waited {
             let mut process = CommandProcess { follows_output: true, ..Default::default() };
             // The shell can end before the tool call does. A cached
             // PID would keep naming it even after that PID was reused.
-            let found = crate::opencode::server::shell_process(&self.home, &self.directory, &shell).await;
+            let found = crate::opencode::server::shell_process(&self.home, &self.directory, &self.step.0, &shell).await;
             if lock(&self.origin).shell.as_ref() != Some(&shell) {
                 return process;
             }

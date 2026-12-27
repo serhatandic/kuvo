@@ -35,6 +35,7 @@ pub mod old_seat;
 pub mod preview;
 mod open_sessions;
 mod opencode_server;
+mod opening;
 mod ownership;
 mod parts;
 pub use parts::parts_metadata;
@@ -129,7 +130,7 @@ pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in, when a
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
 pub use models::{EngineModels, ModelSpeed, OfferedModels, SettingsModel, SignInFiles, is_search_integration};
 pub use notes::NoteEdits;
-pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
+pub use opencode_server::{OpenCodeServer, Opens, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
     ComputerKey, DeviceAccess, OWNER_REQUESTS, OwnedReply, OwnedRequest, OwnerAction, OwnerMail,
     OwnerScope, OwnerWriteHere, PeerReply, SessionOwner, SessionOwnership, SessionWriteForward, Submitter, Unanswered,

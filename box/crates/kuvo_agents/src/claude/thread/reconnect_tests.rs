@@ -175,6 +175,7 @@ async fn turn_under_way(
             directory,
             state: VendorState::new(),
             background: Default::default(),
+            person_waits: Default::default(),
             own_turns: Default::default(),
             completion_inbox: None,
         },

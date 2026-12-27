@@ -344,9 +344,9 @@ impl Workspace {
             self.rings.update(cx, |rings, cx| rings.read_again(cx));
         }
         self.focus_landing = true;
-        // (Then Chief's conversation, where the box has one: see `render`. Its bots are read now
-        // where they weren't yet.)
-        self.chief_after_first_run = true;
+        // (Its bots are read now where they weren't yet.)
+        self.chief_first = true;
+        self.chief_waits = None;
         if let Some(bots) = self.area_view(Area::Bots).cloned()
             && !matches!(bots.read(cx).bots(), Reading::Ready(_))
         {

@@ -14,7 +14,7 @@ import { boxBinary, until } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
+import { leaveToEarlier } from "./setup-store.mjs";
 import { asBeta104, forgetActs, forgetSteps, forgetDeletion, rememberDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveState, saveItems, saveOlderItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
@@ -408,8 +408,7 @@ for (const lost of [false, true]) {
 const beta104 = process.env.KUVO_QUEUE_104;
 /** Has what a computer keeps as beta 104 does: that reads neither its setup nor its queue where this version keeps them. */
 const goBack = (box, ...others) => {
-  const link = path.join(box.home, "run/link.json");
-  seedEarlierSetup(link, readSetup(link));
+  leaveToEarlier(box.home);
   asBeta104(root(box));
   // (Beta 104 doesn't number its mail. Who heard numbers from this computer lets nothing of it in until
   // it says what it is, and asks for what it missed then: that isn't what's counted here.)

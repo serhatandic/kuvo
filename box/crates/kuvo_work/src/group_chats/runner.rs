@@ -643,8 +643,8 @@ mod tests {
         async fn say_as_user(&self, operation: &str, text: &str, mentions: Value) {
             self.send(self.client("send", json!({"operation":operation,"text":text,"mentions":mentions}))).await;
         }
-        async fn settle(&self, outcome: Settlement) {
-            self.send(Command::Settled { key: self.grant().key, outcome, unposted: None }).await;
+        async fn settle(&self, end: impl Into<TurnEnd>) {
+            self.send(Command::Settled { key: self.grant().key, end: end.into(), unposted: None }).await;
         }
         fn prompts(&self) -> usize {
             self.group_chat().outbox.iter().filter(|d| matches!(d.effect, Effect::Prompt(_))).count()
@@ -848,15 +848,86 @@ mod tests {
         s.act("group_chat_pass", json!({})).await;
         s.refused("group_chat_floor",json!({"point":"p","member":{"session":"review"},"question":"Anything else?","needs":[need("b")]})).await;
         let asked = s.prompts();
+        // It gets one more turn by itself.
+        s.settle(Settlement::NoReply).await;
         s.settle(Settlement::NoReply).await;
         s.rests(RestReason::NoAnswer);
         assert!(s.group_chat().results.is_empty());
-        assert_eq!(s.prompts(), asked);
+        assert_eq!(s.prompts(), asked + 1);
         // The person takes it up again. The gap is in the result.
         s.say_as_user("on", "Write it up.", json!([])).await;
         s.act("group_chat_finish", json!({"summary":"No review","decided":[],"open":[]})).await;
         s.closed(EndKind::Open);
         assert_eq!(s.group_chat().result().unwrap().open[0].missing.as_deref(), Some("Reviewer"));
+    }
+
+    const CUT: TurnEnd = TurnEnd { outcome: Settlement::Cancelled, cut: true };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_whose_turns_keep_being_cut_off_isnt_asked_forever() {
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(sources()).await;
+        s.say_as_user("more", "And tags?", json!([])).await;
+        let mut turns = 0;
+        while s.group_chat().grant.is_some() {
+            turns += 1;
+            assert!(turns < 20, "it goes on by itself");
+            s.settle(CUT).await;
+            s.restart().await;
+            if turns == 1 {
+                // What you wrote wasn't answered yet.
+                assert!(s.grant().question.contains("And tags?"), "{}", s.grant().question);
+            }
+        }
+        // (Your message began the count.)
+        assert_eq!(turns, discussion::ALONE + 1);
+        s.rests(RestReason::NoAnswer);
+        // Your own word starts it anew.
+        s.say_as_user("on", "Go on.", json!([])).await;
+        s.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_that_only_says_something_has_the_open_points_once_more() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(sources()).await;
+        // (It came while the leader had a turn already, so there's one for it anyway.)
+        s.say_as_user("how", "How’s it going?", json!([])).await;
+        s.settle(Settlement::NoReply).await;
+        assert!(s.grant().question.contains("How’s it going?") && !s.grant().question.contains("group_chat_pass"));
+        s.act("group_chat_say", json!({"text":"Builder is next."})).await;
+        s.settle(Settlement::NoReply).await;
+        let again = s.grant().question;
+        assert!(!again.contains("How’s it going?") && again.contains("group_chat_pass"), "{again}");
+        // It waits for you: that's a decision, and nothing seems wrong.
+        s.act("group_chat_pass", json!({})).await;
+        s.rests(RestReason::Answered);
+        // With nothing left to discuss, what it says is all there's to do.
+        s.say_as_user("on", "Write it up.", json!([])).await;
+        s.finish().await;
+        s.say_as_user("thanks", "Thanks!", json!([])).await;
+        s.act("group_chat_say", json!({"text":"Gladly."})).await;
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::Answered);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_leader_isnt_asked_again_while_a_check_runs_or_someone_joins() {
+        let s = release().await;
+        s.say_as_user("progress", "How’s it going?", json!([])).await;
+        let turns = s.prompts();
+        s.settle(Settlement::NoReply).await;
+        assert_eq!((s.prompts(), s.group_chat().state), (turns, GroupChatState::WaitingForEvidence));
+
+        let s = Script::new();
+        s.open(json!([])).await;
+        s.plan(json!([{"id":"a","role":"Builder"},{"id":"b","role":"Reviewer"}])).await;
+        s.act("group_chat_add", invites("late", "a")).await;
+        let turns = s.prompts();
+        s.settle(Settlement::NoReply).await;
+        assert_eq!((s.prompts(), s.group_chat().state), (turns, GroupChatState::Discussing));
     }
 
     #[tokio::test(start_paused = true)]
@@ -867,7 +938,7 @@ mod tests {
             s.open(json!([{"session":"review"}])).await;
             s.plan(json!([{"id":"b","role":"Reviewer","essential":true}])).await;
             s.ask("review", &need("b")).await;
-            s.send(Command::Settled { key: s.grant().key, outcome: Settlement::NoReply, unposted: lost(text, why) }).await;
+            s.send(Command::Settled { key: s.grant().key, end: Settlement::NoReply.into(), unposted: lost(text, why) }).await;
             let said = s.group_chat().messages.last().unwrap().text.clone();
             assert!(said.ends_with(&format!("’s answer couldn’t be posted: {why}")), "{said}");
             // The leader's next turn has the answer, also after a restart, and only that turn.
@@ -1376,11 +1447,12 @@ mod tests {
         assert_eq!(led.messages.last().unwrap().text, "You made extra the leader.");
         assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Plan, MemberId::Bot("extra".into())));
         // Its own computer was away and still said it: whoever leads now stays.
-        s.send(Command::Settled { key: old.key.clone(), outcome: Settlement::Failed, unposted: None }).await;
+        s.send(Command::Settled { key: old.key.clone(), end: Settlement::Failed.into(), unposted: None }).await;
         s.send(s.client("lead", json!({"operation":"twice","leader":"lead","waiting":old.key.grant}))).await;
         assert_eq!(s.group_chat().leader, "extra");
 
         // A leader that ended without a word leaves a rest another one can take up.
+        s.settle(Settlement::NoReply).await;
         s.settle(Settlement::NoReply).await;
         s.rests(RestReason::NoAnswer);
         s.send(s.client("lead", json!({"operation":"back","leader":"lead"}))).await;
@@ -1603,7 +1675,7 @@ mod tests {
             assert_eq!((opening.kind, opening.key.prompt.as_str()), (GrantKind::Plan, "home"));
             s.restart().await;
             assert_eq!(s.grant(), opening);
-            let end = Command::Settled { key: opening.key, outcome: Settlement::NoReply, unposted: None };
+            let end = Command::Settled { key: opening.key, end: Settlement::NoReply.into(), unposted: None };
             let lead = MemberId::Bot("lead".into());
             let plan = json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]});
             if here {
@@ -1623,6 +1695,125 @@ mod tests {
                 .filter(|d| matches!(&d.effect, Effect::Prompt(g) if g.kind == GrantKind::Plan && !g.key.opens()))
                 .count();
             assert_eq!(plans, usize::from(!here));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_the_turn_that_opened_the_chat_stops_the_chat_too() {
+        let s = Script::new();
+        s.open(json!([{"session":"review"}])).await;
+        s.settle(Settlement::Cancelled).await;
+        s.rests(RestReason::NoAnswer);
+        assert!(s.group_chat().rest.unwrap().stopped);
+        s.say_as_user("on", "Go on.", json!([])).await;
+        s.plan(sources()).await;
+        s.finish().await;
+    }
+
+    /// The leader names the point again from its own conversation.
+    async fn names_again(s: &Script, turn: &str, sources: Value) {
+        let points = if sources.is_null() { json!([]) } else { json!([{"id":"p","question":"Ready, then?","sources":sources}]) };
+        s.send(own(s, MemberId::Bot("lead".into()), turn, "group_chat_plan", json!({"points":points}))).await;
+        assert_eq!(s.grant().key.member, MemberId::Bot("lead".into()));
+    }
+    /// What can be asked now, as source and stage.
+    fn open_now(s: &Script) -> Vec<(String, Stage)> {
+        rules::eligible(&s.group_chat()).into_iter().map(|need| (need.source, need.stage)).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_point_named_again_keeps_each_answer_with_whoever_gave_it() {
+        let named = |a: &str, b: &str| json!([{"id":a,"role":"Builder","member":{"session":"builder"}},{"id":b,"role":"Reviewer","member":{"session":"review"}}]);
+        let first = [("a", Stage::Propose), ("b", Stage::Gather), ("b", Stage::Propose)].map(|(id, stage)| (id.to_owned(), stage));
+        // The leader left it open who answers, or not. Then the names stay, are swapped or are others.
+        for bound in [true, false] {
+            for (builder, review) in [("a", "b"), ("b", "a"), ("x", "y")] {
+                let s = Script::new();
+                s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+                s.plan(if bound { named("a", "b") } else { sources() }).await;
+                s.ask("builder", &need("a")).await;
+                s.act("group_chat_say", json!({"text":"Done."})).await;
+                names_again(&s, "home2", named(builder, review)).await;
+                let open = open_now(&s);
+                assert_eq!(open.len(), 3, "{bound} {builder}: {open:?}");
+                assert!(!open.contains(&("a".into(), Stage::Gather)));
+                if bound {
+                    assert!(first.iter().all(|need| open.contains(need)), "{builder}: {open:?}");
+                }
+                let review = &s.group_chat().agenda[0].plan.sources.iter().find(|source| source.role == "Reviewer").unwrap().id.clone();
+                s.ask("review", &need(review)).await;
+                s.act("group_chat_say", json!({"text":"It holds."})).await;
+                s.finish().await;
+            }
+        }
+        // Only someone else under the name of one who answered: both count.
+        let s = Script::new();
+        s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+        s.plan(json!([{"id":"a","role":"Builder","essential":true}])).await;
+        s.ask("builder", &need("a")).await;
+        s.act("group_chat_say", json!({"text":"Done."})).await;
+        names_again(&s, "home2", json!([{"id":"a","role":"Reviewer","member":{"session":"review"},"essential":true}])).await;
+        let why = s.refused("group_chat_finish", json!({"summary":"Hold.","decided":[],"open":[]})).await;
+        assert!(why.contains("Reviewer hasn’t been asked"), "{why}");
+        s.ask("review", &need("a_new")).await;
+        s.act("group_chat_say", json!({"text":"It holds."})).await;
+        s.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn someone_new_in_a_point_named_again_is_asked_however_far_it_was() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+        s.plan(json!([{"id":"a","role":"Builder","member":{"session":"builder"}}])).await;
+        s.ask("builder", &need("a")).await;
+        s.act("group_chat_say", json!({"text":"Done."})).await;
+        s.act("group_chat_floor", json!({"point":"p","needs":[],"decision":{"point":"p","text":"Go","why":"Fine","cites":{}}})).await;
+        names_again(&s, "home2", json!([{"id":"a","role":"Builder"},{"id":"c","role":"Reviewer","member":{"session":"review"},"essential":true}])).await;
+        s.ask("review", &need("c")).await;
+        s.act("group_chat_say", json!({"text":"Not yet."})).await;
+        s.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_didnt_answer_can_be_asked_again_once_you_tell_the_leader() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(json!([{"id":"a","role":"Builder","member":{"session":"builder"}}])).await;
+        s.ask("builder", &need("a")).await;
+        s.settle(Settlement::Failed).await;
+        let again = json!({"point":"p","member":{"session":"builder"},"question":"And now?","needs":[need("a")]});
+        assert!(s.refused("group_chat_floor", again).await.contains("didn’t answer"));
+        s.settle(Settlement::NoReply).await;
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::NoAnswer);
+        names_again(&s, "home2", Value::Null).await;
+        s.ask("builder", &need("a")).await;
+        s.act("group_chat_say", json!({"text":"Done."})).await;
+        s.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_to_an_answer_that_was_cut_off_can_still_be_given() {
+        for cut in [true, false] {
+            let s = Script::new();
+            s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+            s.plan(sources()).await;
+            s.ask("review", &need("b")).await;
+            s.act("group_chat_say", json!({"text":"No.","objections":["It loses edits."]})).await;
+            let answer = s.grant().needs.into_iter().find(|n| n.objection.is_some()).unwrap();
+            s.ask("builder", &answer).await;
+            s.act("group_chat_say", json!({"text":"Fixed."})).await;
+            let reply = Need { rebuttal: true, ..answer };
+            s.ask("review", &reply).await;
+            s.settle(if cut { CUT } else { Settlement::NoReply.into() }).await;
+            assert_eq!(s.grant().needs.contains(&reply), cut);
+            let notice = s.group_chat().messages.iter().rev().find(|m| m.kind == MessageKind::Notice).unwrap().text.clone();
+            assert_eq!(notice.contains("cut off"), cut, "{notice}");
+            if cut {
+                s.ask("review", &reply).await;
+                s.act("group_chat_pass", json!({})).await;
+            }
+            s.finish().await;
         }
     }
 
@@ -1654,6 +1845,7 @@ mod tests {
         s.plan(sources()).await;
         s.settle(Settlement::Cancelled).await;
         s.rests(RestReason::NoAnswer);
+        assert!(s.group_chat().rest.unwrap().stopped);
         s.send(s.client("lead", json!({"operation":"lead","leader":"ops"}))).await;
         assert_eq!(s.grant().key.member, MemberId::Bot("ops".into()));
     }
@@ -1880,6 +2072,7 @@ mod tests {
         // It allows a new plan, and the leader's own words wake nobody.
         s.act("group_chat_plan", json!({"scopeMessage":said.sequence,"points":[{"id":"promo","question":"Announce it?","sources":[]}]})).await;
         s.settle(Settlement::NoReply).await;
+        s.settle(Settlement::NoReply).await;
         s.rests(RestReason::NoAnswer);
         s.send(own(&s, lead(), "home2", "group_chat_say", json!({"text":"I’ll announce it."}))).await;
         s.rests(RestReason::NoAnswer);
@@ -1951,7 +2144,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_silent_plan_choice_or_result_rests_with_one_reason_and_asks_nobody_again() {
+    async fn a_silent_plan_choice_or_result_has_one_more_turn_and_rests_with_one_reason() {
         for step in ["plan", "choose", "record"] {
             let mut s = Script::new();
             s.open(json!([{"session":"builder"}])).await;
@@ -1965,10 +2158,8 @@ mod tests {
                 }
                 assert_eq!(s.grant().kind, GrantKind::Record);
             }
-            if step == "plan" {
-                // Only the turn that opened the chat has a second try.
-                s.settle(Settlement::NoReply).await;
-            }
+            // (For a plan it's the one after the turn that opened the chat.)
+            s.settle(Settlement::NoReply).await;
             let asked = s.prompts();
             s.settle(Settlement::NoReply).await;
             s.rests(RestReason::NoAnswer);
@@ -2002,7 +2193,7 @@ mod tests {
         s.ask("builder", &need("b")).await;
         s.send(Command::Settled {
             key: grant.key,
-            outcome: Settlement::Failed,
+            end: Settlement::Failed.into(),
             unposted: None,
         })
         .await;
@@ -2034,7 +2225,7 @@ mod tests {
         let mut chat = discussion::new(s.key.clone(), &create, s.now).unwrap();
         chat.purpose = Some("Ship it".into());
         chat.state = GroupChatState::Resting;
-        chat.rest = Some(Rest { reason: RestReason::Answered, at: 1, member: None });
+        chat.rest = Some(Rest { reason: RestReason::Answered, at: 1, member: None, stopped: false });
         chat.members = vec![bot("far", Admission::Pending), bot("gone", Admission::Failed)];
         chat.revision = 1;
         store::Store::new(s.home.path()).save(&chat, None).unwrap();
@@ -2123,7 +2314,7 @@ mod tests {
             }
             let before = s.group_chat();
             if let Some(key) = turn {
-                s.send(Command::Settled { key, outcome: Settlement::NoReply, unposted: None }).await;
+                s.send(Command::Settled { key, end: Settlement::NoReply.into(), unposted: None }).await;
             }
             assert_eq!(s.group_chat(), before);
             // Deleted again, from here or another app.

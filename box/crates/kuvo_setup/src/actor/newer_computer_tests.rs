@@ -1,6 +1,6 @@
 //! A setup whose main runs a later release that shares more than this one writes.
 use super::{marketplace_replication_tests::pair, *};
-use crate::{SetupRuntime, model::{Entry, Link}};
+use crate::{SetupRuntime, auto_archive, edits, model::{Entry, Link}};
 
 const KIND: SharedKind = SharedKind::VaultCatalog;
 
@@ -141,4 +141,126 @@ async fn an_import_leaves_the_last_256_vault_outcomes_and_every_other_one() {
     assert!(!kept.contains_key(&operation("vault", 43)));
     assert!(kept.contains_key(&operation("vault", 44)));
     task.abort();
+}
+
+/// A main with `room` bytes left of what may be shared, and a member that turned `auto_archive::MERGED`
+/// on offline: the main has changed `auto_archive::DAYS` since.
+async fn nearly_full(root: &std::path::Path, room: usize) -> (Owner, Owner, edits::Outgoing) {
+    let (main, member) = pair(root).await;
+    let ((mut main, _), (mut member, _)) = (main.owner(None).unwrap(), member.owner(None).unwrap());
+    main.lease.hold(&main.link);
+    change(&mut main, json!({auto_archive::DAYS: 90})).await;
+    let doc = replica(&main.link, &main.own().unwrap().seed);
+    member.take_from_main(doc).await.unwrap();
+    let offline = made(&member, json!({auto_archive::MERGED: true}));
+    change(&mut main, json!({auto_archive::DAYS: 7})).await;
+    let shared = serde_json::to_vec(&main.link.shared).unwrap().len();
+    let mut link = main.link.clone();
+    link.shared.insert(KIND, entry(json!("")));
+    let empty = serde_json::to_vec(&link.shared).unwrap().len() - shared;
+    link.shared.insert(KIND, entry(json!("x".repeat(documents::MAX_BYTES / 3 - shared - empty - room))));
+    main.commit(link).await.unwrap();
+    (main, member, offline)
+}
+
+fn made(on: &Owner, fields: Value) -> edits::Outgoing {
+    let view = edits::view(&on.files, &on.link, DISPLAY, false).unwrap();
+    let edit = edits::Edit::read(json!({
+        "ref": DISPLAY, "operation": crate::choices::operation().unwrap(), "baseRevision": view["revision"], "fields": fields,
+    })).unwrap();
+    edits::Outgoing::stage(&on.files, &on.link, &on.own().unwrap().public, edit, edits::Submitter::Computer).unwrap()
+}
+
+async fn change(main: &mut Owner, fields: Value) {
+    let mut edit = made(main, fields);
+    main.deliver_edit(&mut edit).await.unwrap();
+    assert_eq!(edit.receipt["status"], "committed", "{}", edit.receipt);
+}
+
+const DISPLAY: edits::Target = edits::Target { kind: SharedKind::SetupUsageDisplay };
+
+/// How long chats stay, and whether merged ones go: as this computer has them.
+fn stay(on: &Owner) -> [Value; 2] {
+    let units = &on.link.value(DISPLAY.kind).unwrap()["units"];
+    [auto_archive::DAYS, auto_archive::MERGED].map(|unit| units[unit]["value"].clone())
+}
+
+/// The revisions the main still knows of what the setting was.
+fn earlier(link: &Link) -> Vec<String> {
+    let versions = &link.shared[&DISPLAY.kind].offline_edits.as_ref().unwrap()["versions"];
+    versions.as_array().unwrap().iter().map(|version| version["revision"].as_str().unwrap().to_owned()).collect()
+}
+
+/// What's shared is full: the change is made all the same, in the place of what the setting was before.
+/// An edit made offline over one of those changes nothing, on any computer.
+#[tokio::test]
+async fn a_change_that_doesnt_fit_takes_the_place_of_the_oldest_earlier_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, mut member, mut offline) = nearly_full(root.path(), 40).await;
+    let base = offline.queued_edit.as_ref().unwrap().edit.base_revision.clone();
+    for days in [14, 30, 90, 14] {
+        assert!(earlier(&main.link).len() < 8, "none goes for being one of too many");
+        change(&mut main, json!({auto_archive::DAYS: days})).await;
+        assert!(serde_json::to_vec(&main.link.shared).unwrap().len() <= documents::MAX_BYTES / 3);
+    }
+    assert!(!earlier(&main.link).contains(&base));
+
+    let receipt = main.settle_edit(offline.queued_edit.as_ref().unwrap()).await.unwrap().unwrap();
+    assert_eq!(receipt["status"], "refresh");
+    offline.finish(&member.files, receipt).unwrap();
+    let doc = replica(&main.link, &main.own().unwrap().seed);
+    member.take_from_main(doc).await.unwrap();
+    for on in [&main, &member] {
+        assert_eq!(stay(on), [json!(14), Value::Null], "the main's, whole");
+    }
+    // Made again over what's there now, it counts.
+    let again = made(&member, json!({auto_archive::DAYS: 30, auto_archive::MERGED: true}));
+    let receipt = main.settle_edit(again.queued_edit.as_ref().unwrap()).await.unwrap().unwrap();
+    assert_eq!(receipt["status"], "committed", "{receipt}");
+    let doc = replica(&main.link, &main.own().unwrap().seed);
+    member.take_from_main(doc).await.unwrap();
+    for on in [&main, &member] {
+        assert_eq!(stay(on), [json!(30), json!(true)], "the member's, whole");
+    }
+}
+
+/// Another kind's change, like a computer that's added, finds room the same way.
+#[tokio::test]
+async fn any_change_finds_the_room_that_earlier_versions_take() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, mut member, _) = nearly_full(root.path(), 40).await;
+    let mut link = main.link.clone();
+    let before = earlier(&link).len();
+    link.put(main.own().unwrap(), SharedKind::SetupTimeZone, json!("x".repeat(60)), None, None).unwrap();
+    assert!((1..before).contains(&earlier(&link).len()));
+    // What's there now is as it was, and the next edit is made over the same revision on every computer.
+    let revision = |link: &Link| edits::view(&main.files, link, DISPLAY, false).unwrap()["revision"].clone();
+    assert_eq!(revision(&link), revision(&main.link));
+    assert_eq!(link.value(DISPLAY.kind), main.link.value(DISPLAY.kind));
+    main.commit(link).await.unwrap();
+    let doc = replica(&main.link, &main.own().unwrap().seed);
+    member.take_from_main(doc).await.unwrap();
+    assert_eq!(earlier(&member.link), earlier(&main.link));
+    assert_eq!(stay(&member), stay(&main));
+}
+
+/// Any number of edits wait for a main computer that's away, and go in the order they were made.
+#[tokio::test]
+async fn any_number_of_edits_wait_and_go_in_the_order_they_were_made() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _) = pair(root.path()).await;
+    let (mut main, _) = main.owner(None).unwrap();
+    main.lease.hold(&main.link);
+    let made: Vec<_> = (0..230).map(|n| made(&main, json!({auto_archive::DAYS: ([7, 14, 30, 90][n % 4])})).receipt["operation"].clone()).collect();
+    let waiting = |on: &Owner| edits::waiting(&on.files).unwrap().iter().map(|row| row.receipt["operation"].clone()).collect::<Vec<_>>();
+    assert_eq!(waiting(&main), made);
+    main.flush_edits().await.unwrap();
+    assert_eq!(waiting(&main), made[50..], "some at once, the first ones first");
+    // One the main never answers holds up no other.
+    main.edits_told = edits::waiting(&main.files).unwrap()[0].turn();
+    main.flush_edits().await.unwrap();
+    assert_eq!(waiting(&main).len(), 130);
+    assert_eq!(waiting(&main)[0], made[50]);
+    for _ in 0..4 { main.flush_edits().await.unwrap(); }
+    assert!(waiting(&main).is_empty());
 }

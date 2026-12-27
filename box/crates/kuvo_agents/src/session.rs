@@ -20,6 +20,8 @@ pub struct SessionContext {
     /// Where its agent says what it keeps going besides its turn: commands it left running, and
     /// other tasks.
     pub background: crate::background::Background,
+    /// Kuvo's own calls that wait for the person, which what they write ends.
+    pub person_waits: crate::person_waits::PersonWaits,
     /// Where its agent offers a turn it began on its own, between prompts.
     pub own_turns: OwnTurns,
     /// The resident’s durable inbox, for background completions it must deliver itself.
@@ -327,6 +329,12 @@ pub trait ActiveTurn: Send + Sync {
 
     fn steer(&self, _prompt: Prompt) -> AdapterCall<'_, Steer> {
         Box::pin(async { Ok(Steer::Declined) })
+    }
+
+    /// The same, for an agent that answers only once it has read the message, so when its step is
+    /// over: `handed` says it was given to it. (Others answer as soon as it is.)
+    fn steer_handing(&self, prompt: Prompt, _handed: tokio::sync::oneshot::Sender<()>) -> AdapterCall<'_, Steer> {
+        self.steer(prompt)
     }
 
     /// Start a native continuation only while parked on asynchronous questions.

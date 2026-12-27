@@ -125,7 +125,7 @@ fn a_group_chat_shows_fewer_members_before_none(cx: &mut TestAppContext) {
     stand_in.group_chat_is_called(LONG);
     let (_, cx) = open(cx, stand_in);
     click(cx, "group-group_chat_search");
-    assert!(bounds(cx, "group-members-face-bot_docs").is_some() && bounds(cx, "group-members-more-4").is_some());
+    assert!(bounds(cx, "group-members-face-bot_docs").is_some() && bounds(cx, "group-members-more-3").is_some());
     cx.simulate_resize(size(px(NARROWEST), px(900.)));
     cx.run_until_parked();
     assert!(bounds(cx, "group-members-face-bot_mira").is_some() && bounds(cx, "group-members-more-5").is_some());

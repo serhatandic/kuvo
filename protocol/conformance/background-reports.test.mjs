@@ -2,6 +2,7 @@
 // turn. The command's end wakes it only a while later: its lead hears nothing in between, and then
 // once, with what the session said before and after (#6642). So too for its lead's next request, with
 // the lead in a turn of its own as the report comes. The same whichever agent works on it.
+import { savedTold } from "./work-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -106,7 +107,7 @@ for (const [name, open] of Object.entries(agents)) {
     const started = await tool(lead, "start_session", { task: TASK, title: "Parts", chat: true, wake: "both" });
     const session = /\(address (ses_\w+)\)/.exec(started)[1];
     const told = async () => (await rows(lead)).filter(row => row.type === "user" && row.text?.includes(`(address ${session})`)).map(row => row.text);
-    const kept = () => fs.readFileSync(path.join(lab.home, "run/work/told.json"), "utf8");
+    const kept = () => JSON.stringify(savedTold(lab.home));
     const why = async () => `${JSON.stringify(await rows(session))}\n${JSON.stringify(await rows(lead))}\n${kept()}\n${lab.log()}`;
     const waits = async (ready, what, timeout) => {
       try { return await until(ready, what, timeout); } catch (error) { throw new Error(`${error.message}\n${await why()}`, { cause: error }); }

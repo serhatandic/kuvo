@@ -20,7 +20,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
+    accounts::AgentKind,
     permissions::{Effect, Rule},
+    project_starts::opencode_start::{OpenCodeStart, opencode_start},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
@@ -43,6 +45,8 @@ use super::{
 };
 
 const INSTRUCTIONS: &str = "opencodeInstructions";
+/// Whether it was last on the server for held projects.
+const HELD: &str = "opencodeHeld";
 /// Told to stop, it's taken as stopped if it doesn't say it has by then.
 const STOP: Duration = Duration::from_secs(10);
 /// How long it's asked, as its turn ends, whether it has a message.
@@ -55,18 +59,33 @@ const DEFAULT_MODEL: &str = "default";
 #[derive(Clone)]
 pub(super) struct Conversation(Arc<Inner>);
 
+/// A server conversations are on, and what follows the runs it begins by itself.
+#[derive(Clone)]
+pub(super) struct Place {
+    pub server: Server,
+    pub own: Arc<OwnRuns>,
+}
+
+/// A conversation on one of its places.
+struct At {
+    place: Place,
+    /// Commands it left running there, with what became of them.
+    commands: Arc<Shells>,
+}
+
 struct Inner {
-    server: Server,
+    shared: Arc<At>,
+    /// Where it is while its project is held (`super::held`).
+    held: Option<Arc<At>>,
+    /// Which of them it's on: it moves only between turns, with nothing of it at work.
+    at: std::sync::Mutex<Arc<At>>,
     session: String,
     directory: PathBuf,
     state: Mutex<VendorState>,
-    held: Mutex<Option<ThreadUse>>,
+    kept_open: Mutex<Option<ThreadUse>>,
     active: Mutex<Weak<Live>>,
     after: AfterTurn,
     carried: Arc<Carried>,
-    own: Arc<OwnRuns>,
-    /// Commands it left running, with what became of them.
-    commands: Arc<Shells>,
     /// What it asked, each answered once whichever turn heard it.
     asks: Ledger,
     /// Cold recovery may need one native read. Don't repeatedly start an idle server
@@ -80,8 +99,10 @@ pub(super) type AfterTurn =
 
 impl Conversation {
     pub async fn release(&self) {
-        self.0.commands.close();
-        drop(self.0.held.lock().await.take());
+        for at in [Some(&self.0.shared), self.0.held.as_ref()].into_iter().flatten() {
+            at.commands.close();
+        }
+        drop(self.0.kept_open.lock().await.take());
     }
 
     /// Its native session, once opened.
@@ -96,7 +117,7 @@ impl Conversation {
     }
 
     pub fn keeps_working(&self) -> bool {
-        self.0.commands.keeps_working()
+        self.0.at().commands.keeps_working()
     }
 
     pub fn new(
@@ -106,25 +127,41 @@ impl Conversation {
         carried: Arc<Carried>,
         own: Arc<OwnRuns>,
     ) -> Self {
-        let commands = Shells::new(
-            server.clone(),
-            &context.session_id,
-            context.directory.clone(),
-            context.background,
-            context.completion_inbox,
-            own.clone(),
-        );
+        Self::on(Place { server, own }, None, context, after, carried)
+    }
+
+    /// `held`: where it is while its project is held.
+    pub fn on(
+        shared: Place,
+        held: Option<Place>,
+        context: crate::session::SessionContext,
+        after: AfterTurn,
+        carried: Arc<Carried>,
+    ) -> Self {
+        let at = |place: Place| Arc::new(At {
+            commands: Shells::new(
+                place.server.clone(),
+                &context.session_id,
+                context.directory.clone(),
+                context.background.clone(),
+                context.completion_inbox.clone(),
+                place.own.clone(),
+            ),
+            place,
+        });
+        let (shared, held) = (at(shared), held.map(at));
+        let last = held.clone().filter(|_| context.state.get(HELD) == Some(&Value::Bool(true)));
         Self(Arc::new(Inner {
-            server,
+            at: std::sync::Mutex::new(last.unwrap_or_else(|| shared.clone())),
+            shared,
+            held,
             session: context.session_id,
             directory: context.directory,
             state: Mutex::new(context.state),
-            held: Mutex::new(None),
+            kept_open: Mutex::new(None),
             active: Mutex::new(Weak::new()),
             after,
             carried,
-            own,
-            commands,
             asks: Ledger::default(),
             read_receipt_attempts: AtomicU8::new(0),
         }))
@@ -205,7 +242,7 @@ impl Thread for Conversation {
     fn discard_own(&self) -> AdapterCall<'_, bool> {
         Box::pin(async move {
             Ok(match self.0.kept().await {
-                Some(native) => self.0.own.discard(&native).await,
+                Some(native) => self.0.at().place.own.discard(&native).await,
                 None => false,
             })
         })
@@ -224,7 +261,7 @@ impl Thread for Conversation {
             let Some(native) = self.0.kept().await else {
                 return Ok(Some(false));
             };
-            let used = self.0.server.use_it().await?;
+            let used = self.0.reads_on().await?.use_it().await?;
             // (One it doesn't have can go again under its ID: if it comes after all, OpenCode
             // answers the second with the first, `SessionInbox.reconcile`.)
             has(&used.caller(), &self.0.directory, &native, id).await.map(Some)
@@ -236,7 +273,8 @@ impl Thread for Conversation {
             if receipt.thread.is_empty() {
                 return Ok(None);
             }
-            let used = match self.0.server.observe().await {
+            let server = self.0.reads_on().await?;
+            let used = match server.observe().await {
                 Some(used) => used,
                 None => {
                     // Allow bounded retries of a failed cold start, but don't
@@ -251,7 +289,7 @@ impl Thread for Conversation {
                     {
                         return Ok(None);
                     }
-                    let used = self.0.server.use_it().await?;
+                    let used = server.use_it().await?;
                     self.0
                         .read_receipt_attempts
                         .store(COLD_RECEIPT_TRIES, Ordering::Relaxed);
@@ -268,9 +306,69 @@ impl Thread for Conversation {
 }
 
 impl Inner {
+    fn at(&self) -> Arc<At> {
+        self.at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// The server that's asked what the conversation has: any of them says, so never one that would
+    /// open a held project for it.
+    async fn reads_on(&self) -> io::Result<Server> {
+        let at = self.at();
+        Ok(at.place.server.for_folder(&self.directory, Some(&self.session)).await?.clone())
+    }
+
+    /// Where its next turn runs, moved there first: what its project would start by itself waits for
+    /// the person's yes or its own Full Access, asked about anew each turn. Another conversation in the
+    /// same folder is where its own mode has it. Work it left where it is keeps it there until
+    /// that's done. With what's handed over of a held project.
+    async fn place(&self) -> io::Result<(Arc<At>, OpenCodeStart)> {
+        let mut at = self.at();
+        let Some(held) = &self.held else { return Ok((at, OpenCodeStart::default())) };
+        let home = kuvo_store::home::Home::new(at.place.server.root().to_owned())?;
+        let view = crate::project_starts::view_at_turn(&home, &self.directory, &self.session).await?;
+        let next = if view.holds(AgentKind::OpenCode) { held } else { &self.shared };
+        if !Arc::ptr_eq(&at, next) && !at.commands.keeps_working() && !self.works_on(&at.place.server).await {
+            drop(self.kept_open.lock().await.take());
+            *self.at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
+            at = next.clone();
+        }
+        let start = match Arc::ptr_eq(&at, held) {
+            true => tokio::task::spawn_blocking(move || opencode_start(&view.found)).await?,
+            false => {
+                self.shared.place.server.opens(&self.directory, view).await?;
+                OpenCodeStart::default()
+            }
+        };
+        Ok((at, start))
+    }
+
+    /// Whether OpenCode is at work with it on `server`; so too where it doesn't say.
+    async fn works_on(&self, server: &Server) -> bool {
+        let Some(native) = self.kept().await else { return false };
+        let Some(used) = server.use_running().await else { return false };
+        match used.call(Method::GET, "api/session/active", None, None).await {
+            Ok(active) => active_id(&active["data"], &native) != Some(false),
+            Err(_) => true,
+        }
+    }
+
+    /// Which server it's on, kept for when it's opened again.
+    async fn note_place(&self, at: &Arc<At>, sink: &Arc<dyn TurnSink>) -> io::Result<()> {
+        let held = self.held.as_ref().is_some_and(|held| Arc::ptr_eq(at, held));
+        let mut state = self.state.lock().await;
+        if held == state.contains_key(HELD) {
+            return Ok(());
+        }
+        match held {
+            true => drop(state.insert(HELD.into(), true.into())),
+            false => drop(state.remove(HELD)),
+        }
+        sink.save_state(state.clone()).await
+    }
+
     async fn start(
         self: Arc<Self>,
-        input: TurnInput,
+        mut input: TurnInput,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         match &input.kind {
@@ -284,16 +382,27 @@ impl Inner {
         // (Its subagents as the project's settings have them: in the server's own settings.)
         let custom = sink.custom_subagents().await?;
         let agents = custom.opencode().get("agents").cloned();
-        let used = self.server.use_with(agents).await?;
+        let (at, project) = self.place().await?;
+        let used = at.place.server.use_with(agents).await?;
         {
-            let mut held = self.held.lock().await;
-            if held.is_none() {
-                *held = Some(used.keep_thread().await);
+            let mut kept_open = self.kept_open.lock().await;
+            if kept_open.is_none() {
+                *kept_open = Some(used.keep_thread().await);
+            }
+        }
+        let is_held = self.held.as_ref().is_some_and(|held| Arc::ptr_eq(&at, held));
+        if is_held {
+            // (Before its folder is opened there.)
+            let (home, directory) = (at.place.server.root().to_owned(), self.directory.clone());
+            tokio::task::spawn_blocking(move || super::held::hand_over(&home, &directory, &project.parts)).await??;
+            if !project.instructions.is_empty() {
+                input.instructions = format!("{}\n\n{}", input.instructions, project.instructions).trim_start().to_owned();
             }
         }
         // (Heard from before it's asked, so nothing it says is missed.)
         let events = used.listen().await?;
         let (native, fresh) = self.native(&used, &input.model, &sink).await?;
+        self.note_place(&at, &sink).await?;
         self.prepare(&used, &native, &input, &sink.held().await?).await?;
         let (control, controls) = mpsc::unbounded_channel();
         let after = (self.after)(&used);
@@ -302,10 +411,10 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
-            own: Some(self.own.clone()),
+            own: Some(at.place.own.clone()),
         });
         *self.active.lock().await = Arc::downgrade(&turn);
-        self.own.listens(&native, turn.control.clone());
+        at.place.own.listens(&native, turn.control.clone());
         let mut listener = Listener {
             session: self.session.clone(),
             carried: self.carried.clone(),
@@ -332,7 +441,7 @@ impl Inner {
             asks: tokio::task::JoinSet::new(),
             asking: Asking::new(self.asks.clone()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
-            commands: Some(self.commands.clone()),
+            commands: Some(at.commands.clone()),
             turn: turn.clone(),
         };
         let first = match &input.kind {
@@ -341,7 +450,7 @@ impl Inner {
             TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
         };
         let sent = self
-            .send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh)
+            .send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh, is_held)
             .await;
         if let Err(error) = sent {
             self.carried.ended(&self.session);
@@ -366,6 +475,7 @@ impl Inner {
         native: &str,
         first: &str,
         fresh: bool,
+        held: bool,
     ) -> io::Result<()> {
         // (Carried to the next resident, should this one make way while it runs.)
         let carry = || self.carried.begun(&Under {
@@ -373,6 +483,7 @@ impl Inner {
             turn: input.id.clone(),
             native: native.to_owned(),
             directory: self.directory.to_string_lossy().into_owned(),
+            held,
             first: first.to_owned(),
             sent: vec![first.to_owned()],
             compact: matches!(input.kind, TurnKind::Compact { .. }),
@@ -442,26 +553,27 @@ impl Inner {
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         let gone = || io::Error::other("The turn OpenCode began by itself is over.");
         let native = self.kept().await.ok_or_else(gone)?;
+        let at = self.at();
         if input.start_cancel.is_cancelled() {
-            self.own.discard(&native).await;
+            at.place.own.discard(&native).await;
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "OpenCode's turn was stopped.",
             ));
         }
         // (Never started for it: only the server that runs it has it.)
-        let Some(used) = self.server.use_running().await else {
-            self.own.discard(&native).await;
+        let Some(used) = at.place.server.use_running().await else {
+            at.place.own.discard(&native).await;
             return Err(gone());
         };
         {
-            let mut held = self.held.lock().await;
-            if held.is_none() {
-                *held = Some(used.keep_thread().await);
+            let mut kept_open = self.kept_open.lock().await;
+            if kept_open.is_none() {
+                *kept_open = Some(used.keep_thread().await);
             }
         }
         let (control, controls) = mpsc::unbounded_channel();
-        let run = self.own.take(&native, control.clone()).ok_or_else(gone)?;
+        let run = at.place.own.take(&native, control.clone()).ok_or_else(gone)?;
         let turn = Arc::new(Live {
             caller: used.caller(),
             native: native.clone(),
@@ -486,6 +598,7 @@ impl Inner {
             turn: input.id.clone(),
             native: native.clone(),
             directory: self.directory.to_string_lossy().into_owned(),
+            held: self.held.as_ref().is_some_and(|held| Arc::ptr_eq(&at, held)),
             first: run.report.clone(),
             sent: vec![run.report.clone()],
             compact: false,
@@ -518,7 +631,7 @@ impl Inner {
             asks: tokio::task::JoinSet::new(),
             asking: Asking::new(self.asks.clone()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
-            commands: Some(self.commands.clone()),
+            commands: Some(at.commands.clone()),
             turn: turn.clone(),
         };
         tokio::spawn(listener.run(run.events, controls));
@@ -541,9 +654,18 @@ impl Inner {
         note: &crate::hold::TurnNote,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
-        let under = Under::of(note)
+        let mut under = Under::of(note)
             .ok_or_else(|| io::Error::other("OpenCode's turn note is incomplete."))?;
-        let used = self.server.use_it().await?;
+        // (Where it runs. Its server gone, what it has is read where its project may be opened.)
+        let noted = self.held.as_ref().filter(|_| under.held).unwrap_or(&self.shared);
+        let gone = noted.place.server.running().await.is_none();
+        let at = match &self.held {
+            Some(held) if gone && noted.place.server.for_folder(&self.directory, Some(&self.session)).await?.held().is_none() => held.clone(),
+            _ => noted.clone(),
+        };
+        under.held = self.held.as_ref().is_some_and(|held| Arc::ptr_eq(&at, held));
+        *self.at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = at.clone();
+        let used = at.place.server.use_it().await?;
         let events = used.listen().await?;
         let native = under.native.clone();
         let read = used
@@ -566,10 +688,10 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
-            own: Some(self.own.clone()),
+            own: Some(at.place.own.clone()),
         });
         *self.active.lock().await = Arc::downgrade(&turn);
-        self.own.listens(&native, turn.control.clone());
+        at.place.own.listens(&native, turn.control.clone());
         // (A message it took is in its rows.)
         let delivered = under
             .sent
@@ -603,7 +725,7 @@ impl Inner {
             asks: tokio::task::JoinSet::new(),
             asking: Asking::new(self.asks.clone()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
-            commands: Some(self.commands.clone()),
+            commands: Some(at.commands.clone()),
             turn: turn.clone(),
         };
         // A resident change can fall between admission and delivery. Only
@@ -717,7 +839,7 @@ impl Inner {
         if let Some(model) = chosen(model) {
             body["model"] = model;
         }
-        if let Some(offer) = self.server.tool_offer(&self.session).await
+        if let Some(offer) = used.server().tool_offer(&self.session).await
             && !offer.withheld.is_empty()
         {
             body["permissions"] = tool_rules(&[], &offer.withheld).into();
@@ -782,7 +904,7 @@ impl Inner {
         // Kuvo's tools it's offered, as the box decides for the session its calls name (a session
         // made before, or whose conversation became a bot's, is set again here), and what else it
         // asks about.
-        let offer = self.server.tool_offer(native).await;
+        let offer = used.server().tool_offer(native).await;
         let now = info["permissions"].as_array().map_or(&[][..], Vec::as_slice);
         let rules = asks_too(now, offer.as_ref().map(|offer| &offer.withheld[..]), held);
         if now != rules.as_slice() {
@@ -1166,6 +1288,7 @@ impl ActiveTurn for Live {
 /// A turn the box before this one left under way on the server, which this one doesn't go on
 /// with: stopped there, if the server still runs.
 pub(super) async fn stop_left(server: &Server, under: &Under) {
+    let server = server.held().filter(|_| under.held).unwrap_or(server);
     if let Some(used) = server.use_running().await {
         // (Its subagents first, as a turn stopped here: `Listener::stop_root`.)
         let natives = under.children.iter().map(|child| &child.native).chain([&under.native]);
@@ -2293,6 +2416,7 @@ impl Listener {
         // the delivery event. The start deadline still needs actual work.
         let took_prompt = self.delivered.contains(&self.first) || self.admitted.contains(&self.first);
         let ran = matches!(outcome, Outcome::Succeeded);
+        super::held::close(&self._used, &self.native, &self.turn.directory).await;
         self._used.release().await;
         let _ = self
             .sink
@@ -2931,6 +3055,7 @@ mod tests {
                 &native,
                 &input.id,
                 fresh,
+                false,
             )
             .await
             .unwrap();
@@ -3492,6 +3617,7 @@ mod tests {
             turn: format!("turn_{first}"),
             native: "ses_run".into(),
             directory: home.to_string_lossy().into_owned(),
+            held: false,
             first: first.into(),
             sent: vec![first.into()],
             compact: false,

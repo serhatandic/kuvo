@@ -150,7 +150,7 @@ impl Owner {
         let (told, awaited) = self.awaited();
         let stay = self.code_until().is_some()
             || told
-            || self.recorded_unheard()
+            || self.unheard_until().is_some()
             || installer_pending(&self.link)
             || ["localUnlink", "setupMerge"].iter().any(|field| {
                 self.link.extra.get(*field).is_some_and(|value| !value.is_null())

@@ -6,40 +6,15 @@ import path from "node:path";
 import { test } from "node:test";
 import { openLine, request, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { runningFolder, saveRunning } from "./running-work.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
-
-async function saveBackground(home, place) {
-  const work = path.join(home, "run/work");
-  const background = path.join(work, "background.json");
-  // Publishers own separate places in this shared file; use their lock and
-  // atomic replacement so this fixture cannot race an initial publication.
-  fs.mkdirSync(work, { recursive: true });
-  const lock = path.join(work, ".background.lock");
-  await until(() => {
-    try { fs.mkdirSync(lock); return true; }
-    catch (error) { if (error.code !== "EEXIST") throw error; return false; }
-  }, "the background writer lock");
-  try {
-    const places = fs.existsSync(background) ? JSON.parse(fs.readFileSync(background, "utf8")) : {};
-    if (place) places.external = place;
-    else delete places.external;
-    if (Object.keys(places).length) {
-      write(background + ".stage", JSON.stringify(places));
-      fs.renameSync(background + ".stage", background);
-    } else {
-      fs.rmSync(background, { force: true });
-    }
-  } finally {
-    fs.rmdirSync(lock);
-  }
-}
 
 test("a pristine resident parks its idle services and creates the artifact store on use", { timeout: 95000 }, async t => {
   const fixture = await parkedTimers(t, ["bots.held", "peers.waiting", "engine.lifetime", "agents.sign-in-expiry", "backup.daily", "engine.queue-limit", "work.late-answer", "agents.tool-expiry"], 65000);
   if (!fixture) return;
   const { home, record } = fixture;
   assert.equal(fs.existsSync(path.join(home, "artifacts")), false);
-  assert.equal(fs.existsSync(path.join(home, "run/work/background.json")), false);
+  assert.deepEqual(fs.readdirSync(runningFolder(home)), []);
   const artifacts = await request(record, "GET", "kuvo/artifacts/storage", undefined, { "x-kuvo-from": "app" });
   assert.equal(artifacts.status, 200, artifacts.text);
   assert.ok(fs.existsSync(path.join(home, "artifacts/key")));
@@ -77,11 +52,11 @@ test("followed work and background answer external records and the actual mark e
   await expect("background", "empty", row => row?.sessions && !Object.keys(row.sessions).length);
   await expect("marks", "empty", row => row?.marks?.length === 0);
   const work = path.join(here.home, "run/work");
-  await saveBackground(here.home, { sessions: { ses_followed: {
+  saveRunning(here.home, { ses_followed: {
     commands: [{ id: "shl_followed", command: "build", started: Date.now() }],
-  } }, folders: [] });
+  } });
   await expect("background", "added command", row => row?.sessions?.ses_followed?.commands === 1);
-  await saveBackground(here.home, null);
+  saveRunning(here.home, {});
   await expect("background", "removed command", row => row?.sessions && !Object.keys(row.sessions).length);
   write(path.join(work, "oversight.json"), JSON.stringify([{
     id: "oversight-followed", bot: "bot_followed", session: "ses_followed", kind: "started", at: Date.now() - 54000,
@@ -127,9 +102,9 @@ test("resident has one owner, streams numbered changes and publishes new credent
     assert.equal(empty.status, 200, empty.text);
     assert.deepEqual(empty.json.sessions, {});
     assert.deepEqual(initial, { t: "example", d: empty.json, n: 1 });
-    await saveBackground(here.home, { sessions: { ses_followed: {
+    saveRunning(here.home, { ses_followed: {
       commands: [{ id: "shl_followed", command: "build", started: Date.now() }],
-    } }, folders: [] });
+    } });
     const { value: changed } = await frames.next();
     assert.equal(changed.t, "example");
     assert.equal(changed.n, 2);
