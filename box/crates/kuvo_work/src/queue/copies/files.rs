@@ -132,11 +132,11 @@ pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
 }
 
 pub(in crate::queue) fn links_of(items: &[Arc<store::Item>]) -> Links {
-    Links::of(items.iter().map(|item| (item.id.as_str(), item.saved.get("number"), item.saved.get("events"))))
+    Links::of(items.iter().map(|item| (item.id.as_str(), item.saved.get("number"), item.saved.link_events())))
 }
 
 pub(in crate::queue) fn row_of(item: &store::Item) -> Row {
-    Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))
+    Row::new(item.owner.clone(), item.row())
 }
 
 /// Rows for another computer, each with what others asked for in it.
@@ -523,8 +523,8 @@ pub(super) fn returning(store: &Store, setup: &str, patches: bool) -> Result<Vec
                 row.made.retain(|id| missing.contains(id));
             }
             if patches {
-                let before = steps::document(&base.owner, &base.saved);
-                let after = steps::document(&row.owner, row.item.as_object().expect("saved item"));
+                let before = steps::document(&base.owner, base.saved.whole());
+                let after = steps::document(&row.owner, row.item.as_object().expect("saved item").clone());
                 if let Some(mut change) = patch::between(&before, &after) {
                     steps::shorten(&before, &after, &mut change);
                     rows.push(json!([
@@ -567,7 +567,7 @@ pub(super) fn returned(store: &Store, rows: Vec<Value>) -> Result<Vec<RetiredMer
         else {
             continue;
         };
-        let before = steps::document(&base.owner, &base.saved);
+        let before = steps::document(&base.owner, base.saved.whole());
         let item = steps::expand(&before, &patch)
             .filter(|item| item["id"] == id)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;

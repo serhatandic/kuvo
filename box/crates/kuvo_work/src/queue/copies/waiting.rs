@@ -166,7 +166,7 @@ pub fn overlay(store: &Store, items: &mut Items) -> Result<(), Error> {
         let stamp = json!({"at":entry.at,"by":shown.by.clone()});
         let (mut row, owner, on_main) = match index {
             Some(index) => (
-                Value::Object((*items[index].saved).clone()),
+                items[index].row(),
                 items[index].owner.clone(),
                 items[index].on_main,
             ),
@@ -243,19 +243,19 @@ mod tests {
         let copy = |item, made: &str| store.save_items(Place::Copy, vec![Row { made: vec![made_id(made)], ..Row::new("usr_you", item) }], Vec::new()).unwrap();
         copy(item.clone(), "first");
         let shown = store.items().unwrap();
-        assert_eq!(shown[0].notes.len(), 2);
-        assert_eq!(shown[0].notes[0]["id"], "one");
+        assert_eq!(shown[0].notes().len(), 2);
+        assert_eq!(shown[0].notes()[0]["id"], "one");
         assert!(shown[0].waiting);
 
         item["notes"].as_array_mut().unwrap().push(json!({"at":4,"by":by,"text":"Same","id":"two"}));
         copy(item, "second");
         let shown = store.items().unwrap();
-        assert_eq!(shown[0].notes.iter().map(|note| note["id"].as_str().unwrap()).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(shown[0].notes().iter().map(|note| note["id"].as_str().unwrap()).collect::<Vec<_>>(), ["one", "two"]);
         assert!(!shown[0].waiting);
         assert_eq!(entries(&store).unwrap().len(), 2);
         // One kept to send again only once its change was here: its answer never came.
         stage(&store, &Waiting { id: new_id(3).unwrap(), at: 3, ..entries(&store).unwrap()[1].clone() }).unwrap();
-        assert_eq!(store.items().unwrap()[0].notes.len(), 2);
+        assert_eq!(store.items().unwrap()[0].notes().len(), 2);
     }
 
     #[test]
@@ -276,7 +276,7 @@ mod tests {
             shown: Shown { item: made.clone(), create: true, fields, by, ..Shown::default() } }).unwrap();
         overlay(&store, &mut items).unwrap();
         assert_eq!((items[0].status.as_str(), items[0].number, items[0].waiting), ("done", Some(7.0), true));
-        assert_eq!(items[0].notes.last().unwrap()["text"], "Shipped");
+        assert_eq!(items[0].notes().last().unwrap()["text"], "Shipped");
         assert_eq!(items[0].saved["waitingFor"], "Studio");
         assert_eq!((items[1].id.as_str(), items[1].title.as_str(), items[1].number), (made.as_str(), "New one", None));
         remove(&store, &entries(&store).unwrap()[0].id).unwrap();

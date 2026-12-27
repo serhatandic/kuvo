@@ -118,7 +118,7 @@ impl Writer {
                         now,
                         who: &json!({"user":true}),
                     },
-                    Value::Object((*item.saved).clone()),
+                    item.row(),
                     changes.as_deref_mut(),
                     |row| {
                         if fields.get("comment").is_some() {
@@ -154,7 +154,7 @@ impl Writer {
             fields,
             staged,
             context,
-            Value::Object((*item.saved).clone()),
+            item.row(),
             None,
             revise,
         )
@@ -451,7 +451,7 @@ impl Writer {
             self.files.publish(&self.store, &mut row, staged, fields.get("body").is_some(), now)?
         };
         if who["user"] == true {
-            let before = Value::Object((*item.saved).clone());
+            let before = item.row();
             if let Some(event) = super::edited_event(&before, &row, &["title", "body", "priority", "labels", "assignee", "due"], now, who) {
                 append_event(&mut row, event);
             }
@@ -462,7 +462,7 @@ impl Writer {
         }
         let parsed = Item::read(destination, &row).expect("changed queue item");
         let before = Index::read(item);
-        if parsed.body != item.body || parsed.notes != item.notes || before.is_none() {
+        if parsed.body != item.body || parsed.notes() != item.notes() || before.is_none() {
             let index = Index::rebuild(&self.refs.mentions, &parsed, all, before.as_ref());
             row["mentionIndex"] = json!(index);
             row.as_object_mut()
@@ -471,7 +471,7 @@ impl Writer {
         }
         // (One that changes nothing is no change: the item stays as it was, also when it was changed
         // last and by whom.)
-        let saved = Value::Object((*item.saved).clone());
+        let saved = item.row();
         let stamp = std::mem::replace(&mut row["updated"], saved["updated"].clone());
         if patch::between(&saved, &row).is_none() {
             row = saved;
@@ -731,7 +731,7 @@ fn comment_of(said: &Value, item: &Item) -> Result<(String, Option<f64>), Refusa
     let reply = match said.get("replyTo") {
         None | Some(Value::Null) => None,
         Some(at) => {
-            let at = at.as_f64().filter(|at| item.notes.iter().any(|note| note["at"].as_f64() == Some(*at) && note.get("replyTo").is_none()));
+            let at = at.as_f64().filter(|at| item.notes().iter().any(|note| note["at"].as_f64() == Some(*at) && note.get("replyTo").is_none()));
             Some(at.ok_or_else(|| bad("That comment isn't there any more."))?)
         }
     };

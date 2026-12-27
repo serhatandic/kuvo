@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo uses less memory when it opens a Work Queue with a long history.
+
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.
 - While Kuvo updates, your computers keep their places and last known versions, pinned bots stay put and a conversation says once when its computer is switching.

@@ -175,7 +175,7 @@ fn made(store: &Store, operation: &str) -> Result<Option<Value>, Refusal> {
 /// with its ID (`Once::new_item`), so it's never put in the place of what was done with it since.
 pub(in crate::queue::items) fn there(items: &[Arc<Item>], id: &str) -> Option<Value> {
     let item = items.iter().find(|item| item.id == id)?;
-    Some(said(format!("This was done already: {} is {}.", read::item_name(&Value::Object((*item.saved).clone())), status_name(&item.status))))
+    Some(said(format!("This was done already: {} is {}.", read::item_name(&item.row()), status_name(&item.status))))
 }
 
 #[cfg(test)]

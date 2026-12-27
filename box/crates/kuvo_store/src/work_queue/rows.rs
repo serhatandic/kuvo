@@ -162,16 +162,37 @@ enum List {
 impl Tables<'_> {
     /// A place's items, by queue and then ID.
     pub fn items(&self, place: &str) -> Result<Vec<Item>, Error> {
-        let mut query = self.0.prepare_cached("SELECT id, owner, json FROM item WHERE place = ?1 ORDER BY owner, id")?;
+        let mut all = Vec::new();
+        self.visit_items(place, |id, item| all.push((id, item)))?;
+        all.sort_unstable_by(|(a, left), (b, right)| (&left.owner, a).cmp(&(&right.owner, b)));
+        Ok(all.into_iter().map(|(_, item)| item).collect())
+    }
+
+    /// Read in ID order, joining only a short run of items to their notes and history at
+    /// once. All the tables have the same (place, item) prefix. One scan of each, in the
+    /// caller's read transaction, without a second whole queue while building a view.
+    pub fn visit_items(&self, place: &str, mut visit: impl FnMut(String, Item)) -> Result<(), Error> {
+        let mut query = self.0.prepare_cached("SELECT id, owner, json FROM item WHERE place = ?1 ORDER BY id")?;
         let mut rows = query.query([place])?;
-        let (mut items, mut at) = (Vec::new(), HashMap::new());
-        while let Some(row) = rows.next()? {
-            at.insert(row.get::<_, String>(0)?, items.len());
-            items.push((row.get::<_, String>(1)?, parsed(read(row.get_ref(2)?)?, "item")?, Apart::default()));
+        loop {
+            let mut items = Vec::new();
+            while items.len() < 64 {
+                let Some(row) = rows.next()? else { break };
+                items.push((row.get(0)?, row.get(1)?, parsed(read(row.get_ref(2)?)?, "item")?, Apart::default()));
+            }
+            if items.is_empty() { return Ok(()); }
+            self.join_items(place, items, &mut visit)?;
         }
+    }
+
+    fn join_items(&self, place: &str, mut items: Vec<(String, String, Value, Apart)>, visit: &mut impl FnMut(String, Item)) -> Result<(), Error> {
+        let at: HashMap<_, _> = items.iter().enumerate().map(|(index, (id, ..))| (id.clone(), index)).collect();
+        let first = items.first().unwrap().0.clone();
+        let last = items.last().unwrap().0.clone();
+        let (first, last) = (first.as_str(), last.as_str());
         for table in ["note", "event", "mention", "version"] {
-            let mut query = self.0.prepare_cached(&format!("SELECT item, n, json FROM {table} WHERE place = ?1 ORDER BY item, n"))?;
-            let mut rows = query.query([place])?;
+            let mut query = self.0.prepare_cached(&format!("SELECT item, n, json FROM {table} WHERE place = ?1 AND item BETWEEN ?2 AND ?3 ORDER BY item, n"))?;
+            let mut rows = query.query([place, first, last])?;
             while let Some(row) = rows.next()? {
                 let Some((.., apart)) = at.get(read(row.get_ref(0)?)?).map(|at| &mut items[*at]) else { continue };
                 let entry = (row.get(1)?, parsed(read(row.get_ref(2)?)?, "item")?);
@@ -183,8 +204,8 @@ impl Tables<'_> {
                 }
             }
         }
-        let mut query = self.0.prepare_cached("SELECT item, field, key, json FROM part WHERE place = ?1 ORDER BY item, field, key")?;
-        let mut rows = query.query([place])?;
+        let mut query = self.0.prepare_cached("SELECT item, field, key, json FROM part WHERE place = ?1 AND item BETWEEN ?2 AND ?3 ORDER BY item, field, key")?;
+        let mut rows = query.query([place, first, last])?;
         while let Some(row) = rows.next()? {
             let Some((.., apart)) = at.get(read(row.get_ref(0)?)?).map(|at| &mut items[*at]) else { continue };
             let entry = parsed(read(row.get_ref(3)?)?, "item")?;
@@ -196,8 +217,8 @@ impl Tables<'_> {
                 _ => apart.lists.entry(field.into()).or_default().push(entry),
             }
         }
-        let mut query = self.0.prepare_cached("SELECT item, field, n, json FROM said WHERE place = ?1 ORDER BY item, field, n")?;
-        let mut rows = query.query([place])?;
+        let mut query = self.0.prepare_cached("SELECT item, field, n, json FROM said WHERE place = ?1 AND item BETWEEN ?2 AND ?3 ORDER BY item, field, n")?;
+        let mut rows = query.query([place, first, last])?;
         while let Some(row) = rows.next()? {
             let Some((.., apart)) = at.get(read(row.get_ref(0)?)?).map(|at| &mut items[*at]) else { continue };
             let value = match row.get_ref(3)? {
@@ -206,7 +227,10 @@ impl Tables<'_> {
             };
             apart.said.entry(row.get(1)?).or_default().push((row.get(2)?, value));
         }
-        items.into_iter().map(|(owner, json, apart)| Ok(Item { owner, json: apart.together(json)? })).collect()
+        for (id, owner, json, apart) in items {
+            visit(id, Item { owner, json: apart.together(json)? });
+        }
+        Ok(())
     }
 
     /// Saves an item as it is now: the rows that aren't as they were, and nothing where all are.

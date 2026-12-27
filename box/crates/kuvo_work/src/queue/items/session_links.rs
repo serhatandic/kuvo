@@ -105,10 +105,13 @@ fn given(item: &Item, session: &str, bot: &str) -> bool {
     // history the current text alone cannot establish who supplied it.
     mine && !item.waiting && item.removed.is_none() && !status::closed(&item.status)
         && item.saved.get("created").is_some_and(|created| created["by"]["user"] == true)
-        && item.events.len() < 50
-        && !item.events.iter().any(|event| event["kind"] == "edited" && event["by"]["user"] != true
-            && event["fields"].as_array().is_none_or(|fields| fields.iter()
-                .any(|field| matches!(field.as_str(), Some("title" | "body" | "assignee")))))
+        && {
+            let events = item.events();
+            events.len() < 50
+                && !events.iter().any(|event| event["kind"] == "edited" && event["by"]["user"] != true
+                    && event["fields"].as_array().is_none_or(|fields| fields.iter()
+                        .any(|field| matches!(field.as_str(), Some("title" | "body" | "assignee")))))
+        }
 }
 
 /// Whether the person took this task back from who it was assigned to: closed, deleted, given to
@@ -124,7 +127,7 @@ fn taken_back(item: &Item, session: &str, bot: &str, words: &str) -> bool {
 
 /// Whether the person wrote the last change to `item` that `is` one of these.
 fn persons_last(item: &Item, is: impl Fn(&Value) -> bool) -> bool {
-    item.events.iter().rev().find(|event| is(event)).is_some_and(|event| event["by"]["user"] == true)
+    item.events().iter().rev().find(|event| is(event)).is_some_and(|event| event["by"]["user"] == true)
 }
 
 fn edits(event: &Value, names: &[&str]) -> bool {
@@ -248,7 +251,7 @@ impl StartLink {
             if let Some(item) = found
                 && writer.admit(&item.owner).is_ok()
             {
-                let mut row = Value::Object((*item.saved).clone());
+                let mut row = item.row();
                 if !writer.link_session(&mut row, &session, now) {
                     return compaction.finish(&writer);
                 }
@@ -348,7 +351,7 @@ impl Writer {
                 (held(item, &item.sessions[link])? == args["held"].as_i64()?).then_some((item, link))
             });
             if let Some((item, link)) = found {
-                let mut row = Value::Object((*item.saved).clone());
+                let mut row = item.row();
                 row["sessions"][link].as_object_mut().expect("queue link").remove(HELD);
                 let updated = Item::read(&item.owner, &row).expect("linked queue item");
                 writer.replace_item(item, updated)?;
@@ -443,7 +446,7 @@ mod tests {
             let item = Item::read("usr_you", &row).unwrap();
             assert!(item.sessions.is_empty());
             assert_eq!(item.status, "in-progress");
-            assert_eq!(item.events.last().unwrap()["kind"], "stopped");
+            assert_eq!(item.events().last().unwrap()["kind"], "stopped");
         }
     }
 }
