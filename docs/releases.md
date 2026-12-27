@@ -1,6 +1,6 @@
 # Releases and betas
 
-CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions. Tags and public publication only on the user's word.
+Only the authorised release owner runs the publishing commands below. For local builds see [Contributing](../CONTRIBUTING.md).
 
 ## What's new
 
@@ -41,10 +41,10 @@ The date is the day it's published. Many lines under Also stand in groups (`####
 
 ## Ship from the Mini
 
-Use the owner's Terminal with the login Keychain unlocked. Finish what's new first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
+Set `BETA_VERSION` to the new, unpublished version for a beta. Use the owner's Terminal with the login Keychain unlocked. Finish what's new first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
 
 ```sh
-scripts/release.sh ship 0.8.0-beta.101
+scripts/release.sh ship "$BETA_VERSION"
 ```
 
 For a stable release the command has to say so in words:
@@ -53,7 +53,7 @@ For a stable release the command has to say so in words:
 scripts/release.sh ship 0.8.0 --stable
 ```
 
-It asks nothing on the way. It checks by itself what's about to go out, prints that plan and goes on, or stops with the reason and changes nothing ([what it checks](#what-publishing-checks)). Ship checks public main for the same tree, then the local commit ID if main has moved. If public history was rewritten and main has since advanced, append `--target <full-public-commit-SHA>` to the command. The target must have the build's exact tree. The binaries keep the local commit stamp. The script never pushes the checkout.
+There is no confirmation after the plan prints. To inspect a staged release without publishing, use `scripts/release.sh publish "$VERSION" --dry-run` with VERSION set to the staged version. See [what it checks](#what-publishing-checks). Ship checks public main for the same tree, then the local commit ID if main has moved. If public history was rewritten and main has since advanced, append `--target <full-public-commit-SHA>` to the command. The target must have the build's exact tree. The binaries keep the local commit stamp. The script never pushes the checkout.
 
 Leave Terminal open. This can take hours. To resume, run the same command from the same checkout with the same settings. `scripts/release.sh status <version>` shows completed stages. Logs and outputs live under `~/.kuvo-code-build/releases/<version>/`, including `signed/sign-box.log`, `signed/sign-apps.log` and the staged inventory in `release/files.txt`. Preserve this folder, even after an interrupted upload. Never reuse a published version.
 
@@ -61,8 +61,8 @@ Leave Terminal open. This can take hours. To resume, run the same command from t
 
 - On an Apple silicon Mac install Xcode, the pinned Rust toolchain, Node with zstd support, Python 3 and GitHub CLI. Keep the signed transition pack under `~/.kuvo-code-build/rust-release/<version>/bridge` or set `BRIDGE`. Use the dedicated Windows build account with its existing MSVC and Ubuntu-kuvo-build WSL setup. Set `KUVO_WIN_HOST=kuvo@your-build-pc` in your shell startup file with `export`. Set `KUVO_WIN_KEY` if the SSH key differs from `~/.ssh/id_ed25519_wintest`. Verify the host key and set up noninteractive SSH once.
 - Sign in with `gh auth login --hostname github.com` as the release owner with [release access](https://docs.github.com/en/rest/releases/releases) to serhatandic/kuvo. The account needs write access and the token needs Contents write. Repository rules can still restrict tag creation.
-- Make the Marketplace list's key, once ([the command](../account/README.md#marketplace-list)), then pin the public half it prints as `MARKETPLACE_KEY` in `box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once `node scripts/marketplace-list.mjs check-key` passed through `vault_run`; then [sign the list](../account/README.md#marketplace-list). While the test key is pinned, or the pinned one hasn't signed a list, every step of a release stops, rehearsals too ([the key](architecture/security.md#the-marketplace-lists-key)).
-- Install the Developer ID Application certificate **and private key**. For multiple identities export `SIGN_IDENTITY` as the chosen SHA-1 fingerprint. Restore the original release key (`scripts/set-box-key.sh /path/to/key.pem`, login Keychain service `Kuvo Code box signing key`, account `kuvo-box`) and the original Sparkle key (service `https://sparkle-project.org`, account `ed25519`). Keep existing trust pins. Authorize the signing tools to use those items before leaving the Mac unattended.
+- Make the Marketplace list's key, once ([the command](../account/README.md#marketplace-list)), then pin the public half it prints as `MARKETPLACE_KEY` in `box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once `node scripts/marketplace-list.mjs check-key` passed through `vault_run`; then [sign the list](../account/README.md#marketplace-list). While the test key is pinned, or the pinned one hasn't signed a list, `ship`, `build`, `sign` and `publish` stop, including rehearsals ([the key](architecture/security.md#the-marketplace-lists-key)).
+- Install the Developer ID Application certificate **and private key**. For multiple identities export `SIGN_IDENTITY` as the chosen SHA-1 fingerprint. If restoring a signing machine, restore the original release key (`scripts/set-box-key.sh /path/to/key.pem`, login Keychain service `Kuvo Code box signing key`, account `kuvo-box`) and the original Sparkle key (service `https://sparkle-project.org`, account `ed25519`). Keep existing trust pins. Authorize the signing tools to use those items before leaving the Mac unattended.
 - For [notarization](https://developer.apple.com/documentation/notaryapi/submitting-software-for-notarization-over-the-web), open **App Store Connect → Users and Access → Integrations → App Store Connect API**. The Account Holder requests access there if needed. As Account Holder or Admin, open **Team Keys**, click **+** or **Generate API Key**, name it **Kuvo notarization**, assign **Developer**, and generate. Copy the Key ID and Issuer ID. [Apple allows one download](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/). Store the downloaded file outside the checkout. Substitute the real IDs below.
 
 ```sh
@@ -132,7 +132,7 @@ The Mac disk image is built, signed and stapled once as `Kuvo.dmg`. Sparkle foll
 
 ### The second address
 
-From 0.8.0 on, a computer that can't reach a release on GitHub, or gets a 404 for it (or a 410 or 451: gone, or taken down for legal reasons), asks `https://updates.kuvo.run/releases` for the same file ([how](architecture/updates-unstoppable.md#one-updater-per-computer)). Nothing is there now, and it doesn't have to be: it's for the day the repository moves, is renamed or goes. Then put the files there under the paths GitHub has them at, byte for byte:
+From 0.8.0 on, a computer that can't reach a release on GitHub, or gets a 404 for it (or a 410 or 451: gone, or taken down for legal reasons), asks `https://updates.kuvo.run/releases` for the same file ([how](architecture/updates-unstoppable.md#one-updater-per-computer)). If the repository moves or goes away, mirror the exact files at their GitHub paths:
 
 - `latest/download/` and `download/beta/`: `boxes.json`, `boxes-current.json`, `appcast.xml` and `appcast-current.xml`.
 - `download/v<version>/`: the newest release's files (`files.txt` lists them), and those of 0.8.0 and every later stop, with their `boxes-release.json`.
@@ -154,11 +154,11 @@ A release that later ones can't do without (it converts data in a way a later ve
 - **On a private channel**, which holds only betas, the keeper takes the public stop, and that computer follows the public channel from then on. Installing a newer private build there doesn't bring it back: over a Kuvo that's there, an installer only starts it.
 - **Before a release is published**, `release-check.mjs publishable` checks that every stop on the way to it can be had.
 
-Keep every release and its files intact. The one exception is the shared Sparkle feed on `v0.7.2` while it is Latest. Macs on 0.7.x and 0.8.0-beta.1 read `https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml` even with beta updates on. Before 0.8.0, the `latest-appcast` stage of `ship` and `publish` merges each beta into that feed after checking the beta tag. It preserves the signed 0.7.2 item for everyone and replaces the item in the `beta` channel. The 0.7.2 disk image stays in place. If interrupted between deletion and rename, rerun the same command. It verifies the waiting `appcast.xml.next` before renaming it. A pre-0.8.0 `--trial` needs a local Latest release with the original shared feed, as set up in `scripts/test_release_ship.py`. When 0.8.0 becomes Latest, its unchannelled item reaches both groups and the merge stops. Run `node --test scripts/test_legacy_appcast.mjs` on a Mac to replay this transition.
+Keep every release and its files intact. The one exception is the shared Sparkle feed on `v0.7.2` while it is Latest. Macs on 0.7.x and 0.8.0-beta.1 read `https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml` even with beta updates on. Before 0.8.0, the `latest-appcast` stage of `ship` and `publish` merges each beta into that feed after checking the beta tag. It preserves the signed 0.7.2 item for everyone and replaces the item in the `beta` channel. The 0.7.2 disk image stays in place. If interrupted between deletion and rename, rerun the same command. It verifies the waiting `appcast.xml.next` before renaming it. A pre-0.8.0 `--trial` needs a local Latest release with the original shared feed, as set up in `scripts/test_release_ship.py`. When 0.8.0 becomes Latest, its unchannelled item reaches both groups and the merge stops. Run `scripts/heavy.sh box node --test scripts/test_legacy_appcast.mjs` on a Mac to replay this transition.
 
 ## What it builds on
 
-- **The box's programs** come only from `scripts/rust-release.sh <version> <bridge>`: all six built on the Mac from one clean commit, each checked to carry that commit and be its system's; it stages nothing on a mismatch and never replaces a staged version. Never stage programs by hand: beta.51–53 shipped the same Linux, Intel Mac and Windows programs. `scripts/rust-release.sh dry-run <bridge>` proves it in a temporary folder. The release script calls it with the stored signed TypeScript bridge (`BRIDGE`, by default the newest in `~/.kuvo-code-build/rust-release/*/bridge`).
+- **The box's programs** come only from `scripts/rust-release.sh <version> <bridge>`: all six built on the Mac from one clean commit, each checked to carry that commit and be its system's; it stages nothing on a mismatch and never replaces a staged version. Never stage by hand. A stale target can silently ship the previous program. `scripts/rust-release.sh dry-run <bridge>` proves it in a temporary folder. The release script calls it with the stored signed TypeScript bridge (`BRIDGE`, by default the newest in `~/.kuvo-code-build/rust-release/*/bridge`).
 - Keep release compilers, cross-build wrappers, staged releases and developer reference copies in `~/.kuvo-code-build/` (`BUILD_HOME` selects another). Kuvo's running home is not a developer workspace: its launchers clear old temporary files. `scripts/rust-release.sh fetch-tools` installs missing pinned Zig and llvm-mingw after checking their SHA-256; the release build does this automatically.
 - Rust release self-tests run `kuvo-box selftest` on each runnable target. Do not download or advance an OpenCode version with a Kuvo release. Keep the historical engine metadata unchanged in the compatibility pack and signed manifest until older Rust readers and the stored bridge pack are retired.
 - **Windows:** `scripts/build-desktop-pc.sh` builds `KuvoSetup-x64.exe` and `KuvoSetup-arm64.exe` on the PC from the app and the signed box release it carries ([the app on Windows](architecture/windows-app.md)). `scripts/windows-installer.py` writes their `install.ps1`, with the version and each setup’s SHA-256 in it.
@@ -168,6 +168,10 @@ Keep every release and its files intact. The one exception is the shared Sparkle
 
 ## The private feed
 
-**Every build is signed with the Developer ID, never Apple Development.** The Keychain lets a program read an item by the whole designated requirement it was signed with, not by its team. Private builds up to the handover were signed with Apple Development and the public betas with the Developer ID, so on a Mac that took the first public beta from this feed, the new Kuvo Helper couldn't read the link and vault keys the old one had made, and Kuvo didn't start there. The Macs that run Kuvo now have Developer ID items, so the danger is the reverse: an Apple Development build put in the feed. `scripts/private-feed.sh build` therefore signs with "Developer ID Application" by default, and `scripts/helper-requirement.sh` compares its Kuvo Helper with the requirement of the released ones, before anything is built and again on each Mac pack before it's published. The release's preflight and its signing step make the same check. A Mac whose items still belong to an Apple Development Helper goes back from such an update by itself ([updates](architecture/updates-unstoppable.md)). Never change the requirement in that script to let a build through.
+**Use Developer ID Application for every private build.** Keychain access depends on
+the Helper’s whole designated requirement. Switching identities can leave a Mac unable
+to open its link and Vault keys. `scripts/helper-requirement.sh` checks the private build
+and its Mac packs, and runs in public preflight and signing too. Never weaken the check
+to pass a build. See [update recovery](architecture/updates-unstoppable.md).
 
-The move from the private feed to public beta was a one-time handover. Ship leaves the private server alone. For a computer still following it, first verify the public beta's links and version. The handover replaces only the private feed's `boxes.json` with the verified `out/channel/boxes.json` using an adjacent temporary file and an atomic rename. Preserve the private appcast and all packs until every computer has confirmed. Recover by releasing a newer signed version.
+`ship` leaves the private server alone. For a computer still following it, first verify the public beta's links and version. The handover replaces only the private feed's `boxes.json` with the verified `out/channel/boxes.json` using an adjacent temporary file and an atomic rename. Preserve the private appcast and all packs until every computer has confirmed. Recover by releasing a newer signed version.

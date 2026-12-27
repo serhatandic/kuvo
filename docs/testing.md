@@ -1,8 +1,7 @@
 # Writing tests in Kuvo
 
-Read this before writing a test. Tests are the main automated guard (an AI review runs only where
-a mistake could lose someone's data or break updates; the user tests by hand). A test is worth having only if it fails when the feature breaks
-for a user.
+A scenario should fail when the feature breaks for someone using Kuvo.
+[CLAUDE.md](../CLAUDE.md) covers review and which checks to run.
 
 Where tests live:
 
@@ -19,115 +18,49 @@ Where tests live:
   lists every drift instead. It can't see the app reading a field no box sends: that still needs a
   real box (`two_computers`).
 
-## 1. Test what the user gets
+## Write a scenario
 
-Assert what the app shows, keeps, sends or does: a route's answer, the message delivered, the file
-on disk, the text in the view. Not which function was called or what a private field holds.
+- Name one behaviour in the user’s words, such as “a queued message survives a restart and arrives once”. Say at the top of the file what runs for real and what stands in.
+- Drive a window, route, protocol message or public interface. Use real Kuvo components. Substitute only outside dependencies such as a provider, SSH, a coding agent or the clock.
+- Assert what arrived, what was saved, or what the person saw. Check status, IDs, exact counts and relevant fields. Keep UI wording in one shared table or snapshot per source, such as `display_words` or `box/help/questions.json`. For search, look up the current label by ID. Check user input and file contents exactly.
+- Include failures people meet, such as a restart mid-action, offline computer, expired sign-in, duplicate delivery or full disk. Cover every affected coding agent and system. Say why a case applies to only one (route scenarios use `only` and `why`).
+- For a bug, reproduce the reported steps. Run the new test on the old code first and check the failure. A separate worktree makes that easy. If a test fails, decide which side is wrong before changing an assertion. Say what still needs confirming in the user’s own copy.
 
-Check states, IDs, counts and routes in scenarios. Keep exact UI wording in one shared table or
-snapshot per source (such as `display_words` or `box/help/questions.json`). For search, look up
-the current label by ID. Still check user-entered text and file contents exactly.
+## Isolate each run
 
-For every test ask: **would this fail if the feature broke for a user?** If not, delete it.
+Use a temporary home and clear inherited Kuvo and agent paths. An agent shell can still point
+`KUVO_WAKES` at live data after you change HOME. `scripts/cargo-box.sh test` clears those
+variables. `scripts/heavy.sh` alone doesn’t.
 
-Good (`gpui/kuvo/tests/send_while_working.rs`): keys and clicks go through the window, and the test
-checks the queue the box keeps, so every client would show the same.
+Use a controlled clock (`workspace.set_now(NOW, cx)` or an explicit `now`) and wait for events
+or bounded conditions (`cx.run_until_parked()` or `until` with a failure message). Fix a flaky
+test at its cause. Sleeps and reruns hide the failure.
 
-## 2. Prove it bites
+Stop only processes you started, by PID. Clean up the test’s files. In Node use `launch`,
+`isolatedEnv` and `scratch` from `protocol/conformance/adapter.mjs`, or `tied(env)`,
+so children end even if the test runner dies.
 
-A new test must fail on the old code, for the right reason. Check it cheaply:
+## Run focused checks
 
-- Revert the one line of the fix (or comment out the feature's call), run the test, see it fail
-  with the message you expect, put the line back.
-- Or run the new test file in a checkout of main (`git worktree add`, copy the test file in).
-
-A test that passes with the feature deleted protects nothing.
-
-A user's bug: reproduce it the way they saw it where you can (a demo copy, their log or steps). A
-fix to a nearby test isn't a fix to their bug. Until the user confirms it in their own copy, report
-it as merged and not yet seen, not as fixed.
-
-## 3. Use the real components
-
-Stub only what's outside or unpredictable: the network, OpenCode's server, SSH, a coding
-agent's CLI, the clock. Everything of ours runs for real. The repo already has stand-ins for those:
-the scripted agent and stand-in OpenCode in `protocol/conformance`, `kuvo::stand_in::StandIn` in Rust.
-
-- No mocks of our own modules.
-- Never assert that a stub returned what it was given. Assert what our code did with it.
-
-## 4. Go through the real boundary
-
-Drive the feature the way a client or user does: a route (`PATCH kuvo/bots/…`), a protocol message,
-the box's public functions, the app's view state and window events. Not private helpers. A test
-through the boundary survives a refactor; one through the insides breaks on every refactor and
-still misses the real bug.
-
-## 5. One behaviour per test, named as the scenario
-
-Name it in plain words, as the user would describe it:
-
-- "a queued message survives a box restart and is delivered once"
-- not "test_queue_2" or "handles restart correctly"
-
-A file opens with a short comment saying what it covers and what's real and what's a stand-in
-(see the top of a conformance scenario).
-
-## 6. Exact, meaningful assertions
-
-- Check the whole relevant result: the status and the answer's fields, the exact text shown, the
-  count ("delivered once" means `toHaveLength(1)`, not "at least one").
-- "No error" or "is truthy" is not an assertion about a user outcome.
-- When a test fails, first decide whether the code or the test is wrong. Never loosen an assertion
-  about what the user gets to make it pass.
-
-## 7. The failures users actually hit
-
-Cover the paths people meet: a restart mid-action, a computer offline, a slow box, an expired
-sign-in, a retry, a duplicate delivery, a full disk. Skip exotic edge
-cases that need several coincidences.
-
-## 8. Deterministic
-
-- No sleeps, retries or wall-clock waits. Inject time (`workspace.set_now(NOW, cx)` in Rust; pass
-  `now` into the box function) and wait on events or a condition (`cx.run_until_parked()`; a bounded
-  `until(condition, "what")` helper that fails with a message).
-- Each test runs alone, in its own temp home, with every `KUVO_*` it doesn't set unset. Never the
-  real `~/.kuvo-code`: the native conformance adapter uses a private user home.
-- Stop every process you start, by its PID; remove your folders.
-  Test boxes die with their run, and so does whatever a conformance case or a script starts through `protocol/conformance/adapter.mjs` (`launch`, `isolatedEnv`, `scratch`), even
-  when it's killed with -9: start yours through those helpers, or with `tied(env)`.
-- A flaky test is a bug: fix the cause, never retry it.
-
-## 9. Every agent
-
-When behaviour differs per agent (Claude Code, Codex, Antigravity, Grok Build, OpenCode), cover
-each kind, or say in the test file which can't apply and why. The same for Mac box versus Linux
-machine (route scenarios: `"only": "mac"` with a `"why"`).
-
-## 10. Few and strong
-
-A few tests that catch real breakage beat many that don't. Skip trivial getters, wiring, and pixel
-nitpicks: shots cover looks, and a visual fix gets a look before and after.
-
-## 11. Running
-
-Only what you changed and what uses it, never the full suite (the lead runs the full ones before a beta). Run them locally
-through `scripts/heavy.sh` (the scripts below take its slots). Linux checks run on lokum,
-never hetzner; Windows checks use `scripts/windows-box-check.sh --conformance`.
+Run only the relevant targets. The Cargo wrappers take a build slot. Use
+`scripts/heavy.sh box` for Node scenarios. Never drive the installed Mac app’s window.
 
 ```sh
 scripts/cargo-box.sh test -p kuvo-box --test info
 scripts/test-box.sh -p kuvo_store --test golden
-cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working
+(cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working)
 ```
 
 From the repository root, `bash scripts/heavy.sh box node --test scripts/test_product_name.mjs` checks the name Kuvo in the app, agent instructions and guides. Its exceptions cover earlier releases and names that existing installations still use.
 
 Older releases are stored artifacts, never rebuilt from source; use the stored bridge folder for cases that need its wire codec or process.
 
-Run compile checks for what you touched (`cargo-locked.sh check` or `cargo-box.sh check`).
-Never drive the Mac app's window from a test.
+For the embedded guide, run [both help checks](../box/help/README.md).
+For storage declarations and the pages checked against them, use
+`scripts/cargo-box.sh test -p kuvo_store --test kept --test storage`. The entire kept-files
+page is generated. After editing the declarations, regenerate it with
+`KUVO_TEST_WRITE_KEPT=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`.
+For the usage event list run `scripts/cargo-box.sh test -p kuvo_telemetry --test catalog the_published_page`.
 
 ### Two computers
 
@@ -170,7 +103,7 @@ needs its separately installed SDK (`KUVO_CONFORMANCE_CLAUDE_MODULES`).
 
 ```sh
 KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/bridge \
-  node --test protocol/conformance/two-boxes.test.mjs
+  scripts/heavy.sh box node --test protocol/conformance/two-boxes.test.mjs
 ```
 
 Once a computer has started, its setup is in `run/setup.db`, and `run/link.json` has only a small part of it. In `setup-store.mjs`, `readSetup` reads all of it and `seedEarlierSetup` gives a stopped computer another one; in Rust, `kuvo_store::link::read` and `write`. A scenario that writes `run/link.json` itself after the first start is stopped with an error, as the computer wouldn't read it.
@@ -195,7 +128,7 @@ And on a Linux computer, on the release's x86-64 Linux program (musl, as people 
 
 To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh box node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
 
-For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. On Windows it runs beside the person's Kuvo, which stays open: it uses half the processors, below normal priority, and gives up the test account's right to end anyone else's processes before the first test (`job.ps1`). In a linked worktree set `KUVO_HEAVY_SH` to the shared checkout's `scripts/heavy.sh`.
+For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. On Windows it runs beside the person's Kuvo, which stays open: it uses half the processors, below normal priority, and gives up the test account's right to end anyone else's processes before the first test (`job.ps1`). The runner uses its own `scripts/heavy.sh` unless `KUVO_HEAVY_SH` overrides it.
 
 ### The Windows setup
 
@@ -238,8 +171,11 @@ in the app. It's a `test.todo` naming the Work Queue item that moves it to the b
 free of rules: a gap is filed and listed, never worked around in the client. When an item lands,
 turn its `test.todo` into a test.
 
-Build the box first (`scripts/cargo-box.sh build --bin kuvo-box`), then run it with every other
-`KUVO_*` unset. It starts its own boxes in private homes and stops them.
+After building the box, run in a shell clear of inherited Kuvo settings.
+
+```sh
+KUVO_BOX_BIN="$PWD/box/target/debug/kuvo-box" scripts/heavy.sh box node --test protocol/conformance/thin-client.test.mjs
+```
 
 For the differential runner (`protocol/conformance/differential/`), use an offline scratch home
 with synthetic data and no process records. A sequence is a JSON array such as
@@ -247,16 +183,3 @@ with synthetic data and no process records. A sequence is a JSON array such as
 The runner returns 0 for a match, 1 for a difference and 2 for an input or launch error. For a
 Claude Code conversation, see `claude-conversation.mjs` there. See the
 [conversion list](architecture/rust-box.md#3-the-contract-the-box-meets).
-
-## Anti-patterns
-
-- **Snapshot everything**: a giant snapshot gets re-recorded on every change and asserts nothing in
-  particular. Name the fields that matter.
-- **Asserting calls**: `expect(sendSpy).toHaveBeenCalledWith(…)` on our own module. Assert the
-  message that arrived instead.
-- **Passes with the feature deleted**: e.g. only checking that a route returns 200, or that a list
-  "contains" an item the fixture put there.
-- **Sleeping for "eventually"**: `await sleep(500); expect(…)`. Wait on the event or condition.
-- **Catch-all**: `try { … } catch {}` around the action, or a test that accepts either outcome.
-- **Order and the machine**: a test that needs another to run first, or reads the real
-  `~/.kuvo-code`, `HOME`, the network or the time of day.
