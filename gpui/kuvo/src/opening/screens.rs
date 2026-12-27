@@ -156,7 +156,7 @@ enum Body {
     /// This computer and the number it's known by there.
     Number { name: SharedString, number: SharedString },
     Permissions,
-    /// Where things are now that were elsewhere in the Kuvo Code before.
+    /// Where things are now that were elsewhere in the earlier Kuvo Code.
     NewPlaces,
     Bots { came: Came, dropped: Vec<SharedString> },
 }
@@ -286,7 +286,7 @@ impl Opening {
             screens.moved = screens.moved.or(Some(self.clock.now));
         }
         if moving || matches!(screen, Screen::Moved { .. }) {
-            // (Whoever had a Kuvo Code before gets their own back.)
+            // (Whoever had the earlier Kuvo Code gets their own back.)
             (self.knows_app, self.anew) = (true, false);
         }
         if screens.said.as_ref() != Some(&screen) {

@@ -166,8 +166,8 @@ oldest date first; one in `box/` or `scripts/` without a date fails
 `node --test scripts/test_compat_markers.mjs`.
 
 Older markers name a version and an item instead, `COMPAT(<version> <item>)`, with their date
-after it as `[review YYYY-MM-DD]`. Their items are in PROTOCOL.md's "For released Macs" (Kuvo Code
-0.5 to 0.7.2, and 0.8.0-beta.1), and `scripts/compat.sh 0.7` (or `beta.1`, `beta.30`, `layout.4`)
+after it as `[review YYYY-MM-DD]`. Their items are in PROTOCOL.md's "For released Macs" (Kuvo Code 0.5
+to 0.7.2, and 0.8.0-beta.1), and `scripts/compat.sh 0.7` (or `beta.1`, `beta.30`, `layout.4`)
 lists one version's. Don't add new ones.
 1.0 keeps two kinds (that section, "What 1.0 keeps of this"): what keeps a box right
 while an older Mac still connects, and what an earlier version left, taken in once; three more

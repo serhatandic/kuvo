@@ -123,7 +123,7 @@ pub enum Asks {
     Start,
     /// The app has taken its place.
     Over,
-    /// Setting Kuvo up is tried again; done without what the Kuvo Code before left here; or done
+    /// Setting Kuvo up is tried again; done without what the earlier Kuvo Code left here; or done
     /// anew, after this computer's was wiped.
     TryAgain,
     StartFresh,
