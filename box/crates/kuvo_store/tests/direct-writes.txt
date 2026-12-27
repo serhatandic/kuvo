@@ -9,6 +9,7 @@ kuvo_agents/src/catalog.rs 1
 kuvo_agents/src/claude/model.rs 1
 kuvo_agents/src/cursor/bun.rs 2
 kuvo_agents/src/custom_subagents.rs 1
+kuvo_agents/src/download.rs 2
 kuvo_agents/src/hold/evidence.rs 3
 kuvo_agents/src/hold/journal.rs 2
 kuvo_agents/src/hold/worker/next_box.rs 2

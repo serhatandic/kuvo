@@ -68,6 +68,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     const send = (id, words) => ask("POST", `kuvo/sessions/${session}/send`, { id, words, delivery: "steer" }, 45000);
     const add = title => ask("POST", "kuvo/work-queue/items", { operation: title.replaceAll(" ", "-"), title });
     const opens = () => until(async () => (await ask("GET", "kuvo/work-queue?owner=all")).status === 200, "The queue never opened.");
+    const instructions = async () => (await ask("GET", "kuvo/settings/instructions")).json.groups.flatMap(group => group.rows).find(row => row.id === "instructions");
     /** All that Kuvo said was saved: the items, and each message with its answer, once. */
     const titlesKept = ["Kept before"], said = ["before"];
     const holds = async () => {
@@ -90,11 +91,13 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     disk.fill(log);
     // (It says in its log that this one can't be read.)
     const unreadable = async () => assert.equal((await ask("GET", `${agy.route(damaged)}/message`)).status, 503);
-    for (let time = 0; time < 3; time += 1) await unreadable();
-    const page = (await ask("GET", "kuvo/settings/instructions")).json.groups.flatMap(group => group.rows).find(row => row.id === "instructions");
-    const instructions = await ask("PATCH", "kuvo/settings/instructions", { row: page.id, was: page.revision, value: "Answer in Turkish." });
-    assert.equal(instructions.status, 500);
-    assert.match(instructions.text, /No space left/);
+    for (let time = 0; time < 3; time += 1) { disk.fill(log); await unreadable(); }
+    const page = await instructions();
+    disk.fill(log);
+    // (Kuvo tidies up meanwhile, so now and then a small one still fits. It then has to be there after.)
+    const setting = await ask("PATCH", "kuvo/settings/instructions", { row: page.id, was: page.revision, value: "Answer in Turkish." });
+    if (setting.status !== 200) assert.match(setting.text, /No space left/);
+    const told = setting.status === 200 ? "Answer in Turkish." : "";
     for (const round of [1, 2, 3]) {
       disk.fill(log);
       const item = await add(`Added while full ${round}`);
@@ -128,6 +131,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     await agy.start({ file: logged });
     await opens();
     await holds();
+    assert.equal((await instructions()).value, told);
   } catch (error) {
     throw new Error([error.message, fs.readFileSync(log, "utf8").trim().slice(-6000)].join("\n"), { cause: error });
   } finally {
