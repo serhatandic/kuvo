@@ -348,8 +348,33 @@ impl Workspace {
         self.show_composer(shown.as_ref(), cx);
     }
 
+    /// Keep the last few editors warm for Back. Sessions and Bots can both own
+    /// a view, even when another area is in front. Recheck older sends as they finish.
+    fn keep_recent_composers(&mut self, session: &str, cx: &App) {
+        const RECENT: usize = 8;
+        self.recent_composers.retain(|id| id != session);
+        self.recent_composers.insert(0, session.to_owned());
+        self.recent_composers.truncate(RECENT);
+        let open = match &self.open {
+            Open::Conversation { session, .. } => Some(session),
+            _ => None,
+        };
+        self.composers.retain(|id, (editor, _)| {
+            let keep = self.recent_composers.contains(id)
+                || open == Some(id)
+                || self.bot_chat.as_ref().is_some_and(|chat| chat.session == *id)
+                || self.moved_chat.as_ref().is_some_and(|moved| moved.chat.session == *id)
+                || !editor.read(cx).idle(cx);
+            if !keep && let Some(answer) = editor.read(cx).dismissed_suggestion() {
+                self.dismissed_suggestions.insert(id.clone(), answer.to_owned());
+            }
+            keep
+        });
+    }
+
     /// A session's composer reads its settings from the owner and sends through this box.
     pub(super) fn composer_on(&mut self, session: &str, client: BoxClient, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
+        self.keep_recent_composers(session, cx);
         let named = self.computer_named(session, computer.as_deref(), cx);
         let delivery = kuvo_box::queue::DeliveryBox::new(self.client.clone(), computer.clone());
         // Its folder, where its project's own settings may add models to what's offered.
@@ -371,6 +396,7 @@ impl Workspace {
         // Not on screen until its conversation opens.
         let asked = self.computer_asked();
         composer.update(cx, |composer, cx| {
+            composer.restore_dismissal(self.dismissed_suggestions.remove(session));
             composer.set_delivery_box(delivery);
             composer.set_shown(false, cx);
             composer.set_computer(asked, cx);

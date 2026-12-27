@@ -446,8 +446,10 @@ impl Workspace {
         match asks {
             Asks::Say { id, project, words } => self.tell_chief(&jobs, &chat, &id, project, words, window, cx),
             Asks::Folder { id, words } => {
+                let keep = chat.read(cx).composer().read(cx).keep_for_result();
                 let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
                 self.tasks.push(cx.spawn_in(window, async move |this, cx| {
+                    let _keep = keep;
                     let picked = picked.await;
                     jobs.update(cx, |jobs, _| jobs.picked());
                     let Ok(Ok(Some(folders))) = picked else { return };

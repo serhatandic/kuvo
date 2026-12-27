@@ -9,6 +9,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Long names now fit inside buttons. Point at a shortened browser tab title to see it in full. Tabs without a preview show the address and the site’s saved icon when available.
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
+- Long conversations use less memory while you read them and while a reply streams in.
+
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
 - On a new computer, Insights shows totals and rankings from your other computers without waiting for every call to copy. It says when figures are partial.
 
@@ -20,6 +22,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Your computers ask each other for usage history when you look at it. Closing Insights stops the next page from loading until you look again.
 - Closing Insights stops fast updates. Your computers still save each other’s new usage once a day in case you lose a computer or a rental ends.
 
+- Back brings you to your place in a chat with the same steps expanded. Kuvo keeps fewer unused editors in memory and keeps your drafts.
 - Reading a conversation on another computer uses less data. A command sends its output while you have its step open and stops when you close it.
 
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.

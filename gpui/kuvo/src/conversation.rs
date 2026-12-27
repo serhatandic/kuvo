@@ -210,6 +210,18 @@ impl Flight {
     }
 }
 
+/// A folded tool can move from the working line to its turn's count.
+enum PictureOwner {
+    Row(String),
+    Step(String),
+}
+
+struct PictureRead {
+    owner: PictureOwner,
+    source: kuvo_box::pictures::Source,
+    _task: Task<()>,
+}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -372,9 +384,11 @@ pub struct ConversationView {
     printing: bool,
     /// Its pictures as read, by their ids (each read once).
     pictures: HashMap<String, Read>,
+    /// Measurements of pictures on unloaded pages. No files or pixels.
+    picture_sizes: HashMap<String, (u32, u32)>,
     /// Where each picture was read from: one whose place changes (yours on its way, read from this
     /// Mac, then its box's copy) is read again from there.
-    read_from: HashMap<String, kuvo_box::pictures::Source>,
+    read_from: HashMap<String, PictureRead>,
     /// Each row's pictures, found as it changed (its revision, and which of its steps were open),
     /// not at each drawing: finding them copies what a message carries.
     row_pictures: HashMap<String, (u64, Vec<(String, usize)>, Vec<Picture>)>,
@@ -554,6 +568,7 @@ impl ConversationView {
             running: false,
             printing: false,
             pictures: HashMap::new(),
+            picture_sizes: HashMap::new(),
             read_from: HashMap::new(),
             row_pictures: HashMap::new(),
             sent_pictures: HashMap::new(),
@@ -1815,11 +1830,13 @@ impl ConversationView {
         let (client, session) = (self.client.clone(), self.session.clone());
         let composer = self.composer.clone();
         let delivery = composer.read(cx).delivery_box().clone();
+        let keep = composer.read(cx).keep_for_result();
         // Asked once: its box answers once whatever was out to the agent is answered (PROTOCOL.md,
         // "Sending without waiting"). One its box didn't take now (no answer, or busy) is offered
         // again, under its receipt, once that box is next heard from: never on a timer of the app's own.
         let heard = delivery.client.clone();
         cx.spawn(async move |this, cx| {
+            let _keep = keep;
             let result = loop {
                 let (reader, session_id, item_id, receipt) = (client.clone(), session.clone(), item.clone(), pending.receipt().map(str::to_owned));
                 let delivery = delivery.clone();
@@ -2591,6 +2608,30 @@ impl ConversationView {
             let row = kept.unwrap_or_else(|| (*revision, opened, Self::pictures_of(entry, &self.open, &self.sent_pictures)));
             found.insert(key, row);
         }
+        // A folded step still belongs to its row. Only discard its read when the row
+        // leaves the loaded pages. A picture can also move between rows as a turn ends.
+        if !self.row_pictures.is_empty() && !self.read_from.is_empty() {
+            for (row, (_, _, pictures)) in &found {
+                for picture in pictures {
+                    if let Some(PictureRead { owner: PictureOwner::Row(was), .. }) = self.read_from.get_mut(&picture.id) && was != row {
+                        was.clone_from(row);
+                    }
+                }
+            }
+            self.read_from.retain(|_, read| match &read.owner {
+                PictureOwner::Row(row) => found.contains_key(row),
+                PictureOwner::Step(step) => self.message_ids.contains(step),
+            });
+            self.pictures.retain(|id, read| {
+                if self.read_from.contains_key(id) {
+                    return true;
+                }
+                if let Read::Shown { width, height, .. } | Read::Rereading { width, height } = read {
+                    self.picture_sizes.insert(id.clone(), (*width, *height));
+                }
+                false
+            });
+        }
         self.row_pictures = found;
     }
 
@@ -2625,37 +2666,46 @@ impl ConversationView {
             let previews = self.composer.read(cx).previews().read(cx);
             self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
         };
-        for picture in self.all_pictures() {
-            let key = picture.id.clone();
-            if small.contains(&key) {
+        let rows = self.entries.iter().filter_map(|entry| self.row_pictures.get_key_value(entry.key()));
+        for (row, opened, picture) in rows.flat_map(|(row, (_, opened, pictures))| pictures.iter().map(move |picture| (row, opened, picture))) {
+            let key = &picture.id;
+            if small.contains(key) {
                 continue;
             }
-            let moved = self.read_from.get(&key).is_some_and(|was| !pictures::same_place(was, &picture.source));
-            if self.pictures.contains_key(&key) && !moved {
+            let moved = self.read_from.get(key).is_some_and(|was| !pictures::same_place(&was.source, &picture.source));
+            if self.pictures.contains_key(key) && !moved {
                 continue;
             }
-            // (One read from elsewhere before stays shown until it's read from where it is now.)
+            // One read from elsewhere stays shown until the new read succeeds. Replacing
+            // the task cancels the old read, so it cannot put an old picture back.
             if !moved {
-                self.pictures.insert(key.clone(), Read::Reading);
+                let reading = match self.picture_sizes.remove(key) {
+                    Some((width, height)) => Read::Rereading { width, height },
+                    None => Read::Reading,
+                };
+                self.pictures.insert(key.clone(), reading);
             }
-            self.read_from.insert(key.clone(), picture.source.clone());
             let (client, source) = (self.client.clone(), picture.source.clone());
-            let read_source = source.clone();
-            let task = cx.background_executor().spawn(async move { pictures::read(&client, &read_source) });
-            self.tasks.retain(|task| !task.is_ready());
-            self.tasks.push(cx.spawn(async move |this, cx| {
+            let task = cx.background_executor().spawn(async move { pictures::read(&client, &source) });
+            let id = key.clone();
+            let task = cx.spawn(async move |this, cx| {
                 let read = task.await;
                 this.update(cx, |this, cx| {
-                    // (Unless it has moved again since; and one shown stays, if where it is now can't give it.)
-                    let keeps = matches!(read, Read::Failed { .. } | Read::Missing) && matches!(this.pictures.get(&key), Some(Read::Shown { .. }));
-                    if !keeps && this.read_from.get(&key).is_some_and(|now| pictures::same_place(now, &source)) {
-                        this.pictures.insert(key.clone(), read);
-                        this.picture_changed(&key);
+                    let keeps = matches!(read, Read::Failed { .. } | Read::Missing) && matches!(this.pictures.get(&id), Some(Read::Shown { .. }));
+                    if !keeps {
+                        this.pictures.insert(id.clone(), read);
+                        this.picture_changed(&id);
                         cx.notify();
                     }
                 })
                 .ok();
-            }));
+            });
+            // of_step_own numbers its pictures after the step and content index.
+            let owner = match opened.iter().find(|(step, n)| *n != usize::MAX && key.starts_with(&format!("{step}:{n}-"))) {
+                Some((step, _)) => PictureOwner::Step(step.clone()),
+                None => PictureOwner::Row(row.clone()),
+            };
+            self.read_from.insert(key.clone(), PictureRead { owner, source: picture.source.clone(), _task: task });
         }
     }
 
@@ -2979,6 +3029,22 @@ impl ConversationView {
             Entry::Steps { items, .. } => items.iter().any(|(step, n)| matches!(&step.content[*n], Content::Tool { name, state, .. } if entries::live_output(name, state).is_some())),
             _ => false,
         });
+    }
+
+    pub(crate) fn open_folds(&self) -> Rc<[Fold]> {
+        self.open.difference(&self.waiting_asks).cloned().collect()
+    }
+
+    /// Back to a view that was released. Restore before the first frame, including
+    /// when the conversation's rows come from its computer later.
+    pub(crate) fn restore_folds(&mut self, folds: &[Fold], cx: &mut Context<Self>) {
+        self.open.extend(folds.iter().cloned());
+        if !self.entries.is_empty() {
+            self.follow_outputs(cx);
+            self.find_pictures();
+            self.read_pictures(cx);
+        }
+        cx.notify();
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.

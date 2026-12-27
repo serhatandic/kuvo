@@ -46,6 +46,15 @@ impl Suggested {
 }
 
 impl Composer {
+    /// A dismissal belongs to the answer even if the idle editor is rebuilt.
+    pub(crate) fn dismissed_suggestion(&self) -> Option<&str> {
+        self.suggested.over.as_deref()
+    }
+
+    pub(crate) fn restore_dismissal(&mut self, answer: Option<String>) {
+        self.suggested.over = answer;
+    }
+
     /// Follows it while the conversation is on screen: the box makes one only for who has it open.
     pub(super) fn follow_suggestion(&mut self, cx: &mut Context<Self>) {
         let Target::Session { id, .. } = &self.target else { return };

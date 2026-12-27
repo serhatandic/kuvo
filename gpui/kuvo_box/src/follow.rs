@@ -1419,4 +1419,36 @@ mod tests {
         assert!(matches!(second, ConversationUpdate::Conversation(now) if now.running));
         assert!(taken.try_recv().is_err(), "the old refusal was superseded");
     }
+
+    #[test]
+    fn a_recent_chat_shares_unchanged_output_and_attachments_with_its_reader() {
+        let recent = ShownLately::default();
+        let mut chat = Conversation::new("recent", Where::Agents);
+        let rows = serde_json::json!([
+            {"type":"assistant","id":"a","time":{"created":2},"content":[
+                {"type":"tool","id":"call","name":"shell","state":{"status":"completed","output":"x".repeat(32768)}},
+                {"type":"text","text":"First"}]},
+            {"type":"user","id":"u","time":{"created":1},"files":[{"mime":"image/png","data":"z".repeat(32768)}]}
+        ]);
+        chat.catch_up(serde_json::from_value(rows).unwrap(), None, &[], Some(true));
+        recent.keep(&chat);
+        let cached = recent.get("recent").unwrap();
+        let data = |chat: &Conversation| {
+            let [Message::User(user), Message::Assistant(step)] = &chat.messages[..] else { panic!("chat") };
+            let messages::Content::Tool { state, .. } = &step.content[0] else { panic!("output") };
+            (state["output"].as_str().unwrap().as_ptr(), user.files[0]["data"].as_str().unwrap().as_ptr())
+        };
+        assert_eq!(data(&chat), data(&cached), "the cache copied large message payloads");
+        chat.apply(&serde_json::json!({"type":"session.text.delta","data":{
+            "sessionID":"recent","assistantMessageID":"a","ordinal":0,"delta":" reply"}}));
+        for (page, expected) in [(&cached, "First"), (&chat, "First reply")] {
+            let Message::Assistant(step) = &page.messages[1] else { panic!("step") };
+            assert!(matches!(&step.content[1], messages::Content::Text(words) if words == expected));
+        }
+        for n in 0..SHOWN_LATELY {
+            recent.keep(&Conversation::new(format!("chat-{n}"), Where::Agents));
+        }
+        assert!(recent.get("recent").is_none());
+        assert!(recent.get("chat-0").is_some());
+    }
 }

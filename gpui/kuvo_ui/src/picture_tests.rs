@@ -278,3 +278,29 @@ fn tiny_tiles_are_evicted_even_when_their_pixels_fit(cx: &mut TestAppContext) {
     assert_eq!(Arc::strong_count(&first), 1);
     assert!(cx.update(|_, cx| Pictures::decoded(cx)) <= super::MAX_ENTRIES);
 }
+
+#[gpui::test]
+fn abandoned_decodes_and_textures_leave_after_the_return_trip(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let image = bmp(960, 600, 5);
+    let shared = bmp(960, 600, 5);
+    let (view, cx) = cx.add_window_view(|_, _| Conversations { all: vec![vec![image], vec![shared], vec![]], open: 0, plain: false });
+    open(&view, 0, cx);
+    let first = decoded(cx).pop().unwrap().1;
+    let weak = Arc::downgrade(&first);
+    open(&view, 1, cx);
+    view.update(cx, |view, _| view.all[0].clear());
+    for _ in 0..3 {
+        cx.update(Pictures::leaving_page);
+    }
+    assert!(cx.update(|window, _| window.has_image_atlas_entry(&first)), "another owner is still drawing the picture");
+    open(&view, 2, cx);
+    view.update(cx, |view, _| view.all[1].clear());
+    cx.update(Pictures::leaving_page);
+    assert!(cx.update(|window, _| window.has_image_atlas_entry(&first)), "immediate Back");
+    cx.update(Pictures::leaving_page);
+    assert!(!cx.update(|window, _| window.has_image_atlas_entry(&first)));
+    drop(first);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(cx.update(|_, cx| Pictures::held(cx)), 0);
+}

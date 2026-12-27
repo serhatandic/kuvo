@@ -532,7 +532,7 @@ fn finish_on(two: &TwoComputers, agent: &str, route: &str, app: BoxClient) {
         let page = b.open_conversation(&id, 100).unwrap().page.data;
         let mut ours = shown.messages.into_iter().rev().take(page.len()).collect::<Vec<_>>();
         for msg in &mut ours {
-            if let Message::User(user) = msg { user.read_parts = None; }
+            if let Message::User(user) = msg { std::sync::Arc::make_mut(user).read_parts = None; }
         }
         assert_eq!(ours.len(), page.len());
         for (mine, theirs) in ours.iter().zip(page) {

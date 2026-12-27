@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use gpui::{
     AnyElement, App, Asset, EntityId, Global, Image, ImageCacheError, ImageSource, ImgResourceLoader, IntoElement, RenderImage, Resource,
@@ -120,6 +120,9 @@ enum State {
 /// One picture's place in the cache. Keep only the result, not the original file as well.
 struct Entry {
     state: State,
+    /// A cache hit can come from a new view with the same image bytes.
+    owners: smallvec::SmallVec<[Weak<Image>; 1]>,
+    unused: bool,
     bytes: usize,
     /// When it was last drawn (a count of draws), for giving back the least recent first.
     last: u64,
@@ -162,6 +165,29 @@ impl Pictures {
         cx.try_global::<Self>().map_or(0, |pictures| pictures.entries.values().filter(|entry| matches!(entry.state, State::Ready(Ok(_)))).count())
     }
 
+    /// At a page change the outgoing view can still be alive and the incoming
+    /// pictures may still be on their way. Keep one return trip warm. A picture
+    /// abandoned at two successive changes can give back both pixels and texture.
+    pub fn leaving_page(window: &mut Window, cx: &mut App) {
+        let pictures = cx.default_global::<Self>();
+        let mut gone = Vec::new();
+        pictures.entries.retain(|_, entry| {
+            let abandoned = !entry.owners.is_empty() && entry.owners.iter().all(|owner| owner.strong_count() == 0);
+            if abandoned && entry.unused && let State::Ready(result) = &entry.state {
+                pictures.held -= entry.bytes;
+                if let Ok(image) = result {
+                    gone.push(image.clone());
+                }
+                return false;
+            }
+            entry.unused = abandoned;
+            true
+        });
+        for image in gone {
+            cx.drop_image(image, Some(window));
+        }
+    }
+
     /// Sets the budget (a test's, smaller than a real one).
     pub fn set_budget(budget: usize, cx: &mut App) {
         cx.default_global::<Self>().budget = budget;
@@ -194,10 +220,19 @@ fn size_of(image: &RenderImage) -> usize {
 /// a result left in GPUI's asset cache would never be drawn again to count its bytes.
 fn draw(source: &PictureSource, window: &mut Window, cx: &mut App) -> Option<Loaded> {
     let key = source.key();
+    let owner = match source {
+        PictureSource::Bytes(image) => Some(Arc::downgrade(image)),
+        PictureSource::File(_) => None,
+    };
     let pictures = cx.default_global::<Pictures>();
     pictures.draws += 1;
     let (last, marked) = (pictures.draws, pictures.marking);
     if let Some(entry) = pictures.entries.get_mut(&key) {
+        if let Some(owner) = owner && !entry.owners.iter().any(|was| was.ptr_eq(&owner)) {
+            entry.owners.retain(|was| was.strong_count() > 0);
+            entry.owners.push(owner);
+        }
+        entry.unused = false;
         entry.last = last;
         entry.marked = marked;
         match &mut entry.state {
@@ -214,7 +249,7 @@ fn draw(source: &PictureSource, window: &mut Window, cx: &mut App) -> Option<Loa
     }
 
     let state = State::Loading(HashSet::from([window.current_view()]));
-    pictures.entries.insert(key, Entry { state, bytes: 0, last, marked });
+    pictures.entries.insert(key, Entry { state, owners: owner.into_iter().collect(), unused: false, bytes: 0, last, marked });
     let task = source.decode(cx);
     let handle = window.window_handle();
     cx.spawn(async move |cx| {

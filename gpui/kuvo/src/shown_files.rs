@@ -51,6 +51,7 @@ pub struct ReadyPicture {
 pub enum State {
     /// Fetching metadata (or picture bytes) from the conversation's computer.
     Loading,
+    RereadingPicture { width: u32, height: u32 },
     /// Ready to display (and open / preview).
     Ready {
         picture: Option<ReadyPicture>,
@@ -166,6 +167,7 @@ pub fn adapt(
             },
             Some(PictureRead::Missing) => State::Missing,
             Some(PictureRead::Failed { why, again }) => State::Failed { why: why.clone(), again: *again },
+            Some(PictureRead::Rereading { width, height }) => State::RereadingPicture { width: *width, height: *height },
             Some(PictureRead::Reading) | None => State::Loading,
         }
     } else {
@@ -212,7 +214,7 @@ pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElem
 
     for file in files {
         let is_display_picture = file.kind == Kind::Picture
-            && matches!(file.state, State::Ready { picture: Some(_), .. } | State::Loading);
+            && matches!(file.state, State::Ready { picture: Some(_), .. } | State::Loading | State::RereadingPicture { .. });
         if is_display_picture {
             pics.push(file);
             continue;
@@ -221,7 +223,7 @@ pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElem
         let item = match &file.state {
             State::Missing => missing_row(file, cx),
             State::Failed { why, again } => failed_row(file, why, *again, actions, cx),
-            State::Loading | State::Ready { .. } => file_card(file, actions, cx),
+            State::Loading | State::RereadingPicture { .. } | State::Ready { .. } => file_card(file, actions, cx),
         };
         blocks.push(item);
     }
@@ -245,6 +247,7 @@ fn pictures_in_flow(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyEle
                 let (id, open) = (file.id.clone(), actions.open_picture.clone());
                 pictures::in_flow(&file.id, pic.thumb.clone(), pic.width, pic.height, move |window, cx| open(&id, window, cx), cx)
             }
+            State::RereadingPicture { width, height } => pictures::rereading(&file.id, *width, *height, cx),
             _ => {
                 let selector = format!("picture-{}", file.id);
                 pictures::Flowed {

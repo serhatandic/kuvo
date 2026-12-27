@@ -148,7 +148,8 @@ struct Conversation {
     /// The folder's files, shared by its Files and file tabs.
     files: Option<Entity<FilesView>>,
     views: HashMap<u64, View>,
-    subscriptions: Vec<Subscription>,
+    /// Each tab's subscriptions end with its view. The file tree (None) is shared.
+    subscriptions: HashMap<Option<u64>, Vec<Subscription>>,
     browser_discovered: bool,
     browser_discovering: bool,
     closed_during_discovery: HashSet<String>,
@@ -160,6 +161,17 @@ struct Conversation {
     side_titles: HashMap<String, String>,
     /// Its side chats, followed as they change: their titles come as their box sets them.
     sides_follow: Option<(kuvo_box::Follow<kuvo_box::follow::Followed<kuvo_box::side_chats::SideChats>>, gpui::Task<()>)>,
+}
+
+impl Conversation {
+    fn remove_view(&mut self, id: u64) -> Option<View> {
+        self.subscriptions.remove(&Some(id));
+        if self.files.is_some() && !self.strip.tabs().iter().any(|tab| matches!(tab.kind, Kind::Files | Kind::File(_))) {
+            self.subscriptions.remove(&None);
+            self.files = None;
+        }
+        self.views.remove(&id)
+    }
 }
 
 pub struct SidePanel {
@@ -226,7 +238,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: HashMap::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -239,7 +251,7 @@ impl SidePanel {
         }
         let last = self.last;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: HashMap::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
@@ -531,6 +543,10 @@ impl SidePanel {
                 for id in browser_ids { conversation.strip.close(id, &mut self.next); }
             }
         }
+        // A conversation whose panel was never opened has no tab state to restore.
+        if self.key != key && self.current().is_some_and(|panel| !panel.started && panel.strip.is_fresh()) {
+            self.conversations.remove(&self.key);
+        }
         self.key = key;
         // (What that computer can do, read where it isn't yet: the New tab page offers it.)
         if let Some(client) = client.clone().filter(|client| client.gate() == kuvo_box::gate::Gate::Unknown) {
@@ -786,7 +802,7 @@ impl SidePanel {
         let was = conversation.strip.active().id;
         conversation.strip.replace_active(kind, next);
         if conversation.strip.active().id != was {
-            if let Some(View::Browser(view)) = conversation.views.remove(&was) {
+            if let Some(View::Browser(view)) = conversation.remove_view(was) {
                 if conversation.browser_discovering && let Some(id) = view.read(cx).panel_id() {
                     conversation.closed_during_discovery.insert(id.to_owned());
                 }
@@ -897,14 +913,11 @@ impl SidePanel {
             if let Some(side) = &side {
                 conversation.sides_archived.insert(side.clone());
             }
-            if let Some(View::Browser(view)) = conversation.views.remove(&id) {
+            if let Some(View::Browser(view)) = conversation.remove_view(id) {
                 if conversation.browser_discovering && let Some(id) = view.read(cx).panel_id() {
                     conversation.closed_during_discovery.insert(id.to_owned());
                 }
                 view.update(cx, |view, cx| view.close_tab(cx));
-            }
-            if !conversation.strip.tabs().iter().any(|tab| matches!(tab.kind, Kind::Files | Kind::File(_))) {
-                conversation.files = None;
             }
             if let Some(side) = side {
                 self.put_away_side_chat(&side, true, cx);
@@ -974,7 +987,7 @@ impl SidePanel {
         if matches!(tab.kind, Kind::Files | Kind::File(_)) && conversation.files.is_none() {
             let tree = cx.new(|cx| FilesView::new(client.clone(), live, cx));
             // A file picked: its own tab (in the Files tab's place, from there).
-            conversation.subscriptions.push(cx.subscribe(&tree, |this: &mut SidePanel, _, picked: &files::OpenFile, cx| {
+            conversation.subscriptions.entry(None).or_default().push(cx.subscribe(&tree, |this: &mut SidePanel, _, picked: &files::OpenFile, cx| {
                 let kind = Kind::File(picked.0.clone());
                 if this.active().is_some_and(|tab| tab.kind == Kind::Files) {
                     this.replace_active(kind, cx);
@@ -992,13 +1005,13 @@ impl SidePanel {
             Kind::Process { session, command } if !conversation.views.contains_key(&tab.id) => {
                 let known = commands.get(&command).cloned();
                 let view = cx.new(|cx| ProcessView::new(client, live, session, command, known, cx));
-                conversation.subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
+                conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.observe(&view, |_, _, cx| cx.notify()));
                 conversation.views.insert(tab.id, View::Process(view));
             }
             Kind::Subagents if !conversation.views.contains_key(&tab.id) => {
                 let Some(session) = key else { return };
                 let view = cx.new(|cx| SubagentsView::new(client, live, session, cx));
-                conversation.subscriptions.push(cx.subscribe(&view, |_, _, event: &subagents::SubagentsEvent, cx| match event {
+                conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.subscribe(&view, |_, _, event: &subagents::SubagentsEvent, cx| match event {
                     subagents::SubagentsEvent::OpenConversation(session) => cx.emit(PanelEvent::OpenSession(session.clone())),
                 }));
                 conversation.views.insert(tab.id, View::Subagents(view));
@@ -1010,7 +1023,7 @@ impl SidePanel {
                 let directory = conversation.place.as_ref().map(|place| place.directory.clone());
                 let view = cx.new(|cx| crate::terminal::TerminalView::new(client, live, directory, cx));
                 let id = tab.id;
-                conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &crate::terminal::TerminalEvent, cx| match event {
+                conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &crate::terminal::TerminalEvent, cx| match event {
                     // A new terminal in the ended one's place.
                     crate::terminal::TerminalEvent::Restart => {
                         let next = &mut this.next;
@@ -1019,7 +1032,7 @@ impl SidePanel {
                         {
                             let kind = Kind::Terminal(*next + 1);
                             conversation.strip.replace_active(kind, next);
-                            conversation.views.remove(&id);
+                            conversation.remove_view(id);
                         }
                         this.after_move(cx);
                     }
@@ -1033,7 +1046,7 @@ impl SidePanel {
                 let view = cx.new(|cx| SideChatView::new(client, home, live, main, session, (on_key, on), cx));
                 let id = tab.id;
                 // The start can arrive after another conversation has taken the panel.
-                conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &side_chat::SideChatEvent, cx| match event {
+                conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &side_chat::SideChatEvent, cx| match event {
                     side_chat::SideChatEvent::Started(session) => {
                         if let Some(conversation) = this.conversations.get_mut(&key) {
                             conversation.strip.set_kind(id, Kind::SideChat(Some(session.clone())));
@@ -1043,12 +1056,12 @@ impl SidePanel {
                     side_chat::SideChatEvent::Integration { id, computer } => cx.emit(PanelEvent::Integration { id: id.clone(), computer: computer.clone() }),
                     side_chat::SideChatEvent::Accounts => cx.emit(PanelEvent::Accounts),
                 }));
-                conversation.subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
+                conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.observe(&view, |_, _, cx| cx.notify()));
                 conversation.views.insert(tab.id, View::SideChat(view));
             }
             Kind::Changes if !conversation.views.contains_key(&tab.id) => {
                 let view = cx.new(|cx| ChangesView::new(client, live, cx));
-                conversation.subscriptions.push(cx.subscribe(&view, |this: &mut SidePanel, _, event: &changes::ChangesEvent, cx| match event {
+                conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.subscribe(&view, |this: &mut SidePanel, _, event: &changes::ChangesEvent, cx| match event {
                     changes::ChangesEvent::ShowBranches => this.open(Kind::Branches, cx),
                 }));
                 conversation.views.insert(tab.id, View::Changes(view));
@@ -1074,7 +1087,7 @@ impl SidePanel {
             BrowserPage::Personal(_) => BrowserView::new(client, live, cx),
         });
         if !overview {view.update(cx, |view, cx| view.set_shown(false, cx));}
-        conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &BrowserEvent, cx| {
+        conversation.subscriptions.entry(Some(id)).or_default().push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &BrowserEvent, cx| {
             match event {
                 BrowserEvent::Changed => cx.notify(),
                 BrowserEvent::SelectPanelTab(id) if this.key == key => this.show_browser_page(BrowserPage::Personal(Some(id.clone())), cx),
@@ -1508,5 +1521,69 @@ impl Render for SidePanel {
             .text_color(c.text)
             .child(strip)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(all(test, feature = "stand-in"))]
+mod memory_tests {
+    use super::*;
+    use crate::stand_in::{Replies, StandIn};
+    use gpui::TestAppContext;
+    use kuvo_ui::{Appearance, Theme};
+
+    fn panel(cx: &mut TestAppContext) -> Entity<SidePanel> {
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            crate::bind_keys(cx);
+            let client = BoxClient::new(StandIn::at(Replies::Never, 1_794_650_000_000.));
+            cx.new(|cx| SidePanel::new(client, false, cx))
+        })
+    }
+
+    #[gpui::test]
+    fn panels_never_opened_leave_no_strips(cx: &mut TestAppContext) {
+        let panel = panel(cx);
+        panel.update(cx, |panel, cx| {
+            for n in 0..30 {
+                panel.set_conversation_on(Some(format!("ses_{n}")), None, None, false, cx);
+            }
+            assert_eq!(panel.conversations.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn closing_panel_tabs_releases_their_observers_and_file_tree(cx: &mut TestAppContext) {
+        let panel = panel(cx);
+        let tree = panel.update(cx, |panel, cx| {
+            panel.open(Kind::Files, cx);
+            let tree = panel.files().unwrap().downgrade();
+            panel.close(panel.active().unwrap().id, cx);
+            for _ in 0..10 {
+                panel.open(Kind::Changes, cx);
+                panel.close(panel.active().unwrap().id, cx);
+            }
+            tree
+        });
+        cx.run_until_parked();
+        assert!(tree.upgrade().is_none());
+        panel.read_with(cx, |panel, _| assert_eq!(panel.current().unwrap().subscriptions.len(), 0));
+    }
+
+    #[gpui::test]
+    fn the_file_tree_lives_until_the_last_file_is_replaced(cx: &mut TestAppContext) {
+        let panel = panel(cx);
+        let (tree, file) = panel.update(cx, |panel, cx| {
+            panel.open(Kind::Files, cx);
+            let tree = panel.files().unwrap();
+            panel.replace_active(Kind::File("src/main.rs".into()), cx);
+            assert_eq!(panel.files().unwrap().entity_id(), tree.entity_id());
+            let file = panel.file().unwrap().downgrade();
+            panel.replace_active(Kind::Changes, cx);
+            (tree.downgrade(), file)
+        });
+        cx.run_until_parked();
+        assert!(tree.upgrade().is_none());
+        assert!(file.upgrade().is_none());
+        panel.read_with(cx, |panel, _| assert_eq!(panel.current().unwrap().subscriptions.len(), 1));
     }
 }

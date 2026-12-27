@@ -106,11 +106,13 @@ struct Step {
     nav: Nav,
     /// How far down its conversation was read (none: at its latest, or no conversation).
     read: Option<crate::yours::ReadAt>,
+    /// Only the ids of the folds the reader opened, never their rows or outputs.
+    folds: Option<(String, std::rc::Rc<[crate::entries::Fold]>)>,
 }
 
 impl Step {
     fn new(nav: Nav) -> Self {
-        Self { nav, read: None }
+        Self { nav, read: None, folds: None }
     }
 }
 
@@ -337,6 +339,9 @@ pub struct Workspace {
     /// Each conversation's composer, kept with its draft (and any send on its way) while you're
     /// in another.
     composers: HashMap<String, (Entity<Composer>, Subscription)>,
+    recent_composers: Vec<String>,
+    /// Only the last dismissed answer of a session whose editor was released.
+    dismissed_suggestions: HashMap<String, String>,
     /// Where the landing view starts a new session: the newest project's, set as the list is first
     /// read and again as the landing view opens (so it doesn't move while you write), unless one's
     /// been picked.
@@ -797,6 +802,8 @@ impl Workspace {
             open: Open::Landing,
             landing,
             composers: HashMap::new(),
+            recent_composers: Vec::new(),
+            dismissed_suggestions: HashMap::new(),
             landing_place: None,
             landing_picked: false,
             landing_before: None,

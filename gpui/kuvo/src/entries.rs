@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -55,17 +56,17 @@ pub enum Entry {
     /// Some of a step of the agent's: its words (`parts`, where each is in the step) and, `error`,
     /// why it stopped.
     /// `joined`: the turn goes on in words after it, so they read as one text.
-    Words { key: String, step: Rc<Step>, parts: Vec<usize>, error: bool, ends_turn: bool, joined: bool },
+    Words { key: String, step: Arc<Step>, parts: Vec<usize>, error: bool, ends_turn: bool, joined: bool },
     /// What the agent did between its words, one after another across its steps: tool steps and
     /// thinking, each by its step and where it is in it. Only what's for you shows here (files
     /// shown, pictures made); `turn`'s line opens them all.
     /// `ended_on`: the one of `items` that failed and that the turn ended on, so nothing after it
     /// says what went wrong: it stays in the chat until they're opened.
-    Steps { key: String, items: Vec<(Rc<Step>, usize)>, ends_turn: bool, turn: String, joined: bool, ended_on: Option<usize> },
+    Steps { key: String, items: Vec<(Arc<Step>, usize)>, ends_turn: bool, turn: String, joined: bool, ended_on: Option<usize> },
     /// Words this agent sent elsewhere (`send_message`, or a session it started with a task, as its
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
-    Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
+    Sent { key: String, step: Arc<Step>, part: usize, ends_turn: bool },
     /// Where the agent asked something, once other things stand between that and your answer: a line
     /// that shows it.
     Asked { key: String, line: String, answer: String, at: f64 },
@@ -127,9 +128,9 @@ pub struct TurnSteps {
 /// begins a run of steps.
 #[derive(Clone, Debug)]
 struct Done {
-    step: Rc<Step>,
+    step: Arc<Step>,
     n: usize,
-    said: Option<(Rc<Step>, usize)>,
+    said: Option<(Arc<Step>, usize)>,
 }
 
 /// (By which they are: what they say changes with their row's revision, and is long to compare.)
@@ -152,7 +153,7 @@ impl TurnSteps {
     /// What the turn of `rows` did.
     fn of(rows: &[Entry], whole: bool) -> TurnSteps {
         let mut items = Vec::new();
-        let mut said: Option<(Rc<Step>, usize)> = None;
+        let mut said: Option<(Arc<Step>, usize)> = None;
         for row in rows {
             match row {
                 Entry::Words { step, parts, .. } if said.is_none() && posted_under(step, parts).is_none() => {
@@ -343,7 +344,7 @@ impl Entry {
             _ => None,
         };
         if let Some(step) = slot
-            && let Content::Tool { id, state, failure, .. } = &mut Rc::make_mut(step).content[*n]
+            && let Content::Tool { id, state, failure, .. } = &mut Arc::make_mut(step).content[*n]
             && id == call && state["metadata"]["outputDeferred"] == true
         {
             if let Some(text) = text {
@@ -480,14 +481,14 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
         }
         if let Message::Assistant(mut step) = message {
             for n in step.limit_words() {
-                if let Some(Content::Text(text)) = step.content.get_mut(n) {
+                if let Some(Content::Text(text)) = Arc::make_mut(&mut step).content.get_mut(n) {
                     limit_words = Some(std::mem::take(text));
                 }
             }
             turn.over = ends(&step);
             let (id, asked, at) = (step.id.clone(), step.asked(), step.time.created);
             if shows(&step) {
-                agent_rows(Rc::new(step), revision, bot, &mut group, &mut rows, &mut revisions);
+                agent_rows(step, revision, bot, &mut group, &mut rows, &mut revisions);
             }
             for asked in asked {
                 group = None;
@@ -533,8 +534,8 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             }
             // Your answer is a message of yours, in the words you know it by.
             Message::User(user) if let Some(answer) = user.your_answer() => {
-                let said = kuvo_box::messages::UserMessage { text: answer.words, read_parts: None, can_edit: false, ..user.clone() };
-                Some(Entry::Message(Box::new(Message::User(said))))
+                let said = kuvo_box::messages::UserMessage { text: answer.words, read_parts: None, can_edit: false, ..(**user).clone() };
+                Some(Entry::Message(Box::new(Message::User(Arc::new(said)))))
             }
             // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
             Message::User(user) if user.is_box_note() && !user.is_letter() || bot && user.is_letter() => None,
@@ -731,7 +732,7 @@ fn says_why(idle: &Message) -> bool {
 }
 
 /// The last tool step of `items`, where it didn't work: its agent said and did nothing after it.
-fn failed_last(items: &[(Rc<Step>, usize)]) -> Option<usize> {
+fn failed_last(items: &[(Arc<Step>, usize)]) -> Option<usize> {
     let last = items.iter().rposition(|(step, n)| matches!(step.content[*n], Content::Tool { .. }))?;
     let (step, n) = &items[last];
     (step_failed(&step.content[*n]) || refused(&step.content[*n]).is_some()).then_some(last)
@@ -800,7 +801,7 @@ fn changed_files(rows: &[Entry]) -> Vec<(String, usize, usize)> {
 /// them (tool steps, thinking) going on in `group`, the one the steps before it left open, or a new
 /// one. Messages sent to other agents (`send_message`) leave the step group and stand on their own
 /// in order with the text and steps around them; in a `bot`'s chat they're steps like any.
-fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize>, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
+fn agent_rows(step: Arc<Step>, revision: u64, bot: bool, group: &mut Option<usize>, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
     let key = |n: usize| if n == 0 { step.id.clone() } else { format!("{}#{n}", step.id) };
     // (Words its box marks as posted to a group chat went there whole, all its words joined: one
     // message line, after what it did.)
@@ -896,7 +897,7 @@ fn shown_apart(rows: &[Entry], ix: usize, step: &Step) -> bool {
 }
 
 /// When the first and the last of what `items` show in the conversation was there.
-fn shown_first_and_last(items: &[(Rc<Step>, usize)]) -> Option<(f64, f64)> {
+fn shown_first_and_last(items: &[(Arc<Step>, usize)]) -> Option<(f64, f64)> {
     let mut shown = items.iter().filter(|(step, n)| shows_you(&step.content[*n])).map(|(step, _)| step.time.completed.unwrap_or(step.time.created));
     let first = shown.next()?;
     Some((first, shown.next_back().unwrap_or(first)))
@@ -2735,7 +2736,7 @@ fn call_status(state: &Value) -> (bool, bool) {
 }
 
 /// The step of a group the conversation waits on you for, while it does: its last one under way.
-fn last_running_tool(items: &[(Rc<Step>, usize)]) -> Option<usize> {
+fn last_running_tool(items: &[(Arc<Step>, usize)]) -> Option<usize> {
     items.iter().rposition(|(step, n)| matches!(&step.content[*n], Content::Tool { state, .. } if call_status(state).0))
 }
 
@@ -2743,7 +2744,7 @@ fn last_running_tool(items: &[(Rc<Step>, usize)]) -> Option<usize> {
 /// service to sign in to again and, until the turn's steps are `opened` above its line, the step it
 /// waits on you for and the failed one its turn ended on (`ended_on`). None where there's none of it.
 #[allow(clippy::too_many_arguments)]
-fn steps(items: &[(Rc<Step>, usize)], opened: bool, ended_on: Option<usize>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Option<AnyElement> {
+fn steps(items: &[(Arc<Step>, usize)], opened: bool, ended_on: Option<usize>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Option<AnyElement> {
     let waits_at = around.waiting.then(|| last_running_tool(items)).flatten();
     let mut files: Vec<crate::shown_files::ViewModel> = Vec::new();
     let mut did: Vec<AnyElement> = Vec::new();

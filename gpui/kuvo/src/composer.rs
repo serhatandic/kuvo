@@ -479,6 +479,10 @@ pub struct Composer {
     send_when_back: Option<SendAs>,
     /// The next prompt its conversation's box suggests, while it's on screen (`suggested`).
     suggested: suggested::Suggested,
+    /// Work outside this editor that can still put a message back into it.
+    pending: Rc<()>,
+    /// Model and context reads can end with an idle editor. A send or file pick cannot.
+    display_reads: Vec<Task<()>>,
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
@@ -604,6 +608,24 @@ impl Composer {
         self.attach_as(files, names, cx);
         self.set_quotes(quotes.into_iter().map(|(text, response)| Quote { text, response }).collect(), cx);
         cx.notify();
+    }
+
+    /// Hold until the operation finishes, even if the view that began it is gone.
+    pub(crate) fn keep_for_result(&self) -> Rc<()> {
+        self.pending.clone()
+    }
+
+    /// Only a resting session editor can be rebuilt. An empty field alone doesn't
+    /// rule out a file chooser, an edit, a queued send or an undelivered receipt.
+    pub(crate) fn idle(&self, cx: &App) -> bool {
+        !self.shown && self.note.is_none() && !self.field.read(cx).has_edits()
+            && self.attached.is_empty() && self.quotes.is_empty() && self.reply.is_none()
+            && self.editing.is_none() && self.next_edit.is_none() && self.browsing.is_none()
+            && !self.sending && self.starting.is_none() && self.send_when_back.is_none()
+            && self.on_its_way.is_none() && self.to_go.is_empty() && self.outgoing.is_empty()
+            && self.restored_queue_receipts.is_empty() && self.files_coming.is_none()
+            && self.picking.is_none() && !self.confirming_full_access
+            && Rc::strong_count(&self.pending) == 1 && self.tasks.iter().all(Task::is_ready)
     }
 
     /// Whether something here would be gone with the app.
@@ -800,6 +822,8 @@ impl Composer {
             browsing: None,
             files_coming: None,
             send_when_back: None,
+            pending: Rc::new(()),
+            display_reads: Vec::new(),
             tasks: Vec::new(),
             _field: subscription,
             _pasting: pasting,
@@ -1231,12 +1255,21 @@ impl Composer {
 
     /// Runs `work` off the UI thread, then `then` with what it gave.
     fn spawn<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Composer, T, &mut Context<Self>) + 'static) {
-        let task = cx.background_executor().spawn(async move { work() });
         self.tasks.retain(|task| !task.is_ready());
-        self.tasks.push(cx.spawn(async move |this, cx| {
+        self.tasks.push(Self::run(cx, work, then));
+    }
+
+    fn display_read<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Composer, T, &mut Context<Self>) + 'static) {
+        self.display_reads.retain(|task| !task.is_ready());
+        self.display_reads.push(Self::run(cx, work, then));
+    }
+
+    fn run<T: Send + 'static>(cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Composer, T, &mut Context<Self>) + 'static) -> Task<()> {
+        let task = cx.background_executor().spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| then(this, result, cx)).ok();
-        }));
+        })
     }
 
     /// Reads the conversation's model and the confirmed list its box offers.
@@ -1249,7 +1282,7 @@ impl Composer {
         self.model_read_pending = true;
         let read = self.reads;
         let (client, target, picked, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.offered_in());
-        self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
+        self.display_read(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
             if this.reads == read {
                 this.took_models(offered, said_all, state, cx);
             }
@@ -1540,7 +1573,7 @@ impl Composer {
             Target::NewBot | Target::GroupChat { .. } => {}
             Target::Session { id, .. } => {
                 let (client, picks) = (self.client.clone(), self.approval_picks);
-                self.spawn(cx, move || client.session_approval(&id), move |this, read, cx| {
+                self.display_read(cx, move || client.session_approval(&id), move |this, read, cx| {
                     // (A pick since says newer than this read.)
                     if let (Ok(shown), true) = (read, this.approval_picks == picks) {
                         this.approval = Some(shown);
@@ -1550,7 +1583,7 @@ impl Composer {
             }
             Target::New(_) => {
                 let client = self.client.clone();
-                self.spawn(cx, move || client.approval_here(), |this, read, cx| {
+                self.display_read(cx, move || client.approval_here(), |this, read, cx| {
                     if let Ok(here) = read {
                         this.here = Some(here);
                         cx.notify();
@@ -3681,7 +3714,7 @@ impl Composer {
         self.context_reads += 1;
         self.deferred_context = None;
         let (read, client) = (self.context_reads, self.client.clone());
-        self.spawn(cx, move || client.session_context(&id, place), move |this, said, cx| {
+        self.display_read(cx, move || client.session_context(&id, place), move |this, said, cx| {
             if this.context_reads == read {
                 this.take_context_read(said, cx);
             }
