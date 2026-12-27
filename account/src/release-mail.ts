@@ -276,7 +276,7 @@ export function atPace(perMinute: number, send: () => Promise<void>): () => void
     if (sending) return;
     sending = true;
     try { await send(); }
-    catch { console.error("the release email's turn failed"); }
+    catch { console.error("a round of mail failed"); }
     finally { sending = false; }
   }, MINUTE / perMinute);
   return () => clearInterval(timer);

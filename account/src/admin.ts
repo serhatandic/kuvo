@@ -106,7 +106,7 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   if (!setSales(deps, sale, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Sales", null, 409);
   if (sale === "rentals" && enabled === "on" && seenRun) {
     // Reopening has already committed. Don't report a failed save or log private details.
-    try { await notifyWaitlist(deps); }
+    try { notifyWaitlist(deps); }
     catch { console.error("Paid rentals reopened but waitlist notification failed"); }
   }
   return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });

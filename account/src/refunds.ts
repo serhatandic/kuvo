@@ -7,10 +7,14 @@
 // payments are chosen once and kept, each is read back before it's asked for, and one Creem said is
 // on its way is never asked for again. A subscription that bills other sandboxes too isn't
 // refunded here: the admin refunds its share by hand.
+//
+// A second work licence paid for while the first ran is undone the same way (doubled_licences).
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { CreemError, type CreemPayment } from "./creem.ts";
 import type { Deps } from "./deps.ts";
-import { endSubscriptionNow } from "./billing.ts";
+import { anotherLicenceGoesOn, endSubscriptionNow } from "./billing.ts";
+import { licencePaidTwiceMail } from "./mail.ts";
+import { post } from "./outbox.ts";
 import { raiseAlert } from "./spikes.ts";
 
 /** The longest wait between two tries of a refund Creem wouldn't make (they start at 10 minutes). */
@@ -22,14 +26,93 @@ const PENDING_ALERT = DAY;
 
 type Chosen = Record<string, { askedAt: number | null }>;
 
+/** What's owed a refund, and where how far it got is kept. */
+interface Owed {
+  /** As the log and the admin read it: "Sandbox sbx_…". */
+  name: string;
+  /** Why it's refunded, after its name, and what kind of thing that makes it. */
+  because: string;
+  what: string;
+  subscriptionId: string;
+  payments: string | null;
+  tries: number;
+  /** A payment for something it got: kept. */
+  used(payment: CreemPayment): boolean;
+  /** Its payments may not be listed yet: looked for again later. */
+  tooSoon: boolean;
+  savePayments(chosen: string): void;
+  /** Tried again at `at`. `tries` counts the ones that failed. */
+  later(at: number, tries: number): void;
+  settled(outcome: "done" | "nothing", at: number): void;
+}
+
 /** Every minute: each refund owed and due to be tried. */
 export async function refundFailedRentals(deps: Deps): Promise<void> {
   const due = deps.db.all<{ sandbox_id: string }>(
     "SELECT sandbox_id FROM rentals WHERE refund = 'due' AND refund_retry_at <= ?1 ORDER BY failed_at", deps.clock.now());
-  for (const { sandbox_id } of due) {
-    try { await refundOne(deps, sandbox_id); }
-    catch (error) { await triedAgainLater(deps, sandbox_id, error); }
+  for (const { sandbox_id: id } of due) {
+    const rental = deps.db.get<{ subscription_id: string; joined_at: number | null; heart_at: number | null; refund_payments: string | null; refund_tries: number }>(
+      `SELECT s.subscription_id, r.joined_at, r.heart_at, r.refund_payments, r.refund_tries FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
+       WHERE r.sandbox_id = ?1 AND r.refund = 'due'`, id);
+    if (rental) await refundOwed(deps, {
+      name: `Sandbox ${id}`,
+      because: "couldn't be made",
+      what: "sandbox that couldn't be made",
+      subscriptionId: rental.subscription_id,
+      payments: rental.refund_payments,
+      tries: rental.refund_tries,
+      used: (payment) => ranIn(rental, payment),
+      tooSoon: false,
+      savePayments: (chosen) => { deps.db.run("UPDATE rentals SET refund_payments = ?2 WHERE sandbox_id = ?1", id, chosen); },
+      later: (at, tries) => { deps.db.run("UPDATE rentals SET refund_retry_at = ?2, refund_tries = ?3 WHERE sandbox_id = ?1", id, at, tries); },
+      settled: (outcome, at) => {
+        deps.db.run("UPDATE rentals SET refund = ?2, refunded_at = ?3, refund_retry_at = 0 WHERE sandbox_id = ?1 AND refund = 'due'", id, outcome, at);
+      },
+    });
   }
+}
+
+/**
+ * Every minute: a licence paid for twice. The second subscription ends, and all it charged goes back,
+ * if Creem says that the first goes on: it may have ended without word of it yet.
+ */
+export async function undoDoubledLicences(deps: Deps): Promise<void> {
+  for (const { id, email } of deps.db.all<{ id: string; email: string }>(
+    `SELECT d.subscription_id AS id, a.email FROM doubled_licences d JOIN subscriptions s ON s.id = d.subscription_id JOIN accounts a ON a.id = s.account_id
+     WHERE d.refund = 'check' ORDER BY d.created_at, d.rowid`)) {
+    try {
+      const goesOn = await anotherLicenceGoesOn(deps, id);
+      deps.db.transaction(() => {
+        if (!goesOn) return deps.db.run("DELETE FROM doubled_licences WHERE subscription_id = ?1", id);
+        deps.db.run("UPDATE doubled_licences SET refund = 'due' WHERE subscription_id = ?1", id);
+        post(deps, `kuvo-licence-twice-${id}`, licencePaidTwiceMail(email));
+      });
+    } catch (error) {
+      console.error(`whether the other licence beside ${id} goes on couldn't be read`, error);
+    }
+  }
+  const due = deps.db.all<{ subscription_id: string; refund_payments: string | null; refund_tries: number; created_at: number }>(
+    "SELECT subscription_id, refund_payments, refund_tries, created_at FROM doubled_licences WHERE refund = 'due' AND refund_retry_at <= ?1 ORDER BY created_at", deps.clock.now());
+  for (const { subscription_id: id, refund_payments, refund_tries, created_at } of due) {
+    await refundOwed(deps, {
+      name: `Work licence ${id}`,
+      because: "was paid for while its account already had one",
+      what: "work licence paid for twice",
+      subscriptionId: id,
+      payments: refund_payments,
+      tries: refund_tries,
+      used: () => false,
+      tooSoon: deps.clock.now() - created_at < DAY,
+      savePayments: (chosen) => { deps.db.run("UPDATE doubled_licences SET refund_payments = ?2 WHERE subscription_id = ?1", id, chosen); },
+      later: (at, tries) => { deps.db.run("UPDATE doubled_licences SET refund_retry_at = ?2, refund_tries = ?3 WHERE subscription_id = ?1", id, at, tries); },
+      settled: (outcome) => { deps.db.run("UPDATE doubled_licences SET refund = ?2, refund_retry_at = 0 WHERE subscription_id = ?1", id, outcome); },
+    });
+  }
+}
+
+async function refundOwed(deps: Deps, owed: Owed): Promise<void> {
+  try { await refundOne(deps, owed); }
+  catch (error) { await triedAgainLater(deps, owed, error); }
 }
 
 /** A period it ran in: it had joined, and was heard from in it. A rental that never joined ran in none. */
@@ -40,29 +123,29 @@ function ranIn(rental: { joined_at: number | null; heart_at: number | null }, pa
   return rental.joined_at < end && (rental.heart_at ?? rental.joined_at) >= start;
 }
 
-async function refundOne(deps: Deps, sandboxId: string): Promise<void> {
-  const rental = deps.db.get<{ subscription_id: string; joined_at: number | null; heart_at: number | null; refund_payments: string | null }>(
-    `SELECT s.subscription_id, r.joined_at, r.heart_at, r.refund_payments FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
-     WHERE r.sandbox_id = ?1 AND r.refund = 'due'`, sandboxId);
-  if (!rental) return;
+async function refundOne(deps: Deps, owed: Owed): Promise<void> {
   const now = deps.clock.now();
   // First its subscription ends, so that it can't renew while its refund goes through.
   let sub;
-  try { sub = await endSubscriptionNow(deps, rental.subscription_id); }
+  try { sub = await endSubscriptionNow(deps, owed.subscriptionId); }
   catch (error) {
-    await triedAgainLater(deps, sandboxId, error, rental.subscription_id);
+    await triedAgainLater(deps, owed, error, true);
     return;
   }
   const listed = (await deps.creem.payments(sub.customerId)).filter((payment) => payment.subscriptionId === sub.id);
   // Chosen once: a retry or a restart refunds these, and never a payment made later.
   let chosen: Chosen;
-  if (rental.refund_payments === null) {
+  if (owed.payments === null) {
     chosen = Object.fromEntries(listed
       .filter((payment) => payment.status === "pending" ||
-        ((payment.status === "paid" || payment.status === "partialRefund") && payment.amountPaid > 0 && !ranIn(rental, payment)))
+        ((payment.status === "paid" || payment.status === "partialRefund") && payment.amountPaid > 0 && !owed.used(payment)))
       .map((payment) => [payment.id, { askedAt: null }]));
-    deps.db.run("UPDATE rentals SET refund_payments = ?2 WHERE sandbox_id = ?1", sandboxId, JSON.stringify(chosen));
-  } else chosen = JSON.parse(rental.refund_payments) as Chosen;
+    if (owed.tooSoon && !Object.keys(chosen).length) {
+      owed.later(now + PENDING_CHECK, owed.tries);
+      return;
+    }
+    owed.savePayments(JSON.stringify(chosen));
+  } else chosen = JSON.parse(owed.payments) as Chosen;
 
   let refunded = 0;
   let waiting = false;
@@ -76,14 +159,14 @@ async function refundOne(deps: Deps, sandboxId: string): Promise<void> {
       continue;
     }
     // A pending payment may have had neither an amount nor dates when selected.
-    if (ranIn(rental, payment)) continue;
+    if (owed.used(payment)) continue;
     if (payment.amountPaid <= 0) throw new Error("Payment amount unconfirmed");
     if (state.askedAt !== null) {
       // Asked (on its way at Creem, or its answer lost): never asked for twice. The admin hears if
       // it isn't confirmed for too long.
       if (now - state.askedAt >= PENDING_ALERT) {
         await raiseAlert(deps, "refund_failed", "A refund is taking longer than a day",
-          `Sandbox ${sandboxId}'s refund of payment ${id} was asked of Creem at ${new Date(state.askedAt).toISOString()} and isn't confirmed yet. Check it in Creem's dashboard, and refund it there if it isn't.`, DAY);
+          `${owed.name}: the refund of payment ${id} was asked of Creem at ${new Date(state.askedAt).toISOString()} and isn't confirmed yet. Check it in Creem's dashboard, and refund it there if it isn't.`, DAY);
       }
       waiting = true;
       continue;
@@ -92,16 +175,16 @@ async function refundOne(deps: Deps, sandboxId: string): Promise<void> {
     // made, so only a plain no (failed, canceled, or a 4xx) lets it be asked again.
     const asked = (askedAt: number | null) => {
       chosen[id] = { askedAt };
-      deps.db.run("UPDATE rentals SET refund_payments = ?2 WHERE sandbox_id = ?1", sandboxId, JSON.stringify(chosen));
+      owed.savePayments(JSON.stringify(chosen));
     };
     asked(now);
     let status;
     try { status = await deps.creem.refund(id); }
     catch (error) {
       if (error instanceof CreemError && error.status >= 400 && error.status < 500) { asked(null); throw error; }
-      console.error(`Rental ${sandboxId}: Creem's answer to refunding payment ${id} was lost (${why(error)}); it isn't asked again, its next reads confirm it`);
+      console.error(`${owed.name}: Creem's answer to refunding payment ${id} was lost (${why(error)}); it isn't asked again, its next reads confirm it`);
       await raiseAlert(deps, "refund_failed", "A refund's answer from Creem was lost",
-        [`Sandbox ${sandboxId}'s refund of payment ${id} was asked of Creem, and its answer was lost: ${why(error)}.`,
+        [`${owed.name}: the refund of payment ${id} was asked of Creem, and its answer was lost: ${why(error)}.`,
           "It isn't asked again, so it can't be refunded twice: the next reads of Creem's payments confirm it, and its owner is told once they do.",
           "If Creem's dashboard shows the payment not refunded, refund it there."].join("\n\n"), 0);
       waiting = true;
@@ -112,19 +195,19 @@ async function refundOne(deps: Deps, sandboxId: string): Promise<void> {
     waiting = true;
   }
   if (waiting) {
-    deps.db.run("UPDATE rentals SET refund_retry_at = ?2 WHERE sandbox_id = ?1", sandboxId, now + PENDING_CHECK);
+    owed.later(now + PENDING_CHECK, owed.tries);
     return;
   }
   const outcome = refunded > 0 ? "done" : "nothing";
-  deps.db.run("UPDATE rentals SET refund = ?2, refunded_at = ?3, refund_retry_at = 0 WHERE sandbox_id = ?1 AND refund = 'due'", sandboxId, outcome, now);
+  owed.settled(outcome, now);
   console.warn(outcome === "done"
-    ? `Rental ${sandboxId}: its payment${refunded === 1 ? " was" : "s were"} refunded (${refunded}), and its subscription ended`
-    : `Rental ${sandboxId}: its subscription ended; nothing it paid was left to refund`);
-  // Nothing refunded for a paid rental may be Creem's list lagging, or a payment read without its
+    ? `${owed.name}: its payment${refunded === 1 ? " was" : "s were"} refunded (${refunded}), and its subscription ended`
+    : `${owed.name}: its subscription ended; nothing it paid was left to refund`);
+  // Nothing refunded for something paid may be Creem's list lagging, or a payment read without its
   // amount: the admin checks it, told what was listed (it may really have paid nothing).
   if (outcome === "nothing") {
-    await raiseAlert(deps, "refund_failed", "A sandbox that couldn't be made had nothing to refund",
-      [`Sandbox ${sandboxId} couldn't be made and its subscription ended, but nothing was refunded: ${listedWords(listed)}.`,
+    await raiseAlert(deps, "refund_failed", `A ${owed.what} had nothing to refund`,
+      [`${owed.name} ${owed.because} and its subscription ended, but nothing was refunded: ${listedWords(listed)}.`,
         "If its owner paid (Creem's list may lag, or a payment read without its amount), refund it in Creem's dashboard. If nothing was paid, there's nothing to do."].join("\n\n"), 0);
   }
 }
@@ -155,19 +238,19 @@ function why(error: unknown): string {
 }
 
 /** Tried again later, waiting longer each time (10 minutes, doubling, at most 6 hours); the admin hears of it. */
-async function triedAgainLater(deps: Deps, sandboxId: string, error: unknown, cancelId?: string): Promise<void> {
-  const tries = (deps.db.get<{ refund_tries: number }>("SELECT refund_tries FROM rentals WHERE sandbox_id = ?1", sandboxId)?.refund_tries ?? 0) + 1;
+async function triedAgainLater(deps: Deps, owed: Owed, error: unknown, stillBilled = false): Promise<void> {
+  const tries = owed.tries + 1;
   const wait = Math.min(RETRY_MAX, 10 * MINUTE * 2 ** Math.min(tries - 1, 10));
-  deps.db.run("UPDATE rentals SET refund_tries = ?2, refund_retry_at = ?3 WHERE sandbox_id = ?1", sandboxId, tries, deps.clock.now() + wait);
-  console.error(`Rental ${sandboxId}: its refund failed (${why(error)}), try ${tries}; trying again in ${Math.round(wait / MINUTE)} minutes`);
-  if (cancelId) {
-    await raiseAlert(deps, "refund_failed", "A sandbox subscription may still renew",
-      `Sandbox ${sandboxId} couldn't be made. Check subscription ${cancelId} in Creem and cancel it immediately if it is still open. Kuvo will retry cancellation and check for payments to refund once cancellation is confirmed.`,
+  owed.later(deps.clock.now() + wait, tries);
+  console.error(`${owed.name}: its refund failed (${why(error)}), try ${tries}; trying again in ${Math.round(wait / MINUTE)} minutes`);
+  if (stillBilled) {
+    await raiseAlert(deps, "refund_failed", "A subscription that's over may still renew",
+      `${owed.name} ${owed.because}. Check subscription ${owed.subscriptionId} in Creem and cancel it immediately if it is still open. Kuvo will retry cancellation and check for payments to refund once cancellation is confirmed.`,
       tries === 1 ? 0 : HOUR);
     return;
   }
-  await raiseAlert(deps, "refund_failed", "A refund for a sandbox that couldn't be made failed",
-    [`Sandbox ${sandboxId} couldn't be made, and refunding it through Creem failed: ${why(error)} (try ${tries}).`,
+  await raiseAlert(deps, "refund_failed", `A refund for a ${owed.what} failed`,
+    [`${owed.name} ${owed.because}, and refunding it through Creem failed: ${why(error)} (try ${tries}).`,
       "It's tried again by itself, waiting longer each time (at most 6 hours). Its owner isn't told it's refunded until Creem confirms it.",
       "If it keeps failing, refund it in Creem's dashboard: the next try sees that, and stops."].join("\n\n"));
 }

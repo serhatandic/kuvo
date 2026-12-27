@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { MailRefused } from "../src/mail.ts";
 import { admin, buy, call, clock, creem, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
@@ -91,7 +92,7 @@ describe("the waitlist", () => {
     mailer.send = async (message) => {
       if (message.to !== "gone@example.com") return send(message);
       tries++;
-      throw new Error("refused");
+      throw new MailRefused(422, "{}");
     };
     try {
       await setCapacity(1);

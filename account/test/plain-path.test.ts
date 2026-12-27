@@ -17,7 +17,7 @@ test("only plain paths reach the account service, with the query unchanged", asy
       seen.push(request.url);
       return new Response(null, { status: 204 });
     },
-    async everyMinute() {}, async pendingRentalWakes() {}, async releaseMail() {}, async checkAccess() {},
+    async everyMinute() {}, async pendingRentalWakes() {}, async releaseMail() {}, async sendPost() { return 0; }, async checkAccess() {},
   }, { trustProxy: false });
   server.listen(0, "127.0.0.1");
   t.after(() => { server.close(); });

@@ -1658,6 +1658,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1-own-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-own-licence-paying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1-change-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
+    buy_screen("p1-several-cancel", false, p1_several_cancel),
+    buy_screen("p1-several-cancelled", false, p1_several_page),
+    buy_screen("p1-several-change", false, p1_several_change),
+    buy_screen("p1-several-change-narrow", true, p1_several_change),
     // Add a Computer while computers from Kuvo are sold, and while they aren't.
     Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
     Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
@@ -4198,6 +4202,21 @@ fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.pick(Some(kuvo::plans::page::Choice::Plan("max".into())), cx));
     }
+}
+/// One of three sandboxes bought together: its page, Cancel Sandbox… asked there, and Change Plan.
+fn p1_several_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_builder-2", window, cx);
+}
+fn p1_several_cancel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1_several_page(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.press_menu("action-cancel-sandbox", cx));
+    }
+}
+fn p1_several_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("plans:sub_builder-1", window, cx);
 }
 /// Plans while sales are paused, signed in, having asked to be told when they're on sale.
 fn p1_paused_waitlisted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8342,6 +8361,11 @@ fn main() -> anyhow::Result<()> {
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
+                if screen.slug.starts_with("p1-several-") {
+                    let mut rented: Vec<Sandbox> = ["builder-1", "builder-2", "builder-3"].map(|name| Sandbox::new(name, "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z").with("builder-1")).into();
+                    rented[1].ends = screen.slug == "p1-several-cancelled";
+                    cloud = Cloud::signed_in(rented, Licence::Included);
+                }
                 if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
                     cloud = Cloud::signed_in(Vec::new(), Licence::None);
                     cloud.reservation = Some(match spot {

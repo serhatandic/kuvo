@@ -70,6 +70,9 @@
     "POST kuvo/account/subscriptions/:id/cancel": {
       "area": "account"
     },
+    "POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel": {
+      "area": "account"
+    },
     "POST kuvo/account/billing/portal": {
       "area": "account"
     },

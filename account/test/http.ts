@@ -122,6 +122,7 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
     clock.at = START;
     mail.sent = [];
     mail.failing = false;
+    post.held = false;
     humanCheck.accepted = null;
     const boat = withBoat ? new FakeBoat() : null;
     await boat?.start();
@@ -165,8 +166,11 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
 /** The service starts again on the same database and stand-ins, as after its settings are changed. */
 export async function restart(): Promise<void> {
   const r = current();
-  await new Promise<void>((resolve) => r.server.close(() => resolve()));
+  // Whatever was under way stops where it is, and nothing the old process kept in memory goes on.
+  const closed = new Promise<void>((resolve) => r.server.close(() => resolve()));
   r.server.closeAllConnections();
+  await closed;
+  r.deps = { ...r.deps };
   r.service = await createService(r.deps);
   r.server = createHttpServer(r.service, { trustProxy: true });
   await new Promise<void>((resolve) => r.server.listen(0, "127.0.0.1", resolve));
@@ -205,6 +209,7 @@ export async function call(method: string, path: string, options: CallOptions = 
   // Redirects are answers to check, not to follow.
   const res = await fetch(`${current().base}${path}`, { method, headers, body, redirect: "manual" });
   const text = await res.text();
+  await sendPost();
   let json: any = null;
   if (text && (res.headers.get("content-type") ?? "").includes("json")) json = JSON.parse(text);
   return { status: res.status, headers: res.headers, json, text };
@@ -261,10 +266,16 @@ export async function overview(): Promise<any> {
 export const hold = (token: string, plan: string, billing = "monthly", ip = freshIp()) =>
   call("POST", "/v1/holds", { token, body: { plan, billing }, ip });
 
-/** Runs the minute job, as the server's timer does. */
-export const minuteJob = () => current().service.everyMinute();
+/** Runs the minute job, and the mail's round after it, as the server's timers do. */
+export async function minuteJob(): Promise<void> {
+  await current().service.everyMinute();
+  await sendPost();
+}
+/** The mail's own timer. Between calls it's always had its turn, unless a test holds it (`post.held`). */
+export const post = { held: false };
+export const sendPost = async () => { if (!post.held) await current().service.sendPost(); };
 /** What the service checks of its providers' keys as it starts. */
-export const checkAccess = () => current().service.checkAccess();
+export const checkAccess = async () => { await current().service.checkAccess(); await sendPost(); };
 
 export function sign(body: string, secret = WEBHOOK_SECRET): string {
   return hmacHex(secret, body);

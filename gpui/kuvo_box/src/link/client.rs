@@ -104,7 +104,7 @@ pub mod words {
 
 /// The box turned this device away: it isn't paired there (any more).
 pub fn unpaired() -> Error {
-    Error::Refused(Refusal { status: 403, message: words::REFUSED.into(), title: None, reason: Some(words::UNPAIRED.into()), field: None, older_box: false, action: None, until: None })
+    Error::Refused(Refusal { status: 403, message: words::REFUSED.into(), title: None, reason: Some(words::UNPAIRED.into()), field: None, older_box: false, action: None, until: None, retry_after: None })
 }
 
 /// More than another computer takes in one request: refused here, as an earlier box would drop it
@@ -112,7 +112,7 @@ pub fn unpaired() -> Error {
 fn too_large() -> Error {
     let files = (frames::MAX_REQUEST / 4 * 3) >> 20;
     let message = format!("This is too big to send to another computer at once (about {files} MB of files at most). Attach fewer or smaller files.");
-    Error::Refused(Refusal { status: 413, message, title: None, reason: None, field: None, older_box: false, action: None, until: None })
+    Error::Refused(Refusal { status: 413, message, title: None, reason: None, field: None, older_box: false, action: None, until: None, retry_after: None })
 }
 
 /// Whether `error` is a box turning this device away.
@@ -652,7 +652,7 @@ impl LinkClient {
                         let update = reason.as_deref() == Some(words::CLIENT_UPDATE_REQUIRED);
                         let refusal = Refusal { status: if update { 426 } else if readd { 409 } else { 503 }, message, title,
                             reason: Some(if update { words::CLIENT_UPDATE_REQUIRED } else if readd { words::PAIRING_READD } else { words::PAIRING_WAIT }.into()),
-                            field: None, older_box: false, action, until: None };
+                            field: None, older_box: false, action, until: None, retry_after: None };
                         self.end(state, &from, Error::Refused(refusal), false);
                     }
                     Some((HandshakeHello { hello, .. }, transport)) if hello.v == 1 => {
@@ -930,7 +930,7 @@ impl SocketOut for LinkSocket {
 fn socket_refusal(status: u16, body: &[u8]) -> Refusal {
     let said = std::str::from_utf8(body).ok().map(str::trim).filter(|text| !text.is_empty() && text.chars().count() <= 300 && !text.contains('\n') && !text.starts_with(['<', '{']));
     match said {
-        Some(text) if status == 502 => Refusal { status, message: text.to_owned(), title: None, reason: None, field: None, older_box: false, action: None, until: None },
+        Some(text) if status == 502 => Refusal { status, message: text.to_owned(), title: None, reason: None, field: None, older_box: false, action: None, until: None, retry_after: None },
         _ => Refusal::from_answer(status, body),
     }
 }

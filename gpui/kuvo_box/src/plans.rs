@@ -401,6 +401,9 @@ pub struct Rental {
     pub pending_billing: Option<Billing>,
     #[serde(default)]
     pub over_capacity: bool,
+    /// On a subscription's: cancelled by itself while the others it bills go on, when it stops (ISO).
+    #[serde(default)]
+    pub ends_at: Option<String>,
     /// On a computer's row: its subscription, renewal date (ISO) and billing status.
     #[serde(default)]
     pub subscription_id: Option<String>,
@@ -468,6 +471,9 @@ pub struct RentalCancel {
     pub heading: String,
     #[serde(default)]
     pub line: String,
+    /// Others its subscription bills go on: only this one is cancelled ([`BoxClient::cancel_sandbox`]).
+    #[serde(default)]
+    pub only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -583,6 +589,10 @@ pub struct Subscription {
     /// Every sandbox it bills: one checkout can buy several (none from a service before that).
     #[serde(default)]
     pub sandboxes: Vec<Rental>,
+    /// Which plans it can change to now: `room`, or why not (`sold_out`, `sales_paused`). None from
+    /// a service that doesn't say.
+    #[serde(default)]
+    pub changes: Option<std::collections::HashMap<String, String>>,
     /// An admin's grant: managed outside billing, nothing to renew, change or cancel.
     #[serde(default)]
     pub granted: bool,
@@ -608,6 +618,11 @@ impl Subscription {
     pub fn rentals(&self) -> impl Iterator<Item = &Rental> {
         let listed = !self.sandboxes.is_empty();
         self.sandboxes.iter().chain(self.sandbox.iter().filter(move |_| !listed))
+    }
+
+    /// Those that go on at its renewal: a change of plan is for all of them.
+    pub fn renewing(&self) -> impl Iterator<Item = &Rental> {
+        self.rentals().filter(|sandbox| sandbox.state != "ended" && sandbox.ends_at.is_none())
     }
 }
 
@@ -753,6 +768,11 @@ impl BoxClient {
     /// Cancels at the end of what's paid for.
     pub fn cancel_subscription(&self, id: &str) -> Result<Subscription> {
         self.value(&Request::post(format!("kuvo/account/subscriptions/{id}/cancel"), json!({})))
+    }
+
+    /// Cancels only `sandbox` at the end of what's paid for: the others its subscription bills go on.
+    pub fn cancel_sandbox(&self, id: &str, sandbox: &str) -> Result<Subscription> {
+        self.value(&Request::post(format!("kuvo/account/subscriptions/{id}/sandboxes/{sandbox}/cancel"), json!({})))
     }
 
     /// Where invoices and the payment method are, to open in the browser.

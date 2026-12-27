@@ -20,7 +20,7 @@ export function sample(eventType: string): Json {
 
 const rid = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url")}`;
 const iso = (ms: number) => new Date(ms).toISOString();
-/** A refund made whose answer is lost: answered 502. */
+/** Done, or not: its answer is lost (502). */
 const LOST = Symbol("lost");
 
 interface Checkout {
@@ -28,6 +28,7 @@ interface Checkout {
   productId: string;
   requestId: string;
   email: string;
+  units: number;
   metadata: Json;
   status: "pending" | "completed";
   subscriptionId: string | null;
@@ -37,6 +38,7 @@ interface Checkout {
 interface Subscription {
   id: string;
   productId: string;
+  units: number;
   customerId: string;
   email: string;
   status: CreemStatus;
@@ -62,6 +64,11 @@ export class FakeCreem {
   /** Creem's API answers 500 to everything while set. */
   failing = false;
   ignoreImmediateCancel = false;
+  /**
+   * What happens to the next changes of a subscription (upgrades and quantities), in turn: "refused" (HTTP 400,
+   * nothing done), "lost" (done, but answered 502), "dropped" (answered 502, nothing done), "ok"; then each is done.
+   */
+  changeAnswers: ("ok" | "refused" | "lost" | "dropped")[] = [];
   /** Each payment (Creem's transaction), as its search lists them, by id. */
   readonly payments = new Map<string, Json>();
   /**
@@ -180,6 +187,7 @@ export class FakeCreem {
         productId: body!.product_id,
         requestId: body!.request_id,
         email: body!.customer?.email,
+        units: body!.units ?? 1,
         metadata: body!.metadata ?? {},
         status: "pending",
         subscriptionId: null,
@@ -205,12 +213,20 @@ export class FakeCreem {
       const sub = this.subscriptions.get(url.searchParams.get("subscription_id") ?? "");
       return sub ? this.subscriptionObject(sub) : null;
     }
+    const updated = path.match(/^\/v1\/subscriptions\/([^/]+)$/);
+    if (method === "POST" && updated) {
+      const sub = this.subscriptions.get(updated[1]!);
+      if (!sub) return null;
+      const [item, ...others] = body!.items;
+      if (others.length || item.id !== `sitem_${sub.id}` || !(item.units > 0) || body!.update_behavior !== "proration-none") throw new Error("not an update this service makes");
+      return this.#change(sub, () => { sub.units = item.units; });
+    }
     const action = path.match(/^\/v1\/subscriptions\/([^/]+)\/(upgrade|cancel)$/);
     if (method === "POST" && action) {
       const sub = this.subscriptions.get(action[1]!);
       if (!sub) return null;
       if (action[2] === "upgrade") {
-        sub.productId = body!.product_id;
+        return this.#change(sub, () => { sub.productId = body!.product_id; });
       } else if (body?.mode === "immediate") {
         if (this.ignoreImmediateCancel) return this.subscriptionObject(sub);
         sub.status = "canceled";
@@ -244,6 +260,13 @@ export class FakeCreem {
     return null;
   }
 
+  #change(sub: Subscription, make: () => void): unknown {
+    const answer = this.changeAnswers.shift() ?? "ok";
+    if (answer === "refused") throw new Error("the change is refused");
+    if (answer !== "dropped") make();
+    return answer === "ok" ? this.subscriptionObject(sub) : LOST;
+  }
+
   checkoutObject(checkout: Checkout): Json {
     const object = sample("checkout.completed").object;
     const sub = checkout.subscriptionId ? this.subscriptions.get(checkout.subscriptionId) : undefined;
@@ -271,7 +294,9 @@ export class FakeCreem {
     object.product.id = sub.productId;
     object.customer.id = sub.customerId;
     object.customer.email = sub.email;
+    object.items[0].id = `sitem_${sub.id}`;
     object.items[0].product_id = sub.productId;
+    object.items[0].units = sub.units;
     object.status = sub.status;
     object.current_period_start_date = iso(sub.periodStart);
     object.current_period_end_date = iso(sub.periodEnd);
@@ -295,6 +320,7 @@ export class FakeCreem {
     const sub: Subscription = {
       id: rid("sub"),
       productId: checkout.productId,
+      units: checkout.units,
       customerId: this.customerFor(checkout.email),
       email: checkout.email,
       status: "active",

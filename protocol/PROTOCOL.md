@@ -700,7 +700,10 @@ billing action's `billingLabel`), `cancel` (its row and confirmation) and `size`
 them as they are and draws no plan row the box hasn't said. Plans draws availability's `shown`
 words per plan (each billing's price, the line under it, the buy label and total for one to ten),
 `licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
-that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
+that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills; one
+cancelled by itself has `endsAt`. `cancel.only` says others go on: cancel it with
+`POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel`, else its subscription. A
+subscription's `changes` says which sizes it can change to now (none said: go by availability).
 Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.

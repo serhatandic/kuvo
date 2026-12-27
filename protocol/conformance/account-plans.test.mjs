@@ -295,6 +295,54 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(service.signIns, 1);
 });
 
+test("one of several sandboxes bought together is cancelled alone, and the others go on", { timeout: 60000 }, async t => {
+  const service = await accountStandIn(t);
+  const { computer } = await bench(t);
+  const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
+  const ask = a.connect(await a.start().ready());
+  const call = async (method, path, body, status = 200) => {
+    const res = await ask(method, "kuvo/account/" + path, body, { "x-kuvo-from": "mac" });
+    assert.equal(res.status, status, res.text);
+    return res.json;
+  };
+  await call("GET", "availability");
+  const challenge = await call("POST", "signin/start", { email: "test@example.invalid" }, 202);
+  await call("POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
+  const hold = await call("POST", "holds", { plan: "pro", billing: "monthly", count: 3 }, 201);
+  // Asked too often, the app hears when to ask again.
+  service.tooOften(true);
+  assert.equal((await call("GET", "holds/" + hold.id, undefined, 429)).retryAfterSeconds, 60);
+  service.tooOften(false);
+  service.pay(hold.id);
+  const rented = async () => (await ask("GET", "kuvo/computers")).json.computers.map(row => row.sandbox).filter(Boolean).sort((a, b) => a.id < b.id ? -1 : 1);
+  await until(async () => (await rented()).length === 3, "the three are listed");
+  assert.deepEqual((await rented()).map(one => one.cancel.only), [true, true, true]);
+  assert.match((await rented())[1].cancel.message, /The 2 other sandboxes billed with it go on\.$/);
+  const [sub] = (await call("GET", "subscriptions")).subscriptions;
+  assert.equal(sub.changes.max, "sold_out");
+  // An app that can't say which one is told so, and nothing is cancelled.
+  assert.equal((await call("POST", "subscriptions/" + sub.id + "/cancel", {}, 409)).reason, "several_sandboxes");
+  // The answer is enough, even if the list can't be read after it.
+  service.unavailable(true);
+  const answer = await call("POST", "subscriptions/" + sub.id + "/sandboxes/sandbox-1/cancel", {});
+  assert.deepEqual([answer.sandbox.id, ...answer.sandboxes.map(one => /isn’t renewed/.test(one.paid.words))], ["sandbox-2", true, false, false]);
+  const [ends, ...others] = await rented();
+  assert.match(ends.planLine.words, /^Works until .*, and isn’t renewed/);
+  assert.equal(ends.cancel, undefined);
+  for (const one of others) {
+    assert.match(one.planLine.words, /^Renews /);
+    assert.match(one.cancel.message, /The other sandbox billed with it goes on\.$/);
+  }
+  // The last one takes its subscription along.
+  await call("POST", "subscriptions/" + sub.id + "/sandboxes/sandbox-2/cancel", {});
+  // (Asked of the subscription, as an older app would for one cancelled already, it isn't.)
+  const [, , last] = await rented();
+  assert.ok(last.cancel.only && /are deleted\.$/.test(last.cancel.message));
+  assert.equal((await call("POST", "subscriptions/" + sub.id + "/cancel", {}, 409)).reason, "several_sandboxes");
+  assert.equal((await call("POST", "subscriptions/" + sub.id + "/sandboxes/sandbox-3/cancel", {})).status, "scheduled_cancel");
+  assert.deepEqual((await rented()).map(one => one.cancel), [undefined, undefined, undefined]);
+});
+
 test("a field the account service adds later is dropped, and the ones the box knows still work", { timeout: 60000 }, async t => {
   const service = await accountStandIn(t);
   const { computer } = await bench(t);

@@ -161,7 +161,7 @@ export async function revokeGrant(deps: Deps, id: string, erase = false): Promis
     }
     return freed;
   });
-  if (freed) await notifyWaitlist(deps);
+  if (freed) notifyWaitlist(deps);
   return view(deps, deps.db.get<GrantRow>("SELECT * FROM grants WHERE id = ?1", id)!);
 }
 
@@ -169,6 +169,12 @@ export async function revokeGrant(deps: Deps, id: string, erase = false): Promis
 export function cancelGrantedSubscription(deps: Deps, subscriptionId: string): void {
   deps.db.run("UPDATE subscriptions SET status = 'scheduled_cancel', checked_at = ?2 WHERE id = ?1 AND grant_id IS NOT NULL AND status = 'active'",
     subscriptionId, deps.clock.now());
+}
+
+/** The grantee cancels one of several: it ends at the period's end, and the others run on. */
+export function cancelGrantedSandbox(deps: Deps, subscriptionId: string, sandboxId: string): void {
+  deps.db.run("UPDATE sandboxes SET ends_at = (SELECT period_end FROM subscriptions WHERE id = ?1) WHERE id = ?2 AND subscription_id = ?1",
+    subscriptionId, sandboxId);
 }
 
 /**
@@ -194,7 +200,7 @@ export async function renewGrants(deps: Deps): Promise<void> {
     }
     return freed;
   });
-  if (freed) await notifyWaitlist(deps);
+  if (freed) notifyWaitlist(deps);
 }
 
 /** Whether a subscription is a grant's: Creem has never heard of it, so nothing asks Creem about it. */
