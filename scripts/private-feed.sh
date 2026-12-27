@@ -273,6 +273,7 @@ helper_fits() {
 }
 
 build() {
+    umask 022
     [ -d "$FEED_DIR" ] || die "no private feed here yet: scripts/private-feed.sh setup first."
     helper_fits --identity "$IDENTITY" ||
         die "Kuvo Helper signed with \"$IDENTITY\" would lock Macs out of their own keys. Nothing was built."
@@ -386,6 +387,7 @@ process.stdout.write(version);
     release="$APP/Contents/Resources/box-release"
     mac_pack="app-$VERSION-aarch64-apple-darwin.zip"
     ditto -c -k --keepParent "$APP" "$work/$mac_pack"
+    python3 scripts/release-modes.py "$work/$mac_pack"
     printf '%s\n' "$app_commit" >"$work/$mac_pack.built-from"
     BOX_KEY="$(box_key)" || die "the box release signing key couldn't be read."
     KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --schedule "$release/boxes.json" >"$work/boxes.scheduled.json"
@@ -519,7 +521,7 @@ dry_run() {
     # This test does not execute a legacy program. Make a signed stand-in
     # bridge manifest and archive using only the test signing key.
     mkdir "$test_dir/stand-in/bridge"
-    printf 'test bridge' >"$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz"
+    tar -czf "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" -C box/resources/shared engine-pin.json
     "$NODE" --input-type=module - "$BRIDGE" "$PORT" "$test_dir/stand-in/bridge" box/resources/shared/engine-pin.json <<'EOF'
 import fs from "node:fs";
 import path from "node:path";
@@ -540,7 +542,7 @@ EOF
             esac
         done
         mkdir "$prepared/bridge"
-        cp "$test_dir/stand-in/bridge/boxes.json" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "$prepared/bridge/"
+        install -m 644 "$test_dir/stand-in/bridge/boxes.json" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "$prepared/bridge/"
     done
     run build "$OLD"
     # (Its server, still up: it took the port, and nothing else answers there.)

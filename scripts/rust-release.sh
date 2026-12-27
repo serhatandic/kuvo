@@ -35,6 +35,7 @@
 # Linux and Windows programs aren't run here: say so, and they're run where they run (a lokum
 # container, the PC) before the release goes out.
 set -eu
+umask 022
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 cd "$(dirname "$SELF")/.."
 

@@ -3,6 +3,7 @@
 # Usage: scripts/box-release.sh --rust-pack <target> <executable> <version> <folder> [<bundle>.app…]
 # No key is needed. sign-box.mjs signs all target packs and the stored bridge.
 set -eu
+umask 022
 
 usage() {
     echo "Usage: scripts/box-release.sh --rust-pack <target> <executable> <version> <folder> [<bundle>.app…]" >&2
@@ -114,6 +115,7 @@ fi
 tar -tf "$work/pack.tar" | sed 's|/$||' | LC_ALL=C sort >"$work/packed"
 cmp -s "$work/entries" "$work/packed" || { echo "Not everything could be packed (a name too long?):" >&2; diff "$work/entries" "$work/packed" >&2 || true; exit 1; }
 env -u GZIP gzip -n -9 <"$work/pack.tar" >"$pack.new"
+python3 scripts/release-modes.py "$pack.new"
 # Each bundle, as a box unpacks it, still signed as it was (a signature kept in extended attributes
 # doesn't survive packing). Where there's codesign: a Mac, as a release is built.
 if command -v codesign >/dev/null 2>&1 && [ $# -gt 0 ]; then

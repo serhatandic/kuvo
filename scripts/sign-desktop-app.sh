@@ -27,6 +27,7 @@
 #                                           about is asked of Kuvo Helper, signed in the box's
 #                                           release, which this never changes)
 set -eu
+umask 022
 
 if [ $# -ne 1 ] || [ ! -d "$1/Contents" ]; then
     echo "Usage: scripts/sign-desktop-app.sh <Kuvo.app>" >&2
@@ -39,6 +40,7 @@ if [ "$IDENTITY" != "-" ] && [ "${KUVO_SIGNED_KEYS:-}" != 1 ]; then
     exit 2
 fi
 KEYS="$APP/Contents/MacOS/kuvo-keys"
+python3 "$(dirname "$0")/release-modes.py" "$APP"
 test -x "$KEYS" || { echo "No kuvo-keys at $KEYS" >&2; exit 1; }
 ID=$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")
 if [ "$IDENTITY" = "-" ]; then
