@@ -1696,6 +1696,7 @@ fn account_message(path: &str, reason: &str) -> &'static str {
         "payments_unavailable" => "Payment isn't available right now. Try again later.",
         // (Or a service from before one could be cancelled by itself.)
         "not_found" if is_cancel_of_one(path) => "This sandbox can’t be cancelled by itself right now, and nothing was cancelled. Try again later.",
+        "several_sandboxes" if path.ends_with("/change") => "Several sandboxes are billed together, so their plan changes together. Update Kuvo to change it. The plan stays as it is, and you weren’t charged.",
         "several_sandboxes" => "Several sandboxes are billed together. Update Kuvo to cancel one of them.",
         "sandbox_limit" => "You’ve reached your sandbox limit.",
         // (From a service before reservations: a new checkout takes the open one's place since.)
@@ -1734,6 +1735,10 @@ fn forwarded(call: &Call, mut answer: Answer) -> Answer {
     if answer.status == 400 && answer.value["reason"] == "invalid_request" && is_cancel_of_one(&call.path) {
         // (It doesn't know the route.)
         answer.value["message"] = json!("Update Kuvo on your main computer to cancel one of several sandboxes. Nothing was cancelled.");
+    }
+    if answer.status == 400 && answer.value["reason"] == "invalid_request" && call.body.as_ref().is_some_and(|body| body.get("sandboxes").is_some()) {
+        // (Nor that a change can name those it's for.)
+        answer.value["message"] = json!("Update Kuvo on your main computer to change the plan of several sandboxes. Nothing was changed, and you weren’t charged.");
     }
     if answer.status < 400 {
         let mut known = answer.value.clone();
@@ -2208,6 +2213,11 @@ mod tests {
         }
         let several = super::refusal("subscriptions/sub_1/cancel", 409, &json!({"error":"several_sandboxes"}));
         assert_eq!(several.value["message"], "Several sandboxes are billed together. Update Kuvo to cancel one of them.");
+        let together = super::refusal("subscriptions/sub_1/change", 409, &json!({"error":"several_sandboxes"}));
+        assert!(together.value["message"].as_str().is_some_and(|said| said.contains("their plan changes together") && said.contains("you weren’t charged")));
+        let several = Call { method: "POST".into(), path: "kuvo/account/subscriptions/sub_1/change".into(), body: Some(json!({"plan":"pro","billing":"monthly","sandboxes":["sbx_1","sbx_2"]})) };
+        assert!(super::Account::valid(&several));
+        assert!(forwarded(&several, Answer::error(400, "invalid_request", "That isn't an account request.")).value["message"].as_str().is_some_and(|said| said.starts_with("Update Kuvo on your main computer")));
         let unknown = super::refusal("subscriptions/sub_1/sandboxes/sbx_1/cancel", 404, &json!({"error":"not_found"}));
         assert_eq!(unknown.value["message"], "This sandbox can’t be cancelled by itself right now, and nothing was cancelled. Try again later.");
         let older = |path: &str| forwarded(&Call { method: "POST".into(), path: path.into(), body: None }, Answer::error(400, "invalid_request", "That isn't an account request."));

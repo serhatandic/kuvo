@@ -144,6 +144,27 @@ async fn a_main_added_since_is_known_by_the_lists_that_come_with_the_removal() {
     assert_eq!(f.attic.member_list().unwrap().boxes.len(), 2);
 }
 
+/// Said by the computer itself, not left with the relay, which takes one only from who leads.
+#[tokio::test]
+async fn a_main_lets_go_only_for_one_that_led_before_it() {
+    let f = fixture().await;
+    let position = |epoch, by: &Identity| Position { epoch, primary: by.public.clone(), ..f.attic.setup().unwrap().position.clone() };
+    let tip = |epoch, by: &Identity, previous: Option<&Identity>| {
+        let cert = checkpoint::Certificate {
+            setup: position(epoch, by), previous: previous.map(|by| by.public.clone()), relay_term: epoch, checkpoint: encode(&[7; 32]),
+        };
+        documents::sign(&by.seed, Kind::Leadership, epoch, object(json!(cert))).unwrap()
+    };
+    let member = identity(2);
+    for known in [[(1, tip(1, &f.own, None))].into(), [(2, tip(2, &f.attic_own, Some(&f.own)))].into()] {
+        let mut attic = f.attic.clone();
+        attic.leadership = known;
+        assert!(led(&attic, &f.own.public, &f.own.sign, 1));
+        assert!(!led(&attic, &member.public, &member.sign, 1) && !led(&attic, &member.public, &member.sign, 2), "it never led");
+        assert!(!led(&attic, &f.own.public, &f.own.sign, 3));
+    }
+}
+
 /// A main that's alone has nothing else that wakes it.
 #[tokio::test]
 async fn a_main_alone_wakes_as_the_time_ends_that_it_stays_connected_for_a_removed_computer() {

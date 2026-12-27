@@ -583,13 +583,63 @@ impl Vault {
         let values = self.values(&legacy.id)?;
         let grants = if legacy.fleet_setup.is_none() { self.grants()? } else { Vec::new() };
         let id = if known { items::new_id("v_")? } else { legacy.id.clone() };
-        migration(setup, here, legacy, id, values, grants.iter().filter(|grant| grant.item == legacy.id))
+        let paused = self.paused_items()?.remove(&legacy.id);
+        Ok(Proposal { paused, ..migration(setup, here, legacy, id, values, grants.iter().filter(|grant| grant.item == legacy.id))? })
+    }
+
+    /// The setups the items here are of. None: it can't be read yet, as while the Vault is locked.
+    pub(in crate::vault) fn setups_held(&mut self) -> Result<Option<BTreeSet<String>>> {
+        if !self.made() {
+            return Ok(Some(BTreeSet::new()));
+        }
+        if self.file_key().is_none() {
+            return Ok(None);
+        }
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_when_due()?;
+        let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        Ok(Some(items.into_iter().filter_map(|item| item.fleet_setup).collect()))
+    }
+
+    /// What was in the Vault of a setup this computer led alone is its own, whoever made it: as if from
+    /// before there was a setup, with who may use it and what's paused. `list`: that setup's, as it was
+    /// left. Without it nobody may use them until the person says so again.
+    pub(in crate::vault) fn keep_led(&mut self, setup: &str, key: &str, list: Option<&Catalogue>) -> Result<bool> {
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_when_due()?;
+        let mut items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        let mut own = BTreeSet::new();
+        for item in &mut items {
+            if item.fleet_setup.as_deref() == Some(setup) && item.only_on_computer.as_deref().is_none_or(|owner| owner == key) {
+                (item.fleet_setup, item.revision, item.local_original) = (None, None, None);
+                own.insert(item.id.clone());
+            }
+        }
+        if own.is_empty() {
+            return Ok(false);
+        }
+        let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
+        grants.retain(|grant| !own.contains(&grant.item));
+        // (A project is a folder on its own computer.)
+        grants.extend(list.into_iter().flat_map(|list| &list.grants)
+            .filter(|grant| own.contains(&grant.item) && grant.computer.as_deref().is_none_or(|computer| computer == key)).cloned());
+        let mut pause: Pause = self.read_for_change(File::Paused)?.ok_or_else(|| Error::refused(409, TAMPERED))?;
+        if let Some(list) = list {
+            pause.keep_all_of(list, &own);
+        }
+        let transaction = Transaction {
+            items: Some(self.plan(File::Items, items)?),
+            grants: Some(self.plan(File::Grants, grants)?),
+            pause: Some(self.plan(File::Paused, pause)?),
+            ..Default::default()
+        };
+        self.start_transaction(transaction).map(|()| true)
     }
 
     /// Many at once, each under its own ID, up to this many bytes of values. One that can't be read
     /// here isn't among them.
     pub(in crate::vault) fn prepare_fleet_migrations(&mut self, setup: &str, here: &str, legacy: Vec<Item>, bytes: usize) -> Result<Vec<Proposal>> {
-        let grants = self.grants()?;
+        let (grants, mut paused) = (self.grants()?, self.paused_items()?);
         let mut whose: HashMap<&str, Vec<&Grant>> = HashMap::new();
         for grant in &grants {
             whose.entry(&grant.item).or_default().push(grant);
@@ -607,7 +657,7 @@ impl Vault {
                 break;
             }
             let grants = whose.get(legacy.id.as_str()).filter(|_| legacy.fleet_setup.is_none());
-            proposals.push(migration(setup, here, &legacy, legacy.id.clone(), values, grants.into_iter().flatten().copied())?);
+            proposals.push(Proposal { paused: paused.remove(&legacy.id), ..migration(setup, here, &legacy, legacy.id.clone(), values, grants.into_iter().flatten().copied())? });
         }
         Ok(proposals)
     }
@@ -1272,6 +1322,70 @@ mod scenarios {
                 .unwrap()
                 .can_adopt()
         );
+    }
+
+    /// A computer that led a setup alone joins another: also what a computer it removed had made comes
+    /// along, with who may use it and what's paused. A copy of a setup it was only in doesn't.
+    #[test]
+    fn what_a_setup_led_alone_had_is_this_computers_own() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        let create = |name: &str, setup: &str, origin: &str| {
+            let mut item = Item::new(json!({"kind":"login","name":name,"sites":["fixture.test"]}).as_object().unwrap(), &[], 1).unwrap();
+            item.fields = vec!["password".into()];
+            item.fleet_setup = Some(setup.into());
+            item.revision = Some(kuvo_wire::keys::encode(&*crypto::random::<16>().unwrap()));
+            item.origin = Some(origin.into());
+            item
+        };
+        let (own, removed, other) = (create("Bank", "led", "old-key"), create("Shop", "led", "gone"), create("Mail", "was-in", "gone"));
+        for item in [&own, &removed, &other] {
+            vault.install_fleet_copy(item.clone(), BTreeMap::from([("password".into(), Secret::new(item.name.clone()))]), None, None, false, "old-key").unwrap();
+        }
+        let grant = |item: &Item, who: serde_json::Value, computer: Option<&str>| Grant { item: item.id.clone(), who: serde_json::from_value(who).unwrap(), how: How::Ask, at: 1, computer: computer.map(Into::into) };
+        let list = Catalogue {
+            items: vec![own.clone(), removed.clone()],
+            grants: vec![grant(&own, json!({"project":"/work/app"}), Some("old-key")), grant(&removed, json!({"bot":"bot_a"}), None), grant(&removed, json!({"project":"/work/app"}), Some("gone"))],
+            paused_items: BTreeMap::from([(removed.id.clone(), "Paused by you.".into())]),
+            paused_bots: BTreeMap::from([("bot_b".into(), "Paused by you.".into())]),
+            ..Default::default()
+        };
+        assert!(vault.keep_led("led", "old-key", Some(&list)).unwrap());
+        assert!(!vault.keep_led("led", "old-key", Some(&list)).unwrap(), "once");
+        vault.uncertain_fleet("joined");
+        let items = vault.fleet_items().unwrap();
+        assert_eq!(items.iter().filter(|item| item.can_adopt()).map(|item| &*item.name).collect::<BTreeSet<_>>(), BTreeSet::from(["Bank", "Shop"]));
+        let brought = vault.prepare_fleet_migrations("joined", "new-key", items.into_iter().filter(Item::can_adopt).collect(), usize::MAX).unwrap();
+        let of = |name: &str| brought.iter().find(|proposal| proposal.item.as_ref().unwrap().name == name).unwrap();
+        assert_eq!(of("Bank").grants.iter().map(|grant| grant.computer.as_deref()).collect::<Vec<_>>(), [Some("new-key")]);
+        assert_eq!(of("Shop").grants.len(), 1, "not the other computer's folder");
+        assert_eq!((of("Bank").paused.is_some(), of("Shop").paused.is_some()), (false, true));
+        assert!(vault.paused_for(Some("bot_b"), None).unwrap().is_some());
+        assert_eq!(of("Shop").values.as_ref().unwrap()["password"].expose(), "Shop");
+        // All paused there: each of them is, whatever the setup it joins did with all of its own.
+        for item in [&own, &removed] {
+            vault.install_fleet_copy(item.clone(), BTreeMap::from([("password".into(), Secret::new(item.name.clone()))]), None, None, true, "old-key").unwrap();
+        }
+        assert!(vault.keep_led("led", "old-key", Some(&Catalogue { paused_all: true, ..list })).unwrap());
+        vault.reconcile_fleet_pauses(&Catalogue { pause_versions: BTreeMap::from([("all".into(), "resumed".into())]), ..Default::default() }).unwrap();
+        let items = vault.fleet_items().unwrap().into_iter().filter(Item::can_adopt).collect();
+        let brought = vault.prepare_fleet_migrations("joined", "new-key", items, usize::MAX).unwrap();
+        assert!(brought.len() == 2 && brought.iter().all(|proposal| proposal.paused.is_some()));
+        // The same where it was never in a list: paused all together, on this computer alone.
+        let entry = Entry::client(Action::Paused, None, None, None, "fixture".into(), 1).unwrap();
+        vault.set_local_pause(crate::vault::copies::PauseTarget::All, true, "Paused by you.", entry).unwrap();
+        let given = json!({"kind":"login","name":"Alone","sites":["fixture.test"],"values":{"password":"fixture"}});
+        let alone = vault.add(given.as_object().unwrap().clone(), 1).unwrap();
+        let of = |vault: &mut Vault| vault.fleet_items().unwrap().into_iter().filter(|item| item.id == alone.id).collect();
+        let items = of(&mut vault);
+        assert!(vault.prepare_fleet_migrations("joined", "new-key", items, usize::MAX).unwrap()[0].paused.is_some());
+        // Until its key is there nobody can say what it holds: not that it's nothing.
+        drop(vault);
+        let mut vault = Vault::open_fixture(fixture.path());
+        assert!(vault.setups_held().unwrap().is_none());
+        vault.prime().unwrap();
+        assert_eq!(vault.setups_held().unwrap(), Some(BTreeSet::from(["was-in".into()])));
     }
 
     /// The first shared copy a new computer is given makes its vault key, then keeps the copy

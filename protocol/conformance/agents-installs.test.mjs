@@ -118,6 +118,23 @@ INSTALL
   };
 }
 
+test("who can be signed in to through OpenCode is listed before OpenCode is installed, where that's asked for", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { request } = await installers(t, () => ({}));
+  const listed = async query => {
+    const said = (await request("GET", `kuvo/accounts/catalog${query}`)).json;
+    assert.equal(said.agents.find(row => row.id === "opencode-agent").state, "notInstalled");
+    return said.engine.filter(row => row.id !== "github-work-queue");
+  };
+  assert.deepEqual(await listed(""), [], "Accounts lists nobody it can't sign in to yet.");
+  const ahead = await listed("?ahead=1");
+  const offers = id => ahead.filter(row => row.id === id).map(row => [row.state, row.plan, ...row.actions.map(action => action.label)]);
+  assert.deepEqual(offers("github-copilot"), [["signedOut", true, "Sign In"]]);
+  assert.deepEqual(offers("zai-coding-plan"), [["signedOut", false, "Add Key"]]);
+  assert.deepEqual(offers("claude-agent"), [], "Claude Code runs Claude's plans itself.");
+});
+
 test("an install that stands still ends with why, and a slow one has all the time it needs", {
   skip: process.platform === "win32", timeout: 120000,
 }, async t => {

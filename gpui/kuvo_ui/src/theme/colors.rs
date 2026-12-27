@@ -117,6 +117,8 @@ pub struct Art {
     pub bot: BotTone,
     /// The library's pictures of an item with no thumbnail.
     pub thumb: Thumb,
+    /// A small picture of a web page.
+    pub page: PagePicture,
     /// The plate a service's logo sits on: white, as its maker drew it for, in every theme.
     pub logo_plate: Hsla,
 }
@@ -154,6 +156,18 @@ pub struct Thumb {
     pub line: Hsla,
     /// The lines on a file's body.
     pub file_lines: [Hsla; 2],
+}
+
+/// A picture of a page that has a light and a dark look of its own: both the same in every theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePicture {
+    pub light: Hsla,
+    pub on_light: Hsla,
+    pub dark: Hsla,
+    pub on_dark: Hsla,
+    /// What stands out on it (a calendar's day).
+    pub mark: Hsla,
+    pub on_mark: Hsla,
 }
 
 /// A picture opened over the window: its chrome stays dark in every theme, so the picture is
@@ -405,6 +419,7 @@ fn art(dark: bool, p: &Palette) -> Art {
                 file_lines: [white().opacity(0.55), white().opacity(0.4)],
             }
         },
+        page: PagePicture { light: hex(0xF4F4F6), on_light: hex(0x24242A), dark: hex(0x23232A), on_dark: hex(0xD9D9E0), mark: hex(0x7C8CFF), on_mark: hex(0x101018) },
         logo_plate: white(),
     }
 }

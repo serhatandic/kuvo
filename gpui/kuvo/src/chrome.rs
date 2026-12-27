@@ -111,8 +111,13 @@ pub fn control(child: impl IntoElement) -> AnyElement {
 }
 
 pub fn plain_bar(id: &'static str, height: f32) -> Mover {
+    bar(id, height, true)
+}
+
+/// The same, with the app's menu or without: where another bar under it has that.
+pub fn bar(id: &'static str, height: f32, menu: bool) -> Mover {
     let bar = div().id(id).h(px(height)).flex_none();
-    Mover(if cfg!(target_os = "macos") { bar } else { bar.flex().items_center().child(PlainControls { height, menu: true }) })
+    Mover(if cfg!(target_os = "macos") { bar } else { bar.flex().items_center().child(PlainControls { height, menu }) })
 }
 
 #[derive(IntoElement)]

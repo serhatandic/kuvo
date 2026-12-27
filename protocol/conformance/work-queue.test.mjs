@@ -2043,6 +2043,10 @@ test("the files of open items follow the main once, and a removal brings the oth
   // (A hand-over says one short thing without a name itself, 192 bytes of it.)
   for (const { Studio, Lab } of [back, again]) assert.ok(Studio + Lab < 250, JSON.stringify([back, again]));
 
+  await new Promise(resolve => setTimeout(resolve, 60000));
+  t.diagnostic(`A minute with nothing changed, all that's said of the queue: ${JSON.stringify(said)}`);
+  assert.deepEqual(bytes(), { Studio: 0, Lab: 0 });
+
   const removed = await member("POST", `kuvo/computers/${studioKey}/unlink`, {}, { "x-kuvo-from": "mac" }, 60000);
   assert.equal(removed.status, 200, removed.text);
   assert.deepEqual([removed.json.removal.state, removed.json.message],

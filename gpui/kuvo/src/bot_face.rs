@@ -27,7 +27,7 @@ use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_box::bot_words::{Mark, MarkKind, Row};
 use kuvo_box::bots::Elsewhere;
 use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
-use kuvo_ui::bot::{Manner, Motion, Shape, State, paint_bot, seed_of};
+use kuvo_ui::bot::{Gaze, Manner, Motion, Pose, Shape, State, paint_bot, seed_of};
 use crate::dots::Dot;
 
 /// How a bot is drawn for what the box says of it.
@@ -245,9 +245,22 @@ pub(crate) fn sidebar_avatar(id: &str, name: &str, face: AnyElement, mark: Optio
         .child(face).into_any_element()
 }
 
+/// What a bot up close looks at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Sight {
+    /// What its state has it look at.
+    #[default]
+    Free,
+    /// From where it stands at a place, both in points on the window.
+    At([f32; 2], [f32; 2]),
+    /// This way, in radii of its body.
+    Along([f32; 2]),
+}
+
 /// One of a bot's motions and any read acknowledgement waiting for its reaction to finish.
 struct Living {
     motion: Motion,
+    gaze: Gaze,
     last: Option<Instant>,
     /// Only a read acknowledgement may wait for a reaction, never new work or a question.
     pending: Option<State>,
@@ -263,6 +276,7 @@ impl Living {
         self.last = Some(now);
         self.motion.set_reduced(reduced);
         self.motion.step(dt);
+        if reduced { self.gaze.settle() } else { self.gaze.step(dt) }
         let dwell = self.motion.reaction();
         if self.pending.is_some() && (reduced || self.motion.since() >= dwell) {
             let state = self.pending.take().unwrap_or(State::Idle);
@@ -291,8 +305,26 @@ impl Living {
         self.motion.set_state(state);
     }
 
+    fn look(&mut self, sight: Sight) {
+        match sight {
+            Sight::Free => self.gaze.at(None),
+            Sight::At(from, at) => self.gaze.at(Some((from, at))),
+            Sight::Along(way) => self.gaze.along(way),
+        }
+        if self.motion.reduced() {
+            self.gaze.settle();
+        }
+    }
+
+    fn pose(&self, size: f32) -> Pose {
+        self.gaze.over(self.motion.pose(size))
+    }
+
     /// When a copy at `size` next needs a frame, in seconds (0 now, infinite never).
     fn wait(&self, size: f32) -> f32 {
+        if !self.gaze.rests() {
+            return 0.;
+        }
         let wait = self.motion.next_frame_in(size);
         match self.pending {
             Some(_) => wait.min((self.motion.reaction() - self.motion.since()).max(0.)),
@@ -325,6 +357,8 @@ struct Creature {
     face: String,
     calm: Option<Living>,
     lively: Option<Living>,
+    /// What its large copies look at.
+    sight: Sight,
     /// Its row is pointed at, or has the keyboard's focus.
     pointed: bool,
     /// The views that drew it lately, told when its state changes.
@@ -333,7 +367,7 @@ struct Creature {
 
 impl Creature {
     fn new(id: &str, face: &str) -> Self {
-        Creature { seed: seed_of(id), face: face.to_owned(), calm: None, lively: None, pointed: false, viewers: HashSet::new() }
+        Creature { seed: seed_of(id), face: face.to_owned(), calm: None, lively: None, sight: Sight::Free, pointed: false, viewers: HashSet::new() }
     }
 
     fn livings(&mut self) -> impl Iterator<Item = &mut Living> {
@@ -351,10 +385,30 @@ impl Creature {
             let mut motion = Motion::settled_in(self.seed, &self.face, told.state, manner);
             motion.held_for(told.held(now));
             motion.point(self.pointed);
-            Living { motion, last: None, pending: None }
+            let mut living = Living { motion, gaze: Gaze::default(), last: None, pending: None };
+            if manner == Manner::Lively {
+                living.look(self.sight);
+                living.gaze.settle();
+            }
+            living
         });
         living.catch_up(now, reduced);
         living
+    }
+
+    /// Something to look at that it hasn't seen yet wakes it.
+    fn look(&mut self, sight: Sight) -> bool {
+        if self.sight == sight {
+            return false;
+        }
+        self.sight = sight;
+        if let Some(living) = &mut self.lively {
+            living.look(sight);
+            if sight != Sight::Free {
+                living.motion.stir();
+            }
+        }
+        true
     }
 
     fn set_face(&mut self, face: &str) {
@@ -455,6 +509,52 @@ pub fn tell(id: &str, state: State, held: Duration, long: bool, cx: &mut App) {
     }
 }
 
+/// What bot `id` looks at up close, until it's told something else; its small copies don't.
+pub fn look(id: &str, face: &str, sight: Sight, cx: &mut App) {
+    let creature = {
+        let faces = faces(cx);
+        let mut faces = faces.borrow_mut();
+        faces.creatures.entry(id.to_owned()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(id, face)))).clone()
+    };
+    let (now, reduced) = (cx.background_executor().now(), cx.reduce_motion());
+    let viewers: Vec<EntityId> = {
+        let mut creature = creature.borrow_mut();
+        creature.lively.iter_mut().for_each(|living| living.catch_up(now, reduced));
+        if !creature.look(sight) {
+            return;
+        }
+        creature.viewers.drain().collect()
+    };
+    for view in viewers {
+        cx.notify(view);
+    }
+}
+
+/// The creature drawn as `from` until now is bot `to` from here on, wherever that's drawn: it goes
+/// on as it moves and looks now, and plays the change to what `to` was last said to be doing. What
+/// it has finished isn't played: that's what whoever looks at it comes to now.
+pub fn becomes(from: &str, to: &str, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let reduced = cx.reduce_motion();
+    let faces = faces(cx);
+    let mut faces = faces.borrow_mut();
+    let Some(was) = faces.creatures.remove(from).and_then(|creature| Rc::try_unwrap(creature).ok()).map(RefCell::into_inner) else { return };
+    faces.told.remove(from);
+    let told = faces.told.get(to).copied();
+    let creature = faces.creatures.entry(to.to_owned()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(to, &was.face)))).clone();
+    let mut creature = creature.borrow_mut();
+    creature.seed = was.seed;
+    creature.sight = was.sight;
+    creature.viewers.extend(was.viewers);
+    if let Some(mut living) = was.lively {
+        living.catch_up(now, reduced);
+        if let Some(told) = told.filter(|told| told.state != State::Done) {
+            living.apply(told, now);
+        }
+        creature.lively = Some(living);
+    }
+}
+
 /// The pose bot `id`'s creature is in as its copies of this size last drew it, at `size` points
 /// (none before one is drawn): for the tests and the cost's measure, which look at what's drawn.
 pub fn pose_of(id: &str, size: f32, cx: &mut App) -> Option<kuvo_ui::bot::Pose> {
@@ -464,7 +564,7 @@ pub fn pose_of(id: &str, size: f32, cx: &mut App) -> Option<kuvo_ui::bot::Pose> 
         Manner::Calm => creature.calm.as_ref(),
         Manner::Lively => creature.lively.as_ref(),
     };
-    living.map(|living| living.motion.pose(size))
+    living.map(|living| living.pose(size))
 }
 
 /// How long a row is pointed at before its bot stirs: sweeping down a list wakes no one.
@@ -549,6 +649,12 @@ pub fn focus_of(key: &str, cx: &mut App) -> FocusHandle {
 /// A bot's face, live, `size` points square: the creature of the bot `id` (or of any key a picker
 /// gives its options) in `look`.
 pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
+    bot_face_near(id, look, size, 0.)
+}
+
+/// The same from as near as `near` (0 to 1): larger than the window, its eyes are smaller for its
+/// face, so both are in it, and wide open (a smile's lid is a straight cut at that size).
+pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyElement {
     let (id, look) = (id.to_owned(), look.clone());
     let side = f32::from(size);
     div()
@@ -574,7 +680,10 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                         creature.set_face(&look.face);
                         creature.viewers.insert(view);
                         let living = creature.living(Manner::at(side), told, now, reduced);
-                        (living.motion.pose(side), living.wait(side))
+                        let mut pose = living.pose(side);
+                        pose.scale *= 1. - near * 0.5;
+                        pose.squint *= 1. - near;
+                        (pose, living.wait(side))
                     };
                     paint_bot(bounds, Shape::of(&look.shape), &look.color, &pose, &tone, window);
                     if wait == 0. {

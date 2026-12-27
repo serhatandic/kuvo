@@ -28,6 +28,33 @@ pub struct VaultSetup {
     /// The number of a list this main signed and doesn't know of, as another computer has it. Until
     /// it signed above that, it changes nothing.
     pub later: Option<(u64, u64)>,
+    /// The setups this computer led alone before it joined another, each with its key there. Everything
+    /// in their Vault was this computer's.
+    pub led: Vec<(String, String)>,
+}
+
+/// The setups this computer led alone, oldest first, and the most kept.
+pub(crate) const LED: &str = "setupsLedAlone";
+const MOST_LED: usize = 8;
+
+/// Keeps which setup this computer leads alone, as it's about to leave it for another. (One without a
+/// Vault list has nothing to bring: it never takes the place of one that has.)
+pub(crate) fn note_led(link: &mut Link) {
+    let Ok(setup) = link.setup() else { return };
+    let listed = [SharedKind::VaultList, SharedKind::VaultCatalog].iter().any(|kind| link.shared.contains_key(kind));
+    if !listed || setup.role != Role::Primary || !link.member_list().is_ok_and(|members| members.boxes.len() == 1) {
+        return;
+    }
+    let now = (setup.position.id.clone(), setup.position.primary.clone());
+    let mut all = led(link);
+    all.retain(|(id, _)| *id != now.0);
+    all.push(now);
+    let from = all.len().saturating_sub(MOST_LED);
+    link.extra.insert(LED.into(), serde_json::json!(all[from..]));
+}
+
+fn led(link: &Link) -> Vec<(String, String)> {
+    link.extra.get(LED).and_then(|led| serde_json::from_value(led.clone()).ok()).unwrap_or_default()
 }
 
 pub(crate) const LATER: &str = "vaultListLater";
@@ -56,6 +83,7 @@ pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
         value: link.value(SharedKind::VaultCatalog).filter(|_| !link.shared.contains_key(&SharedKind::VaultList)).cloned().map(Arc::new),
         list: link.shared.get(&SharedKind::VaultList).map(|entry| (entry.sequence, Arc::new(entry.value.clone()))),
         later: later(link).filter(|_| setup.role == Role::Primary),
+        led: led(link),
     })
 }
 

@@ -357,10 +357,13 @@ conformance relay, December 26.
 | The removed one as it's back | its question who leads (0.4 KB), what was left for it (0.4 KB; 2 KB come down), that it's done (0.4 KB) |
 | The first again, as somebody opens the computers list | what they said (0.4 KB, once a minute at most), and that it can go (0.4 KB); then nothing |
 
+The renewal goes before the removal is answered, in the place of the one that went right after it. Where the relay
+has it only after the removed one took over, the main that removed it sends that one the removal itself (2.1 KB),
+at growing intervals, until it lets go.
 The renewal names who was removed (61 bytes each, the latest 64 at most: 4 KB), only with a list that changed.
 The removal is up to 8 KB where signed lists have to lead to that main. The relay writes to its disk three
 times for all that: the removal, that it's done, and that both are gone. "A lost main computer is erased as it comes back" in
-`protocol/conformance/handover-removed.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
+`protocol/conformance/handover-removed.test.mjs` and `handover-removed-earlier.test.mjs` hold these. A computer the relay doesn't know any more asks about ten times
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
@@ -574,6 +577,29 @@ to the append transcript before the change and none after. Ordinary
 subscriptions still received notices, Activity listed and cleared the
 command, and `session.activity.updated` still supplied the bot's running line.
 
+### Two readers and a disconnect at the last result
+
+We repeated the 120-command Codex turn via A before and after the settings
+change below. These conversation paths stayed unchanged. Each cell shows
+B's bytes while streaming and at the end. Every reader's final page matched
+the owner's.
+
+| Readers on A | Before | After |
+| --- | ---: | ---: |
+| One | 986,023 / 9,236 | 989,300 / 8,445 |
+| Two on the same client | 1,975,657 / 930,196 | 1,979,649 / 928,887 |
+| Two on separate clients | 1,973,649 / 928,743 | 1,976,871 / 927,351 |
+| One disconnected from the last result until idle | 986,515 / 926,935 | 988,458 / 926,884 |
+
+The app reuses its open conversation. A side chat has its own session,
+and an agent reading another conversation asks once. In 134 app tests
+covering navigation, panels and bots, none of 37 transcript subscriptions
+duplicated a route already active on its line. The only gap was a restart
+while idle. All 18 scripted turns finished without a gap. These counts
+come from isolated tests. Forcing two subscriptions doubles the stream,
+and only the first reader can reuse the finished words. Disconnecting
+before completion also leaves the next read without those words.
+
 ### Starting a computer
 
 A lease renewal could repeat three signed documents just sent on the same
@@ -586,3 +612,30 @@ starts. A successful write suppresses only the same signed copy for that
 member until a fresh inventory, reconnection or ten seconds, whichever
 comes first. The socket test checks both the quiet renewal and immediate
 repair when the member reports missing copies.
+
+## Saving settings in quick succession
+
+The main used to send two changes against the same signed copy. Once
+the first arrived, the second no longer applied. The first receipt and
+the request for repair could each trigger a full copy.
+
+The main now keeps one pending change per member that reports changes
+promptly. When that member reports its copy, the main compares it with
+the old bytes and the result of the pending change. It sends whatever
+still differs from the latest saved settings. An unrecognised copy still
+gets a full repair. The receiver checks the signed document as before.
+
+These are bytes sent by the main through the local test relay. The
+synthetic choices and their history grew to 21.4 KB. All ten consecutive
+pairs triggered full copies before the change and none did afterwards.
+
+| Two saves | Before | After |
+| --- | ---: | ---: |
+| Spaced apart | 1,444 | 1,430 |
+| Back to back, median of ten | 9,721 | 1,213 |
+| With the first receipt held, two runs | 12,086 / 12,517 | 1,209 / 1,200 |
+| With 2,000 unchanged rows and the first receipt held | 31,021 | 1,214 |
+
+The last row is in `setup-choices.test.mjs`. It compares the pair with a
+single edit on the same connection, checks both choices and the untouched
+list in the member's signed copy, then drops a change and reconnects.

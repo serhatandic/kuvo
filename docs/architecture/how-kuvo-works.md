@@ -34,6 +34,10 @@ that joins with a code offers its own the same way, once it's in the setup. The 
 for each coding agent. OpenCode receives the same library through its launch configuration,
 not as the authority for the library.
 
+The instructions for every session come along with a code too: the main puts the paragraphs its text
+doesn't have below it, once per computer. Nothing is cut: past the 20,000 characters a person may write
+it's kept whole, and the settings page asks for less at the next change.
+
 ## Features on top
 
 - **Undo:** each coding-agent message keeps its project files for seven days on the computer

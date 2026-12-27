@@ -285,7 +285,7 @@ impl Workspace {
                 }).ok();
             }));
         }
-        let visible = visible && !self.client.gate().is_held() && self.sidebar_available();
+        let visible = visible && !self.client.gate().is_held() && self.sidebar_available() && !self.holds_app_back(cx);
         // The panel can stay open in Sessions while Settings is in front. In
         // a narrow window the sheet covers the conversation and Activity.
         let panel = visible && self.panel_shown();
@@ -311,7 +311,8 @@ impl Workspace {
     /// A covered window need not draw another frame. The timer and the next
     /// visible frame use the same conditions as moving to a different area.
     pub(super) fn page_feeds(&mut self, cx: &mut Context<Self>) {
-        let on = !self.pages_paused && self.sidebar_available();
+        let covered = self.pages_paused || self.holds_app_back(cx);
+        let on = !covered && self.sidebar_available();
         let import = on && self.import_page_shown(cx).is_some() && !self.client.gate().is_held();
         if self.import_on_screen != import {
             self.import_on_screen = import;
@@ -329,9 +330,9 @@ impl Workspace {
         self.library.update(cx, |view, cx| view.shown(library, cx));
         let insights = on && self.area == Area::Insights && self.client.drawn_gate().has("usage.insights");
         self.insights.update(cx, |view, cx| view.shown(insights, cx));
-        self.marketplace.update(cx, |view, cx| view.set_covered(self.pages_paused, cx));
+        self.marketplace.update(cx, |view, cx| view.set_covered(covered, cx));
         if let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
-            settings.update(cx, |view, cx| view.set_covered(self.pages_paused, cx));
+            settings.update(cx, |view, cx| view.set_covered(covered, cx));
         }
     }
 

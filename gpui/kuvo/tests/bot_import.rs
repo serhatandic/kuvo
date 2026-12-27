@@ -8,17 +8,19 @@
 //! - Inline Add Key modal saves to Vault and clears the shared key on every bot.
 //! - Open goes to the bot's chat with one quiet 1-line bar above the composer, inline Add Key, and dismiss.
 //! - One-bot centered card stays the same card across before, during, and after.
-//! - First run stays inside the Welcome card (offer → choose → bringing over → done, no Open/Add/Connect).
+//! - What Chief asks first offers it where another app's bots were found, and nothing where none were.
 
 use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::bot_import::{BotImport, Step};
-use kuvo::first_run::Step as FirstRunStep;
+use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
+
+mod support;
 
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -548,48 +550,35 @@ fn an_openbot_transfers_chats_come_over_as_conversations(cx: &mut TestAppContext
     assert!(shown(cx, "import-open-bot-patch-chips-Persona · 3 memories · 8 chats"));
 }
 
-#[gpui::test]
-fn first_run_choose_bringing_over_and_done_stay_inside_the_welcome_card(cx: &mut TestAppContext) {
-    let stand_in = StandIn::first_run(Replies::Never, NOW, kuvo::stand_in::first_run::Scenario::Running);
-    stand_in.bot_import();
-    stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots());
-    let (workspace, cx) = open(cx, stand_in.clone());
-    assert!(shown(cx, "first-run-import"));
-
-    // 09a → 09b: stays inside Welcome card (never opens separate BotImport page).
-    click(cx, "first-run-import-go");
-    assert!(workspace.read_with(cx, |ws, _| ws.bot_import().is_none()), "stays in Welcome card");
-    let first_run = workspace.read_with(cx, |ws, _| ws.first_run().cloned()).expect("still in first run");
-    assert_eq!(first_run.read_with(cx, |fr, _| fr.step()), FirstRunStep::Import);
-    assert!(shown(cx, "first-run-import-pick-open-claw-herald"));
-    assert!(shown(cx, "first-run-import-go-now"));
-
-    // 09b → 09c: Bringing over inside Welcome card, no footer bar, no Open/Add/Connect.
-    stand_in.bot_import_hold(Some(3));
-    click(cx, "first-run-import-go-now");
-    assert!(shown(cx, "first-run-import-run-open-claw-herald"));
-    assert!(!shown(cx, "first-run-import-continue"), "no footer bar while working");
-    assert!(!shown(cx, "import-open-open-claw-herald"));
-
-    // 09c → 09d: Done inside Welcome card: checks only, quiet note, Continue.
-    stand_in.bot_import_finish_run();
-    first_run.update(cx, |fr, cx| fr.refresh_import_run(cx));
+/// The app as the first minutes leave it: in Chief's chat, with what he asks first.
+fn first_jobs(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    stand_in.with_chief(true);
+    let (workspace, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.drop_opening(cx);
+        workspace.open_chief(window, cx);
+    });
     cx.run_until_parked();
-    assert!(shown(cx, "first-run-import-note"));
-    assert!(shown(cx, "first-run-import-continue"));
-    assert!(!shown(cx, "import-open-open-claw-herald"));
-
-    // Continue clears the run and returns to Welcome.
-    click(cx, "first-run-import-continue");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/bot-import/run/done").len(), 1);
-    assert_eq!(first_run.read_with(cx, |fr, _| fr.step()), FirstRunStep::Welcome);
+    support::run_for(cx, 2.);
+    assert!(shown(cx, "first-job-0"));
+    (workspace, cx)
 }
 
 #[gpui::test]
-fn the_first_run_offers_nothing_where_no_other_bot_app_was_found(cx: &mut TestAppContext) {
-    let stand_in = StandIn::first_run(Replies::Never, NOW, kuvo::stand_in::first_run::Scenario::Running);
+fn what_chief_asks_first_offers_the_bots_found_in_another_app(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+    stand_in.bot_import();
+    let (workspace, cx) = first_jobs(cx, stand_in);
+    assert!(shown(cx, "first-jobs-bots") && workspace.read_with(cx, |workspace, _| workspace.bot_import().is_none()));
+    click(cx, "first-jobs-bring");
+    assert_eq!(page(&workspace, cx).read_with(cx, |page, _| page.step()), Step::Choose);
+}
+
+#[gpui::test]
+fn it_offers_nothing_where_no_other_bot_app_was_found(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
     stand_in.bot_import();
     stand_in.bot_import_sources(Vec::new());
-    let (_workspace, cx) = open(cx, stand_in);
-    assert!(shown(cx, "first-run-card") && !shown(cx, "first-run-import"));
+    let (_workspace, cx) = first_jobs(cx, stand_in);
+    assert!(!shown(cx, "first-jobs-bots"));
 }

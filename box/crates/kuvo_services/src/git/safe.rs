@@ -232,6 +232,12 @@ pub async fn run(
     run_at(folder, args, intent, env, limit, false).await
 }
 
+/// Whether running git here would open macOS's window to install it, which nobody asked for.
+pub fn asks_to_install() -> bool {
+    let environment = crate::vault::command_environment();
+    kuvo_os::git::asks_to_install(environment.get(std::ffi::OsStr::new("PATH")).map(OsString::as_os_str).unwrap_or_default())
+}
+
 #[cfg(test)]
 thread_local! {
     /// How often Git was started from this thread.

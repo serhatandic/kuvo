@@ -429,7 +429,7 @@ impl Navigation {
                 }
             }
             // (Your computers are listed in Settings, each its own page.)
-            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "fleet.rs" => {
+            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "join_setup.rs" | "fleet.rs" => {
                 sidebar("Settings")
             }
             "new_menu.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
@@ -444,7 +444,7 @@ impl Navigation {
             "create_project.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
             "panel" | "terminal" | "browser_view" => vec!["Side panel".into()],
             "title_bar.rs" | "chrome.rs" => vec!["Title bar".into()],
-            "first_run.rs" | "landing.rs" | "launch.rs" | "permissions" => vec!["Setup".into()],
+            "opening.rs" | "opening" | "landing.rs" | "launch.rs" | "permissions" => vec!["Setup".into()],
             "help.rs" => vec!["Sidebar".into(), self.parent_labels["More places"].clone(), "Help".into()],
             "session_menu.rs" => vec![
                 "Sidebar".into(),
@@ -456,6 +456,8 @@ impl Navigation {
             "workspace" if file == "workspace/sessions_page.rs" => vec!["Sidebar".into(), "Archived".into()],
             "conversation.rs"
             | "conversation"
+            | "chief.rs"
+            | "first_jobs.rs"
             | "composer"
             | "composer.rs"
             | "ask_card.rs"

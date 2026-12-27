@@ -30,6 +30,17 @@ pub fn program_under(path: &OsStr) -> PathBuf {
     })
 }
 
+/// Whether running the git on `path` would open macOS's window to install its developer tools: its
+/// stand-in comes first there, and they're missing. (`xcode-select` only says where they are.)
+pub fn asks_to_install(path: &OsStr) -> bool {
+    crate::platform::ON_MAC && would_ask(path, Path::new(STAND_IN), || tools().is_some())
+}
+
+fn would_ask(path: &OsStr, stand_in: &Path, tools: impl FnOnce() -> bool) -> bool {
+    let env = [(OsString::from("PATH"), path.to_owned())].into();
+    crate::platform::which(OsStr::new("git"), &env, &[]).is_some_and(|found| found.path() == stand_in) && !tools()
+}
+
 const STAND_IN: &str = "/usr/bin/git";
 
 /// `git` on `path`, unless the first one there is `stand_in`: then the git
@@ -44,12 +55,24 @@ fn choose(path: &OsStr, stand_in: &Path, real: impl FnOnce() -> Option<PathBuf>)
         .unwrap_or_else(|| PathBuf::from("git"))
 }
 
+/// Where the selected developer tools are, if they have a git.
+fn tools() -> Option<PathBuf> {
+    said("/usr/bin/xcode-select", &["-p"]).filter(|tools| tools.join("usr/bin/git").is_file())
+}
+
 /// What `xcrun --find git` names, the git the stand-in runs; `None` when the
 /// developer tools are missing or don't answer within a few seconds.
 fn stand_in_target() -> Option<PathBuf> {
+    // (Without them, `xcrun` opens the window to install them too.)
+    tools()?;
+    said("/usr/bin/xcrun", &["--find", "git"]).filter(|found| found.file_name() == Some(OsStr::new("git")))
+}
+
+/// The path one of Apple's programs prints.
+fn said(program: &str, args: &[&str]) -> Option<PathBuf> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new("/usr/bin/xcrun")
-        .args(["--find", "git"])
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -66,8 +89,7 @@ fn stand_in_target() -> Option<PathBuf> {
     }
     let out = child.wait_with_output().ok()?;
     let found = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
-    (out.status.success() && found.is_absolute() && found.file_name() == Some(OsStr::new("git")))
-        .then_some(found)
+    (out.status.success() && found.is_absolute()).then_some(found)
 }
 
 #[cfg(all(test, unix))]
@@ -135,6 +157,19 @@ mod tests {
             PathBuf::from("git"),
             "no git on PATH stays git"
         );
+    }
+
+    #[test]
+    fn the_stand_in_asks_to_install_the_tools_it_hands_off_to() {
+        let home = tempfile::tempdir().unwrap();
+        let stand_in = program_at(&home.path().join("usr/bin"));
+        let brew = program_at(&home.path().join("brew/bin"));
+        let own = path(&[stand_in.parent().unwrap()]);
+        assert!(would_ask(&own, &stand_in, || false));
+        assert!(!would_ask(&own, &stand_in, || true), "they're here");
+        let brews = path(&[brew.parent().unwrap(), stand_in.parent().unwrap()]);
+        assert!(!would_ask(&brews, &stand_in, || false), "another git comes first");
+        assert!(!would_ask(&path(&[]), &stand_in, || false), "there's none at all");
     }
 
     #[test]

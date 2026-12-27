@@ -347,14 +347,23 @@ impl BotEngine {
     }
 
     /// A model to keep for Chief. Preserve a model already selected for
-    /// the conversation, including one chosen by its first turn.
-    pub async fn welcome_model(&self, session: &str) -> Option<Value> {
+    /// the conversation, including one chosen by its first turn, unless it's `stand_in`: the free
+    /// one he was given for want of an agent.
+    pub async fn welcome_model(&self, session: &str, stand_in: Option<&Value>) -> Option<Value> {
         let header = self.session_data(session).await.ok()?;
-        if header["model"]["providerID"].is_string() {
-            return Some(header["model"].clone());
+        let model = &header["model"];
+        if model["providerID"].is_string()
+            && !stand_in.is_some_and(|free| (&free["providerID"], &free["id"]) == (&model["providerID"], &model["id"]))
+        {
+            return Some(model.clone());
         }
         let lease = self.engine.opencode(Demand::Passive).await;
         crate::models::starting_here_with(&self.engine, lease.as_ref(), "", crate::models::StartFor::Welcome).await.flatten()
+    }
+
+    /// OpenCode's own models that are free now ([`crate::Engine::ask_free_models`]).
+    pub async fn free_models(&self) -> Option<Vec<(String, String)>> {
+        self.engine.ask_free_models().await
     }
 
     /// The conversation's rules and notes changed in its turn, as `change` makes them from the

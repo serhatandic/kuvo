@@ -312,7 +312,7 @@ fn lists_not_read_yet_are_said_to_be_loading_never_as_nothing_found(cx: &mut Tes
     cx.simulate_resize(size(px(1200.), px(900.)));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.set_now(NOW, cx);
-        workspace.skip_first_run(cx);
+        workspace.drop_opening(cx);
     });
     keyboard_at_the_start(&workspace, cx);
     search(cx, "Mira");
@@ -516,7 +516,7 @@ fn its_box_is_asked_once_for_a_pause_in_typing(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1200.), px(900.)));
     let pause = std::time::Duration::from_millis(300);
     until(cx, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().is_read()));
-    workspace.update_in(cx, |workspace, _, cx| workspace.skip_first_run(cx));
+    workspace.update_in(cx, |workspace, _, cx| workspace.drop_opening(cx));
     keyboard_at_the_start(&workspace, cx);
     keys(cx, "cmd-k");
     until(cx, |_| stand_in.searched() == (1, 0));
@@ -558,7 +558,7 @@ fn a_computer_still_reading_its_conversations_is_asked_again(cx: &mut TestAppCon
     cx.simulate_resize(size(px(1200.), px(900.)));
     let (typed, first) = (std::time::Duration::from_millis(300), std::time::Duration::from_secs(2));
     until(cx, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().is_read()));
-    workspace.update_in(cx, |workspace, _, cx| workspace.skip_first_run(cx));
+    workspace.update_in(cx, |workspace, _, cx| workspace.drop_opening(cx));
     keyboard_at_the_start(&workspace, cx);
     keys(cx, "cmd-k");
     cx.simulate_input("zircon");

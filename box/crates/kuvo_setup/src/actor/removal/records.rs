@@ -16,6 +16,8 @@ pub(super) fn released_link(before: &Link, setup: &Setup, key: &str) -> Link {
         "formerDeviceRevocations",
         "formerPhoneIssuers",
         "installerCancellations",
+        crate::actor::instructions::BROUGHT,
+        crate::actor::vault_catalog::LED,
     ] {
         if let Some(value) = before.extra.get(field) {
             link.extra.insert(field.into(), value.clone());

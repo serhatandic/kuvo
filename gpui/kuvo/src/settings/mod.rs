@@ -216,12 +216,11 @@ impl Draft {
     }
 }
 
-/// What's asked of Accounts from elsewhere, of an account on one of your computers (its key).
-enum AskedOfAccounts {
-    /// Its sign-in opened (none: on the window's computer).
-    SignIn { account: String, computer: Option<String> },
-    /// The page at its row (empty: the window's computer).
-    Show { account: String, computer: String },
+/// The row Accounts is asked to show from elsewhere: an account's on one of your computers, by its
+/// key (empty: the window's computer; no account: the first there).
+struct AskedOfAccounts {
+    account: String,
+    computer: String,
 }
 
 /// What a confirm asks before it does it.
@@ -2917,12 +2916,14 @@ impl SettingsView {
         }
     }
 
-    /// The agent `account`'s sign-in on `computer` (its key; none: the window's), as Accounts opens
-    /// it; none where it offers none there (an agent to install first), or once Accounts is no
-    /// longer the page on screen.
-    pub fn sign_in_to(&mut self, account: &str, computer: Option<&str>, cx: &mut Context<Self>) {
-        self.asked_of_accounts = Some(AskedOfAccounts::SignIn { account: account.to_owned(), computer: computer.map(str::to_owned) });
-        self.do_asked_of_accounts(cx);
+    /// The agent `account`'s sign-in on the window's computer, as Accounts opens it (for the
+    /// pictures).
+    #[cfg(feature = "stand-in")]
+    pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
+        let Reading::Ready(page) = &self.accounts else { return };
+        if let Some(act) = described::sign_in_sheet(page, account) {
+            self.act(act, cx);
+        }
     }
 
     /// What was asked of Accounts, once it says (a computer it's still asking may be the one).
@@ -2936,21 +2937,14 @@ impl SettingsView {
         }
         let Reading::Ready(page) = &self.accounts else { return };
         let asking = page.row("checking").is_some();
-        let found = self.asked_of_accounts.as_ref().and_then(|asked| match asked {
-            AskedOfAccounts::SignIn { account, computer } => described::sign_in_sheet(page, account, computer.as_deref()).map(Ok),
-            AskedOfAccounts::Show { account, computer } => described::account_row(page, account, computer).map(Err),
-        });
+        let found = self.asked_of_accounts.as_ref().and_then(|asked| described::account_row(page, &asked.account, &asked.computer));
         if found.is_some() || !asking {
             self.asked_of_accounts = None;
         }
-        match found {
-            Some(Ok(act)) => self.act(act, cx),
-            Some(Err(row)) => {
-                self.reveal = Some((ACCOUNTS.to_owned(), row));
-                self.reveal_found();
-                cx.notify();
-            }
-            None => {}
+        if let Some(row) = found {
+            self.reveal = Some((ACCOUNTS.to_owned(), row));
+            self.reveal_found();
+            cx.notify();
         }
     }
 

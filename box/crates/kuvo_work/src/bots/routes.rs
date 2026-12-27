@@ -78,7 +78,7 @@ fn word_wake_chip(row: &mut Value) {
 }
 
 /// A refusal in its own words, saying (`reason`) where they're all there is to show for it.
-fn refused((status, message): (u16, String)) -> Refusal {
+pub(super) fn refused((status, message): (u16, String)) -> Refusal {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     if bot_words::explains(&message) {
         return Refusal::json(status, serde_json::json!({ "message": message, "reason": bot_words::EXPLAINED }));
@@ -266,6 +266,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
 pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
     page::register(&bots, routes);
     super::pins::register(&bots, routes);
+    super::free_model::register(&bots, routes);
     register_changes(&bots, routes, marketplace);
     let here = bots.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {

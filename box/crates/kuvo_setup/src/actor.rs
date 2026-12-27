@@ -1496,3 +1496,14 @@ fn joining(
         })
         .collect()
 }
+
+/// Before this computer leaves the setup it leads alone for another: what's kept of it.
+pub(crate) fn leave_alone(link: &mut Link) {
+    vault_catalog::note_led(link);
+    removal::left::forget(link);
+}
+
+/// The computer whose removal only this one can still tell it.
+pub(crate) fn removal_untold(link: &Link) -> Option<String> {
+    removal::left::untold(link)
+}

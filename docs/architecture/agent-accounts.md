@@ -7,7 +7,7 @@ How a coding agent's sign-in is kept, renewed, read for usage and updated. Code:
 
 **An account is one coding agent, pointed at one folder, on one box.** Every account has the same
 controls (add, sign in, sign in again, remove) and the same paths for running, renewing and
-reading usage. The box owns the list; clients draw it (the account picker, first run).
+reading usage. The box owns the list; clients draw it (the account picker, the first minutes).
 
 - **The first account is the agent's own sign-in, in its own folder**, the one Terminal uses, on
   every box (Mac, Linux, hosted sandbox). The agent renews it itself. Kuvo never copies,
@@ -157,11 +157,10 @@ a time limit:
 See [Coding agents](../upstreams.md#coding-agents) for the pin of Grok Build's SDK and the programs
 Kuvo runs directly.
 
-## First run and existing sign-ins
+## The first minutes and existing sign-ins
 
-First run shows an agent already signed in natively as added, with its account name or email and
-plan; agents not signed in get the in-place sign-in. There is no step that copies a sign-in into
-Kuvo's folder.
+The first minutes show an agent already signed in natively as signed in; the others sign in there, in
+their own place. There is no step that copies a sign-in into Kuvo's folder.
 
 On update, once and automatically per box, an older layout is moved to the agent's own folder:
 - **Codex on a Mac:** already the agent's own folder. Nothing moves.

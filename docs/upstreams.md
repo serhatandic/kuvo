@@ -18,6 +18,8 @@ Most agents are the computer's own programs, which Kuvo installs and updates wit
 
 - **Moving Cursor's SDK:** change `CURSOR_SDK_VERSION` in `protocol/conformance/cursor.mjs` with it, and read the note on `PREVIOUS_CURSOR_SDK` first: conversations still running on the version before need it.
 - **`box/resources/shared/engine-pin.json`** is the OpenCode build that releases name for older boxes. It isn't the OpenCode conversations run on, so a new OpenCode release is no reason to move it ([why](architecture/opencode-agent.md)).
+- **`box/resources/catalogs/opencode-providers.json`** is who can be signed in to through OpenCode, for a computer that hasn't installed it yet: the first minutes offer them, then OpenCode's own list counts. Write it anew from the current OpenCode now and then: `node scripts/refresh-opencode-providers.mjs ~/.opencode/bin/opencode`.
+- **OpenCode's free models** come and go, and what each does with what it's sent changes too. `LEARN_NOTHING` in `box/crates/kuvo_work/src/bots/free_model.rs` names those that learn nothing from it, best first, which Chief may start on by himself: check it against [OpenCode's own list](https://opencode.ai/docs/zen) before each release.
 
 ## Integrations' servers
 

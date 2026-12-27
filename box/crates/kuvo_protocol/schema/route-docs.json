@@ -172,6 +172,14 @@
     "GET kuvo/bots/events": {
       "area": "bots"
     },
+    "POST kuvo/free-model": {
+      "area": "bots",
+      "description": "Puts Chief on a model that needs no account, one that learns nothing from what it's sent, with OpenCode installed for it where it isn't. Answers at once: how it goes is `free` in `primaryGuide` (`kuvo/bots`). `learns: true` takes one that may learn too, after `free` said there's no other. 409 where Chief isn't on this computer, or someone is signed in to an agent already."
+    },
+    "DELETE kuvo/free-model": {
+      "area": "bots",
+      "description": "Calls that off, and OpenCode's install with it. `?install=keep` leaves the install to whoever else waits for it."
+    },
     "PUT kuvo/pins/:id": {
       "area": "bots",
       "description": "Pins a bot or a group chat on top of the sidebar, or moves it: in front of `before` (the id of another pinned one), or last. It counts on every computer of the setup. Answers the pins as `kuvo/bots` says them. Where nine are pinned already, 409 says so."
@@ -449,7 +457,11 @@
     },
     "GET kuvo/setup/ready": {
       "area": "box",
-      "description": "Whether a first run has anything to ask about your accounts here, or goes on to where to work; and the welcome's coding agents (`welcome`): one row each, ready first, with the folds' words and the card's title, line and way on."
+      "description": "For apps up to 0.8.0-beta.104: whether a first run has anything to ask about your accounts here, or goes on to where to work; and the welcome's coding agents (`welcome`): one row each, ready first, with the folds' words and the card's title, line and way on."
+    },
+    "GET kuvo/first-jobs": {
+      "area": "box",
+      "description": "Three things to do first, found in your own projects on this computer and worded for the agents signed in now: changes not committed, a branch to merge, where you left off; and other ways to begin where fewer are found. It only reads, answers within a few seconds, and what it found stands for a minute."
     },
     "POST kuvo/setup/welcomed": {
       "area": "box",
@@ -1018,7 +1030,7 @@
     },
     "GET kuvo/accounts/catalog": {
       "area": "misc",
-      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
+      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. ahead=1 lists OpenCode's providers also where it isn't installed yet, as a release knows them, each signed out. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
     },
     "POST kuvo/sign-in/action": {
       "area": "misc",

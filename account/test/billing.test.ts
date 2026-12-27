@@ -364,9 +364,11 @@ describe("the lifecycle of a sandbox's plan", () => {
       const token = await signIn("team@example.com");
       const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", count: 3 } });
       const { subscriptionId } = await paid(token, held.json);
-      assert.equal((await change(token, subscriptionId, "pro")).json.error, "sold_out");
+      const [team] = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions;
+      const all = () => call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "pro", billing: "monthly", sandboxes: team.sandboxes.map((s: any) => s.id) } });
+      assert.equal((await all()).json.error, "sold_out");
       await setCapacity(6);
-      assert.equal((await change(token, subscriptionId, "pro")).status, 200);
+      assert.equal((await all()).status, 200);
       matches(await overview(), { liveUnits: 6, freeUnits: 0 });
     });
 

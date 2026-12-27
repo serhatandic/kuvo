@@ -40,6 +40,7 @@ pub struct Resident {
     /// The vault's own thread (see `block`).
     pub(super) lane: kuvo_os::threads::Lane,
     local: Mutex<Local>,
+    was_locked: std::sync::atomic::AtomicBool,
     pub(super) changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
     pub(super) fleet: OnceLock<Arc<super::copies::Fleet>>,
@@ -189,6 +190,7 @@ impl Resident {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             lane: kuvo_os::threads::Lane::new("kuvo-vault"),
+            was_locked: false.into(),
             changes: vault.changes.clone(),
             local: Mutex::new(Local {
                 vault,
@@ -475,6 +477,12 @@ impl Resident {
     pub(super) fn with<T>(&self, work: impl FnOnce(&mut Local) -> Result<T>) -> Result<T> {
         let mut local = self.local.lock().map_err(|_| Self::stopped())?;
         local.vault.prime()?;
+        // (What waited for it goes on: while it's locked, the setup's main is told that this computer may
+        // have had a list, and starts none.)
+        let locked = local.vault.locked();
+        if self.was_locked.swap(locked, std::sync::atomic::Ordering::Relaxed) && !locked {
+            self.vault_changed();
+        }
         local.vault.recover_if_pending()?;
         if let Some(fleet) = self.fleet.get() { fleet.prepare_access(&mut local.vault)?; }
         work(&mut local)

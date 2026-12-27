@@ -26,6 +26,8 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/bots/:id/memory/restore", None),
     ("PUT kuvo/pins/:id", None),
     ("DELETE kuvo/pins/:id", None),
+    ("POST kuvo/free-model", None),
+    ("DELETE kuvo/free-model", None),
     ("GET kuvo/app-settings/events", None),
     ("POST kuvo/app-settings", None),
     ("GET kuvo/at-computer/app/events", None),

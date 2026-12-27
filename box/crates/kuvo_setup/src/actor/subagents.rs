@@ -74,9 +74,13 @@ pub(super) fn prepare_scope(files: &Files, link: &Link) -> Result<(), Error> {
     Ok(())
 }
 
+/// That what's offered was brought along on joining (in the link): its person has it now, so it's never
+/// an old copy of what was deleted in the setup before.
+const BROUGHT: &str = "subagentsBrought";
+
 /// A computer that joins another setup offers what it has to that one, once it's in it. Kept before
 /// the link changes: the accepted library takes the place of the local copy then.
-pub(crate) fn carry(files: &Files, link: &Link) -> Result<(), Error> {
+pub(crate) fn carry(files: &Files, link: &mut Link) -> Result<(), Error> {
     let mut agents = match library(link)? {
         Some(library) => library.agents,
         None => subagents::read(files.root()).map_err(disk)?.unwrap_or_default(),
@@ -88,8 +92,24 @@ pub(crate) fn carry(files: &Files, link: &Link) -> Result<(), Error> {
     }
     if !agents.is_empty() {
         files.write(subagents::IMPORT, &agents)?;
+        link.extra.insert(BROUGHT.into(), json!(true));
     }
     Ok(())
+}
+
+/// Adds what a computer offers: another one of a name the setup has comes under the next free name.
+fn add(library: &mut Library, offered: Map<String, Value>, joined: bool) {
+    for (name, entry) in offered {
+        let retired = |name: &str| !joined && library.retired.contains(&name.to_lowercase());
+        if retired(&name)
+            || library.agents.iter().any(|(kept, same)| kept.to_lowercase() == name.to_lowercase() && *same == entry)
+        {
+            continue;
+        }
+        let free = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}")))
+            .find(|name| !has(&library.agents, name) && !retired(name));
+        library.agents.insert(free.expect("one of them is free"), entry);
+    }
 }
 
 fn has(agents: &Map<String, Value>, name: &str) -> bool {
@@ -166,9 +186,19 @@ impl Owner {
     }
 
     /// Each computer's own definitions are offered exactly once. Another one of a name the main has
-    /// comes under the next free name, and retired names cannot reappear.
+    /// comes under the next free name, and retired names reappear only where a computer brings them on
+    /// joining.
     pub(super) async fn offer_subagent_import(&mut self) -> Result<(), Error> {
-        if !self.files.path(subagents::IMPORT).is_file() || self.forwarding.importing_subagents() {
+        let joined = self.link.extra.contains_key(BROUGHT);
+        if !self.files.path(subagents::IMPORT).is_file() {
+            if joined {
+                let mut next = self.link.clone();
+                next.extra.shift_remove(BROUGHT);
+                self.commit(next).await?;
+            }
+            return Ok(());
+        }
+        if self.forwarding.importing_subagents() {
             return Ok(());
         }
         let Ok(setup) = self.link.setup() else {
@@ -180,7 +210,7 @@ impl Owner {
         if setup.role == Role::Primary {
             if self.can_write().is_ok() {
                 let who = self.own()?.public.clone();
-                self.keep_subagent_import(&who, agents).await?;
+                self.keep_subagent_import(&who, agents, joined).await?;
                 mirror(&self.files, &self.link)?;
             }
         } else if kuvo_wire::keys::decode_exact::<32>(&setup.position.primary)
@@ -193,7 +223,7 @@ impl Owner {
                 let _ = answer.await;
             });
             self.begin_computer_request(
-                ComputerRequest::ImportSubagents { agents },
+                ComputerRequest::ImportSubagents { agents, joined },
                 Submitter::Computer,
                 reply,
             )
@@ -206,6 +236,7 @@ impl Owner {
         &mut self,
         computer: &str,
         offered: Map<String, Value>,
+        joined: bool,
     ) -> Result<Response, Error> {
         subagents::validate(&offered).map_err(disk)?;
         if self.link.value(KIND).is_none() {
@@ -213,16 +244,7 @@ impl Owner {
         }
         let mut library = library(&self.link)?.ok_or(Error::Conflict)?;
         if library.imported.insert(computer.to_owned()) {
-            for (name, entry) in offered {
-                if library.retired.contains(&name.to_lowercase())
-                    || library.agents.iter().any(|(kept, same)| kept.to_lowercase() == name.to_lowercase() && *same == entry)
-                {
-                    continue;
-                }
-                let free = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}")))
-                    .find(|name| !has(&library.agents, name) && !library.retired.contains(&name.to_lowercase()));
-                library.agents.insert(free.expect("one of them is free"), entry);
-            }
+            add(&mut library, offered, joined);
             self.save(KIND, json!(library), None, None).await?;
         } else {
             self.publish(false).await?;
@@ -330,5 +352,24 @@ impl Owner {
             .map_err(disk)?;
         }
         Ok(Response::ok(json!({})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_computer_brings_on_joining_is_never_taken_for_a_deleted_one() {
+        let of = |names: &[(&str, &str)]| names.iter().map(|(name, says)| ((*name).to_owned(), json!({"description": says}))).collect::<Map<_, _>>();
+        let library = || Library { agents: of(&[("reviewer", "anew")]), retired: ["reviewer", "packer"].map(str::to_owned).into(), ..Library::default() };
+        let offered = of(&[("reviewer", "its own"), ("Packer", "its own"), ("tester", "its own")]);
+        let mut joined = library();
+        add(&mut joined, offered.clone(), true);
+        assert_eq!(joined.agents, of(&[("reviewer", "anew"), ("reviewer-2", "its own"), ("Packer", "its own"), ("tester", "its own")]));
+        // One that was in the setup all along, and says only now what it had before.
+        let mut late = library();
+        add(&mut late, offered, false);
+        assert_eq!(late.agents, of(&[("reviewer", "anew"), ("tester", "its own")]));
     }
 }

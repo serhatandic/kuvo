@@ -57,6 +57,16 @@ resident reconnects its relay, replaces the credentials it uses for custody
 and only then makes the short-code request. Denial or expiry leaves this
 standalone identity in place. It still takes approval to join.
 
+What a computer that leads its setup alone brings along (`installer/join/desktop.rs`, `eligible`):
+its work, labels, personalities and skills in the request (`carried::Work`); its subagents and
+instructions, offered once it's a member; and its Vault, item by item, once it has the setup's list.
+`setupsLedAlone` in its link names the setups with a Vault list it led alone, with its key there: everything in their
+Vaults counts as its own, also what a computer it removed had made. Computers it had once don't keep
+it from joining. What it brings is its person's own now, also where the setup deleted a subagent, skill or
+integration of that name before: it's added, never taken for an old copy (`subagentsBrought` in its link). What their setup kept of them (names in Insights, installer receipts) ends with it. It
+waits only while a removal is neither with its computer nor with the relay. It's refused where the setup
+holds data this version doesn't know, a conflict, or a departure from before 0.8.0.
+
 An unlink clears the sign-ins and keys a computer without the app has. A Mac
 lets go of the setup in the same way and keeps its own: they go only as Kuvo
 is removed from it.

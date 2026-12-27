@@ -52,6 +52,7 @@ const QUIT_NOTE_SEEN: &str = "quitNoteSeen";
 /// The card at the sidebar's foot offering computers from Kuvo, put away for good with ×.
 const OFFER_CLOSED: &str = "offerClosed";
 const WENT_BACK_SEEN: &str = "wentBackSeen";
+const FIRST_MINUTES: &str = "firstMinutes";
 
 /// Light, dark, or as the system is (following it as it changes), as picked in Appearance. Each
 /// shows the theme picked for it ([`Appearance::light_theme`], [`Appearance::dark_theme`]).
@@ -363,6 +364,20 @@ pub struct Yours {
     pub went_back_seen: Option<String>,
     /// First run completed on this desktop device.
     pub welcomed: bool,
+    /// Where the app's first minutes were left on it, until they've been had.
+    pub first_minutes: Option<FirstMinutes>,
+}
+
+/// Where the app's first minutes go on once it's opened again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FirstMinutes {
+    /// Chief's hello and his example.
+    Hello,
+    /// The plans someone signs in to.
+    Plans,
+    /// Joining the person's other computers.
+    Join,
 }
 
 /// One change to your settings, as a row makes it.
@@ -383,6 +398,7 @@ pub enum Change {
     QuitNoteSeen,
     OfferClosed,
     WentBackSeen(String),
+    FirstMinutes(FirstMinutes),
     Welcomed,
 }
 
@@ -424,7 +440,7 @@ impl Change {
             Change::Notify(NoticeKind::NeedsYou, _) => vec![("notifications", "needsYou")],
             Change::Notify(NoticeKind::Bots, _) => vec![("notifications", "bots")],
             Change::Notify(NoticeKind::Usage | NoticeKind::SkillUpdates, _) | Change::SidebarWidth(_) | Change::QuitNoteSeen
-            | Change::OfferClosed | Change::WentBackSeen(_) | Change::Welcomed => vec![],
+            | Change::OfferClosed | Change::WentBackSeen(_) | Change::FirstMinutes(_) | Change::Welcomed => vec![],
         }
     }
 
@@ -462,7 +478,8 @@ impl Change {
                 };
                 *choice = Some(Notify::when(on));
             }
-            Change::Welcomed => yours.welcomed = true,
+            Change::FirstMinutes(at) => yours.first_minutes = Some(at).filter(|_| !yours.welcomed),
+            Change::Welcomed => (yours.welcomed, yours.first_minutes) = (true, None),
             Change::QuitNoteSeen => yours.quit_note_seen = true,
             Change::OfferClosed => yours.offer_closed = true,
             Change::WentBackSeen(version) => yours.went_back_seen = Some(version),
@@ -534,6 +551,8 @@ pub struct Store {
     /// Where the window was: changed quietly, through a shared borrow ([`keep`]).
     place: std::cell::RefCell<Place>,
     file: std::cell::RefCell<Map<String, Value>>,
+    /// Whether there was one as the app opened: Kuvo was open on this device before.
+    kept: bool,
     /// The fields picked while it runs, by page and name: what's written of the pages.
     picked: std::cell::RefCell<std::collections::BTreeSet<(&'static str, &'static str)>>,
     /// There's a file that couldn't be read: it's never written over.
@@ -548,13 +567,13 @@ impl Store {
     /// Reads the file at `path`: what it can't read is the defaults, never an error.
     pub fn read(path: Option<PathBuf>) -> Store {
         let read = path.as_deref().map_or(Ok(None), read_file);
-        let unread = read.is_err();
+        let (unread, kept) = (read.is_err(), !matches!(read, Ok(None)));
         let file = read.ok().flatten().unwrap_or_default();
         let value = Value::Object(file.clone());
         let quit_note_seen = value.get(QUIT_NOTE_SEEN).and_then(Value::as_bool).unwrap_or(false);
-        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: page(&value, "notifications"), quit_note_seen, offer_closed: value.get(OFFER_CLOSED).and_then(Value::as_bool).unwrap_or(false), went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
+        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), first_minutes: page(&value, FIRST_MINUTES), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: page(&value, "notifications"), quit_note_seen, offer_closed: value.get(OFFER_CLOSED).and_then(Value::as_bool).unwrap_or(false), went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
         let place: Place = page(&value, "place");
-        Store { path, now, place: place.into(), file: file.into(), picked: Default::default(), unread: unread.into(), problem: None.into() }
+        Store { path, now, place: place.into(), file: file.into(), kept, picked: Default::default(), unread: unread.into(), problem: None.into() }
     }
 
     pub fn now(&self) -> &Yours {
@@ -650,6 +669,10 @@ impl Store {
         if self.now.welcomed {
             file.insert("welcomed".into(), Value::Bool(true));
         }
+        match self.now.first_minutes {
+            Some(at) => file.insert(FIRST_MINUTES.into(), serde_json::to_value(at).unwrap()),
+            None => file.remove(FIRST_MINUTES),
+        };
         if self.now.quit_note_seen {
             file.insert(QUIT_NOTE_SEEN.into(), Value::Bool(true));
         }
@@ -689,6 +712,11 @@ pub fn init(path: Option<PathBuf>, cx: &mut App) {
 /// Your settings now (the defaults where nothing read them yet).
 pub fn now(cx: &App) -> Yours {
     cx.try_global::<Store>().map(|store| store.now.clone()).unwrap_or_default()
+}
+
+/// Whether this device had settings of yours kept as the app opened: Kuvo was open on it before.
+pub fn were_kept(cx: &App) -> bool {
+    cx.try_global::<Store>().is_some_and(|store| store.kept)
 }
 
 pub(crate) fn sidebar_width(cx: &App) -> Option<f32> {
@@ -1035,6 +1063,27 @@ mod tests {
         store.change(Change::ThemeFor(kuvo_ui::Appearance::Dark, "dusk".into()));
         let again = Store::read(Some(path)).now().appearance.clone();
         assert_eq!((again.dark_theme.as_deref(), again.theme), (Some("dusk"), Some(Theme::System)));
+    }
+
+    #[test]
+    fn the_first_minutes_go_on_where_they_were_left_until_theyve_been_had() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        let kept = || Store::read(Some(path.clone()));
+        let mut store = kept();
+        assert_eq!((store.kept, store.now().first_minutes), (false, None));
+        for at in [FirstMinutes::Hello, FirstMinutes::Plans, FirstMinutes::Join] {
+            store.change(Change::FirstMinutes(at));
+            assert_eq!((kept().kept, kept().now().first_minutes), (true, Some(at)));
+        }
+        // One this app doesn't know (a newer app's) starts over; had, they're gone for good.
+        std::fs::write(&path, r#"{"firstMinutes": "tour"}"#).unwrap();
+        assert_eq!((kept().kept, kept().now().first_minutes), (true, None));
+        store.change(Change::Welcomed);
+        store.change(Change::FirstMinutes(FirstMinutes::Plans));
+        assert_eq!((kept().now().welcomed, kept().now().first_minutes), (true, None));
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(file.get(FIRST_MINUTES).is_none(), "{file}");
     }
 
     #[test]

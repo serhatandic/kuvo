@@ -352,6 +352,8 @@ pub struct Composer {
     deferred_context: Option<Option<ContextSize>>,
     /// Messages sent from here that the conversation doesn't have yet, in the order sent.
     outgoing: Vec<Outgoing>,
+    /// Those taken back before they went, by their message.
+    taken_back: HashSet<String>,
     /// Queue drafts already restored here while their acknowledgement is outstanding.
     restored_queue_receipts: HashSet<String>,
     /// Whether it reads the box by itself (the app), or shows what it's handed (tests and shots).
@@ -738,6 +740,7 @@ impl Composer {
             model_read_pending: false,
             deferred_context: None,
             outgoing: Vec::new(),
+            taken_back: HashSet::new(),
             restored_queue_receipts: HashSet::new(),
             live: read,
             models: Models::default(),
@@ -2143,10 +2146,10 @@ impl Composer {
         let Some(at) = self.outgoing.iter().position(|outgoing| outgoing.id == id && (outgoing.failed.is_some() || outgoing.held)) else { return };
         let outgoing = self.outgoing.remove(at);
         self.drop_going(id, cx);
+        self.take_back(id, cx);
         self.leave_history(cx);
         self.attach_as(outgoing.files, outgoing.names, cx);
         self.put_back(&outgoing.words, None, cx);
-        cx.emit(ComposerEvent::Outgoing);
         cx.notify();
     }
 
@@ -2155,8 +2158,18 @@ impl Composer {
         let Some(at) = self.outgoing.iter().position(|outgoing| outgoing.id == id && (outgoing.failed.is_some() || outgoing.held)) else { return };
         self.outgoing.remove(at);
         self.drop_going(id, cx);
-        cx.emit(ComposerEvent::Outgoing);
+        self.take_back(id, cx);
         cx.notify();
+    }
+
+    /// The message `id` was taken back before it went.
+    pub(crate) fn take_back(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.taken_back.insert(id.to_owned());
+        cx.emit(ComposerEvent::Outgoing);
+    }
+
+    pub(crate) fn took_back(&self, id: &str) -> bool {
+        self.taken_back.contains(id)
     }
 
     /// `id` isn't to go: out of what's to go, and, waiting to be asked again, the next goes instead.

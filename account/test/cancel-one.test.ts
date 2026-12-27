@@ -3,7 +3,7 @@
 // refunded for a lower number, the next renewal bills it.)
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { admin, ADMIN_EMAIL, boat, call, clock, creem, DAY, db, deliver, deps, freshIp, HOUR, mail, matches, MINUTE, minuteJob, overview, pay, registerMachine, setCapacity, signIn, useService } from "./http.ts";
+import { admin, ADMIN_EMAIL, boat, call, clock, creem, DAY, db, deliver, deps, freshIp, HOUR, mail, matches, MINUTE, minuteJob, overview, pay, PRODUCT_IDS, registerMachine, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -138,7 +138,12 @@ it("the last one that goes on can be cancelled once the others have ended, by an
 it("a plan change after it is for the others only, and the one cancelled keeps its plan to its end", async () => {
   const { token, id, ids } = await batch("change@example.com");
   await cancel(token, id, ids[0]!);
-  const up = await call("POST", `/v1/subscriptions/${id}/change`, { token, body: { plan: "pro", billing: "monthly" } });
+  // An app that doesn't say it's for both: neither is changed or charged.
+  for (const sandboxes of [undefined, [ids[1]!], [ids[0]!, ids[1]!]]) {
+    const unsaid = await call("POST", `/v1/subscriptions/${id}/change`, { token, body: { plan: "pro", billing: "monthly", sandboxes } });
+    assert.deepEqual([unsaid.status, unsaid.json.error, creem().sub(id).productId], [409, "several_sandboxes", PRODUCT_IDS.starter_monthly]);
+  }
+  const up = await call("POST", `/v1/subscriptions/${id}/change`, { token, body: { plan: "pro", billing: "monthly", sandboxes: ids.slice(1) } });
   assert.equal(up.status, 200, up.text);
   assert.deepEqual(up.json.sandboxes.map((s: any) => s.plan), ["starter", "pro", "pro"]);
   assert.equal((await overview()).liveUnits, 5);

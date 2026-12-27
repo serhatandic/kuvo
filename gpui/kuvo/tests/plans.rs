@@ -1687,6 +1687,22 @@ fn changing_the_plan_of_several_names_them_and_their_whole_price(cx: &mut TestAp
     assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_builder-1".to_owned(), "max".to_owned())]);
 }
 
+/// What a change of plan is for can't be read: no size is offered, as nobody could say what's charged.
+/// Trying again shows them all, and says who it's for.
+#[gpui::test]
+fn no_plan_is_offered_while_what_it_changes_isnt_known(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { refuse_billing: true, ..Cloud::signed_in(builders(), Licence::Included) });
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans:sub_builder-1", cx);
+    assert!(!shown(cx, "plans-sizes") && !shown(cx, "plans-switch-max") && !shown(cx, "plans-switch-starter"));
+    assert!(shown(cx, "plans-change-unread"));
+    stand_in.cloud(Cloud::signed_in(builders(), Licence::Included));
+    click(cx, "plans-change-unread-retry");
+    assert!(!shown(cx, "plans-change-unread") && shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-together-builder-1, builder-2 and builder-3 are billed together, so their plan changes together."));
+}
+
 /// A bigger plan needs only the room it adds: where the service says there's room it can be picked,
 /// though a new one of that size is sold out; and not where it says there isn't.
 #[gpui::test]
