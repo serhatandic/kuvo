@@ -496,6 +496,7 @@ impl SignIn {
     }
 
     /// Whether first run can go straight to choosing a project. Unknown lists never count as ready.
+    // COMPAT(2027-06-27): asked by an app up to 0.8.0-beta.104 (`GET kuvo/setup/ready`); goes with them.
     async fn first_run(
         &self,
         asked: &kuvo_server::DispatchRequest,

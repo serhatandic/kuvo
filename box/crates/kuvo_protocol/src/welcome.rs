@@ -278,41 +278,6 @@ impl<'a> Keyed<'a> {
     }
 }
 
-// (Until the app's first run goes.)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Placement {
-    First(u8),
-    More(u8),
-    Keys,
-}
-
-pub struct Row<'a> {
-    pub name: &'a str,
-    pub placement: Placement,
-    pub program: &'a str,
-}
-
-pub fn row<'a>(agent: bool, id: &'a str, name: &'a str, plan: bool) -> Option<Row<'a>> {
-    use Placement::*;
-    let (name, placement) = match (agent, id) {
-        (true, "claude-code") => ("Claude", First(0)),
-        (true, "codex-cli") => ("ChatGPT", First(1)),
-        (true, "cursor") => ("Grok Build", First(2)),
-        (false, "github-copilot") => ("GitHub Copilot", First(3)),
-        (false, "gitlab") => ("GitLab Duo", More(0)),
-        (false, "opencode-go") => ("OpenCode Go", More(1)),
-        (false, "opencode") => ("OpenCode Zen", More(2)),
-        (false, "poe") => ("Poe", More(3)),
-        (false, "xai") if plan => ("SuperGrok", More(4)),
-        (true, "antigravity") => ("Antigravity", More(5)),
-        (true, "opencode-agent") | (false, "github-work-queue" | "claude-agent") => return None,
-        (false, "openai" | "anthropic") if plan => return None,
-        _ if plan => (name, More(6)),
-        _ => (name, Keys),
-    };
-    Some(Row { name, placement, program: if agent { id } else { "opencode-agent" } })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

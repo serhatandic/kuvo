@@ -2289,7 +2289,8 @@ What a client must know that the routes don't say.
   kuvo/agents/api/kuvo/accounts/<its own id>`. A row with `section: "addCodingAgent"` is removed
   there: drawn apart, under Add a Coding Agent; its `install` adds it back. A conversation's model
   whose agent was removed says `missing: "removed"`, with `action.do: "add"`.
-- **The first run's agents** (#5629). `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
+- **The first run's agents** (#5629), for apps up to 0.8.0-beta.104: a newer one's first minutes go by
+  the account catalog. `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
   ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
   `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
   it goes). A client draws every ready row (#5653: a box before it may send `readyFold`, which a
