@@ -7,7 +7,7 @@ use std::{
 };
 use tempfile::tempdir;
 
-fn git(at: &Path, args: &[&str]) -> String {
+pub(super) fn git(at: &Path, args: &[&str]) -> String {
     let out = Command::new(kuvo_os::git::program())
         .current_dir(at)
         .env("HOME", at.parent().unwrap())
@@ -29,7 +29,7 @@ fn git(at: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
-fn repo(root: &Path) -> PathBuf {
+pub(super) fn repo(root: &Path) -> PathBuf {
     let folder = root.join("website");
     fs::create_dir(&folder).unwrap();
     git(&folder, &["init", "-q", "-b", "main"]);

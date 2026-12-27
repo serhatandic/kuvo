@@ -68,7 +68,12 @@ impl<'a> Git<'a> {
         Ok(command)
     }
 
-    fn pipe(&self, args: &[&str], input: &[u8], out: Option<fs::File>) -> io::Result<Output> {
+    pub(super) fn pipe(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        out: Option<fs::File>,
+    ) -> io::Result<Output> {
         let mut cmd = self.command(args)?;
         if let Some(file) = out {
             cmd.stdout(file);
@@ -212,18 +217,21 @@ impl<'a> Git<'a> {
                 revs.push_str(&format!("^{id}\n"));
             }
         }
-        self.pipe(
-            &[
-                "pack-objects",
-                "--quiet",
-                "--stdout",
-                "--revs",
-                "--thin",
-                "--delta-base-offset",
-            ],
-            revs.as_bytes(),
-            Some(fs::File::create(into)?),
-        )?;
+        kuvo_store::files::write_generated(into, |file| {
+            self.pipe(
+                &[
+                    "pack-objects",
+                    "--quiet",
+                    "--stdout",
+                    "--revs",
+                    "--thin",
+                    "--delta-base-offset",
+                ],
+                revs.as_bytes(),
+                Some(file.try_clone()?),
+            )?;
+            Ok(())
+        })?;
         Ok(true)
     }
 
@@ -235,41 +243,91 @@ impl<'a> Git<'a> {
             (work, &changes.work, &trees.work),
         ] {
             check_oid(expected)?;
-            if let Some(id) = base {
-                check_oid(id)?;
-                self.run(&["read-tree", id])?;
-            } else {
-                self.run(&["read-tree", "--empty"])?;
-            }
-            let mut rows = Vec::new();
-            for (name, file) in delta
-                .iter()
-                .filter(|(_, file)| file.is_none())
-                .chain(delta.iter().filter(|(_, file)| file.is_some()))
-            {
-                if !valid(name) {
-                    return Err(damaged());
-                }
-                if let Some(file) = file {
-                    if !matches!(file.mode.as_str(), "100644" | "100755" | "120000") {
-                        return Err(damaged());
-                    }
-                    check_oid(&file.digest)?;
-                    rows.extend_from_slice(
-                        format!("{} {}\t{name}\0", file.mode, file.digest).as_bytes(),
-                    );
-                } else {
-                    rows.extend_from_slice(
-                        format!("0 {}\t{name}\0", "0".repeat(expected.len())).as_bytes(),
-                    );
-                }
-            }
-            self.pipe(&["update-index", "-z", "--index-info"], &rows, None)?;
-            if self.text(&["write-tree"])? != *expected {
+            if self.patch_tree(base, delta, expected.len())? != *expected {
                 return Err(damaged());
             }
         }
         Ok(())
+    }
+
+    pub(super) fn patch_tree(
+        &self,
+        base: Option<&str>,
+        delta: &BTreeMap<String, Option<File>>,
+        width: usize,
+    ) -> io::Result<String> {
+        if let Some(id) = base {
+            check_oid(id)?;
+            self.run(&["read-tree", id])?;
+        } else {
+            self.run(&["read-tree", "--empty"])?;
+        }
+        self.edit_index(delta, width)
+    }
+
+    pub(super) fn protected(&self) -> io::Result<BTreeSet<String>> {
+        let flags = Git::at(self.folder).run(&["ls-files", "-v", "-z"])?;
+        let mut protected = BTreeSet::new();
+        for line in utf8(&flags)?.split_terminator('\0') {
+            if hidden(*line.as_bytes().first().ok_or_else(damaged)?) {
+                protected.insert(line.get(2..).ok_or_else(damaged)?.to_owned());
+            }
+        }
+        Ok(protected)
+    }
+
+    pub(super) fn edit_index(
+        &self,
+        delta: &BTreeMap<String, Option<File>>,
+        width: usize,
+    ) -> io::Result<String> {
+        let mut rows = Vec::new();
+        for (name, file) in delta
+            .iter()
+            .filter(|(_, file)| file.is_none())
+            .chain(delta.iter().filter(|(_, file)| file.is_some()))
+        {
+            if !valid(name) {
+                return Err(damaged());
+            }
+            if let Some(file) = file {
+                if !matches!(file.mode.as_str(), "100644" | "100755" | "120000") {
+                    return Err(damaged());
+                }
+                check_oid(&file.digest)?;
+                rows.extend_from_slice(
+                    format!("{} {}\t{name}\0", file.mode, file.digest).as_bytes(),
+                );
+            } else {
+                rows.extend_from_slice(format!("0 {}\t{name}\0", "0".repeat(width)).as_bytes());
+            }
+        }
+        self.pipe(&["update-index", "-z", "--index-info"], &rows, None)?;
+        self.text(&["write-tree"])
+    }
+
+    pub(super) fn filtered(&self, name: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let oid = self
+            .pipe(&["hash-object", "-w", "--stdin"], bytes, None)?
+            .stdout;
+        let id = utf8(&oid)?.trim();
+        check_oid(id)?;
+        self.run(&["cat-file", "--filters", &format!("--path={name}"), id])
+    }
+
+    pub(super) fn index_tree(&self) -> io::Result<String> {
+        let rows = Git::at(self.folder).run(&["ls-files", "--stage", "-z"])?;
+        self.run(&["read-tree", "--empty"])?;
+        self.pipe(&["update-index", "-z", "--index-info"], &rows, None)?;
+        self.text(&["write-tree"])
+    }
+
+    pub(super) fn ancestor(&self, from: &str, to: &str) -> io::Result<bool> {
+        check_oid(from)?;
+        check_oid(to)?;
+        Ok(self
+            .optional(&["merge-base", "--is-ancestor", from, to])?
+            .is_some())
     }
 
     pub(super) fn send(&self, trees: &Trees, prior: Option<&Trees>, path: &Path) -> io::Result<()> {
@@ -286,11 +344,14 @@ impl<'a> Git<'a> {
                 }
             }
         }
-        self.pipe(
-            &["pack-objects", "--quiet", "--stdout", "--revs"],
-            revs.as_bytes(),
-            Some(fs::File::create(path)?),
-        )?;
+        kuvo_store::files::write_generated(path, |file| {
+            self.pipe(
+                &["pack-objects", "--quiet", "--stdout", "--revs"],
+                revs.as_bytes(),
+                Some(file.try_clone()?),
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 

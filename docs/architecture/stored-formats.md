@@ -714,6 +714,16 @@ Daily backups and paired restores are retired. Keep the checks for removals alre
 
 ### Publishing a moved conversation
 
+Home prepares a landing in `run/trips/<trip>/landing/`. A v1 `state.json`
+points at a v1 plan for Land, Undo or Put Back. The plan describes only the
+paths to change, any unresolved paths and the Git ref and index tree before
+and after the change. The optional `resolved.json` belongs to that plan.
+Contents are keyed by SHA-256. Originals moved aside provide recovery
+evidence. Only a writing or rolling back state permits automatic recovery.
+The undo window closes after seven days or at the next landing here.
+Older computers ignore this directory. Unknown state or plan versions stop
+recovery without touching the project.
+
 A session's project pack is a placement archive with `formatVersion: 2`.
 Older placement readers accept only v1. Git projects carry one branch tip
 (possibly detached or unborn), Git objects and the index and working-tree

@@ -1,6 +1,7 @@
 //! A placement made for one trip. Its initial copy and later differences
 //! have the same format. Only the source selects the session's directory.
 mod git;
+pub mod landing;
 #[cfg(test)]
 mod tests;
 use super::{pack, source};
@@ -123,8 +124,10 @@ fn windows_name(s: &str) -> bool {
 
 impl Disk {
     pub fn here(staging: &Path) -> io::Result<Self> {
-        let probe = tempfile::tempdir_in(staging)?;
-        fs::write(probe.path().join("Case"), [])?;
+        let probe = tempfile::Builder::new()
+            .prefix("trip-")
+            .tempdir_in(staging)?;
+        kuvo_store::files::write_new(&probe.path().join("Case"), &[])?;
         let case_sensitive = !probe.path().join("case").try_exists()?;
         let git = !kuvo_services::git::safe::asks_to_install()
             && Git::at(staging).run(&["--version"]).is_ok();
@@ -259,7 +262,7 @@ impl Snapshot {
         prior: Option<&Self>,
         into: &Path,
     ) -> io::Result<pack::Built> {
-        let stage = tempfile::tempdir_in(cache)?;
+        let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(cache)?;
         let bundle = stage.path().join("objects");
         let payloads = stage.path().join("files");
         let mut manifest = pack::Manifest {
@@ -286,7 +289,7 @@ impl Snapshot {
                 }
                 let dest = payloads.join(path);
                 fs::create_dir_all(dest.parent().ok_or_else(damaged)?)?;
-                fs::hard_link(cache.join(&file.digest), dest)?;
+                kuvo_store::files::link_synced(&cache.join(&file.digest), &dest)?;
                 manifest.files.insert(
                     path.clone(),
                     pack::Entry {
@@ -334,7 +337,9 @@ pub fn receive(
     prior: Option<(&Path, &Snapshot)>,
 ) -> io::Result<Snapshot> {
     let parent = folder.parent().ok_or_else(damaged)?;
-    let scratch = tempfile::tempdir_in(parent)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("trip-")
+        .tempdir_in(parent)?;
     let unpacked = scratch.path().join("unpacked");
     pack::unpacking(
         archive,

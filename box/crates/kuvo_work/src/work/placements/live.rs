@@ -264,7 +264,7 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Puts Kuvo's own file at `from` in the project as `path`, only where there's nothing: a file, a
 /// link or a folder there stays, and a link is never written through. Whether it went in.
-fn place(folder: &Path, path: &str, from: &Path) -> io::Result<bool> {
+pub(super) fn place(folder: &Path, path: &str, from: &Path) -> io::Result<bool> {
     let mut to = folder.to_owned();
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {

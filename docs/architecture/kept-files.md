@@ -257,6 +257,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/moves/ended.json` | whole | 256 KB | 7 days |
 | `run/moves/mov_*.json` | one each | 256 KB | The move is over |
 | `run/moves/*/` | by others | — | The move is over |
+| `run/trips/*/landing/state.json` | one each | 4 KB | A week after landing or the next landing here |
+| `run/trips/*/landing/*/{plan,resolved}.json` | one each | 256 MB | A week after landing or the next landing here |
+| `run/trips/*/landing/` | by others | — | A week after landing or the next landing here |
 | `run/notices/told.json` | whole | 512 KB | 300 notices, a day |
 | `run/notices/failures.json` | whole | 256 KB | 500 lines |
 | `run/notices/{bell-state,pushed}.json` | one each | 256 KB | A day |
