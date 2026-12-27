@@ -103,7 +103,8 @@ impl Play<'_> {
         }
         self.goes_on(0.3)?;
         self.key("escape")?;
-        self.goes_on(1.6)
+        // (Until what says that Kuvo is set up has gone.)
+        self.goes_on(2.8)
     }
 
     fn press(&mut self, plan: &str) {
@@ -197,7 +198,7 @@ fn scenario(state: &str) -> Scenario {
 
 /// Whether it's seen with the app behind it.
 fn in_app(state: &str) -> bool {
-    state.starts_with("jobs") || state.starts_with("join-allow") || matches!(state, "closing" | "over-app" | "plans-free-coming" | "plans-free-learns")
+    state.starts_with("jobs") || state.starts_with("join-allow") || matches!(state, "closing" | "over-app" | "plans-nobody" | "plans-free-coming" | "plans-free-learns")
 }
 
 /// What its box says from the start.
@@ -343,6 +344,7 @@ fn plays(play: &mut Play, state: &str) -> anyhow::Result<()> {
             play.mac.hold_agent_installs();
             play.plans()?;
             play.press("agent-codex-cli");
+            play.mac.set_chief(|chief| chief.comes = Some("Codex".into()));
             play.goes_on(0.4)?;
             play.with(|opening, cx| opening.start(cx));
             play.goes_on(2.6)
