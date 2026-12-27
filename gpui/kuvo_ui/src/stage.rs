@@ -2,7 +2,9 @@
 //! time passes (the app's first minutes). What comes with a press or repeats moves with
 //! [`crate::motion`] instead.
 
-use gpui::{AnyElement, Bounds, Div, IntoElement, ParentElement, Pixels, Styled, div, px};
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Styled, Window, div, point, px};
 
 pub fn lerp(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
@@ -19,6 +21,59 @@ pub fn ease_out(p: f32) -> f32 {
 
 pub fn ease_in_out(p: f32) -> f32 {
     if p < 0.5 { 4. * p * p * p } else { 1. - (-2. * p + 2.).powi(3) / 2. }
+}
+
+/// How long something has been told (`t`, in seconds), and when anything in it next moves: what's
+/// drawn asks it how far each thing is, so its owner knows when to draw again, and draws nothing
+/// while all of it stands still.
+#[derive(Clone, Debug)]
+pub struct Time {
+    pub t: f32,
+    next: Rc<Cell<f32>>,
+}
+
+impl Time {
+    pub fn at(t: f32) -> Self {
+        Self { t, next: Rc::new(Cell::new(f32::INFINITY)) }
+    }
+
+    /// Long over: everything told is there.
+    pub fn over() -> Self {
+        Self::at(f32::MAX)
+    }
+
+    /// The same time for what starts at `from`.
+    pub fn since(&self, from: f32) -> Self {
+        self.told(self.t - from)
+    }
+
+    /// Something in it that began at a moment of its own, `t` ago.
+    pub fn told(&self, t: f32) -> Self {
+        Self { t, next: self.next.clone() }
+    }
+
+    /// [`ramp`], noted.
+    pub fn ramp(&self, from: f32, secs: f32) -> f32 {
+        self.moves(from, from + secs);
+        ramp(self.t, from, secs)
+    }
+
+    /// Whether it's `from` or later, noted.
+    pub fn past(&self, from: f32) -> bool {
+        self.moves(from, from);
+        self.t >= from
+    }
+
+    /// Something that keeps its own time moves from `from` until `until`.
+    pub fn moves(&self, from: f32, until: f32) {
+        let next = if self.t < from { from - self.t } else if self.t < until { 0. } else { return };
+        self.next.set(self.next.get().min(next));
+    }
+
+    /// In how many seconds something moves: 0 while it does, none where nothing more will.
+    pub fn next(&self) -> Option<f32> {
+        Some(self.next.get()).filter(|next| next.is_finite())
+    }
 }
 
 /// A place on the window, in points.
@@ -81,9 +136,60 @@ pub fn crosses(p: f32, turns: bool, before: impl IntoElement, now: impl IntoElem
         .children((comes > 0.).then(|| div().absolute().left_0().top_0().size_full().opacity(comes).child(now)))
 }
 
+/// `child` on its way to where it's laid out, `p` of the way there: it left with its top at `from`
+/// on the window, and `aside` from where it goes.
+pub fn arrives(from: Pixels, aside: Pixels, p: f32, child: impl IntoElement) -> Arrives {
+    Arrives { from, aside, p, child: child.into_any_element() }
+}
+
+pub struct Arrives {
+    from: Pixels,
+    aside: Pixels,
+    p: f32,
+    child: AnyElement,
+}
+
+impl Element for Arrives {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let left = 1. - self.p;
+        window.with_element_offset(point(self.aside * left, (self.from - bounds.origin.y) * left), |window| self.child.prepaint(window, cx));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_owner_knows_when_to_draw_again() {
+        let next = |t: f32| {
+            let time = Time::at(t);
+            time.since(1.).ramp(0., 0.5);
+            time.past(3.);
+            time.next()
+        };
+        assert_eq!([0., 1., 1.25, 1.5, 3., 9.].map(next), [Some(1.), Some(0.), Some(0.), Some(1.5), None, None]);
+        assert_eq!((Time::over().ramp(1., 0.5), Time::over().next()), (1., None));
+    }
 
     #[test]
     fn a_way_starts_and_ends_where_it_says() {

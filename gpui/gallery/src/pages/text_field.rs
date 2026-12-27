@@ -20,6 +20,7 @@ pub struct Fields {
     pub empty_composer: Entity<TextField>,
     pub japanese: Entity<TextField>,
     pub code: Entity<TextField>,
+    pub places: [Entity<TextField>; 3],
 }
 
 impl Fields {
@@ -75,7 +76,15 @@ impl Fields {
             f.set_text("k7qf2mxdab", cx);
             f
         });
-        Self { name, search, selected, disabled, email, composer, empty_composer, japanese, code }
+        let places = [("", None), ("k7qm4txw9r", None), ("k7qm4txw9r2c", Some("Check the letters and numbers."))].map(|(typed, wrong)| {
+            cx.new(|cx| {
+                let mut f = TextField::new(cx).bare().in_frame().grouped(4).in_places(3);
+                f.set_text(typed, cx);
+                f.set_error(wrong.map(Into::into), cx);
+                f
+            })
+        });
+        Self { name, search, selected, disabled, email, composer, empty_composer, japanese, code, places }
     }
 }
 
@@ -87,9 +96,14 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
             section("One line, in each state", single(fields, cx), cx),
             section("A composer: grows from one line to eight, then scrolls", composers(fields, cx), cx),
             section("Typing Japanese: the composition is underlined until it's committed; and a code, in groups", japanese(fields, cx), cx),
+            section("A code in places of its own: empty, on its way, wrong", places(fields), cx),
         ],
         cx,
     )
+}
+
+fn places(fields: &Fields) -> impl IntoElement {
+    div().flex().flex_col().gap(space::S5).children(fields.places.iter().map(|field| div().w(kuvo_ui::text_field::places_width(3, 4)).child(field.clone())))
 }
 
 fn labelled(label: &'static str, hint: &'static str, field: &Entity<TextField>, cx: &App) -> impl IntoElement {

@@ -14,6 +14,7 @@
 
 mod layout;
 mod markdown;
+mod places;
 mod secret_clipboard;
 
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ const EDGE_TICK: Duration = Duration::from_millis(16);
 
 use crate::theme::{ActiveTheme, StyledType, space};
 use layout::{FieldType, Layout, TextElement};
+pub use places::{middle as place_middle, width as places_width};
 
 actions!(
     text_field,
@@ -350,8 +352,9 @@ pub struct TextField {
     masked: bool,
     secret: bool,
     without_history: bool,
-    /// A code's group size (`grouped`).
+    /// A code's group size (`grouped`), and how many groups are drawn as places (`in_places`).
     grouped: Option<usize>,
+    places: Option<usize>,
     /// Pasted files and pictures go to its owner (`Pasted`).
     takes_files: bool,
     layout: Option<Layout>,
@@ -416,10 +419,17 @@ impl Drop for TextField {
 
 /// `text`'s letters and numbers in capitals, in groups of `size` with a dash between, and where a
 /// caret at `caret` in it stands there: right after the letter it was after.
-fn in_groups(text: &str, caret: usize, size: usize) -> (String, usize) {
+fn in_groups(text: &str, caret: usize, size: usize, room: Option<usize>) -> (String, usize) {
+    let letters = |text: &str| text.chars().filter(char::is_ascii_alphanumeric).count();
+    // (What there's no room for is what was just written, right before the caret.)
+    let (over, before) = (room.map_or(0, |room| letters(text).saturating_sub(room)), letters(&text[..caret]));
+    let left_out = before.saturating_sub(over)..before;
     let mut grouped = String::with_capacity(text.len() + text.len() / size + 1);
     let (mut count, mut at) = (0, 0);
-    for (ix, letter) in text.char_indices().filter(|(_, letter)| letter.is_ascii_alphanumeric()) {
+    for (nth, (ix, letter)) in text.char_indices().filter(|(_, letter)| letter.is_ascii_alphanumeric()).enumerate() {
+        if left_out.contains(&nth) {
+            continue;
+        }
         if count > 0 && count % size == 0 {
             grouped.push('-');
         }
@@ -476,6 +486,7 @@ impl TextField {
             secret: false,
             without_history: false,
             grouped: None,
+            places: None,
             takes_files: false,
             layout: None,
             goal_x: None,
@@ -1296,7 +1307,7 @@ impl TextField {
     /// (none is changed while an input method composes: it's grouped as that's committed).
     fn regroup(&mut self) {
         let Some(size) = self.grouped else { return };
-        let (mut next, caret) = in_groups(&self.content, self.selection.end, size);
+        let (mut next, caret) = in_groups(&self.content, self.selection.end, size, self.places.map(|groups| groups * size));
         if next != self.content {
             std::mem::swap(&mut self.content, &mut next);
         }
@@ -1476,6 +1487,9 @@ impl TextField {
     // The mouse.
 
     fn offset_at(&self, position: Point<Pixels>) -> usize {
+        if let Some(at) = self.bounds.filter(|_| self.places.is_some()) {
+            return self.offset_in_places(position.x - at.origin.x);
+        }
         match self.layout.as_ref().filter(|l| l.text == self.content) {
             Some(layout) => layout.offset_for(position - layout.origin),
             None => self.content.len(),
@@ -1827,9 +1841,14 @@ impl Render for TextField {
             field = field.font_weight(weight);
         }
 
-        let mut field = match self.markdown.as_ref().filter(|_| !self.masked) {
-            Some(editor) => self.markdown_field(field, editor, cx),
-            None => field.child(TextElement { field: cx.entity() }),
+        let mut field = match (self.markdown.as_ref().filter(|_| !self.masked), self.places) {
+            (Some(editor), _) => self.markdown_field(field, editor, cx),
+            // (Its own text takes what's typed under the places, unseen.)
+            (None, Some(groups)) => field
+                .relative()
+                .child(div().absolute().left_0().bottom_0().w_full().overflow_hidden().opacity(0.).child(TextElement { field: cx.entity() }))
+                .child(self.drawn_in_places(groups, focused, c)),
+            (None, None) => field.child(TextElement { field: cx.entity() }),
         };
         if self.inline {
             let hover = c.hover;

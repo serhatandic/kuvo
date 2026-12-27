@@ -1,21 +1,24 @@
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::{
-    ActiveTheme, Button, JobCard, PlanChip, PlanTile, Standing, StyledType, TypeSize, WorkCard,
+    ActiveTheme, Button, JobCard, PlanChip, PlanTile, QuestionCard, Standing, StyledType, TypeSize, WorkCard,
     button::ShownState,
     icon::Mark,
     plan_tile::TILE,
     theme::space,
-    work_card::{self, ChangedFile, CodeLine, THERE, Try},
+    stage::Time,
+    work_card::{self, ChangedFile, CodeLine, Try},
 };
 
 use crate::{Gallery, page as frame, section};
 
 pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
+    let question = question(cx).into_any_element();
     frame(
         "Work and plans",
         "What the app's first minutes are made of: pieces of work one can see into, and the plans someone may pay for. A card's frame is whoever draws it's, so one can turn into another.",
         vec![
             section("Work: an example's, at one and a half and at its usual size", example(cx), cx),
+            section("The question it leads to, open and answered", question, cx),
             section("A first job: at rest, under the pointer, asked for, and waiting for its agent", jobs(cx), cx),
             section("With no project yet", empty(cx), cx),
             section("In a small window: one line, and without its foot where there's no room", lines(), cx),
@@ -54,9 +57,19 @@ const CODE: [(CodeLine, &str, f32); 4] = [
 fn example(cx: &Context<Gallery>) -> impl IntoElement {
     let k = 1.5;
     row()
-        .child(card(400., 380., WorkCard::new("Search is slow", "Codex on the Mac mini").mark(mark("codex", 22. * k)).scale(k).body(work_card::tries(&TRIES, THERE, 400., k, cx)).foot(Standing::Done("Fixed and tested".into()).drawn(k, cx)), cx))
-        .child(card(290., 230., WorkCard::new("Sign-up forgets what you typed", "Claude Code on this Mac").mark(mark("claude", 22.)).body(work_card::change(&CODE, THERE, 0., 1., cx)).foot(Standing::AtWork("At work".into()).drawn(1., cx)), cx))
+        .child(card(400., 380., WorkCard::new("Search is slow", "Codex on the Mac mini").mark(mark("codex", 22. * k)).scale(k).body(work_card::tries(&TRIES, &Time::over(), 400., k, cx)).foot(Standing::Done("Fixed and tested".into()).drawn(k, cx)), cx))
+        .child(card(290., 230., WorkCard::new("Sign-up forgets what you typed", "Claude Code on this Mac").mark(mark("claude", 22.)).body(work_card::change(&CODE, &Time::over(), 1., cx)).foot(Standing::AtWork("At work".into()).drawn(1., cx)), cx))
         .child(card(290., 270., WorkCard::new("The calendar stays white", "Grok Build on the server").mark(mark("cursor", 22.)).body(work_card::month("December", "2026", 0.6, 290., 164., 1., cx)).foot(Standing::Back("Sent back: still slow".into()).drawn(1., cx)), cx))
+}
+
+fn question(cx: &mut Context<Gallery>) -> impl IntoElement {
+    let card = |id: &str, picked: Option<usize>, cx: &mut Context<Gallery>| {
+        QuestionCard::new("Friday’s beta is ready. Publish it?", "Three fixes, all tested", "Waits for you")
+            .answer(SharedString::from(format!("{id}-yes")), "Publish it", cx.focus_handle(), |_, _, _| {})
+            .answer(SharedString::from(format!("{id}-try")), "Let me try it first", cx.focus_handle(), |_, _, _| {})
+            .picked(picked)
+    };
+    row().child(div().w(px(400.)).child(card("question-open", None, cx))).child(div().w(px(400.)).child(card("question-picked", Some(0), cx)))
 }
 
 fn changed() -> Vec<ChangedFile> {
@@ -71,7 +84,7 @@ fn commits() -> Vec<(SharedString, SharedString)> {
 
 fn jobs(cx: &Context<Gallery>) -> impl IntoElement {
     let changes = |id: &'static str, foot: Standing| {
-        JobCard::new(id, WorkCard::new("Check my changes", "Codex in payments-api").mark(mark("codex", 22.)).body(work_card::files(&changed(), THERE, 1., cx)), foot).on_click(|_, _, _| {})
+        JobCard::new(id, WorkCard::new("Check my changes", "Codex in payments-api").mark(mark("codex", 22.)).body(work_card::files(&changed(), &Time::over(), 1., cx)), foot).on_click(|_, _, _| {})
     };
     let place = |card: JobCard| div().w(px(265.)).h(px(206.)).child(card);
     row()
@@ -79,11 +92,11 @@ fn jobs(cx: &Context<Gallery>) -> impl IntoElement {
         .child(place(changes("job-lit", Standing::Fact("9 files changed, not committed".into())).lit(true)))
         .child(place(changes("job-asked", Standing::AtWork("At work".into())).asked(true)))
         .child(place(
-            JobCard::new("job-merge", WorkCard::new("Is checkout-v2 ready to merge?", "Claude Code in web").mark(mark("claude", 22.)).body(work_card::commits(&commits(), THERE, 1., cx)), Standing::Fact("3 commits ahead of main".into()))
+            JobCard::new("job-merge", WorkCard::new("Is checkout-v2 ready to merge?", "Claude Code in web").mark(mark("claude", 22.)).body(work_card::commits(&commits(), &Time::over(), 1., cx)), Standing::Fact("3 commits ahead of main".into()))
                 .on_click(|_, _, _| {}),
         ))
         .child(place(
-            JobCard::new("job-waits", WorkCard::new("Where did I leave off?", "Claude Code in infra").mark(mark("claude", 22.)).body(work_card::commits(&commits()[..2], THERE, 1., cx)), Standing::Waits("Waits for Claude Code".into()))
+            JobCard::new("job-waits", WorkCard::new("Where did I leave off?", "Claude Code in infra").mark(mark("claude", 22.)).body(work_card::commits(&commits()[..2], &Time::over(), 1., cx)), Standing::Waits("Waits for Claude Code".into()))
                 .asked(true),
         ))
         .child(place(changes("job-done", Standing::Done("Read, nothing changed".into())).asked(true)))
@@ -96,17 +109,17 @@ fn empty(cx: &Context<Gallery>) -> impl IntoElement {
     row()
         .child(place(JobCard::new(
             "job-folder",
-            WorkCard::new("Choose a folder", "A project that’s on this Mac").mark(icon(kuvo_ui::IconName::Folder)).body(work_card::folders(&words(&["Desktop", "Documents", "Projects"]), THERE, 1., cx)),
+            WorkCard::new("Choose a folder", "A project that’s on this Mac").mark(icon(kuvo_ui::IconName::Folder)).body(work_card::folders(&words(&["Desktop", "Documents", "Projects"]), &Time::over(), 1., cx)),
             Standing::Fact("Or drop one on this window".into()),
         )))
         .child(place(JobCard::new(
             "job-clone",
-            WorkCard::new("Clone a repository", "One that’s online").mark(icon(kuvo_ui::IconName::Branch)).body(work_card::address("github.com/you/project", THERE, 1., cx)),
+            WorkCard::new("Clone a repository", "One that’s online").mark(icon(kuvo_ui::IconName::Branch)).body(work_card::address("github.com/you/project", &Time::over(), 1., cx)),
             Standing::Fact("From GitHub, GitLab or anywhere".into()),
         )))
         .child(place(JobCard::new(
             "job-new",
-            WorkCard::new("Start something new", "In an empty folder").mark(icon(kuvo_ui::IconName::Sparkle)).body(work_card::ideas(&words(&["A page about my shop", "A tool that renames my photos", "A small game"]), THERE, 1., cx)),
+            WorkCard::new("Start something new", "In an empty folder").mark(icon(kuvo_ui::IconName::Sparkle)).body(work_card::ideas(&words(&["A page about my shop", "A tool that renames my photos", "A small game"]), &Time::over(), 1., cx)),
             Standing::Fact("Tell me what it should do".into()),
         )))
 }

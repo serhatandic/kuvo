@@ -2,8 +2,8 @@
 //! how it stands. Three stand side by side in the app's first minutes: an example's, and then what
 //! was found in the person's own projects, each a press away from being done ([`JobCard`]).
 //!
-//! What can be seen of it is one of the pictures below. Those that come in take how long they've
-//! been there (`t`, in seconds; [`THERE`] for one that simply is).
+//! What can be seen of it is one of the pictures below. They come in as [`Time`] goes by
+//! ([`Time::over`] for one that's simply there).
 
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ use gpui::{
 use crate::{
     icon::{Icon, IconName, IconSize},
     marks::{DotSize, StatusDot},
-    stage::{crosses, ease_out, ramp},
+    stage::{Time, crosses, ease_out},
     theme::{ActiveTheme, Colors, MONO_FONT, StyledType, TextRole, mix},
 };
 
@@ -26,12 +26,11 @@ pub const PAD: f32 = 14.;
 /// How large its mark is, and where the mark's middle is from its upper left corner.
 pub const MARK: f32 = 22.;
 pub const MARK_AT: [f32; 2] = [PAD + MARK / 2., HEAD / 2.];
+/// How tall its title and the line under it are.
+const NAMES: f32 = 35.;
 /// From its left edge to its words.
 pub const WORDS: f32 = PAD + MARK + 11.;
 pub const CORNER: f32 = 16.;
-
-/// A picture that's been there for good.
-pub const THERE: f32 = f32::MAX;
 
 /// How a piece of work stands, as its foot says it.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,22 +88,23 @@ impl Standing {
     }
 }
 
-/// How it stands `t` seconds in, each from when it holds, crossing over from the one before.
-pub fn standing(all: &[(f32, Standing)], t: f32, k: f32, cx: &App) -> AnyElement {
-    let now = all.iter().rposition(|(from, _)| *from <= t).unwrap_or(0);
+/// How it stands by now, each from when it holds, crossing over from the one before.
+pub fn standing(all: &[(f32, Standing)], time: &Time, k: f32, cx: &App) -> AnyElement {
+    let now = all.iter().rposition(|(from, _)| time.past(*from)).unwrap_or(0);
     let (from, said) = &all[now];
     if now == 0 {
         return said.drawn(k, cx);
     }
-    crosses(ease_out(ramp(t, *from, 0.22)), false, all[now - 1].1.drawn(k, cx), said.drawn(k, cx)).into_any_element()
+    crosses(time.ramp(*from, 0.3), true, all[now - 1].1.drawn(k, cx), said.drawn(k, cx)).into_any_element()
 }
 
-/// Who's on what: the two lines beside a card's mark.
-fn names(title: SharedString, on: SharedString, k: f32, c: &Colors) -> Div {
+/// Who's on what: the two lines beside a card's mark, or three where its title needs two (`lines`).
+fn names(title: SharedString, on: SharedString, lines: usize, k: f32, c: &Colors) -> Div {
+    let title = div().text_role(TextRole::RowTitle).text_size(px(14. * k)).line_height(px(18. * k)).text_color(c.text).text_ellipsis().child(title);
     div()
         .flex_1()
         .min_w_0()
-        .child(div().text_role(TextRole::RowTitle).text_size(px(14. * k)).line_height(px(18. * k)).text_color(c.text).truncate().child(title))
+        .child(if lines > 1 { title.line_clamp(lines) } else { title.truncate() })
         .child(div().pt(px(1.)).text_role(TextRole::RowDetail).text_size(px(12. * k)).line_height(px(16. * k)).text_color(c.text_muted).truncate().child(on))
 }
 
@@ -159,23 +159,20 @@ impl WorkCard {
 impl RenderOnce for WorkCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (c, k) = (&cx.theme().colors, self.k);
-        let head = div()
-            .px(px(PAD * k))
-            .flex()
-            .items_center()
-            .gap(px(11. * k))
-            .child(div().size(px(MARK * k)).flex_none().flex().items_center().justify_center().children(self.mark))
-            .child(names(self.title, self.on, k, c));
+        let mark = div().size(px(MARK * k)).flex_none().flex().items_center().justify_center().children(self.mark);
+        let head = div().px(px(PAD * k)).flex().gap(px(11. * k));
         if self.one_line {
-            return head.size_full().children(self.foot.map(|foot| div().flex_none().child(foot)));
+            return head.items_center().size_full().child(mark).child(names(self.title, self.on, 1, k, c)).children(self.foot.map(|foot| div().flex_none().child(foot)));
         }
+        // (The mark is where it is beside a title of one line, too.)
+        let head = head.min_h(px(HEAD * k)).pt(px((HEAD - NAMES) / 2. * k)).child(mark.mt(px((NAMES - MARK) / 2. * k))).child(names(self.title, self.on, 2, k, c));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(head.h(px(HEAD * k)).flex_none())
+            .child(head.flex_none())
             .child(div().flex_1().min_h_0().overflow_hidden().children(self.body))
-            .child(div().h(px(FOOT * k)).flex_none().px(px(PAD * k)).flex().items_center().children(self.foot))
+            .child(div().h(px(FOOT * k)).flex_none().px(px(PAD * k)).flex().items_center().children(self.foot.map(|foot| div().flex_1().min_w_0().child(foot))))
     }
 }
 
@@ -189,6 +186,8 @@ pub struct JobCard {
     id: ElementId,
     work: WorkCard,
     foot: Standing,
+    /// How it stood before, and how far from there it is.
+    was: Option<(Standing, f32)>,
     lit: bool,
     pressed: bool,
     /// Whether there's room for its foot on one line.
@@ -200,7 +199,13 @@ pub struct JobCard {
 
 impl JobCard {
     pub fn new(id: impl Into<ElementId>, work: WorkCard, foot: Standing) -> Self {
-        Self { id: id.into(), work, foot, lit: false, pressed: false, says: true, focus: None, on_click: None, on_hover: None }
+        Self { id: id.into(), work, foot, was: None, lit: false, pressed: false, says: true, focus: None, on_click: None, on_hover: None }
+    }
+
+    /// It stood like this until a moment ago: `p` of the way from there.
+    pub fn was(mut self, before: Standing, p: f32) -> Self {
+        self.was = Some((before, p)).filter(|_| p < 1.);
+        self
     }
 
     /// The pointer or the keyboard is on it: its arrow answers too. (Told by [`Self::on_hover`].)
@@ -239,7 +244,10 @@ impl JobCard {
     /// What's in it, without its frame and what it answers to: for one on its way to its place.
     pub fn inside(self, cx: &App) -> WorkCard {
         let (c, k) = (&cx.theme().colors, self.work.k);
-        let foot = self.foot.drawn(k, cx);
+        let foot = match self.was {
+            Some((before, p)) => crosses(p, true, before.drawn(k, cx), self.foot.drawn(k, cx)).into_any_element(),
+            None => self.foot.drawn(k, cx),
+        };
         let send = (!self.pressed).then(|| {
             let (fill, ink) = if self.lit { (c.accent, c.text_on_accent) } else { (c.element, c.icon) };
             div().flex_none().size(px(24. * k)).rounded_full().flex().items_center().justify_center().bg(fill).child(Icon::new(IconName::ArrowUp).size(IconSize::XSmall).color(ink))
@@ -280,6 +288,116 @@ impl RenderOnce for JobCard {
     }
 }
 
+/// A question as the app asks one, `k` times its size, with its answers: the example's. Once one is
+/// picked the others only stand there.
+#[derive(IntoElement)]
+pub struct QuestionCard {
+    title: SharedString,
+    detail: SharedString,
+    waits: SharedString,
+    answers: Vec<(ElementId, SharedString, FocusHandle, ClickHandler)>,
+    picked: Option<usize>,
+    k: f32,
+}
+
+impl QuestionCard {
+    /// `waits`: what its end says while it stands open.
+    pub fn new(title: impl Into<SharedString>, detail: impl Into<SharedString>, waits: impl Into<SharedString>) -> Self {
+        Self { title: title.into(), detail: detail.into(), waits: waits.into(), answers: Vec::new(), picked: None, k: 1. }
+    }
+
+    pub fn answer(mut self, id: impl Into<ElementId>, words: impl Into<SharedString>, focus: FocusHandle, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.answers.push((id.into(), words.into(), focus, Rc::new(handler)));
+        self
+    }
+
+    pub fn picked(mut self, picked: Option<usize>) -> Self {
+        self.picked = picked;
+        self
+    }
+
+    pub fn scale(mut self, k: f32) -> Self {
+        self.k = k;
+        self
+    }
+}
+
+impl RenderOnce for QuestionCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (c, k, picked) = (cx.theme().colors.clone(), self.k, self.picked);
+        let ring = crate::button::offset_focus_ring(c.elevated, c.focus_ring);
+        let answers = self.answers.into_iter().enumerate().map(|(ix, (id, words, focus, click))| {
+            let on = picked == Some(ix);
+            let (selector, ring, over, down) = (id.to_string(), ring.clone(), c.hover, c.pressed);
+            div()
+                .id(id)
+                .debug_selector(move || selector)
+                .role(gpui::Role::Button)
+                .aria_label(words.clone())
+                .h(px(42. * k))
+                .px(px(10. * k))
+                .rounded(px(9. * k))
+                .when(on, |d| d.bg(c.hover))
+                .flex()
+                .items_center()
+                .gap(px(11. * k))
+                .child(div().size(px(20. * k)).flex_none().rounded(px(5. * k)).bg(c.elevated.blend(c.selected)).flex().items_center().justify_center().text_size(px(11.5 * k)).text_color(c.text_muted).child((ix + 1).to_string()))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(14. * k)).line_height(px(20. * k)).text_color(c.text).child(words))
+                .when(on, |d| d.child(Icon::new(IconName::Check).size(icon_at(k * 1.14)).color(c.success)))
+                .when(picked.is_none(), |d| {
+                    d.track_focus(&focus)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(over))
+                        .active(move |s| s.bg(down))
+                        .focus_visible(move |s| s.shadow(ring))
+                        .on_click(move |event, window, cx| click(event, window, cx))
+                })
+        });
+        div()
+            .w_full()
+            .rounded(px(18.))
+            .bg(c.elevated)
+            .border_1()
+            .border_color(c.border_strong)
+            .shadow(cx.theme().elevated_shadow())
+            .px(px(10. * k))
+            .pt(px(14. * k))
+            .pb(px(10. * k))
+            .flex()
+            .flex_col()
+            .gap(px(8. * k))
+            .child(
+                div()
+                    .px(px(10. * k))
+                    .flex()
+                    .items_center()
+                    .gap(px(12. * k))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_size(px(15.5 * k)).line_height(px(21. * k)).medium().text_color(c.text).child(self.title))
+                            .child(div().text_size(px(12.5 * k)).line_height(px(17. * k)).text_color(c.text_muted).child(self.detail)),
+                    )
+                    .when(picked.is_none(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6. * k))
+                                .text_size(px(12. * k))
+                                .text_color(c.warning_text)
+                                .child(div().size(px(6. * k)).rounded_full().bg(c.warning))
+                                .child(self.waits),
+                        )
+                    }),
+            )
+            .child(div().flex().flex_col().gap(px(2. * k)).children(answers))
+    }
+}
+
 /// A file changed and not committed, with its lines added and removed where git counts them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangedFile {
@@ -289,8 +407,8 @@ pub struct ChangedFile {
 }
 
 /// Its rows come one after the other.
-fn row(t: f32, ix: usize, h: f32, k: f32) -> Div {
-    div().h(px(h * k)).flex_none().flex().items_center().opacity(ease_out(ramp(t, 0.06 * ix as f32, 0.3)))
+fn row(time: &Time, ix: usize, h: f32, k: f32) -> Div {
+    div().h(px(h * k)).flex_none().flex().items_center().opacity(ease_out(time.ramp(0.06 * ix as f32, 0.3)))
 }
 
 fn picture(k: f32) -> Div {
@@ -302,12 +420,12 @@ fn read(d: Div, k: f32) -> Div {
 }
 
 /// The files changed and not committed yet: as many as have room (four).
-pub fn files(files: &[ChangedFile], t: f32, k: f32, cx: &App) -> AnyElement {
+pub fn files(files: &[ChangedFile], time: &Time, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let count = |mark: &str, lines: Option<u64>| lines.filter(|lines| *lines > 0).map_or_else(SharedString::default, |lines| format!("{mark}{lines}").into());
     picture(k)
         .children(files.iter().take(4).enumerate().map(|(ix, file)| {
-            row(t, ix, 24., k)
+            row(time, ix, 24., k)
                 .gap(px(8. * k))
                 .font_family(MONO_FONT)
                 .text_size(px(11.5 * k))
@@ -319,12 +437,12 @@ pub fn files(files: &[ChangedFile], t: f32, k: f32, cx: &App) -> AnyElement {
 }
 
 /// Commits, newest first (three), on the line they're on. Each its words and how long ago.
-pub fn commits(commits: &[(SharedString, SharedString)], t: f32, k: f32, cx: &App) -> AnyElement {
+pub fn commits(commits: &[(SharedString, SharedString)], time: &Time, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let shown = commits.len().min(3);
     picture(k)
         .children(commits[..shown].iter().enumerate().map(|(ix, (words, when))| {
-            read(row(t, ix, 30., k), k)
+            read(row(time, ix, 30., k), k)
                 .relative()
                 .gap(px(11. * k))
                 .when(ix + 1 < shown, |d| d.child(div().absolute().left(px(3. * k)).top(px(15. * k)).w(px(1.)).h(px(30. * k)).bg(c.border_strong)))
@@ -336,28 +454,28 @@ pub fn commits(commits: &[(SharedString, SharedString)], t: f32, k: f32, cx: &Ap
 }
 
 /// Folders where projects often are.
-pub fn folders(names: &[SharedString], t: f32, k: f32, cx: &App) -> AnyElement {
+pub fn folders(names: &[SharedString], time: &Time, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     picture(k)
         .children(names.iter().take(3).enumerate().map(|(ix, name)| {
-            read(row(t, ix, 30., k), k).gap(px(9. * k)).text_color(c.text).child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon)).child(div().min_w_0().truncate().child(name.clone()))
+            read(row(time, ix, 30., k), k).gap(px(9. * k)).text_color(c.text).child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon)).child(div().min_w_0().truncate().child(name.clone()))
         }))
         .into_any_element()
 }
 
 /// Where a repository's address goes, once the card is pressed.
-pub fn address(words: impl Into<SharedString>, t: f32, k: f32, cx: &App) -> AnyElement {
+pub fn address(words: impl Into<SharedString>, time: &Time, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     picture(k)
-        .child(read(row(t, 0, 36., k), k).px(px(12. * k)).rounded(px(9.)).bg(c.element).text_color(c.text_muted).child(div().min_w_0().truncate().child(words.into())))
+        .child(read(row(time, 0, 36., k), k).px(px(12. * k)).rounded(px(9.)).bg(c.element).text_color(c.text_muted).child(div().min_w_0().truncate().child(words.into())))
         .into_any_element()
 }
 
 /// What someone might want made, each in a few words.
-pub fn ideas(ideas: &[SharedString], t: f32, k: f32, cx: &App) -> AnyElement {
+pub fn ideas(ideas: &[SharedString], time: &Time, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     picture(k)
-        .children(ideas.iter().take(3).enumerate().map(|(ix, words)| read(row(t, ix, 30., k), k).text_color(c.text).child(div().min_w_0().truncate().child(words.clone()))))
+        .children(ideas.iter().take(3).enumerate().map(|(ix, words)| read(row(time, ix, 30., k), k).text_color(c.text).child(div().min_w_0().truncate().child(words.clone()))))
         .into_any_element()
 }
 
@@ -369,9 +487,9 @@ pub enum CodeLine {
     Comes,
 }
 
-/// Code being changed: each line, and how long after `from` something happens to it. One that goes
-/// was there all along.
-pub fn change(lines: &[(CodeLine, &'static str, f32)], t: f32, from: f32, k: f32, cx: &App) -> AnyElement {
+/// Code being changed: each line, and when something happens to it. One that goes was there all
+/// along.
+pub fn change(lines: &[(CodeLine, &'static str, f32)], time: &Time, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div()
         .size_full()
@@ -383,10 +501,10 @@ pub fn change(lines: &[(CodeLine, &'static str, f32)], t: f32, from: f32, k: f32
         .text_size(px(11. * k))
         .line_height(px(20. * k))
         .children(lines.iter().map(|(kind, words, when)| {
-            let p = ease_out(ramp(t, from + when, 0.25));
+            let p = ease_out(time.ramp(*when, 0.25));
             let (mark, wash, ink, h, there) = match kind {
                 CodeLine::Same => ("", gpui::transparent_black(), c.text_muted, 20., p),
-                CodeLine::Goes => ("−", c.diff_removed_wash.opacity(p), mix(c.text_muted, c.diff_removed, p), 20., ease_out(ramp(t, from + 0.06, 0.25))),
+                CodeLine::Goes => ("−", c.diff_removed_wash.opacity(p), mix(c.text_muted, c.diff_removed, p), 20., ease_out(time.ramp(0.06, 0.25))),
                 CodeLine::Comes => ("+", c.diff_added_wash.opacity(p), c.diff_added, 20. * p, p),
             };
             div()
@@ -417,17 +535,17 @@ pub struct Try {
 
 /// How long something takes, tried again and again. A bar grows as long as its try runs (a third of
 /// it here), in a card `w` wide.
-pub fn tries(tries: &[Try], t: f32, w: f32, k: f32, cx: &App) -> AnyElement {
+pub fn tries(tries: &[Try], time: &Time, w: f32, k: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let track = w - 2. * PAD * k;
     let longest = tries.iter().map(|each| each.secs).fold(0.1, f32::max);
     picture(k)
         .gap(px(15. * k * k))
         .children(tries.iter().map(|each| {
-            let ran = ramp(t, each.from, each.secs.max(0.12) * 0.32);
+            let ran = time.ramp(each.from, each.secs.max(0.12) * 0.32);
             let known = each.good && ran >= 1.;
             div()
-                .opacity(ease_out(ramp(t, each.from, 0.2)))
+                .opacity(ease_out(time.ramp(each.from, 0.2)))
                 .child(
                     div()
                         .flex()

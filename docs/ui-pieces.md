@@ -21,7 +21,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Checkbox`: a choice confirmed later (a form, things to include). Under the pointer its box answers, never its words.
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked. `.one_line()` keeps cards one height, their words cut and whole under the pointer.
 - `Dropdown`: a field that opens a list to pick one value.
-- `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
+- `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted; `.in_places(3)` draws each of its letters in a place of its own, where the code is all a screen asks for.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Use `.markdown_source()` where the words are read in the same place before and after (a bot's notes), so it needs no Preview. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `TextField::inline()`: a text that's changed where it's read, with no frame: it washes under the pointer and the keyboard. Its owner says what's wrong with it in words beside it.
 - `TextField::title().centered()`: a name in the middle under a face (New Bot's), its placeholder and caret there too.
@@ -101,7 +101,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Telling something once
 
-- `stage`: things put at exact places and part of the way in as time passes (`Place`, `ramp`, `comes`, `shows`, `crosses`), for a screen that tells something once: the app's first minutes. What answers a press or repeats moves with `motion`.
+- `stage`: things put at exact places and part of the way in as time passes (`Place`, `ramp`, `comes`, `shows`, `crosses`, `arrives`), for a screen that tells something once: the app's first minutes. What answers a press or repeats moves with `motion`.
 
 ## Scrolling
 
