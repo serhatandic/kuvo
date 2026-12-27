@@ -55,17 +55,6 @@ fn number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::
     }
 }
 
-fn site_key(url: &url::Url) -> Option<String> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = url.host_str()?;
-    let mut host = host.strip_prefix("www.").unwrap_or(host).to_owned();
-    if let Some(port) = url.port() {
-        host.push_str(&format!(":{port}"));
-    }
-    Some(host)
-}
 fn icon_name(name: &str) -> bool {
     let (host, port) = name
         .split_once(':')
@@ -111,7 +100,7 @@ fn visit(history: &mut History, note: Visit, folder: &Path) -> bool {
     let Ok(url) = url::Url::parse(&note.url) else {
         return false;
     };
-    let Some(host) = site_key(&url) else {
+    let Some(host) = kuvo_protocol::browser::site_key(&url) else {
         return false;
     };
     if let Some(icon) = note.icon {

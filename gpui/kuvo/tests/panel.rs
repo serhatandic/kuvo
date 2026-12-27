@@ -1951,6 +1951,65 @@ fn browser_plus_keeps_an_early_search_for_its_own_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn browser_overview_keeps_long_titles_and_the_close_button_inside_the_panel(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_icon("example.test", preview_png());
+    let title = ["مكتبة الكتب المصورة 📚"; 10].join(" ");
+    let word = "Archive".repeat(40);
+    let mut pinned = page_at("P", "one", "https://books.example/", &title);
+    pinned["pinned"] = json!(true);
+    let mut waiting = page_at("Q", "two", "https://www.example.test/archive", &word);
+    waiting["loading"] = json!(true);
+    stand_in.browser_pages(json!({"active":"P","pages":[pinned, waiting]}));
+    let (workspace, cx) = open_tall(cx, stand_in.clone(), "ses_signup");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Browser(0), cx));
+    cx.run_until_parked();
+    for width in [540., 320.] {
+        workspace.update(cx, |workspace, cx| {
+            workspace.start_resize(px(0.), cx);
+            workspace.resize_to(workspace.panel_width() - px(width), px(1280.), cx);
+            workspace.end_resize(cx);
+        });
+        cx.run_until_parked();
+        let panel = bounds(cx, "side-panel").unwrap();
+        assert_eq!(panel.size.width, px(width));
+        for id in ["browser-overview", "browser-tab-P", "browser-tab-Q", "browser-new-tab", "preview-address-Q", "preview-icon-Q"] {
+            let row = bounds(cx, id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(row.left() >= panel.left() && row.right() <= panel.right(), "{id}: {row:?} in {panel:?}");
+        }
+        for tab in ["P", "Q"] {
+            let tile = bounds(cx, &format!("browser-preview-{tab}")).unwrap();
+            let caption = bounds(cx, &format!("caption-{tab}")).unwrap();
+            assert_eq!((caption.left(), caption.right()), (tile.left(), tile.right()));
+            let label = bounds(cx, &format!("caption-{tab}-label")).unwrap();
+            assert!(label.left() > caption.left() && label.right() < caption.right());
+            cx.simulate_mouse_move(tile.center(), None, Modifiers::default());
+            cx.run_until_parked();
+            let close = bounds(cx, &format!("close-{tab}")).unwrap();
+            assert!(close.top() > tile.top() && close.right() < tile.right());
+        }
+    }
+    for (tab, name) in [("Q", word), ("P", title)] {
+        let caption = bounds(cx, &format!("caption-{tab}")).unwrap();
+        cx.simulate_mouse_move(caption.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let tip = bounds(cx, &format!("tooltip-{name}")).expect("the complete title");
+        assert!(tip.left() >= px(0.) && tip.right() <= px(1280.), "{tip:?}");
+        assert!(tip.size.height > caption.size.height, "the title wraps: {tip:?}");
+    }
+    assert_eq!(stand_in.seen_at("GET", "kuvo/browser/icons/example.test").len(), 1);
+    click(cx, "close-P");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.closeTab").len(), 1);
+    assert!(bounds(cx, "browser-overview").is_some());
+    click(cx, "caption-Q-label");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view").last().unwrap()["targetId"], "Q");
+}
+
+#[gpui::test]
 fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);

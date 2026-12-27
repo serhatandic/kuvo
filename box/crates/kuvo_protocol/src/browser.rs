@@ -6,6 +6,19 @@ use serde_json::{Value, json};
 
 pub const PASSKEY_NOTICE: &str = "This browser can’t use passkeys yet. Choose another way to sign in, like a password, a code or an email link.";
 
+/// The key used to save and look up a site's icon in browser history.
+pub fn site_key(url: &url::Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?;
+    let mut host = host.strip_prefix("www.").unwrap_or(host).to_owned();
+    if let Some(port) = url.port() {
+        host.push_str(&format!(":{port}"));
+    }
+    Some(host)
+}
+
 pub fn host_of(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
     if url.scheme() == "file" {
