@@ -140,11 +140,13 @@ fn sources() -> BTreeMap<String, String> {
 const ONLY_READ: &[&str] = &[
     "run/box-services.json", "run/browser-downloads", "run/connected", "run/lists/runs-on.json", "run/machine-helper",
     "run/machine-keeper", "run/notes", "run/present", "run/setup-merges", "run/sweep.pipe", "run/work-queue/categories.json",
-    "run/work-queue/labels.json", "run/work/awaited", "agents/agents.ndjson", "agents/usage/usage.json", "box/found-folders.json",
+    "run/work-queue/labels.json", "run/work/awaited", "agents/agents.ndjson", "box/found-folders.json",
     "box/run/keeper.json", "agents/x/agent/auth-profiles.json", "agents/usage/cursor-history", "run/adding.json", "run/awaited.json",
     "run/background.json", "run/decided.json", "run/deleted-there.json", "run/engine-swap.json", "run/keep-up.json",
     "run/machine-helper-job.json", "run/phone-trust.json", "run/reviews.json", "run/rows.json", "run/tools.json",
-    "run/fleet-engine-hold.json", "run/mac-installing",
+    "run/fleet-engine-hold.json", "run/mac-installing", "agents/usage/usage.json", "artifacts/log", "box/artifacts", "box/run",
+    // (No files: what a release's record calls itself.)
+    "box/1", "box/2",
 ];
 
 /// Whether what's named so, a file or a folder, has an entry.
@@ -159,17 +161,19 @@ fn known(place: &str) -> bool {
 /// Every file or folder the code spells whole has an entry, whether or not a test ever writes it.
 #[test]
 fn what_the_code_names_has_an_entry() {
-    let spelt = regex::Regex::new(r#""(?:home/)?((?:run/[^"\s\\]+)|(?:(?:agents|artifacts|bots|box|browser|group_chats|library|search-index|wakes)/[^"\s\\]+\.(?:json|jsonl|db|sqlite|log)))""#).unwrap();
+    let spelt = regex::Regex::new(r#""(?:home/)?((?:run/[^"\s\\]+)|(?:(?:agents|artifacts|bots|box|browser|group_chats|library|search-index|wakes)/[^"\s\\]+))""#).unwrap();
     // (One spelt without `run/`, as it is or by its constant's name.)
     let joined = regex::Regex::new(r#"\brun(?:\(\))?\s*\.join\(\s*(?:"([^"{}\\]+)"|([A-Z][A-Z_]+))\s*\)"#).unwrap();
     let mut missing = BTreeMap::new();
     for (source, text) in sources() {
-        // (The move reads what 0.7.2 and older kept; the documentation's map names our own sources.)
-        if source.starts_with("kuvo_move/") || source.contains("declarations/kept") { continue; }
+        // (The documentation's map names our own sources.)
+        if source.contains("declarations/kept") { continue; }
         for place in spelt.captures_iter(&text).map(|found| found[1].trim_end_matches('/').to_owned()) {
             let file = regex::Regex::new(r"\{[^}]*\}|\*+").unwrap().replace_all(&place, "x").into_owned();
             // (A name that's all in another constant is checked where that's written or read.)
-            if file != "run/x" && !known(file.trim_end_matches("-wal").trim_end_matches("-shm")) {
+            // (One in `run` can be spelt without it, as `agents/hold`.)
+            let file = file.trim_end_matches("-wal").trim_end_matches("-shm");
+            if file != "run/x" && !known(file) && !known(&format!("run/{file}")) {
                 missing.insert(place, source.clone());
             }
         }
