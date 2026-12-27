@@ -1,4 +1,4 @@
-//! Every program and library of the box that prints takes in `kuvo_log`'s macros: the standard ones
+//! Every program and library of the box that prints, and the desktop app, takes in `kuvo_log`'s macros: the standard ones
 //! end the task where the line can't be written, as on a full disk.
 
 use std::{
@@ -30,14 +30,19 @@ fn prints(code: &str) -> bool {
 fn whatever_prints_carries_on_where_it_cannot_be_written() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let (mut roots, mut wrong) = (0, Vec::new());
-    for folder in fs::read_dir(crates).unwrap().map(|entry| entry.unwrap().path()) {
+    let app = crates.join("../../gpui/kuvo");
+    for folder in fs::read_dir(crates).unwrap().map(|entry| entry.unwrap().path()).chain([app.clone()]) {
         let src = folder.join("src");
         if folder.ends_with("kuvo_log") || !src.is_dir() {
             continue;
         }
         let mut all = Vec::new();
         sources(&src, &mut all);
-        let (programs, modules): (Vec<_>, Vec<_>) = all.into_iter().partition(|file| file.starts_with(src.join("bin")));
+        let (mut programs, modules): (Vec<_>, Vec<_>) = all.into_iter().partition(|file| file.starts_with(src.join("bin")));
+        if folder == app {
+            // (Those beside the app only draw and measure it for us.)
+            programs.clear();
+        }
         for file in programs.iter().chain(&modules) {
             let code = code(file);
             // (`print!` and `dbg!` have no counterpart: nothing needs them.)

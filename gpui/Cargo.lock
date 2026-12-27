@@ -3184,6 +3184,7 @@ dependencies = [
  "kuvo",
  "kuvo_box",
  "kuvo_installed_app",
+ "kuvo_log",
  "kuvo_protocol",
  "kuvo_ui",
  "kuvo_words",
