@@ -54,8 +54,54 @@ impl Workspace {
         if !self.collapsed.remove(project) {
             self.collapsed.insert(project.to_owned());
         }
+        self.keep_project_folds(cx);
         self.prune_session_popover(cx);
         cx.notify();
+    }
+
+    fn keep_project_folds(&self, cx: &App) {
+        if let Some(key) = &self.place_key {
+            crate::yours::keep(crate::yours::Moved::SidebarFolds(key.clone(), self.collapsed.clone()), cx);
+        }
+    }
+
+    /// A confirmed removal also covers the last project on an otherwise empty computer.
+    pub(crate) fn forget_project_fold(&mut self, project: &str, cx: &App) {
+        if self.collapsed.remove(project) {
+            self.keep_project_folds(cx);
+        }
+    }
+
+    /// A missing computer can be offline without being listed as pending. Only its own
+    /// rows can tell us that its list is here. Chats can be empty and come back later.
+    pub(super) fn prune_project_folds(&mut self, cx: &App) {
+        let list = &self.listing;
+        // The merged list can arrive with just the other computers, before this one's list.
+        if !list.is_read() || list.at() == Some("peers") || !list.pending().is_empty() {
+            return;
+        }
+        if self.collapsed.iter().all(|key| key == crate::sidebar::CHATS || list.project(key).is_some()) {
+            return;
+        }
+        // A session can supply its folder even when there's no project record.
+        let sidebar = list.sidebar();
+        let folders: HashSet<_> = sidebar.projects.iter().map(|group| group.directory.as_str()).collect();
+        let mut heard: HashSet<_> = list.projects().values().filter_map(|project| project.on.as_ref())
+            .chain(list.sessions().values().filter_map(|session| session.on.as_ref()))
+            .filter(|on| !on.away)
+            .map(|on| on.id.as_str())
+            .collect();
+        for pending in list.pending_computers() {
+            heard.remove(pending.id.as_str());
+        }
+        let before = self.collapsed.len();
+        self.collapsed.retain(|key| {
+            key == crate::sidebar::CHATS || folders.contains(key.as_str())
+                || kuvo_box::sessions::project_elsewhere(key).is_some_and(|(owner, _)| !heard.contains(owner))
+        });
+        if self.collapsed.len() != before {
+            self.keep_project_folds(cx);
+        }
     }
 
     /// Whether the box says each session's sub-sessions; an older one says only its subagents.

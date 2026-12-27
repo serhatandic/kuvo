@@ -229,6 +229,7 @@ impl Workspace {
         let done = move |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
             match result {
                 Ok(()) => {
+                    this.forget_project_fold(&key, cx);
                     // (The list as the box says it now, where it isn't heard as it changes.)
                     if this.removing_project.as_ref().is_some_and(|removing| removing.key == key) {
                         this.removing_project = None;

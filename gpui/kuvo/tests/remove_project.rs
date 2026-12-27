@@ -135,6 +135,9 @@ fn another_computers_project_is_removed_there_in_its_words(cx: &mut TestAppConte
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(shown(cx, "project-Billing"));
+    click(cx, "project-Billing");
+    let key = "key_devbox:/home/sam/billing";
+    assert!(workspace.read_with(cx, |w, _| w.is_collapsed(key)));
     ask_to_remove(cx, "Billing");
     let folder = "/home/sam/billing";
     let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
@@ -151,6 +154,7 @@ fn another_computers_project_is_removed_there_in_its_words(cx: &mut TestAppConte
     assert_eq!(sent[0].body, Some(serde_json::json!({})));
     assert_eq!(devbox.seen_at("DELETE", "kuvo/projects").len(), 1, "removed on devbox");
     assert!(!shown(cx, "remove-project-confirm") && !shown(cx, "project-Billing"));
+    assert!(!workspace.read_with(cx, |w, _| w.is_collapsed(key)));
     assert!(shown(cx, "project-Website"), "this computer's stay");
 }
 
