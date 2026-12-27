@@ -852,6 +852,7 @@ struct SaveLocal;
 impl RouteSpec for SaveLocal {
     type Body = Usage;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "POST",
         path: "kuvo/setup/save-local",
         feature: "",
@@ -870,6 +871,7 @@ struct PersonalityExchange;
 impl RouteSpec for PersonalityExchange {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "POST",
         path: PERSONALITY_EXCHANGE,
         feature: "",
@@ -885,6 +887,7 @@ struct InstallerRecovery;
 impl RouteSpec for InstallerRecovery {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
+        relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
         method: "POST",
         path: crate::installer::RECOVERY_ROUTE,
         feature: "",

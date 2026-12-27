@@ -125,11 +125,22 @@ three computers are separate scenarios.
 
 ## What other computers used
 
-Plan limits go to the other computers as they change. What was used (Insights, an account's hours)
-goes only when someone looks: `insights/summary`, the Insights pages, the account hours and an
-agent's `plan_limits` with usage each count as looking for 45 seconds. Meanwhile each computer in
-reach is asked every 15 seconds for what's new since the last copy here, and otherwise once a day,
-so that little is lost with a computer.
+Plan limits go to the other computers as they change. Following the rings alone
+doesn't request Insights. A read of one of the Insights views, account hours or
+`plan_limits` with usage can ask the other computers for new usage records.
+A manual refresh can ask immediately. An ordinary read can ask again after
+15 seconds, or after two seconds if the previous page says there's more.
+The app reads every two seconds while waiting and every twenty seconds once
+caught up. Closing the view stops those reads. Starting, reconnecting and the
+age of the saved copy never start a catch-up on their own.
+
+Each computer keeps the cursor it has committed. The sender looks one row
+past the hundredth record to tell whether another page is needed. The next
+read continues at the saved cursor, even after a restart. If the last page
+was full, the reader still stops there. A later check with no new records
+can confirm freshness without sending the records again. The 45-second
+freshness window controls how the saved numbers are described. A computer
+that goes away before the next read can leave its latest activity uncopied.
 
 What's here is shown at once. `updatingComputers` are the ones being asked, for 30 seconds at most;
 `behindComputers` are those whose latest isn't here (offline, silent or on an older version), each

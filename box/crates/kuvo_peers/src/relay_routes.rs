@@ -415,6 +415,7 @@ async fn open(
     cancel: CancellationToken,
     mut from_client: mpsc::UnboundedReceiver<Ws>,
 ) {
+    let answer_size = kuvo_server::answers::Answer::route("GET", &request.path);
     let Socket {
         send: to_box,
         receive: mut from_box,
@@ -457,6 +458,7 @@ async fn open(
                 Ws::Close(_) => break,
                 _ => continue,
             };
+            answer_size.update(bytes.len());
             let head = if binary {
                 json!({"t":"data","id":request_id,"h":{"type":"binary"}})
             } else {

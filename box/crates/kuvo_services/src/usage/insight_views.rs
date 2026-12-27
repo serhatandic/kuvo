@@ -452,6 +452,7 @@ macro_rules! route {
         impl RouteSpec for $name {
             type Body = ();
             const ROUTE: &'static Route = &Route {
+                relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
                 method: "GET",
                 path: $path,
                 feature: "",

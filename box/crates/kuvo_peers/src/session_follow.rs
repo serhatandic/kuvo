@@ -302,6 +302,9 @@ pub(crate) async fn own_conversation(
                             .append_pair("session", session).append_pair("changes", "append").finish();
                         route.push('?');
                         route.push_str(&scope);
+                        if query_value(query, "outputs").as_deref() == Some("folded") {
+                            route.push_str("&outputs=folded");
+                        }
                     }
                     scoped_events(read(route).await, session)
                 }
@@ -1437,6 +1440,10 @@ impl Answer {
             },
             None => reply,
         };
+        // A resident may have replaced most rows with references. Count
+        // that answer, never the full local page used to prepare it.
+        let path = format!("kuvo/peer-session/:computer/:session/{}", resource.path());
+        let reply = kuvo_server::answers::Answer::route("GET", &path).measure(reply);
         let kind = reply
             .headers
             .get(CONTENT_TYPE)

@@ -1360,6 +1360,28 @@ JSON, including quotes for a string. A missing part or failed check asks for the
 keeping the displayed content until it arrives. An ordinary whole turn still ends with a page
 read for the final outcome and marks. Nothing about how a page is stored or verified changes.
 
+A reader that can load one command separately adds `outputs=folded` to its open, message
+pages and single-conversation `changes=append` subscription. The nearest computer passes the
+option through. A folded shell step keeps its command, label and outcome. Its
+`state.metadata.outputDeferred: true` takes the place of printed words, including text in
+the final result. Further output alone leaves that row unchanged. Older owners ignore the
+option. Readers ask separately only for steps that actually have the marker.
+
+While the step is expanded the reader watches
+`kuvo/agents/api/event?session=<session>&step=<message>&call=<tool>` on the owner.
+The owner checks the same visibility as a page and sends `output` events at most once per
+250 ms. Each event carries either `data.text` for a first or replacement tail, or
+`data.{from,at,check,delta}`. Keep the UTF-8 bytes from `from` inclusive to `at` exclusive
+of the previous tail, check that string as above, then append `delta`. If the check fails,
+discard the change. Reopening starts with a complete tail. `done: true` marks the last
+update. `output.unavailable` means the step could not be read. Closing the step, hiding
+the conversation or receiving the last answer releases the subscription.
+
+A message page reads at most 500 rows per batch. A folded page allows 100 × 4 KiB of
+row JSON, a legacy page 100 × (30,000 + 4,096) bytes. A single row always fits on its
+own. A jump has a budget for each direction. Follow the returned cursor even for a short
+page.
+
 In a bot's own chat the box decides once what each turn is, for its pages, its notices, its
 list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
 they didn't start, only what is for them is on a page: words the bot marked for them, a question, a
@@ -2505,7 +2527,11 @@ What a client must know that the routes don't say.
   missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
   known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
   `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
-  asks the others, every 15 seconds while it's looked at, and otherwise each is asked once a day.
+  can ask the others for what changed since the saved cursor. Only another read or an explicit
+  refresh starts a new pull. Ordinary reads are coalesced for 15 seconds, or two seconds
+  while a page has `more: true`. A final page already confirms receipt of all records
+  through its cursor. The next screen read can use that cursor without an extra empty-page
+  exchange. Older readers may still request a final confirmation.
   `updatingComputers` (`id`, `name`, `at`) are those whose latest is on its way: ask again shortly,
   and show the numbers as being updated. After 30 seconds without an answer they're in `behindComputers`. For 30 seconds after this computer starts,
   connects or loses its connection nobody is said to be behind but for its version. `insights/overview`, `sessions` and `detail` have both too. A `pull`

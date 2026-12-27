@@ -44,6 +44,7 @@ fn said(request: &Request) -> std::borrow::Cow<'_, Request> {
 /// conversations showed last.
 #[derive(Clone)]
 pub struct BoxClient {
+    pub(crate) folded: bool,
     line: Arc<std::sync::OnceLock<Arc<crate::line::Line>>>,
     transport: Arc<dyn Transport>,
     pub(crate) sign_in_returns: Arc<crate::sign_in_return::Forwarding>,
@@ -234,12 +235,12 @@ pub struct WorkCounts {
 impl BoxClient {
     /// A box reached through `transport`.
     pub fn new(transport: impl Transport + 'static) -> BoxClient {
-        BoxClient { line: Arc::default(), transport: Arc::new(transport), gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() }
+        BoxClient { folded: false, line: Arc::default(), transport: Arc::new(transport), gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() }
     }
 
     /// A box reached through a transport that's shared already.
     pub fn over(transport: Arc<dyn Transport>) -> BoxClient {
-        BoxClient { line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() }
+        BoxClient { folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() }
     }
 
     /// The one line to this box, which everything followed on it shares (PROTOCOL.md, "The line").
@@ -272,7 +273,7 @@ impl BoxClient {
             return Some(self.clone());
         }
         let transport = self.transport.peer(&computer.key)?;
-        Some(BoxClient { line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
+        Some(BoxClient { folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
     }
 
     /// Messages under these ids waiting to be sent again that never reached the box don't go
@@ -290,7 +291,7 @@ impl BoxClient {
     /// doesn't yet).
     pub fn peer(&self, key: &str) -> Option<BoxClient> {
         let transport = self.transport.peer(key)?;
-        Some(BoxClient { line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
+        Some(BoxClient { folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
     }
 
     /// A client bound to a named computer, not to its current connection. A long-lived
@@ -533,10 +534,22 @@ impl BoxClient {
         }
     }
 
+    /// This reader opens command output separately. Legacy readers and callers
+    /// that need the full transcript still receive ordinary tool rows.
+    pub fn folded_commands(mut self) -> Self {
+        self.folded = true;
+        self
+    }
+
+    pub(crate) fn page_route(&self, mut route: String) -> String {
+        if self.folded { route.push_str("&outputs=folded"); }
+        route
+    }
+
     /// The conversation's latest page, through this box.
     pub fn conversation_page(&self, session: &str, location: &Location, place: Where, limit: usize) -> Result<Page> {
         self.transport.open_intent();
-        self.get(&location.message_route(session, messages::newest_route(place, session, limit)))
+        self.get(&self.page_route(location.message_route(session, messages::newest_route(place, session, limit))))
     }
 
     /// The conversation opened in one answer (`kuvo/sessions/<id>/open`, where the box says
@@ -553,7 +566,7 @@ impl BoxClient {
 
     pub(crate) fn open_after_turn(&self, session: &str, limit: usize, computer: Option<&str>, had: Option<&kuvo_wire::page::Page>, words: &kuvo_wire::page::Words) -> Result<messages::Opened> {
         self.transport.open_intent();
-        let mut route = messages::open_route(session, limit, had);
+        let mut route = self.page_route(messages::open_route(session, limit, had));
         if let Some(names) = words.hint() {
             route.push_str("&heard=");
             route.push_str(&names);

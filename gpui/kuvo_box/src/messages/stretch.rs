@@ -69,7 +69,7 @@ impl Reader {
     }
 
     fn page(&self, rest: &str) -> Result<Page> {
-        let page: Page = self.client.get(&self.location.message_route(&self.session, self.place.session_route(&self.session, &format!("/message?{rest}"))))?;
+        let page: Page = self.client.get(&self.client.page_route(self.location.message_route(&self.session, self.place.session_route(&self.session, &format!("/message?{rest}")))))?;
         match &page.away {
             Some(away) => Err(Error::Unreachable(format!("{} is offline.", away.computer.name))),
             None => Ok(page),

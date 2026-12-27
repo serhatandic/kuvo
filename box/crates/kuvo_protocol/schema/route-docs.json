@@ -34,2069 +34,2661 @@
     "worktrees": "Worktrees: the git worktrees the box's sessions run in, each on a branch of its own, made, listed and removed by the box, and where new ones go."
   },
   "routes": {
+    "POST kuvo/setup/notices/seen": {"relayBytes": 2048000},
+    "POST kuvo/setup/notices/dismiss": {"relayBytes": 2048000},
+    "POST kuvo/setup/notices/clear": {"relayBytes": 2048000},
+    "GET kuvo/bot-import/sources": {"relayBytes": 409600},
+    "POST kuvo/bot-import/preview": {"relayBytes": 409600},
+    "POST kuvo/bot-import/apply": {"relayBytes": 409600},
+    "GET kuvo/bot-import/run": {"relayBytes": 409600},
+    "GET kuvo/bot-import/run/events": {"relayBytes": 409600},
+    "POST kuvo/bot-import/run/retry": {"relayBytes": 409600},
+    "POST kuvo/bot-import/run/done": {"relayBytes": 409600},
+    "GET kuvo/bot-import/reminders": {"relayBytes": 409600},
+    "POST kuvo/bot-import/reminders/dismiss": {"relayBytes": 409600},
+    "GET kuvo/file/preview": {"relayBytes": 4194304},
+    "POST kuvo/agents/api/session/:id/edit-resend": {"relayBytes": 32768},
+    "GET kuvo/projects/remove": {"relayBytes": 2048000},
+    "GET kuvo/removal": {"relayBytes": 409600},
+    "POST kuvo/removal": {"relayBytes": 32768},
+    "GET kuvo/work-queue/preferences": {"relayBytes": 475136},
+    "PATCH kuvo/work-queue/preferences": {"relayBytes": 475136},
+    "POST kuvo/account/rentals/:id/export": {"relayBytes": 32768},
+    "GET kuvo/account/rentals/:id/export/file": {"relayBytes": "file"},
+    "POST kuvo/account/rentals/:id/export/saved": {"relayBytes": 32768},
+    "DELETE kuvo/account/rentals/:id/export": {"relayBytes": 32768},
+    "GET kuvo/marketplace/apps/:id/connections": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/sign-in-all": {"relayBytes": 409600},
+    "GET kuvo/marketplace/apps/:id/duplicates": {"relayBytes": 409600},
+    "POST kuvo/marketplace/skills/add-to-kuvo": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/sign-in": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/sign-in-again": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/try-again": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/sign-out": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/rename": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/turn-off": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/turn-on": {"relayBytes": 409600},
+    "GET kuvo/marketplace/turned/events": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/save-token": {"relayBytes": 409600},
+    "POST kuvo/marketplace/reminders/later": {"relayBytes": 409600},
+    "POST kuvo/marketplace/apps/:id/remove": {"relayBytes": 409600},
+    "POST kuvo/marketplace/look": {"relayBytes": 409600},
+    "POST kuvo/marketplace/look/add": {"relayBytes": 409600},
+    "POST kuvo/marketplace/look/stop": {"relayBytes": 409600},
+    "GET kuvo/marketplace/makers/:id": {"relayBytes": 409600},
+    "POST kuvo/vault/backup": {"relayBytes": 32768},
+    "GET kuvo/vault/backup/last": {"relayBytes": 409600},
+    "POST kuvo/vault/backup/open": {"relayBytes": 32768},
+    "POST kuvo/vault/backup/restore": {"relayBytes": 32768},
+    "POST kuvo/vault/backup/forget": {"relayBytes": 32768},
+    "POST kuvo/vault/import/read": {"relayBytes": 409600},
+    "POST kuvo/vault/import/add": {"relayBytes": 409600},
+    "POST kuvo/vault/import/forget": {"relayBytes": 409600},
+    "POST kuvo/vault/ssh-key/check": {"relayBytes": 32768},
+    "POST kuvo/marketplace/skill-chat": {"relayBytes": 409600},
+    "GET kuvo/marketplace/skill-import": {"relayBytes": 409600},
+    "POST kuvo/marketplace/skill-import": {"relayBytes": 409600},
     "GET kuvo/account/availability": {
+      "relayBytes": 409600,
       "area": "account"
     },
     "POST kuvo/account/signin/start": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "POST kuvo/account/signin/verify": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "GET kuvo/account/me": {
+      "relayBytes": 409600,
       "area": "account"
     },
     "GET kuvo/account/sessions": {
+      "relayBytes": 409600,
       "area": "account"
     },
     "DELETE kuvo/account/sessions/:id": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "POST kuvo/account/holds": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "GET kuvo/account/holds/:id": {
+      "relayBytes": 409600,
       "area": "account"
     },
     "DELETE kuvo/account/holds/:id": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "GET kuvo/account/subscriptions": {
+      "relayBytes": 409600,
       "area": "account"
     },
     "POST kuvo/account/subscriptions/:id/change": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "POST kuvo/account/subscriptions/:id/cancel": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "POST kuvo/account/billing/portal": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "GET kuvo/account/licence": {
+      "relayBytes": 409600,
       "area": "account"
     },
     "POST kuvo/account/licence/checkout": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "POST kuvo/account/waitlist": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "DELETE kuvo/account/waitlist": {
+      "relayBytes": 32768,
       "area": "account"
     },
     "GET kuvo/approval": {
+      "relayBytes": 409600,
       "area": "approval",
       "description": "This computer's approval: Full Access confirmed here, the default for new conversations, Auto's state."
     },
     "PATCH kuvo/approval": {
+      "relayBytes": 32768,
       "area": "approval",
       "description": "Confirms Full Access here (`fullAccess`), or lets your other computers start work here (`otherComputers`)."
     },
     "GET kuvo/sessions/:id/approval": {
+      "relayBytes": 409600,
       "area": "approval",
       "description": "A conversation's approval, what it comes to here now, and what it can be set to (a subagent: its parent's)."
     },
     "PUT kuvo/sessions/:id/approval": {
+      "relayBytes": 409600,
       "area": "approval",
       "description": "Sets a conversation's approval (`{approval}`); a subagent's is changed on the conversation that started it."
     },
     "GET kuvo/sessions/:id/decisions": {
+      "relayBytes": 409600,
       "area": "approval",
       "description": "Auto's reviewer's decisions in a conversation, the latest last, and whether Auto is paused there."
     },
     "POST kuvo/sessions/:id/decisions": {
+      "relayBytes": 409600,
       "area": "approval",
       "description": "`{approve: id}` runs one held back, once; `{revoke: id}` takes a folder back; `{resume}`; `{seen}`."
     },
     "GET kuvo/setup/outputs": {
+      "relayBytes": 2048000,
       "area": "artifacts",
       "description": "Outputs of the conversation and delegated sessions on this setup (`session`), or every output with the words in its path (`q`), or both; page with `before`. Each other computer is asked for its page as it is now (`outputs.pages`); nothing is copied ahead. With `outputs.kind`, optional `kind` (one of KIND; `picture` or `image` includes image downloads and filenames) filters before paging, newest first, with optional `limit` (up to 200). Computers without the feature contribute matching rows from their usual page. Known latest.size bytes carry latest.sizeWords."
     },
     "GET kuvo/setup/outputs/events": {
+      "relayBytes": 2048000,
       "area": "artifacts"
     },
     "GET kuvo/artifacts": {
+      "relayBytes": 409600,
       "area": "artifacts",
       "description": "A scope's things (one of `session=`, `bot=`, `group=`, `project=`), pinned first; page with `before`."
     },
     "GET kuvo/artifacts/timeline": {
+      "relayBytes": 409600,
       "area": "artifacts",
       "description": "Every version made in a scope, newest first, each with its thing; `by=<bot>` for one bot's."
     },
     "GET kuvo/artifacts/storage": {
+      "relayBytes": 409600,
       "area": "artifacts",
       "description": "What the copies of versions take on disk, how much older ones may, and whether free space is low."
     },
     "POST kuvo/artifacts/storage/clear": {
+      "relayBytes": 409600,
       "area": "artifacts",
       "description": "Clears older versions' copies (`{before?}`, seconds)."
     },
     "GET kuvo/artifacts/:id": {
+      "relayBytes": 409600,
       "area": "artifacts"
     },
     "POST kuvo/artifacts/:id/pin": {
+      "relayBytes": 409600,
       "area": "artifacts",
       "description": "Pins it for you, or not (`{pinned, note?}`)."
     },
     "POST kuvo/artifacts/:id/restore": {
+      "relayBytes": 409600,
       "area": "artifacts",
       "description": "Writes a version back to the file (`{version}`); what it replaced is kept as a version, to undo it."
     },
     "GET kuvo/artifacts/:id/versions/:n": {
+      "relayBytes": "file",
       "area": "artifacts",
       "description": "A version's bytes; 410 when it has no copy or was a deletion."
     },
     "GET kuvo/artifacts/:id/versions/:n/changes": {
+      "relayBytes": 4194304,
       "area": "artifacts",
       "description": "What a version changed since the one before (or `from=<m>`): words, lines, or a pair to show side by side."
     },
     "GET kuvo/asks": {
+      "relayBytes": 409600,
       "area": "asks",
       "description": "Live browser requests. The original group is named where a group turn asked; answer only the live page, not the conversation."
     },
     "GET kuvo/asks/events": {
+      "relayBytes": 409600,
       "area": "asks"
     },
     "POST kuvo/asks/:id": {
+      "relayBytes": 32768,
       "area": "asks",
       "description": "Answers one (`signIn`, `code`, `done`, `declined`); what's typed goes only to the page, never the agent."
     },
     "GET kuvo/bots": {
+      "relayBytes": 2048000,
       "area": "bots",
       "description": "Bots here and elsewhere made from an agent's card carry first, how their first work goes. They carry wakesWords and wakesShort when their next wake (wakes, seconds) is known; wakeChip and wakeScheduled are the conversation chip and its scheduled fallback when waking status is no longer fresh. Away rows also carry lastSeenWords and lastSeenShort. `lastReply` is a short plain-text subtitle when available and no urgent or offline status takes priority. Otherwise use `line` (or the job when absent), `mark` the mark beside it, and `modelWords` the model and effort of a bot here, left out until its computer knows the model's name (PROTOCOL.md, \"Words are the box's\")."
     },
     "GET kuvo/bots/events": {
+      "relayBytes": 2048000,
       "area": "bots"
     },
     "POST kuvo/free-model": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Puts Chief on a model that needs no account, one that learns nothing from what it's sent, with OpenCode installed for it where it isn't. Answers at once: how it goes is `free` in `primaryGuide` (`kuvo/bots`). `learns: true` takes one that may learn too, after `free` said there's no other. 409 where Chief isn't on this computer, or someone is signed in to an agent already."
     },
     "DELETE kuvo/free-model": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Calls that off, and OpenCode's install with it. `?install=keep` leaves the install to whoever else waits for it."
     },
     "PUT kuvo/pins/:id": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Pins a bot or a group chat on top of the sidebar, or moves it: in front of `before` (the id of another pinned one), or last. It counts on every computer of the setup. Answers the pins as `kuvo/bots` says them. Where nine are pinned already, 409 says so."
     },
     "DELETE kuvo/pins/:id": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Unpins a bot or a group chat on every computer of the setup. Answers the pins as `kuvo/bots` says them."
     },
     "POST kuvo/bots": {
+      "relayBytes": 2048000,
       "area": "bots",
       "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. With `startJob: true`, a nonempty explicit job starts the first turn once. firstMessage is null on delivery and holds the unsent draft otherwise. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits. A `model.variant` is the effort it's made at, and its first turn runs at: one of that model's own efforts, as PATCH's `effort` (else 400); none or \"\" is the model's own. With `bots.make.unnamed`: without a `name`, a template's bot has the template's, and any other is called after the start of its job and asked to name itself (an empty name is refused). A non-null `template` is a Marketplace bot id and uses the same installation path and access as Add Bot; a bot from the catalog starts in its own folder. With a `template`, `digest` is that template's as it was shown: changed since, it's a 409 and nothing is made."
     },
     "GET kuvo/bots/templates": {
+      "relayBytes": 409600,
       "area": "bots",
       "description": "What New Bot offers here: the same ready-made bots as Marketplace (id, name, job, instructions, and look, personality and wantsProject only when the catalog supplies them), plus personalities, looks, the starting model and projects. The templates list may be empty. A template's `digest` names it as it's shown, to send back when it's made."
     },
     "POST kuvo/bots/retell": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Tells each bot here what it is now (its instructions from the box's words), after they changed."
     },
     "GET kuvo/bots/:id/page": {
+      "relayBytes": 409600,
       "area": "bots",
       "description": "The bot’s page on its own computer. jobChanged is when its job last changed, where that’s known (it’s kept for 30 days); role is what Chief is for, which Kuvo gives it and nothing changes: its job is what the person added to that. With memory=apart its notes are left out: they have a read of their own. Without it (an app from before bots.memory), memory lists MEMORY.md and memory/*.md; a listed file’s label, where it has one, is its name to show, with the file’s beside it. Pass memoryFile with a listed title to select it. The editable row has action edit, its text in detail and its revision in meta. With work=short the work is what a page shows: the sessions under way and the latest, all being how many there are (the others are read a page at a time, from kuvo/work/background/:session/finished), and one row for its Work Queue items."
     },
     "GET kuvo/bots/:id/memory": {
+      "relayBytes": 409600,
       "area": "bots",
       "description": "A bot’s notes on its own computer: MEMORY.md first (always), then memory/*.md, the newest change first, each with its name, about two lines of what it says (summary where the note has one of its own, otherwise gist) and its file’s revision. Pass known with the list’s last revision and an unchanged list isn’t sent again. The texts come only when asked for, without the header agents keep on top of a note: texts=all, or text=<file> for each one; an answer carries as many as fit, so ask again for the rest."
     },
     "PUT kuvo/bots/:id/memory": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Saves one note, on the bot’s own computer: file, the revision it was written from, text, and summary where it has one. With base (what it said then), a change the bot made elsewhere in it meanwhile is kept too. Where both changed the same lines, 409 carries the note and its text as they are now, with the differing lines of each (theirs, yours); send it again with that revision to save yours. Gone says the bot removed it; an empty revision writes it again."
     },
     "DELETE kuvo/bots/:id/memory": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Removes one note, on the bot’s own computer: file, the revision it was read from, and id, which whoever asks chooses (8 to 64 letters, digits or -) and which puts it back; asking again with the same one does nothing more. Its file goes to the computer’s trash, and the list items of MEMORY.md that are only about it go with it. Gone says it wasn’t there any more. A note that changed since isn’t removed: 409 carries it as it is now. MEMORY.md can’t be removed (400)."
     },
     "POST kuvo/bots/:id/memory/restore": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Puts a removed note back, by the id it was removed with: its file as it was, and its items in MEMORY.md where they were, or as near as that can be told by now. 409 where a note of that name is there again; the removed one stays in the trash. A note is kept there for 30 days."
     },
     "PATCH kuvo/bots/:id": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409. With `bots.job-base`, jobDetails may come with jobBase, the job it was written from: what else changed in it since is kept too, and where both changed the same lines nothing is saved and 409 has the job as it is (text), what differs (theirs, yours) and the bot that changed it (by), where one did. Such an edit is never held for another computer."
     },
     "DELETE kuvo/bots/:id": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Deletes a bot: its conversation, wake-ups and folder (to the trash); one elsewhere is held for it (202); one moving to another computer is refused (409) until the move ends."
     },
     "POST kuvo/bots/:id/arrived": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Makes a bot a client just moved here this box's own: its folder, clock, rules and what it's told."
     },
     "POST kuvo/bots/:id/seen": {
+      "relayBytes": 32768,
       "area": "bots",
       "description": "Reads a bot's own conversation, never the sessions working for it. `visit`: how long ago you came to it (ms; not again while you stay): what ended before is then `earlier` in its Activity. `left`: how long ago you left it on this computer (ms), where that wasn't told."
     },
     "GET kuvo/computers/add/credentials": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The sign-ins and keys a new computer could take, from the main; send the ids picked as `credentials`."
     },
     "POST kuvo/computers/add/code": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "The desktop gets a single-use, 12-symbol setup code and a private ticket. The code expires after 15 minutes. Keep the page open to approve or deny the request."
     },
     "POST kuvo/computers/join": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Local app only. Check eligibility or resume a request (status), submit a short setup code (request), or dismiss a finished result (reset). Compare the waiting number on the issuing computer. Only joined confirms membership."
     },
     "POST kuvo/computers/add/pairing": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "With the private ticket, poll for the joining computer, then approve or deny that exact request."
     },
     "GET kuvo/computers/add": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Whether this box can add computers, else `why`; a member asks the main. `hosts` and `tries` are always empty: a client from before 0.8.0 reads them."
     },
     "GET kuvo/computers/add/events": {
+      "relayBytes": 409600,
       "area": "box"
     },
     "POST kuvo/update/retry": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Try Again on a row of the setup's update; with another computer's `key`, passed on to it by mail."
     },
     "POST kuvo/computers/joining/retry": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Try Again on a machine still joining (`joining`, by its `id`): its next try at once."
     },
     "GET kuvo/computers": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Your computers as one list, from any box: this one first, then its peers, with reach and actions. A known lastSeen (ms) has lastSeenWords and lastSeenShort; atWork rows have sinceWords and sinceShort when since is known. Drawn as they are: `setupUpdate.title` and `words`, where the update stands (no title: nothing to say); each row's `status` at its right (`tone`: `quiet`, with no words, `busy`, `away` or `plain`; any other is `plain`), `line` under its name, and `compatibilityNotice` where its Kuvo is older. `makeMain` is on each row that can be made the main computer now; the handover still checks it. An older box says none of these, so a client that reads no `line` works them out as before."
     },
     "GET kuvo/computers/events": {
+      "relayBytes": 409600,
       "area": "box"
     },
     "GET kuvo/computers/stale": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The one quiet line of a page showing a computer's data while it isn't answering: offline, updating or failed, with Try Again."
     },
     "PATCH kuvo/computers/:key": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Rename a computer; any member takes it, and the main saves the setup's accepted name."
     },
     "POST kuvo/vault/export": {
+      "relayBytes": 409600,
       "area": "vault",
       "description": "Authenticated local client only, after device authentication. Write unencrypted Bitwarden JSON to a new absolute path without overwriting an existing file. Returns count and exclusions (files, integration tokens, unavailable items), never values. Import reads the JSON back; grants and computer scope are chosen anew."
     },
     "GET kuvo/box/backups/status": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Backup health on this computer for a paired device: whether on, destination, last check, attention, and the computer's one backup row in words (`row`)."
     },
     "POST kuvo/box/backups/now": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Back up now: today's backup where there's none yet; with `start`, started at once where none is made today or the last try failed (`{started}`), from this computer's app or a paired device."
     },
     "DELETE kuvo/computers/:key": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Remove a computer from your setup (any member passes it on); Kuvo keeps running there on its own."
     },
     "POST kuvo/computers/:key/removal-plan": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "What unlinking or wiping that computer would move, export or leave behind, before you choose."
     },
     "POST kuvo/computers/:key/unlink": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Unlink it into a setup of its own, its sessions and bots kept there; resend the same `operation`."
     },
     "POST kuvo/computers/:key/unlink-and-wipe": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Unlink it and delete Kuvo's data there, after any move or export you chose (`prepare`)."
     },
     "POST kuvo/computers/:key/connect": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Reach an away peer again now; it's listed `connecting` for 20 seconds meanwhile."
     },
     "GET kuvo/info": {
+      "relayBytes": 2048000,
       "area": "box",
       "description": "What this box is and runs: kind, versions, features and compatibility; a client asks it first. `thisComputer`: this computer as its own app's first run names it, and the words while its Kuvo starts or if it couldn't. `sendingOffer`: what's offered on a message of yours on its way, before a list has it (as a listed one's `actions` and `shownIn`); `answerFailed`: what's said, before why, of an answer to an ask that didn't reach its box."
     },
     "GET kuvo/update": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "This box's own update: its version, the latest it knows, the step under way, why it can't update."
     },
     "POST kuvo/update": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Update Now / Check for Updates (`now: true`); on a member, its main checks for a release."
     },
     "POST kuvo/box/update": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Offer a signed release from a folder here (Kuvo's own); the box checks it, then takes it."
     },
     "GET kuvo/box/rehome": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "How moving this Mac's box out of the app's folder into a home of its own stands."
     },
     "POST kuvo/box/rehome": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Ask to move this Mac's box now or back, or hand over an earlier app's sign-ins (`signIns: true`)."
     },
     "GET kuvo/box/permissions": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "What macOS allows Kuvo Helper, the program this Mac's box runs under, each in words. `copy`, once one was asked for: what became of the copy of Kuvo Helper in Kuvo.app, which macOS lists for everyone on this Mac (docs/architecture/mac-permissions.md). It asked, or it couldn't: no app said where it is (`unregistered`), the app has none (`missing`), only you can read it (`private`), it isn't Kuvo Helper (`foreign`), or macOS didn't open it (`failed`, with macOS's own words in `why`)."
     },
     "POST kuvo/box/permissions": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Have Kuvo Helper ask macOS for one permission (`ask`), so its list in System Settings has it, or put one off (`later`, a client's Not Now), kept so every client agrees."
     },
     "GET kuvo/box/app": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "This computer's desktop app as its box knows it: where a Mac's is, whether it's open or updating; on Windows and Linux, how its update stands (`update`)."
     },
     "POST kuvo/box/app": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "The desktop app registers itself and its version with its computer's box. On Windows and Linux it says so (`version`, `process`) once its window is drawn, which proves a new version."
     },
     "POST kuvo/box/app/open": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Open this Mac's desktop app for an agent's browser call (from Kuvo's own processes)."
     },
     "POST kuvo/box/proof": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "This Mac's signed proof for one of your machines' vaults: for its key, or for one request."
     },
     "GET kuvo/box/serve": {
+      "relayBytes": 409600,
       "area": "box"
     },
     "GET kuvo/box/at-work": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "What's at work in Kuvo on this computer, as facts for Kuvo Helper's menu bar item. 503 while its saved Work Queue is opening, rather than an unconfirmed waiting count."
     },
     "GET kuvo/box/at-work/events": {
+      "relayBytes": 409600,
       "area": "box"
     },
     "GET kuvo/box/tray": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Whether this computer shows Kuvo in its tray or menu bar. Enabled by default."
     },
     "GET kuvo/box/tray/events": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The local tray setting now and as it changes, even while hidden."
     },
     "PUT kuvo/box/tray": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Show or hide Kuvo on this computer only. Running work continues."
     },
     "POST kuvo/box/stop": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Stop Kuvo on this computer until it's opened again; only from this computer, where its app can start it."
     },
     "POST kuvo/box/serve": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Say whether Kuvo wants the box's server kept running (`needed`); Kuvo itself only."
     },
     "GET kuvo/browser": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The browser agents use on this machine: missing, being set up, ready or failed."
     },
     "POST kuvo/browser": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Set up the pinned browser now (`now` skips a failure's wait; `repair` sets it up again)."
     },
     "GET kuvo/file": {
+      "relayBytes": "file",
       "area": "box",
       "description": "A file's bytes on this computer, by its full path, for a viewer."
     },
     "GET kuvo/file/info": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there. A known byte count (size) has sizeWords; no words for a missing file. A file of a worktree that's put away is read from what was kept; `open=1` brings the worktree back first, for a program that needs the file itself."
     },
     "GET kuvo/file/text": {
+      "relayBytes": 4194304,
       "area": "box",
       "description": "A file's text for a viewer, or `text: false` for one that isn't UTF-8 text."
     },
     "GET kuvo/phones": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The devices paired here (phones and desktop apps), `you` being the one asking."
     },
     "POST kuvo/phones/remove": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Remove a paired device; a member passes it to the main."
     },
     "POST kuvo/phones/pair": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "A one-use pairing link (ten minutes) from the main; a member answers 409 naming the main."
     },
     "POST kuvo/devices/pair": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Pair this computer's Kuvo desktop app as one of your devices; a member passes it to the main."
     },
     "DELETE kuvo/phones/pair": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "End a pairing link (`?token=`) before it's used."
     },
     "GET kuvo/setup": {
+      "relayBytes": 2048000,
       "area": "box",
       "description": "Your setup as this box says it: id, epoch, main computer, this box's role, every computer."
     },
     "POST kuvo/setup/handover": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Make another computer the main one; asked of any member, the target confirms the same epoch."
     },
     "GET kuvo/setup/events": {
+      "relayBytes": 2048000,
       "area": "box"
     },
     "POST kuvo/setup/judge": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Judge what an SSH probe found on a computer (free, ours, another setup's, older), and if it joins."
     },
     "POST kuvo/setup/attached": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Kuvo on this computer says it uses this box in place (said on its card from then on)."
     },
     "GET kuvo/first-jobs": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Three things to do first, found in your own projects on this computer and worded for the agents signed in now: changes not committed, a branch to merge, where you left off; and other ways to begin where fewer are found. It only reads, answers within a few seconds, and what it found stands for a minute."
     },
     "POST kuvo/setup/welcomed": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Set whether you've had the first run with this box (`false`: have it again)."
     },
     "GET kuvo/analytics": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The analytics switch, and whether this computer sends (docs/telemetry.md lists what). `noteDue`: the app shows the first-launch note now (not shown for the setup yet, analytics on, and this computer would send), then says so with `PUT` `noted`. `list`: where the note's link goes (what's sent, in plain words); `note`: its words, and how long it stays while looked at before it closes by itself (`closesAfterMs`; sharing stays on, `noted`)."
     },
     "PUT kuvo/analytics": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Turn analytics on or off for all your computers (off sends one last event, then nothing), or say the first-launch note was shown (`noted`), once for the setup: nothing is recorded before."
     },
     "GET kuvo/analytics/sent": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "What this computer sent lately."
     },
     "POST kuvo/analytics/events": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "The app's own events, sent from here; only the app's events on the published list are taken."
     },
     "GET kuvo/feedback": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The local app's private feedback draft and the version and OS sent with it, left out while they can't be read."
     },
     "POST kuvo/feedback": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Keep a local draft. Only send it to Kuvo when send is true, with the version and OS this computer has then where the draft has an environment. Reuse attempt for retries until the draft changes. States are saved, sent, unavailable, offline, uncertain, invalid and limited."
     },
     "GET kuvo/help": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The Help menu's links and what's new in each version, newest first. ?app= is the asking app's version. had is the version this computer had, where more than one came since. behind says which computers don't have this version yet. due is there while it's to be told by itself: page where things moved, else a note."
     },
     "POST kuvo/help/seen": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Claim what's due for this version (?app= as above): only the first to ask gets due back, and it isn't due again."
     },
     "GET kuvo/attention": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Whether a client is in use here, and how many notices are held for it."
     },
     "POST kuvo/attention": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "A client in use says so for `for` seconds (renewed, at most 60), so phone notices wait."
     },
     "POST kuvo/attention/notice": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "This Mac's app hands its box a notice for an ask from its panel's browser."
     },
     "GET kuvo/app-settings/events": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open, for the settings it keeps itself (light or dark, themes, text size, notifications). A line with say asks it to say them; one with wish, to make its changes in their order as its own controls would."
     },
     "POST kuvo/app-settings": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "The app's own settings as they are now (page: groups of rows, each a switch or a choice), said as it's asked, as they change, and after a wish (did: its id; refused: why it wasn't made). Agents read and change them through settings_read and settings_change, page app. 404 for an app that isn't following."
     },
     "GET kuvo/at-computer/app/events": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open: what it says of the person counts only while it is. Its one line has how long after the last input (ms) nobody counts as being there, and asks the app to say how it stands now."
     },
     "POST kuvo/at-computer/app": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Whether the person is at this computer, said by its app only when it changes: here, away (since, Unix ms; left as the session or the computer ends) or unknown (this system doesn't say). offset is the clock's seconds east of UTC. Away is answered once this computer's others were sent it, or after a moment (told: whether each that's there was), so it goes out before the computer sleeps. 404 for an app that isn't following."
     },
     "POST kuvo/attention/answered": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "This Mac's app says a request or ask was answered there, so its held notice never goes."
     },
     "GET kuvo/setup/notices/events": {
+      "relayBytes": 2048000,
       "area": "box",
       "description": "Recent notices for the whole setup. Owners and their original notice IDs stay stable. `bell` is the bell's own rows, newest first, worded; `hide=needsYou,finished,bots` leaves out what this device hides."
     },
     "GET kuvo/notices": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "What the box told lately (ten minutes), for clients to show as their own notifications."
     },
     "GET kuvo/notices/events": {
+      "relayBytes": 409600,
       "area": "box"
     },
     "GET kuvo/named": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "Who `@` can name: this box's bots and latest sessions, then those your other computers told of."
     },
     "POST kuvo/agents/api/kuvo/accounts": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "The plans whose sign-in ended and couldn't be renewed, until one works again. Manage a separate account in its own coding-agent folder."
     },
     "PATCH kuvo/agents/api/kuvo/accounts/:provider": {
+      "relayBytes": 32768,
       "area": "box"
     },
     "DELETE kuvo/agents/api/kuvo/accounts/:provider": {
+      "relayBytes": 32768,
       "area": "box"
     },
     "GET kuvo/accounts/ended": {
+      "relayBytes": 409600,
       "area": "box"
     },
     "POST kuvo/accounts/:provider/forget": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Disconnect a plan: this box's sign-ins and keys for it removed."
     },
     "GET kuvo/accounts/refreshable": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The providers Refresh Models can bring new models to."
     },
     "POST kuvo/accounts/:provider/refresh": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Refresh Models: the engine's lists made afresh without a restart; busy folders get them later."
     },
     "GET kuvo/accounts/credentials": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "This box's sign-ins, each with its plan, label and whether it's the one in use."
     },
     "GET kuvo/accounts/found": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "For the first launch: coding agents, opencode keys and shell keys found here (names only)."
     },
     "POST kuvo/accounts/found/use": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Copy an opencode key found here in as that plan's sign-in."
     },
     "POST kuvo/engine/start": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Start a machine's engine that an older Mac's Stop left down."
     },
     "POST kuvo/engine/restart": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Start this computer's engine over; what runs in it stops."
     },
     "GET kuvo/agents/api/kuvo/updates/notices": {
+      "relayBytes": 409600,
       "area": "box",
       "description": "The coding agents' update notices, the bridge's (PROTOCOL.md, \"Updates\")."
     },
     "DELETE kuvo/agents/api/kuvo/updates/notices/:id": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Dismiss one coding agent's update notice."
     },
     "POST kuvo/agents/start": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Try Again for the coding agents (PROTOCOL.md, \"The coding agents' state\"): the box's own route, among those it passes on to the bridge (`kuvo/agents/…`)."
     },
     "POST kuvo/shell/:id/stop": {
+      "relayBytes": 32768,
       "area": "box",
       "description": "Stop a command a session left running, the engine's or a coding agent's; 409, with why, for an agent's own task, which can't be stopped by itself."
     },
     "GET kuvo/browser/view": {
+      "relayBytes": 4194304,
       "area": "browser",
       "description": "The browser's live view, opened as a socket (101); 426 for a plain request."
     },
     "GET kuvo/browser/history": {
+      "relayBytes": 409600,
       "area": "browser",
       "description": "The sites the browser opened, most suggested first."
     },
     "DELETE kuvo/browser/history": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Clear the history, the keeper's notes not taken in yet too."
     },
     "DELETE kuvo/browser/history/:host": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Take one site out of the history, with its icon, until it's visited again."
     },
     "GET kuvo/browser/icons/:host": {
+      "relayBytes": 4194304,
       "area": "browser",
       "description": "A site's icon as its pages gave it, or 404."
     },
     "GET kuvo/browser/sites": {
+      "relayBytes": 409600,
       "area": "browser",
       "description": "The sites keeping cookies or storage in the browser, by registrable domain."
     },
     "DELETE kuvo/browser/sites": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Remove every site's data, signing the browser out of them."
     },
     "DELETE kuvo/browser/sites/:site": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Remove one site's data, signing the browser out of it."
     },
     "GET kuvo/browser/settings": {
+      "relayBytes": 409600,
       "area": "browser",
       "description": "Search engine, tidying agents' tabs, offering to save passwords, and the Never sites."
     },
     "PATCH kuvo/browser/settings": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Change any of those settings; `never` replaces the whole list."
     },
     "PUT kuvo/browser/settings/never/:host": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Add one host to the sites passwords are never saved for."
     },
     "DELETE kuvo/browser/settings/never/:host": {
+      "relayBytes": 32768,
       "area": "browser",
       "description": "Take one host off the Never list."
     },
     "POST kuvo/git/changes": {
+      "relayBytes": 4194304,
       "area": "changes",
       "description": "What changed in a folder's repository in a scope, as git's diff, for a client to show and parse."
     },
     "POST kuvo/git/changes/count": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "How much changed in a scope (files, lines added and removed), without the diff."
     },
     "GET kuvo/git/files": {
+      "relayBytes": 2048000,
       "area": "changes",
       "description": "A folder's changed files, grouped as a Changes panel shows them, with what each button does."
     },
     "GET kuvo/git/files/events": {
+      "relayBytes": 2048000,
       "area": "changes"
     },
     "POST kuvo/git/branches": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "The repository's branches for a branch menu, and where Merge into… would take a worktree's."
     },
     "POST kuvo/git/switch": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Switch the repository to a branch, or a new one (`create`), uncommitted changes coming along."
     },
     "POST kuvo/git/status": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Whether anything in the folder's repository isn't committed."
     },
     "POST kuvo/git/stage": {
+      "relayBytes": 409600,
       "area": "changes"
     },
     "POST kuvo/git/unstage": {
+      "relayBytes": 409600,
       "area": "changes"
     },
     "POST kuvo/git/discard": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Throw a file's changes away (a new file to the Trash); 409 if it changed since its `stamp`."
     },
     "GET kuvo/git/show": {
+      "relayBytes": 4194304,
       "area": "changes",
       "description": "A file as git keeps it (`object`: `HEAD:path` or `:path`), for a picture's old side."
     },
     "POST kuvo/git/commit": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Commit what's staged (or everything), pushing if asked; 422 `committed` when only the push failed."
     },
     "POST kuvo/git/push": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Push what the folder's branch has to its remote."
     },
     "POST kuvo/git/merge": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Merge into…: a worktree's branch taken back into its base; 409 when it would conflict."
     },
     "POST kuvo/git/pull-request": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Create Pull Request: made with `gh` where it can be, else the host's page to make it on."
     },
     "POST kuvo/git/pull-request/draft": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Create Pull Request's confirmation: branch, base, title and description from the commits."
     },
     "POST kuvo/git/commit-diff": {
+      "relayBytes": 4194304,
       "area": "changes",
       "description": "What a commit would take, cut short, for writing its message (`prompt`: what a model is asked)."
     },
     "POST kuvo/git/settings/move": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Hand a Mac's Settings › Git to this box once, kept where it has none of its own yet."
     },
     "GET kuvo/git/backups": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "A repository's branch backups, taken as agents' turns start and end, newest first."
     },
     "POST kuvo/git/backups/restore": {
+      "relayBytes": 409600,
       "area": "changes",
       "description": "Take a branch backup back: branches, stashes, and the repository itself if its `.git` went."
     },
     "GET kuvo/agents/api/kuvo/auto": {
+      "relayBytes": 409600,
       "area": "custom-auto"
     },
     "POST kuvo/agents/api/kuvo/auto": {
+      "relayBytes": 32768,
       "area": "custom-auto"
     },
     "PUT kuvo/agents/api/kuvo/auto/:id": {
+      "relayBytes": 32768,
       "area": "custom-auto"
     },
     "DELETE kuvo/agents/api/kuvo/auto/:id": {
+      "relayBytes": 32768,
       "area": "custom-auto"
     },
     "PUT kuvo/agents/api/kuvo/auto/order": {
+      "relayBytes": 32768,
       "area": "custom-auto"
     },
     "DELETE kuvo/agents/api/kuvo/auto/limits": {
+      "relayBytes": 32768,
       "area": "custom-auto"
     },
     "GET kuvo/group_chats": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Merged summaries in display order, with each computer’s freshness and omissions. The host is fixed even if the leader moves."
     },
     "GET kuvo/group_chats/stream": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "NDJSON list snapshots. Start with a full list, then replace by sequence. Resubscribe on gaps."
     },
     "GET kuvo/group_chats/candidates": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Visible candidates and eligibility from the directory. Checking, unavailable and older computers are explicit."
     },
     "GET kuvo/group_chats/:id": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Pass host and optional after (exclusive public message sequence) in the query. Page through messages while more is true."
     },
     "GET kuvo/group_chats/:id/events": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "NDJSON detail with host and optional after. Begin with a snapshot. Merge rows by message sequence, retain them on updates without a page and resnapshot on a stream sequence gap."
     },
     "POST kuvo/group_chats": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Create on the selected leader’s host with optional existing members. The group chat waits for the first user message."
     },
     "POST kuvo/group_chats/:id/send": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Publish user text and ordered picker mentions, with where something was pasted in it (`pasted`, UTF-8 byte offsets). The first accepted message sets the purpose and goes to the leader."
     },
     "POST kuvo/group_chats/:id/stop": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Stop even while waiting or recording. A pending receipt does not confirm a stop."
     },
     "POST kuvo/group_chats/:id/viewed": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Advance the user’s read cursor through a displayed message sequence."
     },
     "POST kuvo/group_chats/:id/answer": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Answer one of the detail’s `asks` by its ID: a question with `text`, handing out the work with `yes`. `yes: false` leaves it as it is. The first answer counts, and a later one is refused."
     },
     "POST kuvo/group_chats/:id/go-on": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Go on without the member the detail’s `waiting` names, by that wait’s ID. One that’s over meanwhile changes nothing."
     },
     "POST kuvo/group_chats/:id/lead": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Make one of `leaders` the leader, with the wait’s ID where the chat waits for the present one."
     },
     "GET kuvo/group_chats/:id/actions": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "What its menu offers beside its pin (`?host=`), with each one's words and what's asked first. `held`: why none of it can be done now, as while its computer is away."
     },
     "POST kuvo/group_chats/:id/rename": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Name it. Its leader’s plans don’t name it any more. Refused while its computer is away."
     },
     "POST kuvo/group_chats/:id/delete": {
+      "relayBytes": 409600,
       "area": "group_chats",
       "description": "Stop it, and delete its messages and results. Work already handed out goes on, and its members keep their conversations. Refused while its computer is away."
     },
     "GET kuvo/integrations": {
+      "relayBytes": 409600,
       "area": "integrations",
       "description": "Every integration this box offers, in the page's order, with how each one added here is doing."
     },
     "POST kuvo/integrations/:id": {
+      "relayBytes": 32768,
       "area": "integrations",
       "description": "Adds it, as Connect does (`{keys?}`; those not given stay as kept here); added again, rewrites it."
     },
     "DELETE kuvo/integrations/:id": {
+      "relayBytes": 32768,
       "area": "integrations",
       "description": "Removes it, as Remove… does: it, its sign-in, what its server kept and its keys."
     },
     "GET kuvo/setup/library/events": {
+      "relayBytes": 2048000,
       "area": "library",
       "description": "The Library on the line: kept copies of every computer's part, filtered on the box; away rows keep `seen`. Same worded fields as GET kuvo/library, refreshed at their time boundary while followed."
     },
     "GET kuvo/library": {
+      "relayBytes": 2048000,
       "area": "library",
       "description": "The newest 1,000 items across your computers, each with its computer (`source`, `kind`, `q`, `hidden`). Each item has atWords and atShort beside at (seconds), and size and sizeWords when its file size is known."
     },
     "GET kuvo/library/:id": {
+      "relayBytes": 409600,
       "area": "library",
       "description": "One item; `computer=<key>` for one on another computer, asked by mail. Same atWords, atShort and known size/sizeWords as the list."
     },
     "GET kuvo/library/:id/file": {
+      "relayBytes": "file",
       "area": "library",
       "description": "An item's bytes (the Library copy for saved images; 410 when unavailable)."
     },
     "GET kuvo/library/:id/thumbnail": {
+      "relayBytes": 4194304,
       "area": "library",
       "description": "A PNG thumbnail, or the picture as it is; 404 for none."
     },
     "POST kuvo/library/:id/hide": {
+      "relayBytes": 409600,
       "area": "library",
       "description": "Removes an item from the Library (`{hidden}`; false puts it back); unreferenced Library image copies are released."
     },
     "GET kuvo/line": {
+      "relayBytes": 4096,
       "area": "line",
       "description": "The one stream: a hello, then numbered topic lines, refusals, gaps and heartbeats."
     },
     "POST kuvo/line/watch": {
+      "relayBytes": 32768,
       "area": "line",
       "description": "Change an open line's topics; 404 with `fresh` means open the line again with every topic."
     },
     "GET kuvo/machines": {
+      "relayBytes": 409600,
       "area": "mac",
       "description": "This Mac's machines as Settings › Machines lists them, with the app closed too."
     },
     "GET kuvo/hosts": {
+      "relayBytes": 409600,
       "area": "mac",
       "description": "Your machines' relay addresses, for phones to reach them directly while the Mac is closed."
     },
     "DELETE kuvo/hosts/:machine": {
+      "relayBytes": 32768,
       "area": "mac",
       "description": "Forget a machine this Mac removed, so phones are no longer given it."
     },
     "GET kuvo/marketplace": {
+      "relayBytes": 2048000,
       "area": "marketplace",
       "description": "Browse: three ordered areas (apps, agents, skills; agents is titled Bots) and computer choices (`q`, `category`, `added=true` and `missing=true` for apps; legacy `origin`). `missing=true` keeps the integrations still to sign in on some computer; the apps area offers it as the `not-signed-in` filter with its count, left out while none is missing. Apps rows: `kind: \"web\" | \"local\"`, `added`, `category` (empty for custom); local rows also carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id. Custom links carry `address` (HTTP(S) origin only). Agents rows carry `look` (`{color, shape, face}`) where the catalog gives the bot one. With a category or Added filter, `filteredLine` and `filteredCount` describe the results; category counts follow Added. The agents area is left out while the catalog is being checked and it would list nothing: loading, not empty (`readAgainIn`). Its `here.problem` says why the last check failed where no bots are known. `connection` is the live state on the current computer (web) or owning computer (local). `marketplace.integrations` indicates unified rows; computer.integrations indicates a local integration can be installed there. Older boxes omit these fields. An integration that isn't added and every bot carry a `digest`, sent back to add it. `page.catalogLate`: Kuvo's list couldn't be checked, or wasn't signed, so what's offered is the last good one."
     },
     "POST kuvo/marketplace/refresh": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Reads the public catalog index again; the last good copy stays if it doesn't validate."
     },
     "GET kuvo/marketplace/tokens": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Each added integration's credential (a token or a sign-in) where a computer keeps one in its own vault: one entry per integration per computer, this computer's first. `refused` where the service refused it; `logo` where it has a picture. An away computer's aren't known, so aren't listed. Never a credential itself. The Vault lists them, managed in Integrations."
     },
     "POST kuvo/marketplace/apps/custom": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Adds your own integration: {input, title?, computer?, headers?: map(string), environment?: map(string), codemode?, check?}. With check:true, detects kind \"web\" (explicit HTTPS link) or \"local\", returns ready, title, id, nameTaken and URL or computer/server without installing. Authorization uses {env:NAME}, optionally preceded by its scheme; no file references in headers. Add returns id, kind and optional signIn / signInError on a web link. Legacy {title,url,id?,summary?,auth?} also works."
     },
     "GET kuvo/marketplace/apps/:id": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "An app's details and its actions' words. With ?computer=<key>, the sheet as opened for that computer's sign-in (its row in the Vault): that row has focus:true, and nothing is picked (no pick, no ticks, no sign-in-all), so every row offers its own actions. A box before it ignores the parameter: its sheet ticks as from Integrations."
     },
     "GET kuvo/marketplace/apps/:id/logo": {
+      "relayBytes": 4194304,
       "area": "marketplace"
     },
     "POST kuvo/marketplace/apps/:id/add": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Adds a catalog app across the setup. `digest`: its card's, which names the entry as it was shown; where the list has another one by now nothing is added, and the 409 carries its card as it is (`app`). One sent without it, by an app from before, is added as the list has it."
     },
     "DELETE kuvo/marketplace/apps/:id": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Removes a setup-wide app, or a local integration by its opaque local:<computer-key>:<server> ID."
     },
     "POST kuvo/marketplace/apps/:id/connect": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Connects it here: `{token}` for a token server, else an OAuth flow to open (202: `attempt`, `opens`)."
     },
     "POST kuvo/marketplace/apps/:id/disconnect": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Removes this computer's credentials for the app."
     },
     "GET kuvo/marketplace/apps/:id/status": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "How an OAuth connect (`attempt=`) stands."
     },
     "POST kuvo/marketplace/apps/:id/cancel": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Gives up on an OAuth connect (`{attempt}`)."
     },
     "POST kuvo/marketplace/apps/:id/finish": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Finishes an OAuth connect from another computer with the full callback address and its `attempt`."
     },
     "GET kuvo/marketplace/agents/:id": {
+      "relayBytes": 409600,
       "area": "marketplace"
     },
     "GET kuvo/marketplace/agents/:id/options": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "What adding a bot on a computer (`computer=<key>`) offers: models, accounts, missing apps, routines."
     },
     "POST kuvo/marketplace/agents/:id/add": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Adds the ready-made bot on the chosen computer, with its skills, scope and routines; the same `request` on a retry. It uses the catalog's name, job, look and personality unless overridden in the request. `digest`: its details', which names the bot and its skills as they were shown; another one by now is a 409. An app from before sends none."
     },
     "POST kuvo/marketplace/skills/create": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Makes a skill of your own (`{name, description, instructions}`)."
     },
     "POST kuvo/marketplace/skills/preview": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Reads a skill to install (a folder, a GitHub link, or a repository path) and shows its exact files. Where GitHub takes no more requests for a while, it refuses with `reason: \"githubLimit\"` and `until` (milliseconds): say the time in the person’s own clock and ask again then. `reason: \"githubUnreached\"`: GitHub didn’t answer."
     },
     "POST kuvo/marketplace/skills/install": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Installs exactly the bytes a preview showed (`{preview, was?}`)."
     },
     "POST kuvo/marketplace/skills/restore": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Restores a skill from Recently Deleted (`{id}`) and lifts its setup-wide removal."
     },
     "POST kuvo/marketplace/skills/places": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Adds a folder to Other Places, where this computer finds skills (`{place}`)."
     },
     "DELETE kuvo/marketplace/skills/places": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Removes one of Other Places (`{index}`)."
     },
     "POST kuvo/marketplace/skills/:id/enabled": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Turns a skill on or off on this computer (`{on}`)."
     },
     "GET kuvo/marketplace/skills/:id": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "A skill's details, its actions, and an opaque `revision` for edits and removal. `detail`: where it is, for one on this computer only (`Only on <computer>`) or a shared one this computer keeps its own version of; `status` (`{words, tone}`): which computer has a different skill by its name."
     },
     "POST kuvo/marketplace/skills/:id/add": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Installs a catalog skill (`{version, revision, was?}`)."
     },
     "POST kuvo/marketplace/skills/:id/update-preview": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Previews an installed GitHub skill's update, to install with the previous revision. `current: true`: nothing is newer. It refuses as `POST kuvo/marketplace/skills/preview` does."
     },
     "PATCH kuvo/marketplace/skills/:id": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Edits an authored or folder skill (`{description, instructions, was}`)."
     },
     "DELETE kuvo/marketplace/skills/:id": {
+      "relayBytes": 409600,
       "area": "marketplace",
       "description": "Removes an installed skill setup-wide (`{was}`); each computer moves its folder to Recently Deleted."
     },
     "POST kuvo/sessions/:id/send": {
+      "relayBytes": 409600,
       "area": "messages",
       "description": "Send a message into a session; to an owner elsewhere it's saved here and answered 202. (The engine's answer, or its coding agents' bridge's, as it gave it.)"
     },
     "POST kuvo/messages/parts": {
+      "relayBytes": 32768,
       "area": "messages",
       "description": "The parts of messages from before parts were kept (`texts`, at most 500)."
     },
     "GET kuvo/folders": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "The folders in one of this computer's folders, to choose one from (`files=1`: its files too)."
     },
     "POST kuvo/folders": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Make a new folder: `name` in the folder `in` (`folders.new`; a name with a separator, `.` or `..` is refused), or at its full `path`. One already there is refused (409)."
     },
     "GET kuvo/folders/suggested": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Folders worth starting in here: those agents worked in first, newest first, then repositories."
     },
     "GET kuvo/folders/tree": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Every file under a folder, for a project's file filter and \"@\" (`dated=1`: when each changed)."
     },
     "GET kuvo/files/find": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "The files under a folder that what's typed finds, best first, and the web address it reads as."
     },
     "GET kuvo/plugins/search": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "npm packages a search finds, for plugins the engine can load."
     },
     "GET kuvo/programs": {
+      "relayBytes": 2048000,
       "area": "misc",
       "description": "Whether this computer has the program an MCP server's command names, found as the engine finds it."
     },
     "POST kuvo/providers/models": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "The models a provider of your own lists at its address, asked from this computer."
     },
     "POST kuvo/sign-in/return": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Load a sign-in's return address on the computer it's for, so the sign-in finishes there."
     },
     "GET kuvo/sign-in/methods": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "The ways to sign in to an account, in the order a client offers them. An account signed in to through others (OpenCode, through its providers) has none of its own: `choices` are the accounts to sign in to, searched first, each then by its own ways."
     },
     "GET kuvo/sign-in/accounts": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Every account the engine or the coding agents list, how it stands and what can be done now."
     },
     "GET kuvo/accounts/catalog": {
+      "relayBytes": 2048000,
       "area": "misc",
       "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. ahead=1 lists OpenCode's providers also where it isn't installed yet, as a release knows them, each signed out. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
     },
     "POST kuvo/sign-in/action": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Complete or cancel a sign-in, add a key, or connect credentials the computer already has. A key added with an `attempt` (`key_…`, the client's own) is cancelled by that name until it's saved."
     },
     "GET kuvo/sign-in/status": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "How a started sign-in is going, and what a client says once it ended without signing in."
     },
     "POST kuvo/sign-in/start": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Start signing in by one of an account's ways: its page, code and how it ends."
     },
     "POST kuvo/agents/api/integration/:provider/connect/oauth": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "The native sign-in for a coding-agent account."
     },
     "GET kuvo/agents/api/integration/:provider/connect/oauth/:attempt": {
+      "relayBytes": 409600,
       "area": "misc"
     },
     "POST kuvo/agents/api/integration/:provider/connect/oauth/:attempt/complete": {
+      "relayBytes": 32768,
       "area": "misc"
     },
     "DELETE kuvo/agents/api/integration/:provider/connect/oauth/:attempt": {
+      "relayBytes": 32768,
       "area": "misc"
     },
     "POST kuvo/agents/api/integration/:provider/connect/key": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "A key added to a coding-agent account. `attempt` (`key_…`, the client's own): cancelled by that name, as a sign-in is, until it's saved."
     },
     "POST kuvo/agents/api/integration/:provider/disconnect": {
+      "relayBytes": 32768,
       "area": "misc"
     },
     "GET kuvo/agents/api/integration": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Settings › Accounts' rows: every coding-agent account here (`fresh=1`: asked anew), or one, each with its sign-in, its program's version and update, and its ways in (agent-accounts.md). For a coding-agent sign-in, metadata.accountName is the box's whole display name (agent, current plan when known, login or label); metadata.plan is present only for a current plan reading. metadata.accountShortName is the same name without the agent, for places already marked with the agent. Clients draw the offered name rather than constructing names from labels."
     },
     "GET kuvo/agents/api/integration/:provider": {
+      "relayBytes": 409600,
       "area": "misc"
     },
     "POST kuvo/agents/api/integration/:provider/install": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal. The install is the box's: it goes on when the asker stops waiting, asking again joins it, and the agent's row says how it stands (`metadata.programInstall`: `state` `installing`, with `step` `again` on its second try after one that got stuck or lost the connection; or `failed` with its `message`, `reason` (`noConnection`, `stalled`, `noRoom`, `damaged`, `installer`; none: only its message says) and `details`: how to install it by hand and what its installer printed). It has no time limit: it ends once nothing has moved for a while. `join=1` only waits for the one under way. `cancelled`: it was given up."
     },
     "DELETE kuvo/agents/api/integration/:provider/install": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "The install under way given up, answered once its installer has stopped."
     },
     "GET kuvo/agents/api/event": {
+      "relayBytes": 272768,
       "area": "misc",
       "description": "The coding agents' events (`text/event-stream`). A reader can select one session with session=<id>, request checked text endings and tool changes with changes=append on that session, or follow only the model list with models=1. Without these options the feed carries all turns, programs and account changes. See PROTOCOL.md for data.stepGroups and session.activity.updated."
     },
     "POST kuvo/agents/check-updates": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Ask for the newest version of an agent (`provider`; none: every agent here), answered as it starts (`metadata.updateCheck` says how it goes)."
     },
     "POST kuvo/agents/early-versions": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "An agent's early versions on this computer (`provider`; one whose row has `metadata.earlyVersions`): `do` takes the newest early one (`get`): a copy of Kuvo's own, which every conversation there then runs on, while the program installed on the computer stays as it is. `back` returns to that one, where it stays also while the agents get early versions (`agentUpdates`). Answered as it starts."
     },
     "POST kuvo/agents/api/kuvo/updates": {
+      "relayBytes": 32768,
       "area": "misc",
       "description": "Updating the agents' programs, answered as it starts (`metadata.programUpdate` says how it goes): Update All, or one account's program; and how one went, seen (`at`), for every client."
     },
     "POST kuvo/agents/api/kuvo/updates/:provider": {
+      "relayBytes": 32768,
       "area": "misc"
     },
     "DELETE kuvo/agents/api/kuvo/updates/:provider": {
+      "relayBytes": 32768,
       "area": "misc"
     },
     "GET kuvo/setup/search": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Searches reachable computers when asked and names computers whose search could not run, and those that haven't read all their conversations yet (`incompleteComputers`): asked again in a moment, they may find more."
     },
     "GET kuvo/setup/find": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Work Queue items by number, title and what they say, from this computer's own copy: nothing is asked of another computer. Without words, the items waiting for you, and those `ids` name."
     },
     "GET kuvo/search": {
+      "relayBytes": 409600,
       "area": "misc",
       "description": "Sessions whose conversation has the words searched for, the latest first. `incomplete`: not all conversations were read yet, so a search in a moment may find more."
     },
     "GET kuvo/moves": {
+      "relayBytes": 409600,
       "area": "moves",
       "description": "Moves under way here, conversations listed here that don't live here (`away`), and recent ones."
     },
     "GET kuvo/moves/events": {
+      "relayBytes": 409600,
       "area": "moves"
     },
     "GET kuvo/moves/places": {
+      "relayBytes": 409600,
       "area": "moves",
       "description": "Your other computers a bot, chat or group chat could move to now, with why not, and what stays here."
     },
     "GET kuvo/moves/receipt": {
+      "relayBytes": 409600,
       "area": "moves",
       "description": "How a move begun with `receipt: true` stands (`?id=`): moving, done or failed; kept 90 days."
     },
     "POST kuvo/moves": {
+      "relayBytes": 32768,
       "area": "moves",
       "description": "Move it to another computer: answers once it ends, or at once (202) with `receipt: true`."
     },
     "GET kuvo/sessions/:session/notes": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "A session's text notes as their owner has them: the active note ids, revision and choices."
     },
     "GET kuvo/sessions/:session/notes/:note": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "One note's text, revision, open choices and whether it was deleted."
     },
     "PATCH kuvo/sessions/:session/notes/:note": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "Create or edit a note against the revision read (an offline edit); 202: saved here."
     },
     "DELETE kuvo/sessions/:session/notes/:note": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "Delete a note at a known revision; its id is never used again."
     },
     "GET kuvo/data/edits": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "The owner's view of a record for offline editing: fields, revision, choices, deleted."
     },
     "POST kuvo/data/edits": {
+      "relayBytes": 32768,
       "area": "ownership",
       "description": "Propose an edit against `baseRevision`, changed fields only; 202: saved here, poll its receipt."
     },
     "GET kuvo/data/edits/outbox": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "Edits pending on this box, with text recoverable after a restart."
     },
     "GET kuvo/data/edits/:operation": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "An edit's receipt (committed, choice, deleted, refresh, pending) and its recoverable text."
     },
     "GET kuvo/data/owner": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "Who owns a record, and this box's last observation of it (received, absent, never received)."
     },
     "POST kuvo/data/messages": {
+      "relayBytes": 32768,
       "area": "ownership",
       "description": "Send to a conversation whose owner is elsewhere: saved here before 202, delivered by its owner."
     },
     "GET kuvo/data/messages/:operation": {
+      "relayBytes": 409600,
       "area": "ownership",
       "description": "A message receipt kept on this box: pending, committed (`acceptedAt`) or interrupted."
     },
     "GET kuvo/personalities": {
+      "relayBytes": 2048000,
       "area": "personalities",
       "description": "The personalities you made, on the computer asked (Kuvo's own presets aren't listed)."
     },
     "GET kuvo/personalities/events": {
+      "relayBytes": 2048000,
       "area": "personalities"
     },
     "POST kuvo/personalities": {
+      "relayBytes": 2048000,
       "area": "personalities",
       "description": "Makes one (`{name, description}`, id `custom.<uuid>`)."
     },
     "GET kuvo/personalities/document": {
+      "relayBytes": 2048000,
       "area": "personalities",
       "description": "The library whole, as the box keeps and signs it; only for the app beside the box (`x-kuvo-from: app`)."
     },
     "POST kuvo/personalities/take": {
+      "relayBytes": 2048000,
       "area": "personalities",
       "description": "Meets another computer's copy (`{document}`) with this one's; app only; answers the ids that changed here."
     },
     "PATCH kuvo/personalities/:id": {
+      "relayBytes": 2048000,
       "area": "personalities"
     },
     "DELETE kuvo/personalities/:id": {
+      "relayBytes": 2048000,
       "area": "personalities",
       "description": "Removes one you made; kept as removed so no other copy brings it back."
     },
     "GET kuvo/projects": {
+      "relayBytes": 2048000,
       "area": "projects"
     },
     "GET kuvo/projects/events": {
+      "relayBytes": 2048000,
       "area": "projects"
     },
     "PUT kuvo/projects": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "Add a project or change one (its name, other folders, Run command)."
     },
     "DELETE kuvo/projects": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "Remove Project: off the list, its sessions archived, its settings kept. Removed: how many of its sessions were archived, and which (each client's lists hide them at once). (A project with sessions that couldn't be archived stays, and says how many were and weren't.)"
     },
     "GET kuvo/sandbox": {
+      "relayBytes": 409600,
       "area": "sandbox",
       "description": "Whether agents' commands here run in the sandbox, why not, and what a client offers to put it right."
     },
     "POST kuvo/sandbox/check": {
+      "relayBytes": 32768,
       "area": "sandbox",
       "description": "Sets the sandbox up and checks it again now; answers the state."
     },
     "POST kuvo/sandbox/restart": {
+      "relayBytes": 32768,
       "area": "sandbox",
       "description": "Answers its ask to restart agents started before it was on (`{restart}`: true restarts them, false not)."
     },
     "GET kuvo/sandbox/asks": {
+      "relayBytes": 409600,
       "area": "sandbox",
       "description": "Commands agents ask to run outside the sandbox, and how Auto's reviewer took up folder asks."
     },
     "GET kuvo/sandbox/asks/events": {
+      "relayBytes": 409600,
       "area": "sandbox"
     },
     "POST kuvo/sandbox/asks/:id": {
+      "relayBytes": 32768,
       "area": "sandbox",
       "description": "Answers one (`{answer: once | always | no}`); `always` without the ask's `always` counts as once."
     },
     "GET kuvo/sandbox/allowed": {
+      "relayBytes": 409600,
       "area": "sandbox",
       "description": "Also Allowed: the folders a project's, a bot's or the chats' commands may write in the sandbox."
     },
     "POST kuvo/sandbox/allowed": {
+      "relayBytes": 32768,
       "area": "sandbox",
       "description": "Adds a folder to Also Allowed (at most 8 a project; never home, system or Kuvo folders, or secrets)."
     },
     "DELETE kuvo/sandbox/allowed/:id": {
+      "relayBytes": 32768,
       "area": "sandbox"
     },
     "GET kuvo/sandbox/tools": {
+      "relayBytes": 409600,
       "area": "sandbox",
       "description": "The agents' `sandbox_ask` tool, for a tool server to list (only while the sandbox is on)."
     },
     "POST kuvo/sandbox/tools": {
+      "relayBytes": 32768,
       "area": "sandbox",
       "description": "Runs a `sandbox_ask` call (`{session, name, arguments}`), only while that conversation is making it."
     },
     "POST kuvo/sandbox/stopped": {
+      "relayBytes": 32768,
       "area": "sandbox",
       "description": "From the engine's plugin: a command the sandbox stopped; in Auto its reviewer may run it again outside."
     },
     "GET kuvo/agents/api/session/:id/message": {
+      "relayBytes": 12409600,
       "area": "sessions",
       "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups`, a group other pages cut keyed and counted whole (PROTOCOL.md, “Words are the box's”); none from an older box. `?cursor=find&find=<words>` answers where the conversation says them, and `?around=<id>` the page round one message (`conversation_find.rs`)."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
+      "relayBytes": 32768,
       "area": "sessions"
     },
     "POST kuvo/agents/api/session/:id/interrupt": {
+      "relayBytes": 32768,
       "area": "sessions"
     },
     "DELETE kuvo/agents/api/session/:id/background": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Stop what a coding-agent conversation left running besides its turn: the commands its agent left running."
     },
     "DELETE kuvo/agents/api/shell/:id": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Stop one command a coding agent runs (the bars over the composer): one its turn waits on stops that turn."
     },
     "GET kuvo/agents/api/shell/:id/output": {
+      "relayBytes": 184096,
       "area": "sessions",
       "description": "What one printed, from byte `cursor` on (`limit` bytes at most); only its end is kept, so what's asked from before that comes from where it begins."
     },
     "GET kuvo/agents/api/session/active": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The coding-agent conversations with a run under way now, each with its `turn` and what it's doing (`activity`) (`release-switch`: and the turns that follow an engine model through this bridge)."
     },
     "PATCH kuvo/agents/api/session/:id/summarize": {
+      "relayBytes": 32768,
       "description": "Save a conversation's own automatic summary limit on its owning computer. value is text in thousands of tokens (250, 250k or 250000); empty follows its Settings row. Returns the refreshed conversation header, including summarize (text control with value, placeholder, suffix, source, line, can, canFollow, followTitle and effective tokens or null). Changes apply on the next turn."
     },
     "GET kuvo/agents/api/session/:id": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "A coding-agent conversation as clients read it: how full its context is, its model's window (`context=0`: as saved, without asking its agent) and where it's summarized."
     },
     "POST kuvo/agents/api/session/:id/model": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "A coding-agent conversation's model (with its effort as `variant`): a turn under way goes on on it once the step it's at is done."
     },
     "POST kuvo/agents/api/session/:id/agent": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "A coding-agent conversation's mode (`build`, `plan`, an agent of yours) from its next message."
     },
     "POST kuvo/agents/api/session/:id/compact": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Summarize a coding-agent conversation now, or once its turn ends (`waiting`)."
     },
     "GET kuvo/agents/api/session/:id/permission": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "POST kuvo/agents/api/session/:id/permission/:request/reply": {
+      "relayBytes": 32768,
       "area": "sessions"
     },
     "GET kuvo/agents/api/session/:id/form": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "POST kuvo/agents/api/session/:id/form/:request/reply": {
+      "relayBytes": 32768,
       "area": "sessions"
     },
     "DELETE kuvo/agents/api/session/:id/form/:request": {
+      "relayBytes": 32768,
       "area": "sessions"
     },
     "POST kuvo/sessions/:id/agents": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Carry a conversation on with the coding agents, as picking one of their models does."
     },
     "POST kuvo/sessions/:id/folders": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Give a conversation its project's other folders as a client opens it."
     },
     "POST kuvo/sessions/:id/move": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Move a conversation into a project, given its folders; one at work moves at its next step."
     },
     "POST kuvo/sessions/deletes": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Delete All's question for several sessions, in the box's words; then DELETE each. `each: true` adds each one as it was read (`each`, by id), and counts only those still here: the `was` to send back as it is in its DELETE, when it or a side chat of its was last `used` (left out where that isn't known), and whether it's `pinned`."
     },
     "GET kuvo/sessions/:id/actions": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "What a session's menu offers now, each with any confirm in the box's words; `held` while it moves."
     },
     "POST kuvo/sessions/:id/archive": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Archive or bring back (`archived`); with `was`, refused (409) if it changed since it was read."
     },
     "POST kuvo/sessions/:id/pin": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Pin or unpin (`pinned`); with `was`, refused (409) if it changed since it was read."
     },
     "POST kuvo/sessions/:id/read": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Read up to where its last turn ended, as a client opens it, wherever it lives on this box; `read` false where there was nothing new. What it asks still waits on you."
     },
     "POST kuvo/sessions/:id/rename": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "DELETE kuvo/sessions/:id": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting. `named` (its menu's `confirm.named`, or in `was`) says exactly what of its worktree the question named: only that, unchanged, goes for good; without it, or once anything there changed, the worktree is put away and kept for a week."
     },
     "POST kuvo/sessions": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Start a session here, with a task or empty for your first message; Runs on asks the chosen box. `side`: a conversation's id, to start a side chat beside it (PROTOCOL.md, \"Side chats\")."
     },
     "POST kuvo/agent-tools": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Answer one of Kuvo's own agent tools for a conversation; tool servers only pass calls on."
     },
     "GET kuvo/sessions/queues/events": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Every session here whose queue is paused or holds something, now and at each change."
     },
     "GET kuvo/sessions/glance": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "Each session's branch, pull request, account and since when it waits on you (`?sessions=`, ≤200)."
     },
     "POST kuvo/sessions/read": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Mark All as Read: every conversation and group chat on this box marked read. Computers with sessions.read.project accept ?project=<local directory key>; group chats aren't filed under projects. Do not send a scope to older computers."
     },
     "GET kuvo/sessions/glance/events": {
+      "relayBytes": 2048000,
       "area": "sessions"
     },
     "GET kuvo/sessions/list": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "This box's sessions as every client's lists go by them: facts, projects, Needs you. Each subagent's row says `atWork`: whether it's at work by the box's one rule, the Subagents tab's (a background helper, or its own turn while what started it works; never a command it left running)."
     },
     "GET kuvo/sessions/list/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "The list now, then a line as anything changes; `since` resumes from a line's `at`."
     },
     "GET kuvo/sessions/:id/sides": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The conversation's side chats, the latest first: each a session of its own (`session`), its `title` (\"Side chat\" until it has one), whether it's at work, and whether it's `archived` (put away: a client brings back the tabs of those that aren't). They're listed only here, never in the session lists' rows a sidebar shows (there they're `hidden`, with `sideOf`)."
     },
     "GET kuvo/sessions/:id/sides/events": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The conversation's side chats now, then again as they change."
     },
     "GET kuvo/sessions/page": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "A list as far as \"Show more\"'s cursor goes, in the order it shows: a project's, or Chats or Pinned (`project` is `chats` or `pinned`). With `bots=only` (`sessions.by-bots`), only the sessions bots started there, on any of your computers."
     },
     "GET kuvo/sessions/:session/location": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Where a session lives, from this box's kept lists: a runtime here, or the computer it's on. Before reporting it missing, check the setup member named by optional `computer` (its key)."
     },
     "GET kuvo/sessions/:session/open": {
+      "relayBytes": 12409600,
       "area": "sessions",
       "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first; with `since`, only what changed since the `page` an answer named, with optional `heard` to reuse checked text and tool blocks after a turn: PROTOCOL.md, “Reading its page again”), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Where the owning computer runs its session (`place`, `running`, the `turn` under way and what it's doing, `activity`), read through this box."
     },
     "GET kuvo/peer-session/:computer/:session/session": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "A session on another computer, as its owner has it, read through this box."
     },
     "GET kuvo/peer-session/:computer/:session/messages": {
+      "relayBytes": 12409600,
       "area": "sessions",
       "description": "A page of a session's messages from its owning computer (the usual message query)."
     },
     "GET kuvo/peer-session/:computer/:session/events": {
+      "relayBytes": 272768,
       "area": "sessions",
       "description": "A session's live events from its owning computer, through this box. With changes=append a supporting owner sends checked text endings and tool changes."
     },
     "GET kuvo/peer-session/:computer/:session/asks": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "What a session on another computer asks you; answer on the owner's own routes."
     },
     "GET kuvo/peer-session/:computer/:session/asks/events": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "GET kuvo/peer-session/:computer/:session/suggestion/events": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The next prompt suggested in a session on another computer, from its owner. Following it never wakes that computer."
     },
     "GET kuvo/peer-session/:computer/:session/queue": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "A session's queue from its owning computer; queue actions go to the owner's routes."
     },
     "GET kuvo/peer-session/:computer/:session/queue/events": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "GET kuvo/data/messages/:operation/events": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Follow a message receipt kept on this box, as `GET kuvo/data/messages/:operation` says it."
     },
     "POST kuvo/sessions/:id/delivery": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Leave a composer draft with this box to deliver to its owner (`?computer=`), once per id. Saved before the answer: from then on the box retries it, and the client offers it again only if this request was never answered."
     },
     "GET kuvo/sessions/:id/delivery": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The drafts still waiting at this box to reach the conversation's owner."
     },
     "GET kuvo/sessions/:id/delivery/events": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The owner's queue plus drafts waiting here; `deliveryLine` says what still waits here, steady across retries: not sent yet until a try went without an answer."
     },
     "DELETE kuvo/sessions/:id/delivery/:message": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Take back a draft still waiting here; a `receipt` makes the removal replayable. A try out to its conversation is waited for before the answer."
     },
     "POST kuvo/sessions/:id/delivery/:message/steer": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Have a draft still waiting here go to its owner as a steer."
     },
     "POST kuvo/sessions/:id/delivery/:message/ack": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Clear a removed draft's recovery copy once the client restored it (`receipt`)."
     },
     "GET kuvo/sessions/:id/delivery/:message/edit": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Edit a draft still waiting here in its place (`queue.edit`, as the queue's own edit): 404 once it reached its conversation's queue (edited there) or went to the agent (`delivered`)."
     },
     "POST kuvo/sessions/:id/delivery/:message/edit": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "POST kuvo/sessions/:id/delivery/:message/now": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Have a draft still waiting here go to its owner as Send Now."
     },
     "GET kuvo/setup/sessions/list/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "The session list merged across your computers, in `kuvo/sessions/list`'s shape; with `changes=rows`, a line without `full: true` has only the sessions changed. With `sessions.sub-sessions`, a session's row lists its sub-sessions (`subSessions`): its subagents, side chats, and the sessions and reviews it started. With `started=under`, a session another started in the same list is left out of the projects' lists and `chats` (PROTOCOL.md, “A session's sub-sessions”). With `bots=apart` too (`sessions.by-bots`), those bots started are left out as well, and counted (`byBots`); an unread one of theirs says `byBot`. A row’s `agent` is the coding agent it runs on."
     },
     "GET kuvo/setup/sessions/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "Every computer's sessions and projects as rows naming their computer, whole each time."
     },
     "GET kuvo/setup/waiting/counts": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "What waits on you across the setup, as one total of sessions, bots and Work Queue items. 503 while the first counts are still being read."
     },
     "GET kuvo/setup/waiting/counts/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "The waiting counts as they change; 503 until there is a confirmed first count."
     },
     "GET kuvo/setup/waiting/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "Every computer's sessions waiting on you, each with its oldest ask in the box's words."
     },
     "GET kuvo/setup/queues/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "Every computer's paused or holding queues, with the actions each row offers."
     },
     "GET kuvo/setup/runs-on/events": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "Runs on: each computer a new session can start on, with its models and coding agents."
     },
     "GET kuvo/waiting": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "How many things wait on you in each area on this box (sessions, bots, Work Queue), for badges. 503 while the saved Work Queue is still opening."
     },
     "GET kuvo/waiting/events": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "GET kuvo/sessions/models": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "Each session's model, whether it runs, and the composer's refusal and action, in the box's words. Optional provider is the resolved mark key, not the account or raw provider ID."
     },
     "GET kuvo/models/offered": {
+      "relayBytes": 2048000,
       "area": "sessions",
       "description": "The models a picker offers here, in order, and the one a new session starts on. Providers with the same group.id sit together under group.name, each with its own group.heading above its models. A coding-agent provider offers account.name (whole name) and account.shortName (without the agent, for account switches and search rows already showing the agent). `unavailable` entries whose models are only the agent's usual aliases carry a `state` code (`notRead`, `reading`, `timedOut`, `unreadable`) for why. `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
     },
     "GET kuvo/models/starred": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Your starred models, kept by the box so every picker shows the same stars."
     },
     "POST kuvo/models/starred": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Star or unstar one model (`starred: true|false`), setup-wide: a member passes it to the main."
     },
     "GET kuvo/models/look": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The line under each list of models: when its agent was last asked, and what the last look or update says."
     },
     "POST kuvo/models/look": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Ask the agent of a list (`provider`; none: every agent signed in here) for its models and its newest version, answered as it starts; `model.updated` says it ended."
     },
     "POST kuvo/models/speed": {
+      "relayBytes": 32768,
       "area": "sessions",
       "description": "Pick the speed a provider's turns run at on this box (`speed`: a speed's id, null for Standard)."
     },
     "GET kuvo/sessions/:id/queue": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "A session's queue: paused, held, what waits on the box; `?items=1` adds every message in order. Each message says where it's drawn (`shownIn`) and what's offered on it (`actions`), and the queue what's said over it (`bar`), each for a running conversation and an idle one (PROTOCOL.md, “The queue”); none from a box before #5616."
     },
     "GET kuvo/sessions/:id/queue/events": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "GET kuvo/sessions/:id/asks": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The cards over a conversation’s composer, oldest first. A question with `posted` true leaves the agent free to work. The answer goes to it as a message. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617. An `other` card with `proposal` is something an agent proposes (a skill, a setting, a bot) for the person to approve: what changes, as things are now."
     },
     "GET kuvo/sessions/:id/asks/events": {
+      "relayBytes": 409600,
       "area": "sessions"
     },
     "GET kuvo/sessions/:id/suggestion/events": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "The next prompt suggested for what the agent last said to the person, or none, as it comes and goes. It stays while other turns run, until the person writes or the agent says something new to them. One is made only while somebody follows this, once for each thing said, by the model picked in Settings. `id` stays the same for the same suggestion."
     },
     "POST kuvo/sessions/:id/asks/:ask": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, texts the person changed as `edited` by key (`<row id>/<key>` for a row's), and the ids of the rows they left in as `picked` (all, without it); `field` on a refusal is the text it's about. `answer: again` opens one that was turned down; `answer: undo` takes back what an agent did at once, or says no to what it offered, by the ID its step carries (`changed`); `answer: show` puts that offer on a card."
     },
     "GET kuvo/sessions/:id/mentions": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Suggestions for @ (`for=agents`), ranked by the box. Use `new` as the id before the first message. A bot can include its id and look. Older clients can still request `for=files`."
     },
     "POST kuvo/sessions/:id/stop": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Stop: hold and pause the queue, then stop the run; `items` holds sends still on their way. `turn` names the turn it's for: once another has begun, that one goes on and only the queue is held. Without it, whatever runs is stopped."
     },
     "POST kuvo/sessions/:id/queue/hold": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Hold and pause the queue without stopping the run (before an undo or a move)."
     },
     "POST kuvo/sessions/:id/queue/reorder": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Move a waiting message before or after another (`item`, `anchor`, `before`)."
     },
     "POST kuvo/sessions/:id/queue/resume": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Unpause the queue; the next message goes now."
     },
     "POST kuvo/sessions/:id/queue/:item/now": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Send Now: unpause, send this message, and stop the run under way to go on with it."
     },
     "POST kuvo/sessions/:id/queue/:item/steer": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Steer: unpause and hand this message to the run under way at its next step."
     },
     "POST kuvo/sessions/:id/queue/add": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Add a message to the queue (Undo puts one back with `before`); it waits on the box while paused."
     },
     "GET kuvo/sessions/:id/queue/:item/edit": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Edit a waiting message in its place: opened with its words and files and the revision a save names; saved with `words` (and `files`) only while it's still at that revision. Its place, id and way stay; one handed to the agent meanwhile is never sent again (404 `delivered`)."
     },
     "POST kuvo/sessions/:id/queue/:item/edit": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Save a waiting message's words in its place, from the revision it was opened at. One still being handed to the agent from this box's paused queue is waited for (a bounded while) before the box says it's busy. Refused because it went, was taken back or was changed meanwhile, `note` is what to say beside the change still held."
     },
     "POST kuvo/sessions/:id/queue/:item/edit/cancel": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Let an open edit go without saving: the original goes on as it waited, queued in its place."
     },
     "POST kuvo/sessions/:id/queue/:item/edit/renew": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Renew the lease of an open edit, so its message stays held while the editor is still there (`held: false` once it isn't held any more)."
     },
     "POST kuvo/sessions/:id/queue/:item/ack": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Clear a removal's recovery copy (`receipt`) once the client has used it."
     },
     "DELETE kuvo/sessions/:id/queue/:item": {
+      "relayBytes": 409600,
       "area": "sessions",
       "description": "Take a waiting message away, whole, for Edit or Undo; `?receipt=` makes it replayable. One still being handed to the agent from this box's paused queue, or still arriving (`arriving=1`), is waited for (a bounded while) before the box says so."
     },
     "GET kuvo/settings": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "The box's settings sections, in order, for a sidebar; with `?q=words`, what's found on them."
     },
     "GET kuvo/settings/tabs/:tab": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "A Settings snapshot in section order. Independent reads fill their places as they finish. Older computers can return timedOut for a pending section. retryAfter is milliseconds for a client without streaming."
     },
     "GET kuvo/settings/tabs/:tab/events": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "NDJSON whole-tab replacements, starting with the current answer. With ?lines=1 on overview, firstLine alone replaces the first section’s line (empty clears it, sections is empty). Storage and agent program versions fill their existing rows in later replacements."
     },
     "GET kuvo/settings/:section": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "A section's page of rows; a client draws each row by its `kind` alone. Accounts, Models and Usage have described pages on boxes with settings.tabs. The Models rows give their display label in `words` (including the thinking level for the new-session model when selected); `value` is the selected choice ID. Older clients may still use the raw routes."
     },
     "GET kuvo/settings/:section/events": {
+      "relayBytes": 2048000,
       "area": "settings-pages"
     },
     "PATCH kuvo/settings/:section": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "Changes one row (`{row, value, was}`); 409 with the page as it is now when the row changed since."
     },
     "POST kuvo/settings/:section/:row/:action": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "Does a row's action (`{was, values?}`: its form's values, or a flow's `code`); 409 with the page as it is now when it changed since. `was` is the form's own revision, else the row's; the kinds in a list's Add… menu (and an empty list's first steps) aren't held to it. Send action.was where present."
     },
     "POST kuvo/settings/:section/:row/:action/check": {
+      "relayBytes": 2048000,
       "area": "settings-pages",
       "description": "Checks a form's values as they're typed, changing nothing; secrets are sent only as `•`s. A `was` that's old gets 409 with the page as it is now, as its action does."
     },
     "GET kuvo/config": {
+      "relayBytes": 2048000,
       "area": "settings",
       "description": "This computer's own engine settings, the whole document; each computer keeps its own."
     },
     "PATCH kuvo/config": {
+      "relayBytes": 2048000,
       "area": "settings",
       "description": "Changes some settings (`{changes: [{path, value, was?}]}`); a stale `was` is a 409: read again."
     },
     "POST kuvo/config/apply": {
+      "relayBytes": 409600,
       "area": "settings",
       "description": "Also Apply: another computer's changes made here too, as this one names its own; `dry` changes nothing."
     },
     "POST kuvo/config/change-sets": {
+      "relayBytes": 409600,
       "area": "settings",
       "description": "Keeps the changes named by `PATCH kuvo/config`'s receipts as one change set for Also Apply elsewhere."
     },
     "GET kuvo/config/apply/:plan": {
+      "relayBytes": 409600,
       "area": "settings",
       "description": "How an Also Apply plan went."
     },
     "GET kuvo/keys": {
+      "relayBytes": 409600,
       "area": "settings",
       "description": "The names of this computer's integrations' keys (`KUVO_KEY_…`); set a key before adding what names it."
     },
     "GET kuvo/keys/:name": {
+      "relayBytes": 409600,
       "area": "settings"
     },
     "PUT kuvo/keys/:name": {
+      "relayBytes": 32768,
       "area": "settings"
     },
     "DELETE kuvo/keys/:name": {
+      "relayBytes": 32768,
       "area": "settings"
     },
     "GET kuvo/claude-code": {
+      "relayBytes": 409600,
       "area": "settings",
       "description": "Claude Code's agents here (`~/.claude/agents`) to bring over: import by writing `settings` at `path`."
     },
     "GET kuvo/skills": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "This computer's skills folder, the folders in it, and which skills came from GitHub."
     },
     "GET kuvo/skills/:name": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "A skill's SKILL.md, by its folder's name."
     },
     "PUT kuvo/skills/:name": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "Writes a skill's SKILL.md (`{text, new?, was?}`); a `was` that no longer matches is a 409."
     },
     "DELETE kuvo/skills/:name": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "Puts a skill's folder in Recently Deleted for 30 days (`{was?}`)."
     },
     "GET kuvo/skill-trash": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "Recently Deleted, newest first, with when each goes."
     },
     "POST kuvo/skill-trash/:id/restore": {
+      "relayBytes": 32768,
       "area": "skills",
       "description": "Brings a skill back whole under its name; 409 when a skill has that name now."
     },
     "GET kuvo/skill-library": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "The well-known skill collections on GitHub, which the box reaches for every client."
     },
     "POST kuvo/skill-library/install": {
+      "relayBytes": 32768,
       "area": "skills",
       "description": "Installs a skill from GitHub (`{repository, path}`) under its folder's name."
     },
     "GET kuvo/skill-library/:owner/:name": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "A GitHub repository's skills, each with what its SKILL.md says it is."
     },
     "GET kuvo/skill-library/:owner/:name/about": {
+      "relayBytes": 409600,
       "area": "skills",
       "description": "What one skill's SKILL.md says it is (`path=`)."
     },
     "POST kuvo/sessions/:id/draft": {
+      "relayBytes": 409600,
       "area": "typed",
       "description": "Send what's typed in the composer, once per `id`; the box checks the model or sends it back."
     },
     "POST kuvo/sessions/:id/submit": {
+      "relayBytes": 409600,
       "area": "typed",
       "description": "The same send through another computer, kept as a submission whose outcome can be recovered."
     },
     "GET kuvo/sessions/:id/submissions": {
+      "relayBytes": 409600,
       "area": "typed",
       "description": "A conversation's submissions and their outcomes, for a send whose answer was lost."
     },
     "GET kuvo/sessions/:id/submissions/:submission": {
+      "relayBytes": 409600,
       "area": "typed",
       "description": "One submission's outcome."
     },
     "GET kuvo/sessions/:id/typed": {
+      "relayBytes": 409600,
       "area": "typed",
       "description": "For 0.7.x clients: nothing is offered after \"/\" (Kuvo has no typed keywords)."
     },
     "POST kuvo/sessions/:id/typed": {
+      "relayBytes": 409600,
       "area": "typed",
       "description": "For 0.7.x clients: what a typed text means; the client then sends the message itself."
     },
     "GET kuvo/vault": {
+      "relayBytes": 409600,
       "area": "vault",
       "description": "Everything a Vault page shows: its state, its items without their values, and its grants."
     },
     "POST kuvo/vault/items": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Adds an item (`{kind, name, values, …}`); names are unique; a sign-in needs a site; a file is at most 700 KB. `who` (`vault.run`): a list of `{bot}`, `{project}`, `{bots: true}`, `{everyone: true}` that may use it on its own (`[]`: only you); without it, My Bots."
     },
     "PATCH kuvo/vault/items/:id": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Changes an item; a value `null` takes it away. Settings sends `expectedChanged` to refuse an edit if the item’s `changed` stamp has moved (409). Forwarding that edit requires `vault.holder-conditional` on the computer keeping it. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
     },
     "DELETE kuvo/vault/items/:id": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Removes an item, with its values and grants. With ?holder=1, an item only another computer keeps is removed by that computer, and 503 with words, nothing removed, while it isn't answering; without it, the item leaves the list and that computer lets go of it when it's back."
     },
     "GET kuvo/vault/items/:id/values": {
+      "relayBytes": 409600,
       "area": "vault",
       "description": "An item's values, for Show on a client (noted `shown`); never answered to an agent."
     },
     "POST kuvo/vault/items/:id/same": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Whether the supplied fields match the saved values, without showing them."
     },
     "GET kuvo/vault/grants": {
+      "relayBytes": 409600,
       "area": "vault",
       "description": "Who may use which item, and how (on its own, or asking you each time)."
     },
     "POST kuvo/vault/grants": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Grants an item (`{item, who, how}`); `how: null` takes the grant away."
     },
     "GET kuvo/vault/activity": {
+      "relayBytes": 2048000,
       "area": "vault",
       "description": "What happened with the vault, newest first, never a value; `mine` marks what the asking client did."
     },
     "POST kuvo/vault/pause": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Pauses or resumes agents' use (`{paused, bot?}`): everyone's, or one bot's or conversation's."
     },
     "POST kuvo/vault/key": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "The machine vault's unlock key, for a client to keep; makes the vault if there's none. 409 on a Mac."
     },
     "POST kuvo/vault/unlock": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Unlocks a machine's vault after a restart (`{key}`); 403 for a key that isn't this vault's."
     },
     "GET kuvo/vault/asks": {
+      "relayBytes": 409600,
       "area": "vault",
       "description": "What agents wait on you for: to use an item they may only use by asking, or one they need. A bot’s request stays here until answered or withdrawn; detached means its originating tool is no longer waiting."
     },
     "GET kuvo/vault/asks/events": {
+      "relayBytes": 409600,
       "area": "vault"
     },
     "POST kuvo/vault/asks/:id": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Answers one (`{answer: once | always | no, item?}`); A bot’s unanswered request survives the calling turn and computer restart. A later answer goes to its conversation; a command is not replayed automatically. A request to save is answered with `reserveSave`, then `saved`, under a `ticket` (409 with `saveConflict` where its name is taken); the value never comes here."
     },
     "GET kuvo/vault/tools": {
+      "relayBytes": 409600,
       "area": "vault",
       "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_withdraw`, `vault_run`, `vault_ask_to_save`), for a tool server to list."
     },
     "POST kuvo/vault/tools": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Runs an agent's vault tool call (`{name, arguments, session}`), only while that conversation is making it; `vault_run`'s answer has its values hidden."
     },
     "POST kuvo/vault/fill": {
+      "relayBytes": 32768,
       "area": "vault",
       "description": "Values for the browser's own process to fill, only on an https page of the item's sites, under its grants."
     },
     "GET kuvo/wakes": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "Every conversation here with wake-ups or watches: its soonest, and its wake-ups, watches and pause. Known next, due (seconds) have corresponding Words and Short fields."
     },
     "GET kuvo/wakes/events": {
+      "relayBytes": 2048000,
       "area": "wakes"
     },
     "GET kuvo/wakes/:session": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "A conversation's schedule: wakes have dueWords and dueShort; watches have nextWords and nextShort when next is known (seconds), and `waits` while their check may not run: `words` say why, and `allow` is what to ask the person before they let it run."
     },
     "GET kuvo/wakes/:session/events": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "A whole page with ages by default. On kuvo/line, changes=fields asks for raw times and field changes after the first page. Pass since to resume a retained revision."
     },
     "POST kuvo/wakes/:session": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "Add a wake-up (`due`, `note`, `every?`), at least a minute away."
     },
     "POST kuvo/wakes/:session/watch": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "Make a watch: a shell `check` run every so often, and a `note` for when its output changes. Refused (409) where the conversation asks before commands."
     },
     "POST kuvo/wakes/:session/allow": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "The person lets a watch that waits for them (`waits.allow`) run its check: `watch` (its letters) and the `check` they were shown. Only their apps and computers."
     },
     "POST kuvo/wakes/:session/pause": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "Pause or let go of a conversation's wake-ups (`paused`), or hold them as archiving does. The person's apps and computers: an agent pauses a bot with `bot_change`."
     },
     "POST kuvo/wakes/:session/cancel": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "Cancel one wake-up (`wake`) or watch (`watch`)."
     },
     "POST kuvo/wakes/:session/now": {
+      "relayBytes": 2048000,
       "area": "wakes",
       "description": "Send one wake-up now; a repeating one still comes back at its time."
     },
     "GET kuvo/work-queue": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `ownerFilters`: who to filter by, each once (you, bots, coding agents), their ids taken by `owners=`; a bot's are also the items its sessions worked on. `empty`: what it says when it lists nothing; `counts.badge`: how many changed since it was last opened here. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
     },
     "POST kuvo/work-queue/seen": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "The Work Queue opened on this computer: its count (`counts.badge`) starts again from now."
     },
     "GET kuvo/work-queue/events": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "The Work Queue as it changes; 503 until the saved queue is ready to read."
     },
     "GET api/integration/github-work-queue": {
+      "relayBytes": 409600,
       "area": "work-queue",
       "description": "The provider API carried through the coding agents' bridge for Work Queue GitHub sign-in."
     },
     "POST api/integration/github-work-queue/connect/oauth": {
+      "relayBytes": 32768,
       "area": "work-queue"
     },
     "GET api/integration/github-work-queue/connect/oauth/:attempt": {
+      "relayBytes": 409600,
       "area": "work-queue"
     },
     "DELETE api/integration/github-work-queue/connect/oauth/:attempt": {
+      "relayBytes": 32768,
       "area": "work-queue"
     },
     "GET kuvo/work-queue/tools": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "The agents' `queue_…` tools (MCP definitions) and their instructions, for a tool server to list."
     },
     "POST kuvo/work-queue/tools": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Runs an agent's `queue_…` call (`{name, arguments, session}`), only while that session is making it."
     },
     "GET kuvo/work-queue/refs": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "What each ref names (`refs=243,12`: a `#n`, an id or a `gh:` issue), for chips; null for one unknown."
     },
     "POST kuvo/work-queue/refs": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Refs as a list (`{refs}`), or `{text}` → the `#n` mentions in a description (UTF-16 ranges)."
     },
     "GET kuvo/work-queue/labels": {
+      "relayBytes": 475136,
       "area": "work-queue"
     },
     "POST kuvo/work-queue/labels": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Adds (`{add, color?}`), changes (`{change, name?, color?}`) or removes (`{remove}`) a label."
     },
     "POST kuvo/work-queue/labels/restore": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Restores saved label definitions with their ids through the main computer (`{library, force?}`)."
     },
     "GET kuvo/work-queue/labels/restore": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Previews a label restore without saving it; answered by the main computer."
     },
     "POST kuvo/work-queue/items": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Adds an item; send a client operation id (`x-kuvo-operation`) and reuse it on a retry."
     },
     "POST kuvo/work-queue/import": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Imports items from Markdown backlog files on the box (`{owner, files}`), keeping their numbers where free."
     },
     "GET kuvo/work-queue/items/:item": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button. Timestamps on stamps, notes, events, activity, handed and files have atWords and atShort; files have sizeWords beside raw size. `wordsChangeAt`: when the first of those ages next changes (ms), to read the item again then while it's open."
     },
     "GET kuvo/work-queue/items/:item/files/:name": {
+      "relayBytes": "file",
       "area": "work-queue",
       "description": "An item's file; one on another computer comes from there, 4 MB at most, else 413."
     },
     "PATCH kuvo/work-queue/items/:item": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Changes only what's sent; one kept on another computer is changed there by its box. With work-queue.notes.edit, send one of {noteEdit:{id,text}} or {noteDelete:{id}}, by the note id from GET. Only clients may use the route; the user can edit or delete any note. Do not combine with other changes or a base revision."
     },
     "POST kuvo/work-queue/items/:item/restore": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Brings a deleted item back (kept 30 days)."
     },
     "DELETE kuvo/work-queue/items/:item": {
+      "relayBytes": 475136,
       "area": "work-queue",
       "description": "Deletes an item (kept 30 days); one on its way to another computer has its hand-off called off."
     },
     "GET kuvo/work": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "A bot's work (`?bot=`): its sessions latest first (of those that ended, the latest 60; `ended` counts them all), the asks it answered, today's counts, its limits. Session and Activity rows carry optional provider, the resolved mark key."
     },
     "GET kuvo/work/events": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "`{changed: {<bot>: ms}}` as each bot's work changes; read that bot's work again when it moves."
     },
     "GET kuvo/work/background": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "What still runs for each session besides its own turn: commands, subagents, tasks."
     },
     "GET kuvo/work/background/events": {
+      "relayBytes": 2048000,
       "area": "work"
     },
     "GET kuvo/work/background/:session": {
+      "relayBytes": 249856,
       "area": "work",
       "description": "Activity's one feed for a conversation: each command it left running, each session at work under it (a bot's too), its bot's ended sessions (`finished`, as `kuvo/work?bot=` lists them, each with its `group`: `failed` where you haven't looked since, `new` since you last looked at the bot, or `earlier`; the 60 that ended last, those that failed longer ago ahead of them, `activity.line.count` counting all and `activity.endedSinceVisit` the `new` ones), and `atWork`: anything at work for it besides its own turn (a command listed here, or a subagent the Subagents tab lists at work that isn't waiting on you). Subagent and Activity rows carry optional provider, the resolved mark key. `activity.words` is the heading over its sessions (not its subagents), in pieces drawn one right after the other: each its `text`, `short` where there's little room, and `attention` where it waits on you (never cut); empty with none at work, absent from an older box."
     },
     "GET kuvo/work/background/:session/events": {
+      "relayBytes": 249856,
       "area": "work",
       "description": "A whole page with ages by default. On kuvo/line, changes=fields asks for raw times and field changes after the first page. Pass since to resume a retained revision."
     },
     "GET kuvo/work/background/:session/finished": {
+      "relayBytes": 249856,
       "area": "work",
       "description": "The next 60 of a bot's ended sessions, after the last one a client has (`before=<ended ms>.<session>`), as `finished` lists them; `find`: only those with these words in their titles. `more`: there are others after these."
     },
     "GET kuvo/work/background/:session/commands/:id/output": {
+      "relayBytes": 184096,
       "area": "work",
       "description": "The end of a command's output (24,000 bytes), read where it runs; `cut` when there was more."
     },
     "GET kuvo/work/background/:session/commands/:id/output/events": {
+      "relayBytes": 184096,
       "area": "work",
       "description": "That output as it grows or its state changes, read about once a second while followed."
     },
     "GET kuvo/work/subagents/:session": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100; `line.count` counts all). Each optionally carries provider, its resolved mark key. Active since and done started/ended (ms) have corresponding Words and Short fields. `words` is the heading over them and `rowWords` the one row that stands for them all, in pieces as Activity's `words`; absent from an older box."
     },
     "GET kuvo/work/subagents/:session/events": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "A whole page with ages by default. On kuvo/line, changes=fields asks for raw times and field changes after the first page. Pass since to resume a retained revision."
     },
     "GET kuvo/work/subagents/:session/done": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "The next 100 of a conversation's subagents that are done, after the last one a client has (`before=<ended ms>.<session>`). `more`: there are others after these."
     },
     "POST kuvo/bots/:id/stop-all": {
+      "relayBytes": 32768,
       "area": "work",
       "description": "Stop All for a bot: every session of its work that's working, and its own turn."
     },
     "GET kuvo/work/oversight": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "What bots just did to their own sessions (started, told, read, answered, stopped, finished)."
     },
     "GET kuvo/work/oversight/events": {
+      "relayBytes": 2048000,
       "area": "work"
     },
     "GET kuvo/work/asks": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "What agents ask before they act (make or clone a project, use a limit reset), waiting on you."
     },
     "GET kuvo/work/asks/events": {
+      "relayBytes": 2048000,
       "area": "work"
     },
     "POST kuvo/work/asks/:id": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "Answer one (`allow`, `always`, `deny`): allowed, it's done there and then."
     },
     "GET kuvo/work/settings": {
+      "relayBytes": 409600,
       "area": "work",
       "description": "Where bots make new projects here (`projectsFolder`), and on a Mac whether it keeps awake."
     },
     "PATCH kuvo/work/settings": {
+      "relayBytes": 32768,
       "area": "work",
       "description": "Pick the projects folder (a full path, or null), or on a Mac `keepsAwake` and `awakeOnBattery`."
     },
     "GET kuvo/work/unanswering": {
+      "relayBytes": 409600,
       "area": "work",
       "description": "Models held back after failing at an account's or model's limit, until reset or answered."
     },
     "POST kuvo/projects/new": {
+      "relayBytes": 2048000,
       "area": "work",
       "description": "Make a project from a client in the projects folder (403 `needs` until one is picked)."
     },
     "GET kuvo/worktrees": {
+      "relayBytes": 2048000,
       "area": "worktrees",
       "description": "The worktrees, each with its sessions, what's in it and its size. `?sizes=0` leaves out sizes (each is measured), `?records=1` gives them only as recorded."
     },
     "GET kuvo/worktrees/events": {
+      "relayBytes": 2048000,
       "area": "worktrees"
     },
     "POST kuvo/worktrees": {
+      "relayBytes": 2048000,
       "area": "worktrees",
       "description": "A new one, for a session to run in: as the box keeps it."
     },
     "POST kuvo/worktrees/restore": {
+      "relayBytes": 2048000,
       "area": "worktrees",
       "description": "One that was put away back where it was, for its sessions: as the box keeps it again."
     },
     "POST kuvo/worktrees/record": {
+      "relayBytes": 2048000,
       "area": "worktrees",
       "description": "Keep a worktree an older Mac kept before its box did (`removed`: one it removed)."
     },
     "GET kuvo/worktrees/where": {
+      "relayBytes": 2048000,
       "area": "worktrees",
       "description": "Where new worktrees go, as the engine reads it, with each project's folder for them."
     },
     "POST kuvo/projects/place": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "Put another computer's project on this one (from: its computer, source: its folder there): cloned from its remote where this computer can, else copied from there. Asked again for one already here, it is brought up to date where nothing of its own here would be lost."
     },
     "GET kuvo/projects/placements": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "The projects put on this computer from your others, and where each stands."
     },
     "GET kuvo/projects/placements/events": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "The placements again whenever one changes (its progress at most twice a second)."
     },
     "POST kuvo/projects/placements/:id/retry": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "Try a placement on this computer again."
     },
     "POST kuvo/projects/placements/:id/action": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "An action on a placement on the computer named (this one or another): retry, cancel, or copy_env with copy (whether the project's .env-style files go with it; kept on the computer the project is on)."
     },
     "POST kuvo/projects/bring-back": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "Bring what was done to a project on another computer (from: that computer, directory: its folder there) back to the computer it came from, on a new branch; asked on any of your computers. The working folder there is never changed."
     },
     "GET kuvo/projects/bring-back/:id": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "Where a bring-back stands, and the branch it made."
     },
     "GET kuvo/projects/startable": {
+      "relayBytes": 2048000,
       "area": "projects",
       "description": "The projects a session can be started in on the computer named (computer): its own, then this computer's it has none of yet, with what to start it with (start)."
     },
     "GET kuvo/project-starts": {
+      "relayBytes": 409600,
       "area": "projects",
       "description": "What the files of the project a folder is in (folder) would start or change by themselves once an agent works there, for every agent: servers, hooks, plugins, sign-in helpers, addresses and more, each with the person's yes or no to exactly that. Until everything that asks has a yes, agents start without it (held). With a conversation there (session), as that one goes by it: in Full Access nothing is asked, and only a no holds the project."
     },
     "GET kuvo/project-starts/events": {
+      "relayBytes": 409600,
       "area": "projects",
       "description": "The same for a conversation that's open: everything first, then a line whenever something changes, with only what changed and the digests that are gone."
     },
     "GET kuvo/project-starts/saved/events": {
+      "relayBytes": 409600,
       "area": "projects",
       "description": "The choices saved on this computer, and what conversations in Full Access started that nobody was asked about (unasked), for Settings while Permissions is open. The first line lists the folders and each later line has only the changes. No project file is read."
     },
     "POST kuvo/project-starts": {
+      "relayBytes": 32768,
       "area": "projects",
       "description": "The person's yes or no (answers: digest, answer), all of them or none, for this project on this computer. One that isn't there any more as it was shown is refused. It counts from each conversation's next turn."
     }

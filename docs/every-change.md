@@ -9,6 +9,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Opening the model picker during a background check no longer starts Codex twice to read its version.
 - In the terminal, Option on Mac and AltGr on Windows now type symbols such as `~` on a Turkish keyboard and `@` on a German one.
+- Your computers ask each other for usage history when you look at it. Closing Insights stops the next page from loading until you look again.
+
+- Reading a conversation on another computer uses less data. A command sends its output while you have its step open and stops when you close it.
 
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.
 

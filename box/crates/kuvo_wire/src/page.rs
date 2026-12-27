@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub mod output;
 mod words;
 pub use words::{Turn, Words, checked, restore_tool, reuse, reuse_for_app};
 

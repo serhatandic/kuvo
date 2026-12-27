@@ -172,6 +172,17 @@ async function play(sessionId, id, steps, earlier) {
     if (step.until) { await wait(step.until); continue; }
     if (step.left) { state.left = true; await Promise.race([wait(step.left), new Promise((resolve) => (state.stop = resolve))]); state.left = false; continue; }
     if (step.usage) { state.usage = step.usage; continue; }
+    // Emit like a command printing one line every 20 ms. Keep the fixture script small.
+    if (step.noisy) {
+      const start = Date.now();
+      let tail = step.noisy.start;
+      for (let i = 0; i < step.noisy.lines && !state.cancelled; i++) {
+        await new Promise(resolve => setTimeout(resolve, start + (i + 1) * 20 - Date.now()));
+        tail = (tail + String(i).padStart(14, "0") + "\n").slice(-30000);
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "call_0", status: "in_progress", content: [{ type: "content", content: { type: "text", text: tail } }] } } });
+      }
+      continue;
+    }
     if (step.wait) { await new Promise((resolve) => setTimeout(resolve, step.wait)); continue; }
     if (step.say) { process.stdout.write(step.say + "\n"); continue; }
     if (step.spawn) {

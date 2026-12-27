@@ -1,5 +1,8 @@
 mod activity;
 
+#[derive(Clone, Default)]
+pub(crate) struct OnLine(pub(crate) std::sync::Arc<std::sync::OnceLock<crate::answers::Answer>>);
+
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -125,6 +128,7 @@ enum Command {
 
 #[derive(Clone)]
 struct Sent {
+    answer: Option<crate::answers::Answer>,
     n: u64,
     frame: LineFrame,
     last: bool,
@@ -137,6 +141,7 @@ struct Listener {
 }
 
 struct Topic {
+    answer: OnLine,
     page: Option<std::sync::Arc<activity::Page>>,
     route: String,
     id: u64,
@@ -239,8 +244,10 @@ impl LineHub {
                     .await
                     .map_err(|_| unavailable())?
                     .map_err(|_| unavailable())?;
+                let envelope = matches!(call.request.caller.transport(), crate::Transport::Relay | crate::Transport::AddressedSsh)
+                    .then(|| crate::answers::Answer::route("GET", LINE));
                 let mut answer =
-                    RouteReply::ndjson::<200>(stream(attached, hub.timing, call.cancel));
+                    RouteReply::ndjson::<200>(stream(attached, hub.timing, call.cancel, envelope));
                 answer
                     .headers_mut()
                     .insert(CACHE_CONTROL, "no-store".parse().unwrap());
@@ -499,9 +506,11 @@ impl Hub {
         line.n += 1;
         let n = line.n;
         let t = event.name.clone();
+        let mut answer = None;
         let value = match event.value {
             TopicValue::State(mut d) => {
                 let topic = line.topics.get_mut(&event.name).expect("checked above");
+                answer = topic.answer.0.get().copied();
                 if kuvo_protocol::activity::asked(&topic.route) {
                     let revision = format!("{}-{n}", event.line);
                     d = self.pages.tell(&line.caller, &topic.route, &mut topic.page, revision, d);
@@ -531,6 +540,7 @@ impl Hub {
         };
         let frame = LineFrame::new(value).expect("line frames contain only JSON values");
         let sent = Sent {
+            answer,
             n,
             frame,
             last: line.once.as_ref().is_some_and(HashSet::is_empty),
@@ -560,17 +570,21 @@ fn stream(
     attached: Attachment,
     timing: LineTiming,
     cancel: CancellationToken,
+    envelope: Option<crate::answers::Answer>,
 ) -> impl futures_core::Stream<Item = std::io::Result<LineFrame>> + Send + 'static {
     async_stream::stream! {
         let Attachment { id, fresh, once, empty, after, replay, mut incoming, replaced, _drop } = attached;
         let until = Instant::now() + timing.once;
         let hello = Hello { line: id, fresh, beat: (timing.heartbeat.as_millis() as u64).into() };
-        yield LineFrame::new(get::Status200::Object(Greeting { hello }));
+        let frame = LineFrame::new(get::Status200::Object(Greeting { hello }));
+        if let (Some(answer), Ok(frame)) = (envelope, &frame) { answer.update(frame.len()); }
+        yield frame;
         if empty { return; }
         let mut n = after;
         for sent in replay {
             if replaced.is_cancelled() || cancel.is_cancelled() { return; }
             n = sent.n;
+            if let Some(answer) = sent.answer.or(envelope) { answer.update(sent.frame.len()); }
             yield Ok(sent.frame);
         }
         loop {
@@ -581,11 +595,14 @@ fn stream(
                 () = replaced.cancelled() => return,
                 () = timer_fires::sleep_until(Timer::WireLine, deadline) => {
                     if once { return; }
-                    yield LineFrame::new(get::Status200::Object5(Heartbeat { beat: n.into() }));
+                    let frame = LineFrame::new(get::Status200::Object5(Heartbeat { beat: n.into() }));
+                    if let (Some(answer), Ok(frame)) = (envelope, &frame) { answer.update(frame.len()); }
+                    yield frame;
                 }
                 sent = incoming.recv() => {
                     let Some(sent) = sent else { return };
                     n = sent.n;
+                    if let Some(answer) = sent.answer.or(envelope) { answer.update(sent.frame.len()); }
                     yield Ok(sent.frame);
                     if sent.last { return; }
                 }
@@ -626,6 +643,7 @@ fn set_topics(
         serial += 1;
         let stop = CancellationToken::new();
         let task = TopicTask {
+            answer: OnLine::default(),
             dispatch: dispatch.clone(),
             events: events.clone(),
             line: id.to_owned(),
@@ -637,6 +655,7 @@ fn set_topics(
         line.topics.insert(
             name,
             Topic {
+                answer: task.answer.clone(),
                 page: None,
                 route,
                 id: serial,
@@ -654,6 +673,7 @@ fn set_topics(
 }
 
 struct TopicTask {
+    answer: OnLine,
     dispatch: Weak<Registry>,
     events: mpsc::Sender<TopicEvent>,
     line: String,
@@ -687,8 +707,10 @@ impl TopicTask {
             };
             let cancel = CancellationToken::new();
             let cancel_opening = cancel.clone().drop_guard();
+            let mut extensions = http::Extensions::new();
+            extensions.insert(self.answer.clone());
             let reply = Dispatcher::from_registry(registry)
-                .dispatch(self.request.clone(), cancel)
+                .dispatch_scoped(self.request.clone(), cancel, extensions)
                 .await;
             if reply.status.is_success() {
                 let path = self.request.path.split('?').next().unwrap_or_default();

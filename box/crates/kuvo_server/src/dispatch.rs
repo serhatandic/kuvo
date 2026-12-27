@@ -546,6 +546,8 @@ impl Registry {
             R::ROUTE.method,
             R::ROUTE.path
         );
+        debug_assert_ne!(R::ROUTE.relay, kuvo_protocol::RelaySize::Missing,
+            "Missing answer size for {} {}", R::ROUTE.method, R::ROUTE.path);
         self.entries.push(Entry {
             route: R::ROUTE,
             method_only: false,
@@ -865,7 +867,11 @@ impl Dispatcher {
                     && request.path.split('?').next() == Some("kuvo/line")
             })
             .map(ClientLease::new);
-        let mut reply = self.route(request, cancel, extensions).await;
+        let mut answer = None;
+        let mut reply = self.route(request, cancel, extensions, &mut answer).await;
+        if let Some(answer) = answer {
+            reply = answer.measure(reply);
+        }
         if let Some(permit) = rental {
             reply.body = RentalBody { body: reply.body, _permit: permit }.boxed_unsync();
         }
@@ -915,6 +921,7 @@ impl Dispatcher {
         mut request: DispatchRequest,
         cancel: CancellationToken,
         extensions: http::Extensions,
+        answer: &mut Option<crate::answers::Answer>,
     ) -> Reply {
         if let Err(refusal) = admissible(&request) {
             return refusal.reply();
@@ -962,6 +969,7 @@ impl Dispatcher {
         }
         if let Some((entry, params)) = best {
             if entry.access.admits(&request.caller) {
+                *answer = crate::answers::Answer::matched(&request, &extensions, Some(entry.route));
                 return (entry.handler)(request, cancel, params, self.clone(), extensions).await;
             }
             return Refusal::new(
@@ -993,6 +1001,7 @@ impl Dispatcher {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             });
             request.path = canonical;
+            *answer = crate::answers::Answer::matched(&request, &extensions, None);
             if let Some((_, own)) = own {
                 return own(request, cancel).await;
             }

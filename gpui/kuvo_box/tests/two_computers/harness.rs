@@ -511,7 +511,7 @@ impl TwoComputers {
         self.watched.change(|doing| doing.last = (what.to_owned(), Instant::now()));
     }
 
-    fn command(&self, on: &str, call: &str, args: Value, within: Duration) -> Value {
+    pub(super) fn command(&self, on: &str, call: &str, args: Value, within: Duration) -> Value {
         let mut fixture = self.fixture.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         fixture.1 += 1;
         let id = fixture.1;

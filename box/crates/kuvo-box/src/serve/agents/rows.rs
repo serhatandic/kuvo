@@ -1,6 +1,8 @@
 //! Settings › Accounts' rows, the agents' program updates and update notices, and the agents'
 //! events (`kuvo/agents/api/event`).
 
+pub(super) mod output;
+
 use kuvo_os::timer_fires::{self, Timer};
 use std::time::Duration;
 
@@ -292,14 +294,18 @@ pub(crate) fn register(
     routes.register::<events::Spec, _, _>(Access::Any, move |call| {
         use kuvo_protocol::events::Scope;
         let scope = Scope::requested(&call.request.path);
+        let output = output::step(&call.request.path, &scope);
         let mut changes = (matches!(scope, Scope::Conversation(_))
-            && query(&call.request.path, "changes") == Some("append")).then(Changes::default);
+            && query(&call.request.path, "changes") == Some("append")).then(|| Changes { folded: output::requested(&call.request.path), ..Changes::default() });
         let mut feed = rows.feed().subscribe();
         let mut turns = runs.as_ref().filter(|_| !matches!(scope, Scope::Models)).map(SessionRuns::events);
         let mut lines = engine.activity_changes();
         let store = store.clone();
         let engine = engine.clone();
         async move {
+            if let Some(step) = output {
+                return Ok(RouteReply::stream::<200>("text/event-stream", output::follow(store, engine, step, call.cancel)));
+            }
             Ok(RouteReply::stream::<200>(
                 "text/event-stream",
                 async_stream::stream! {
@@ -326,6 +332,7 @@ pub(crate) fn register(
                                     || (changes.is_some() && matches!(event.kind.as_str(), "session.tool.input.ended" | BACKGROUND_CHANGED)) => None,
                                 Ok(FeedEvent { kind, mut data, directory }) => match bots.hear(&engine, &kind, &data).await {
                                     Hears::It => {
+                                        if let Some(c) = &mut changes && c.repeated(&store, &kind, &mut data).await { continue; }
                                         mark_live(&engine, &kind, &mut data, changes.as_mut()).await;
                                         Some(said(&kind, data, directory))
                                     }
@@ -358,6 +365,7 @@ pub(crate) fn register(
                                             Hears::ToRead(session) if !ends => Some(said(READ_AGAIN, session, folder)),
                                             Hears::Nothing => None,
                                             _ => {
+                                                if let Some(c) = &mut changes && c.repeated(&store, kind, &mut data).await { continue; }
                                                 mark_live(&engine, kind, &mut data, changes.as_mut()).await;
                                                 bots.say_whose(session, kind, &mut data);
                                                 Some(said(kind, data, folder))
@@ -486,11 +494,13 @@ impl BotTurns {
 /// transcript in the feed. An append refers to an exact, checked prefix.
 #[derive(Default)]
 struct Changes {
+    folded: bool,
     calls: std::collections::HashMap<(String, String), Call>,
 }
 
 #[derive(Default)]
 struct Call {
+    progress: Option<String>,
     name: Option<String>,
     streamed: Option<sha2::Sha256>,
     input: Option<String>,
@@ -549,6 +559,32 @@ impl Call {
 }
 
 impl Changes {
+    /// The first output makes a running command expandable. Further output
+    /// alone leaves the closed row exactly as it was.
+    async fn repeated(&mut self, store: &SessionStore, kind: &str, data: &mut Value) -> bool {
+        if !self.folded || kind != "session.tool.progress" { return false; }
+        let (Some(row), Some(id)) = (data["assistantMessageID"].as_str(), data["id"].as_str()) else { return false };
+        let call = self.calls.entry((row.to_owned(), id.to_owned())).or_default();
+        // A reader joining mid-command missed its name. Look it up once so
+        // a different tool's progress keeps its own metadata.
+        if call.name.is_none() && let Some(session) = data["sessionID"].as_str()
+            && let Ok(Some(saved)) = store.message(session, row).await
+        {
+            call.name = saved["content"].as_array().into_iter().flatten()
+                .find(|part| part["id"] == id).and_then(|part| part["name"].as_str()).map(str::to_owned);
+        }
+        if !matches!(call.name.as_deref(), Some("bash" | "shell")) { return false; }
+        if let Some(metadata) = data["metadata"].as_object_mut()
+            && metadata.remove("output").is_some()
+        {
+            metadata.insert("outputDeferred".into(), true.into());
+        }
+        let mark = check(&data["metadata"]);
+        let repeated = call.progress.as_ref() == Some(&mark);
+        call.progress = Some(mark);
+        repeated
+    }
+
     fn mark(&mut self, kind: &str, data: &mut Value, tool: Option<Value>) {
         use sha2::Digest;
         let row = data["assistantMessageID"].as_str().unwrap_or_default();
@@ -587,6 +623,10 @@ impl Changes {
                 let mut call = self.calls.remove(&key).unwrap_or_default();
                 // No saved tool and no name from the writer: a real gap.
                 let Some(mut tool) = tool else { return };
+                if self.folded {
+                    if let Some(name) = tool["name"].as_str() { call.name = Some(name.to_owned()); }
+                    output::fold(&mut tool);
+                }
                 let state = &mut tool["state"];
                 if let Some(input) = state.get("input") {
                     let mark = check(input);
