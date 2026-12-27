@@ -108,6 +108,42 @@ const terminals = new Map();
 let asked = 0, turns = 0, made = 0, sleeps = 0;
 /** The turn each thread is in: Codex runs several at once. */
 const running = new Map();
+// A turn can keep its actual MCP process open across a resident restart.
+// In this scenario keep its configuration only in this process.
+const keepsTools = fs.existsSync(path.join(root, "keep-tools"));
+let tools;
+function openTools(given) {
+  const child = require("node:child_process").spawn(given.command, given.args, {
+    env: { HOME: process.env.HOME, PATH: process.env.PATH, ...given.env }, stdio: ["pipe", "pipe", "ignore"]
+  });
+  const pending = new Map();
+  let next = 0;
+  require("node:readline").createInterface({ input: child.stdout }).on("line", line => {
+    const answer = JSON.parse(line);
+    pending.get(answer.id)?.(answer);
+    pending.delete(answer.id);
+  });
+  function ask(method, params) {
+    const id = ++next;
+    return new Promise(resolve => {
+      pending.set(id, resolve);
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+  const ready = ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } })
+    .then(() => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n"));
+  const call = async label => {
+    await ready;
+    const reply = label === "closed" ? await ask("tools/list", {})
+      : await ask("tools/call", { name: "queue_list", arguments: {} });
+    const error = reply.error?.message ?? (reply.result?.isError ? reply.result.content?.[0]?.text : "");
+    heard({ queue: label, tools: child.pid, ok: Boolean(reply.result && !reply.result.isError),
+      status: error?.match(/HTTP [0-9]{3}|still starting/)?.[0] });
+  };
+  call.pid = child.pid;
+  call.close = () => child.stdin.end();
+  return call;
+}
 /** The turn each subagent is in, as its spawn step said. */
 const childTurns = new Map();
 /** How each thread's turn takes what's steered into it, as its script's steps set it. */
@@ -141,6 +177,17 @@ async function play(threadId, turnId, steps) {
     if (running.get(threadId)?.turnId !== turnId) return;
     if (step === "stop") { await new Promise((resolve) => (running.get(threadId).stop = resolve)); return; }
     if (step.until) { await wait(step.until); continue; }
+    if (step.checkpoint) { heard({ checkpoint: step.checkpoint, tools: tools.pid }); continue; }
+    if (step.queue) {
+      await tools(step.queue);
+      if (step.checkRelease) {
+        // Hold the same client through deletion to check that access ends.
+        const previous = tools;
+        previous.checkingRelease = true;
+        void wait("deleted").then(() => previous("closed")).finally(previous.close);
+      }
+      continue;
+    }
     if (step.end) { end = step.end; break; }
     if (step.spawn) {
       // {turn}: the turn it's in, which takes what's steered into it.
@@ -251,7 +298,12 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(at + 1);
     if (!line.trim()) continue;
     const message = JSON.parse(line);
-    heard({ message });
+    if (keepsTools) {
+      // A resume of a loaded thread can keep its first MCP configuration.
+      const given = message.params?.config?.["mcp_servers.kuvo"];
+      if (given && !closing.has(message.params.threadId)) tools ??= openTools(given);
+      heard({ message: { method: message.method } });
+    } else heard({ message });
     const { id, method, params = {} } = message;
     const answer = (result) => send({ id, result });
     const refuse = (code, words) => send({ id, error: { code, message: words } });
@@ -378,6 +430,8 @@ process.stdin.on("data", (chunk) => {
         const closeNow = () => {
           closing.delete(params.threadId);
           if (!loaded.delete(params.threadId)) return;
+          if (!tools?.checkingRelease) tools?.close();
+          tools = undefined;
           heard({ unloaded: params.threadId });
           send({ method: "thread/closed", params: { threadId: params.threadId } });
         };

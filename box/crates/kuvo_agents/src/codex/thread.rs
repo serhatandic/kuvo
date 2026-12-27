@@ -1059,7 +1059,12 @@ impl Actor {
         }
         // An already-loaded thread can keep its previous native configuration on resume.
         // Reload this thread alone, not its account's server or its other conversations.
-        if (self.loaded || self.loaded_with.is_some())
+        // A shared app-server can outlive the resident with idle threads still
+        // loaded. They have no turn or background work in the holder inventory,
+        // so their old tool keys were retired. Resume alone can ignore the new
+        // configuration. Unsubscribe before the first resume on that server.
+        let inherited = server.holder_generation > 1 && self.loaded_with.is_none();
+        if (self.loaded || self.loaded_with.is_some() || inherited)
             && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction || old.weighs != loaded.weighs || old.project != loaded.project)
             && let Some(native) = self.native.as_ref()
         {
@@ -3675,6 +3680,9 @@ impl Actor {
         };
         self.server = Some(server.clone());
         self.loaded = true;
+        if let Some(relay) = &self.relay {
+            relay.resume(&self.session, self.holder);
+        }
         self.route();
         for child in child_checkpoints(&saved) {
             let Some(header) = store.read(&child.id).await? else {

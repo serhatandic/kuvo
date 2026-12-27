@@ -98,7 +98,7 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, context: SessionContext) -> Self {
+    pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, holder: Holder, context: SessionContext) -> Self {
         let (commands, receiver) = mpsc::channel(16);
         let (events_in, events) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
@@ -125,7 +125,7 @@ impl Conversation {
         tokio::spawn(
             Actor {
                 shared,
-                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+                holder,
                 relay,
                 session: context.session_id,
                 directory: context.directory,
@@ -1240,6 +1240,9 @@ impl Actor {
             return;
         };
         self.setup = Setup::read(&note["setup"]);
+        if let Some(relay) = &self.relay {
+            relay.resume(&self.session, self.holder);
+        }
         self.shared
             .opened(&process, &self.session, Some(&native), false);
         self.process = Some(process.clone());

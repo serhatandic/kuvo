@@ -34,7 +34,7 @@ pub(super) async fn answer(
         own_turns: Default::default(),
         completion_inbox: None,
     };
-    let conversation = Conversation::spawn(shared.clone(), None, context);
+    let conversation = Conversation::spawn(shared.clone(), None, 0, context);
     let sink = Collect::new();
     let model = model.unwrap_or_else(|| ModelRef {
         provider: shared.provider.clone(),

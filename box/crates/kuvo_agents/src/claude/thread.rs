@@ -39,7 +39,7 @@ use crate::{
         TurnKind, TurnResult, TurnSink, VendorState,
     },
     told::instructions_note,
-    tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
+    tool_relay::{AgentTools, HeldTools, Holder, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -365,6 +365,7 @@ impl Pipe {
 }
 
 pub(super) struct Recovery {
+    tools: Option<HeldTools>,
     pipe: Pipe,
     note: Option<TurnNote>,
     instructions: Option<String>,
@@ -376,7 +377,12 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub fn new(controller: Controller, note: Option<TurnNote>, program: Option<u64>) -> Self {
+    pub fn new(
+        controller: Controller,
+        note: Option<TurnNote>,
+        program: Option<u64>,
+        tools: Option<HeldTools>,
+    ) -> Self {
         let tasks = controller
             .welcome
             .meta
@@ -400,6 +406,7 @@ impl Recovery {
         pipe.needs_initialize = true;
         pipe.program = program;
         Self {
+            tools,
             pipe,
             note,
             instructions,
@@ -462,6 +469,9 @@ impl Recovery {
     }
 
     pub async fn stop(mut self) -> io::Result<()> {
+        if let Some(tools) = self.tools {
+            tools.stop();
+        }
         self.pipe.input.unpin().await?;
         self.pipe.stop().await
     }
@@ -561,6 +571,8 @@ impl Conversation {
             tasks: tasks.clone(),
             _handed: handed.clone(),
         };
+        let holder = recovered.as_ref().and_then(|old| old.tools.as_ref())
+            .map_or_else(|| relay.as_ref().map_or(0, ToolRelay::allocate_holder), |tools| tools.holder);
         let (pipe, recovery, instructions, children, child_tasks) =
             recovered.map_or((None, None, None, HashMap::new(), HashMap::new()), |old| {
                 tasks.restore(old.tasks);
@@ -606,7 +618,7 @@ impl Conversation {
                 program,
                 models,
                 provider,
-                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+                holder,
                 relay,
                 directory: context.directory,
                 session: context.session_id,

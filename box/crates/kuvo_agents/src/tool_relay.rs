@@ -120,6 +120,21 @@ const ENGINE_SESSION: &str = "@engine";
 /// say. The key stays while any holds it.
 pub type Holder = u64;
 
+/// A process taken up before its conversation is opened (Claude Code and Grok Build).
+/// Its thread inherits the holder. Only an explicit stop releases it: handing the
+/// process on to another resident must leave its tools alone.
+pub(crate) struct HeldTools {
+    relay: ToolRelay,
+    session: String,
+    pub holder: Holder,
+}
+
+impl HeldTools {
+    pub fn stop(self) {
+        self.relay.drop_relayed(&self.session, self.holder);
+    }
+}
+
 /// A conversation's key to Kuvo's tools, as the `Authorization` header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayedTools {
@@ -435,6 +450,37 @@ impl ToolRelay {
     /// one sequence; zero is reserved for the resident's engine.
     pub fn allocate_holder(&self) -> Holder {
         self.0.next_holder.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The process already has its configuration. Reattach the resident-local
+    /// owner without issuing a key or bringing back one the inventory retired.
+    pub(crate) fn resume(&self, session: &str, holder: Holder) {
+        let mut state = self.state();
+        // With a custom tool program the relay can load its record after adoption.
+        if self.0.listening.get().is_none() || state.keys.contains_key(session)
+            || state.port.as_ref().is_some_and(|port| port.keys.values().any(|id| id == session))
+        {
+            state.holders.entry(session.to_owned()).or_default().insert(holder);
+        }
+    }
+
+    /// A shared server takes up its turns before the resident knows which
+    /// conversations still exist. Move its temporary claim to the thread,
+    /// without a gap in which another holder could retire the key.
+    pub(crate) fn thread_holder(&self, session: &str, pending: Holder) -> Holder {
+        let holder = self.allocate_holder();
+        if let Some(held) = self.state().holders.get_mut(session)
+            && held.remove(&pending)
+        {
+            held.insert(holder);
+        }
+        holder
+    }
+
+    pub(crate) fn resume_held(&self, session: &str) -> HeldTools {
+        let holder = self.allocate_holder();
+        self.resume(session, holder);
+        HeldTools { relay: self.clone(), session: session.to_owned(), holder }
     }
 
     pub fn set_timing(&self, timing: RelayTiming) {
@@ -794,6 +840,12 @@ impl ToolRelay {
             state.holders.remove(session);
             if let Some(key) = state.keys.remove(session) {
                 state.sessions.remove(&key);
+            }
+            if let Some(port) = &mut state.port {
+                port.keys.retain(|_, id| id != session);
+                if port.keys.is_empty() {
+                    state.port = None;
+                }
             }
             state.asked.remove(session);
             state.integrations.forget(session);
@@ -1603,6 +1655,45 @@ fn stopped(id: &Value, name: &str) -> Value {
 #[cfg(test)]
 mod loopback_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_process_taken_up_owns_its_tools_until_it_stops() {
+        let home = tempfile::tempdir().unwrap();
+        let record = home.path().join("run/agents/relay.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        files::write_secret(&home.path().join("run/socket.key"), "ab".repeat(32).as_bytes()).unwrap();
+        let start = || ToolRelay::new(record.clone(), Arc::new(ToolPlaces::default())).unwrap();
+        let old = start();
+        let key = old.hold("ses_one", old.allocate_holder()).await.unwrap();
+        let gone = old.hold("ses_gone", old.allocate_holder()).await.unwrap();
+        old.shutdown().await;
+
+        let next = start();
+        // A custom tools program can leave the socket unopened until after adoption.
+        let held = next.resume_held("ses_one");
+        next.listen(None).await.unwrap();
+        next.keep_keys(&BTreeSet::from(["ses_one".into()])).unwrap();
+        next.resume("ses_gone", next.allocate_holder());
+        assert!(next.state().session_of(&gone, false).is_none());
+
+        // A shared server also has a turn for this session. Its decision
+        // comes after adoption and the other adapter can stop in between.
+        let pending = next.allocate_holder();
+        next.resume("ses_one", pending);
+        held.stop();
+        assert_eq!(next.state().session_of(&key, false).as_deref(), Some("ses_one"));
+        let thread = next.thread_holder("ses_one", pending);
+        next.drop_relayed("ses_one", pending);
+        assert_eq!(next.state().session_of(&key, false).as_deref(), Some("ses_one"));
+        next.drop_relayed("ses_one", thread);
+        assert!(next.state().session_of(&key, false).is_none());
+        next.shutdown().await;
+
+        let last = start();
+        last.listen(None).await.unwrap();
+        assert!(last.state().session_of(&key, false).is_none());
+        last.shutdown().await;
+    }
 
     #[test]
     fn a_proxied_agent_reaches_the_relay_directly() {
