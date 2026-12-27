@@ -144,15 +144,156 @@ fn a_second_pack_contains_only_the_difference() {
 }
 
 #[test]
-fn a_secret_in_the_history_cannot_go_in_a_pack_even_after_deletion() {
+fn tracked_settings_go_with_the_branch() {
     let root = tempdir().unwrap();
     let home = repo(root.path());
-    fs::write(home.join(".env.local"), "secret").unwrap();
-    git(&home, &["add", ".env.local"]);
-    git(&home, &["commit", "-qm", "config"]);
-    git(&home, &["rm", ".env.local"]);
-    git(&home, &["commit", "-qm", "remove"]);
-    assert!(capture(&home, &root.path().join("base"), &Disk::default()).is_err());
+    for path in [".env.old", ".env"] {
+        fs::write(home.join(path), "template").unwrap();
+    }
+    git(&home, &["add", "-A"]);
+    git(&home, &["commit", "-qm", "templates"]);
+    git(&home, &["rm", ".env.old"]);
+    git(&home, &["commit", "-qm", "now"]);
+    fs::write(home.join(".env"), "staged").unwrap();
+    git(&home, &["add", ".env"]);
+    let away = copied(&home);
+    assert_eq!(git(&away, &["show", "HEAD^:.env.old"]), "template");
+    assert_eq!(git(&away, &["show", ":.env"]), "staged");
+    assert_eq!(fs::read(away.join(".env")).unwrap(), b"staged");
+}
+
+fn copied(home: &Path) -> PathBuf {
+    let root = home.parent().unwrap();
+    let cache = root.join("base");
+    let shot = capture(home, &cache, &Disk::default()).unwrap();
+    let pack = root.join("pack");
+    shot.pack(home, &cache, None, &pack).unwrap();
+    let away = root.join("away");
+    receive(&pack, &away, None).unwrap();
+    away
+}
+
+#[test]
+fn hidden_edits_never_enter_the_git_pack() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    fs::write(home.join(".env"), "template").unwrap();
+    git(&home, &["add", ".env"]);
+    git(&home, &["commit", "-qm", "settings"]);
+    git(&home, &["update-index", "--skip-worktree", ".env"]);
+    git(&home, &["update-index", "--assume-unchanged", "page"]);
+    for path in [".env", "page"] {
+        fs::write(home.join(path), "private edit").unwrap();
+    }
+    let away = copied(&home);
+    let shot = capture(&home, &root.path().join("base"), &Disk::default()).unwrap();
+    assert!(shot.left.contains(".env") && shot.left.contains("page"));
+    assert!(super::overlay(&home, ".env", false).unwrap().is_none());
+    assert!(super::overlay(&home, "page", true).unwrap().is_none());
+    let approved = super::overlay(&home, ".env", true).unwrap().unwrap();
+    assert_eq!(std::io::read_to_string(approved).unwrap(), "private edit");
+    assert_eq!(fs::read(away.join(".env")).unwrap(), b"template");
+    assert_eq!(fs::read(away.join("page")).unwrap(), b"one\ntwo\nthree\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_pipes_stay_in_a_plain_folder_both_ways() {
+    let root = tempdir().unwrap();
+    let home = root.path().join("plain");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("ordinary"), "normal").unwrap();
+    std::os::unix::fs::symlink("ordinary", home.join("link")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(home.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let away = copied(&home);
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 1);
+    let shot = capture(&away, &root.path().join("return"), &Disk::default()).unwrap();
+    let base = capture(&home, &root.path().join("base"), &Disk::default()).unwrap();
+    assert_eq!(shot.files, base.files);
+    assert!(base.left.contains("link") && base.left.contains("pipe"));
+    assert_eq!(
+        fs::read_link(home.join("link")).unwrap(),
+        Path::new("ordinary")
+    );
+    assert!(home.join("pipe").exists());
+}
+
+#[test]
+fn nested_repositories_stay_behind() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    git(&home, &["init", "-q", "nested"]);
+    fs::write(home.join("nested/notes"), "other").unwrap();
+    let away = copied(&home);
+    assert!(!away.join("nested").exists());
+    assert!(
+        capture(&home, &root.path().join("base"), &Disk::default())
+            .unwrap()
+            .left
+            .contains("nested")
+    );
+}
+
+#[test]
+fn origin_and_upstream_go_without_credentials() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    git(
+        &home,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://test:private@example.invalid/a.git?token=hidden",
+        ],
+    );
+    git(&home, &["config", "branch.main.remote", "origin"]);
+    git(&home, &["config", "branch.main.merge", "refs/heads/topic"]);
+    let away = copied(&home);
+    assert_eq!(
+        git(&away, &["config", "remote.origin.url"]),
+        "https://example.invalid/a.git"
+    );
+    assert_eq!(
+        git(&away, &["config", "branch.main.merge"]),
+        "refs/heads/topic"
+    );
+    assert_eq!(git(&away, &["config", "branch.main.remote"]), "origin");
+}
+
+#[test]
+fn an_agent_can_commit_away_without_a_global_identity() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    git(&home, &["config", "user.name", "Test Name"]);
+    git(&home, &["config", "user.email", "test@example.invalid"]);
+    let away = copied(&home);
+    let out = Command::new(kuvo_os::git::program())
+        .current_dir(&away)
+        .env("HOME", root.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.useConfigOnly=true",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "away",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        git(&away, &["log", "-1", "--format=%an <%ae>"]),
+        "Test Name <test@example.invalid>"
+    );
+    assert!(!root.path().join(".gitconfig").exists());
 }
 
 #[test]
@@ -350,4 +491,17 @@ fn a_windows_checkout_retains_links_modes_and_committed_crlf() {
             & 0o111,
         0
     );
+}
+
+#[test]
+fn a_staged_deletion_does_not_readd_an_untracked_private_replacement() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    fs::write(home.join(".env"), "template").unwrap();
+    git(&home, &["add", ".env"]);
+    git(&home, &["commit", "-qm", "template"]);
+    git(&home, &["rm", "--cached", ".env"]);
+    fs::write(home.join(".env"), "private").unwrap();
+    let away = copied(&home);
+    assert!(!away.join(".env").exists());
 }

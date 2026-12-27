@@ -24,6 +24,9 @@ pub struct File {
 pub struct Snapshot {
     pub git: Option<Trees>,
     pub files: BTreeMap<String, File>,
+    /// Paths protected locally. Never infer deletion from their absence.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub left: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,8 @@ pub struct Trees {
 /// on a one-line edit. Rebuild each tree from the changes and verify its ID.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Changes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup: Option<git::Setup>,
     pub trees: Trees,
     pub index: BTreeMap<String, Option<File>>,
     pub work: BTreeMap<String, Option<File>>,
@@ -89,7 +94,6 @@ fn skip(path: &str) -> bool {
 pub(super) fn valid(path: &str) -> bool {
     pack::safe_path(path)
         && !path.contains(['\\', '\0'])
-        && !private(path)
         && path
             .split('/')
             .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
@@ -177,11 +181,13 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
         return Err(damaged());
     }
     fs::create_dir_all(cache)?;
+    let mut left = BTreeSet::new();
     if folder.join(".git").try_exists()? {
-        let trees = git::capture(folder, cache, disk)?;
+        let trees = git::capture(folder, cache, disk, &mut left)?;
         return Ok(Snapshot {
             git: Some(trees),
             files: BTreeMap::new(),
+            left,
         });
     }
     let mut files = BTreeMap::new();
@@ -201,9 +207,8 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
                 continue;
             }
             if !kind.is_file() {
-                return Err(io::Error::other(format!(
-                    "{path} isn’t a regular file. It can’t be copied safely."
-                )));
+                left.insert(path);
+                continue;
             }
             if !valid(&path) || files.len() >= pack::MAX_ENTRIES {
                 return Err(pack::too_many());
@@ -239,7 +244,11 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
         }
     }
     disk.check(files.keys().map(String::as_str))?;
-    Ok(Snapshot { git: None, files })
+    Ok(Snapshot {
+        git: None,
+        files,
+        left,
+    })
 }
 
 impl Snapshot {
@@ -264,6 +273,10 @@ impl Snapshot {
             let git = Git::scratch(folder, cache)?;
             let changes = git.delta(trees, have)?;
             manifest.bundle = git.send_changes(&changes, have, &bundle)?;
+            manifest.remote = changes
+                .setup
+                .as_ref()
+                .and_then(|setup| setup.origin.clone());
             manifest.trip = Some(changes);
         } else {
             let before = prior.map(|p| &p.files);
@@ -351,15 +364,22 @@ pub fn receive(
         git.restore(&changes, prior.and_then(|(_, s)| s.git.as_ref()))?;
         let trees = changes.trees;
         git.install(&trees)?;
+        let setup = match (changes.setup, prior) {
+            (Some(setup), _) => setup,
+            (None, Some((old, _))) => git::Setup::read(&Git::at(old), &trees)?,
+            _ => return Err(damaged()),
+        };
+        setup.install(&git, &trees)?;
         return Ok(Snapshot {
             git: Some(trees),
             files: BTreeMap::new(),
+            left: Default::default(),
         });
     }
     let mut files = prior.map(|(_, p)| p.files.clone()).unwrap_or_default();
     let mut sent = BTreeSet::new();
     for (path, entry) in manifest.files {
-        if !valid(&path) || entry.env {
+        if !valid(&path) || private(&path) || entry.env {
             return Err(damaged());
         }
         if entry.digest == pack::DELETED {
@@ -399,5 +419,31 @@ pub fn receive(
             return Err(damaged());
         }
     }
-    Ok(Snapshot { git: None, files })
+    Ok(Snapshot {
+        git: None,
+        files,
+        left: Default::default(),
+    })
+}
+
+/// The only way to read a private overlay. The caller obtains consent from
+/// the local project, never from a peer. No values enter the placement archive.
+pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs::File>> {
+    if !consent
+        || !valid(name)
+        || !source::env_like(&name.to_ascii_lowercase())
+        || super::live::behind_link(folder, name)
+    {
+        return Ok(None);
+    }
+    if folder.join(".git").try_exists()? {
+        let git = Git::at(folder);
+        let status = git.run(&["--literal-pathspecs", "ls-files", "-v", "-z", "--", name])?;
+        if let Some(flag) = status.first()
+            && !git::hidden(*flag)
+        {
+            return Ok(None);
+        }
+    }
+    kuvo_os::files::open_plain(&folder.join(name)).map(Some)
 }

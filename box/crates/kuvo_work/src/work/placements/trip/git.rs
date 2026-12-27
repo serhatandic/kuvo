@@ -49,6 +49,13 @@ impl<'a> Git<'a> {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped());
+        #[cfg(test)]
+        command
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                self.folder.join(".git/test-global-config"),
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1");
         if let Some((cache, objects)) = &self.scratch {
             command
                 .env("GIT_INDEX_FILE", cache.join("index"))
@@ -160,6 +167,11 @@ impl<'a> Git<'a> {
         };
         let (staged, work) = Self::roots(trees, prior);
         Ok(Changes {
+            setup: if prior.is_none_or(|p| p.branch != trees.branch) {
+                Some(Setup::read(self, trees)?)
+            } else {
+                None
+            },
             trees: trees.clone(),
             index: diff(staged, &trees.index)?,
             work: diff(work, &trees.work)?,
@@ -343,13 +355,105 @@ pub(super) fn check_oid(id: &str) -> io::Result<()> {
 fn submodules() -> io::Error {
     io::Error::other("This project has submodules. Sessions can’t take those along yet.")
 }
-fn tracked_env() -> io::Error {
-    io::Error::other(
-        "The project’s history or staging area includes private settings. It can’t go in a project copy.",
-    )
+pub(super) fn hidden(flag: u8) -> bool {
+    flag == b'S' || flag.is_ascii_lowercase()
 }
 
-pub(super) fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Trees> {
+fn clean(address: &str) -> Option<String> {
+    use kuvo_services::git::remote::cloneable;
+    if !cloneable(address) {
+        return None;
+    }
+    let address = address.split(['?', '#']).next()?;
+    if let Some((scheme, rest)) = address.split_once("://") {
+        let (host, path) = rest.split_once('/')?;
+        let user = if scheme == "ssh"
+            && host.split([':', '@']).next() == Some("git")
+            && host.contains('@')
+        {
+            "git@"
+        } else {
+            ""
+        };
+        let host = host.rsplit('@').next()?;
+        let result = format!("{scheme}://{user}{host}/{path}");
+        cloneable(&result).then_some(result)
+    } else {
+        let (_, rest) = address.split_once('@')?;
+        Some(format!("git@{rest}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Setup {
+    pub origin: Option<String>,
+    upstream: Option<String>,
+    name: Option<String>,
+    email: Option<String>,
+}
+impl Setup {
+    pub(super) fn read(git: &Git<'_>, trees: &Trees) -> io::Result<Self> {
+        let get = |key: &str| git.optional(&["config", "--get", key]);
+        let origin = get("remote.origin.url")?.as_deref().and_then(clean);
+        let upstream = if let Some(branch) = trees
+            .branch
+            .as_deref()
+            .and_then(|b| b.strip_prefix("refs/heads/"))
+            && get(&format!("branch.{branch}.remote"))?.as_deref() == Some("origin")
+        {
+            get(&format!("branch.{branch}.merge"))?
+        } else {
+            None
+        };
+        Ok(Self {
+            origin,
+            upstream,
+            name: get("user.name")?,
+            email: get("user.email")?,
+        })
+    }
+    pub(super) fn install(self, git: &Git<'_>, trees: &Trees) -> io::Result<()> {
+        if let Some(origin) = self.origin.as_deref().and_then(clean) {
+            git.run(&["remote", "add", "origin", &origin])?;
+            if let Some(branch) = trees
+                .branch
+                .as_deref()
+                .and_then(|b| b.strip_prefix("refs/heads/"))
+                && let Some(upstream) = self.upstream.filter(|name| name.starts_with("refs/heads/"))
+            {
+                git.run(&["check-ref-format", &upstream])?;
+                git.run(&[
+                    "config",
+                    "--local",
+                    &format!("branch.{branch}.remote"),
+                    "origin",
+                ])?;
+                git.run(&[
+                    "config",
+                    "--local",
+                    &format!("branch.{branch}.merge"),
+                    &upstream,
+                ])?;
+            }
+        }
+        for (key, value) in [("user.name", self.name), ("user.email", self.email)] {
+            if let Some(value) = value
+                && !value.is_empty()
+                && git.optional(&["config", "--get", key])?.is_none()
+            {
+                git.run(&["config", "--local", key, &value])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn capture(
+    folder: &Path,
+    cache: &Path,
+    disk: &Disk,
+    left: &mut BTreeSet<String>,
+) -> io::Result<Trees> {
     if !disk.git {
         return Err(io::Error::other(
             "The other computer needs Git to take this project.",
@@ -372,25 +476,10 @@ pub(super) fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Tr
     }
     let branch = real.optional(&["symbolic-ref", "-q", "HEAD"])?;
     let head = real.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    if let Some(head) = &head {
-        // A deleted secret is still reachable through a branch's history.
-        let history = real.run(&[
-            "log",
-            "--full-history",
-            "-m",
-            "--no-renames",
-            "--name-only",
-            "--format=",
-            "-z",
-            head,
-            "--",
-            ":(icase,glob)**/.env",
-            ":(icase,glob)**/.env.*",
-            ":(icase,glob)**/.env/**",
-            ":(icase,glob)**/.env.*/**",
-        ])?;
-        if utf8(&history)?.split_terminator('\0').any(private) {
-            return Err(tracked_env());
+    let flags = real.run(&["ls-files", "-v", "-z"])?;
+    for line in utf8(&flags)?.split_terminator('\0') {
+        if hidden(*line.as_bytes().first().ok_or_else(damaged)?) {
+            left.insert(line.get(2..).ok_or_else(damaged)?.to_owned());
         }
     }
     let index_rows = real.run(&["ls-files", "--stage", "-z"])?;
@@ -399,26 +488,38 @@ pub(super) fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Tr
         .map(|id| real.tree(id))
         .transpose()?
         .unwrap_or_default();
-    let mut paths: BTreeSet<_> = committed.keys().cloned().collect();
+    let mut paths: BTreeSet<_> = committed
+        .keys()
+        .filter(|name| !private(name))
+        .cloned()
+        .collect();
+    let mut removed: BTreeSet<_> = committed
+        .keys()
+        .filter(|name| private(name))
+        .cloned()
+        .collect();
     for row in utf8(&index_rows)?.split_terminator('\0') {
         let (meta, name) = row.split_once('\t').ok_or_else(damaged)?;
         if meta.starts_with("160000 ") {
             return Err(submodules());
         }
-        if private(name) {
-            return Err(tracked_env());
+        removed.remove(name);
+        if left.contains(name) {
+            continue;
         }
         if committed.contains_key(name) || fs::symlink_metadata(folder.join(name)).is_ok() {
             paths.insert(name.to_string());
         }
     }
+    paths.retain(|name| !left.contains(name));
     let others = real.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     for name in utf8(&others)?
         .split_terminator('\0')
         .filter(|name| !skip(name))
     {
-        if name.ends_with('/') {
-            return Err(submodules());
+        if let Some(nested) = name.strip_suffix('/') {
+            left.insert(nested.to_owned());
+            continue;
         }
         paths.insert(name.to_owned());
     }
@@ -449,6 +550,18 @@ pub(super) fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Tr
     } else {
         git.run(&["read-tree", "--empty"])?;
     }
+    if !removed.is_empty() {
+        let mut names = Vec::new();
+        for name in removed {
+            names.extend_from_slice(name.as_bytes());
+            names.push(0);
+        }
+        git.pipe(
+            &["update-index", "--force-remove", "-z", "--stdin"],
+            &names,
+            None,
+        )?;
+    }
     // Give Git the exact inventory checked above. A private file created
     // during the copy must not slip in, and a staged addition may be ignored.
     if !names.is_empty() {
@@ -477,6 +590,7 @@ pub(super) fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Tr
     if real.optional(&["symbolic-ref", "-q", "HEAD"])? != trees.branch
         || real.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])? != trees.head
         || real.run(&["ls-files", "--stage", "-z"])? != index_rows
+        || real.run(&["ls-files", "-v", "-z"])? != flags
     {
         return Err(io::Error::other(
             "The project changed while Kuvo was copying it. Try again.",
