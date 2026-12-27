@@ -1,12 +1,14 @@
 ---
 title: Troubleshooting
 description: The problems people run into most, and how to fix each.
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 ## Kuvo isn't running
 
-If the window says **Kuvo isn't running** or **Kuvo didn't start**, click **Try Again**. If it says Kuvo is still being set up, wait: it goes on by itself. If it still won't start, quit Kuvo and open it again.
+If Kuvo is stopped, click **Start Kuvo**. If it isn’t answering, click **Restart Kuvo**. While Kuvo is starting or bringing data over, wait for it to finish.
+
+If it couldn’t start, follow the message or click **Try Again** when offered. If it keeps happening, restart the computer.
 
 ## The coding agents aren't running
 
@@ -42,4 +44,4 @@ Ask any agent to send a bug report with the logs. It writes what happened, and a
 
 ## Still stuck
 
-Click **⋯** at the foot of the sidebar, then **Help** and **Send Feedback**. Or write to [hello@kuvo.run](mailto:hello@kuvo.run).
+Click **⋯** at the foot of the sidebar, then **Help** and **Send Feedback**. For diagnostics, open **Settings**, pick the computer, then **Advanced**. Check logs for private details before sharing them. Or write to [hello@kuvo.run](mailto:hello@kuvo.run).

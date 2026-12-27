@@ -1,14 +1,14 @@
 ---
 title: Integrations
 description: Connect apps, add MCP servers and skills, and let agents browse in each computer's own browser.
-updated: 2026-12-24
+updated: 2026-12-27
 ---
 
 ## Apps
 
 Open **Marketplace › Browse** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools. **Marketplace › Yours** has everything you added, and what needs you to sign in comes first.
 
-Click an integration to see its sign-in, its address and which computers have it. **Remove…** is in the **…** menu there.
+Click an integration to see its sign-in, its address and which computers have it. If its sign-in has expired, choose **Reconnect** where offered. **Try It** opens a session with a draft message. **Remove…** is in the **…** menu there.
 
 You can also ask any agent: “Connect Linear” or “Remove Notion”. It shows you a card in the chat, and nothing is added or removed before you say yes. **Connect** and **Sign In** on that card open Marketplace, where you sign in. The agent never sees your sign-in or key.
 
@@ -16,7 +16,7 @@ You can also ask any agent: “Connect Linear” or “Remove Notion”. It show
 
 ## MCP servers
 
-An MCP server is a program or a web service that gives agents more tools. To add one yourself, open **Marketplace**, paste its link or the command that starts it into the field at the top, and add what Kuvo finds. A link is added on all your computers; a command runs on the computer you pick.
+An MCP server is a program or a web service that gives agents more tools. Open **Marketplace › Add › Integration…** to add one yourself. You can also paste its link or start command at the top of Marketplace. A link is added on all your computers; a command runs on the computer you pick.
 
 Or give an agent the server's link or its instructions and ask it to add the server. Its card shows the whole command or address before you choose **Add**. An agent can turn a server off for you at once, with **Undo** in the chat. Turning one on and removing it wait for your answer.
 
@@ -44,6 +44,6 @@ The browser starts when an agent first browses.
 
 When a page needs you to sign in, the agent asks you in the conversation. Type the sign-in in that card. Kuvo fills it in on the page, and the agent never sees it.
 
-Kuvo can save what you type for next time, in the computer's **Vault**. Sign-ins and keys in the vault are used by agents without their ever seeing them.
+Kuvo can save the sign-in in your [Vault](/docs/vault/). Leave **Only for Signing In** on to keep the password out of commands. Agents can read API keys you allow them to use in commands.
 
 **Settings › Vault** lists what's saved. Once something is saved, you can also choose there whether Kuvo offers to save sign-ins, and see the sites you told it never to offer for. The browser's **Search engine** is in **Settings › General**.

@@ -1,7 +1,7 @@
 ---
 title: Get started
 description: Download Kuvo, sign in to your coding agents, and start your first session.
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 ## Supported platforms and how to install Kuvo
@@ -28,19 +28,23 @@ On Windows, run this in PowerShell. It picks the setup for your PC, downloads it
 irm https://kuvo.run/install.ps1 | iex
 ```
 
-On a Linux server without a desktop, run this instead and follow the prompts to join your setup:
+On a Linux server without a desktop, get a code from **Settings › Add a Computer…** on your first computer. Run this on the server and enter the code when asked.
 
 ```sh
 curl -fsSL https://kuvo.run/install.sh | sh -s -- --server
 ```
 
+If Kuvo warns that cron isn’t running, it won’t start by itself after a reboot. Follow the instructions to start cron and run the server command again.
+
 ## First launch
+
+Already using Kuvo elsewhere? Follow [Add a computer](/docs/computers/#add-a-computer) to join it.
 
 When you first open the app, Kuvo sets itself up on this computer. On a Mac with sessions from an earlier version, Kuvo moves them over first.
 
-On the welcome screen, choose **Sign In** next to the account you use. Kuvo installs what it needs, then opens the sign-in page. Choose **More** to see other accounts or **Use an API key** to enter a key.
+When Chief shows the plans, click yours to sign in. Kuvo installs the agent if needed. If your plan comes with an API key, pick its provider under the plans. Without a plan, choose **Use a Free Model** when offered.
 
-Once you’re signed in, choose **Continue**. You can choose **Skip for now** at any time and sign in later. Free models need no account.
+Click **Start** when a plan is ready. **Go On** lets you continue while an agent installs. To sign in later, choose **Skip for Now**, then open **Settings › Accounts** when you’re ready.
 
 On a Mac, you can start without giving Kuvo access to your screen or files. When an agent needs a macOS permission, it can ask in the conversation and say why.
 
@@ -50,11 +54,9 @@ Choose **Open System Settings** on the card. On the Mac named there, switch on *
 
 Choose **Not Now** to have the agents go on without that permission. You can change it later in **Settings**: pick the Mac, then **Overview**.
 
-To change sign-ins later, open **Settings › Accounts**. See [Agents](/docs/agents/).
-
 ## Meet Chief
 
-After setup, Kuvo opens your conversation with Chief. You can use bots without a project. To work in a folder later, open [Sessions](/docs/sessions/).
+After setup, Kuvo opens your conversation with Chief. Pick one of the jobs Chief suggests or write your own request. You can use bots without a project. To work in a folder later, open [Sessions](/docs/sessions/).
 
 ## Add your other computers
 
@@ -62,7 +64,7 @@ Open **Settings** and click **Add a Computer…** to add a Mac, a Windows PC or 
 
 ## Uninstall
 
-Open **Settings**, pick the computer and click **Remove…** at the foot of its page, beside **Remove Kuvo from this Mac**. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can also run `curl -fsSL https://kuvo.run/install.sh | sh -s -- --uninstall`.
+Open **Settings**, pick the computer, then **Overview**. Click **Remove…** at the foot of the page. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can also run `curl -fsSL https://kuvo.run/install.sh | sh -s -- --uninstall`.
 
 Choose **Keep my sessions and bots** to have them back when you install Kuvo again, or **Delete everything** to erase them for good, with your settings, the Vault and the worktrees Kuvo made. Check the choice before you confirm. Your own project folders, coding agents and their sign-ins stay. Kuvo stops there and no longer starts by itself, and the app goes too: on a Mac, to the Trash.
 
