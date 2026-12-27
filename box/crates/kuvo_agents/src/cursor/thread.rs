@@ -28,7 +28,7 @@ use crate::{
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, RelayedServer, TOOL_SERVER_NAME, ToolRelay, Wiring, args_text, env_text},
+    tool_relay::{AgentTools, HeldTools, Holder, RelayedServer, TOOL_SERVER_NAME, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -71,6 +71,7 @@ async fn mcp_servers(
 }
 
 pub struct Recovery {
+    tools: Option<HeldTools>,
     controller: Controller,
     note: Option<TurnNote>,
     meta: Metadata,
@@ -83,8 +84,10 @@ impl Recovery {
         note: Option<TurnNote>,
         meta: Metadata,
         outdated: bool,
+        tools: Option<HeldTools>,
     ) -> Self {
         Self {
+            tools,
             controller,
             note,
             meta,
@@ -97,6 +100,9 @@ impl Recovery {
             .is_some_and(|n| n.session == turn.session && n.turn == turn.turn)
     }
     pub async fn stop(mut self) -> io::Result<()> {
+        if let Some(tools) = self.tools {
+            tools.stop();
+        }
         let _ = self.controller.input.signal("SIGTERM").await;
         let _ = self.controller.input.bye().await;
         Ok(())
@@ -126,7 +132,8 @@ pub struct Conversation {
 impl Conversation {
     pub fn spawn(shared: Arc<Shared>, context: SessionContext, recovery: Option<Recovery>) -> Self {
         let (commands, rx) = mpsc::channel(32);
-        let holder_id = shared.relay.as_ref().map_or(0, ToolRelay::allocate_holder);
+        let holder_id = recovery.as_ref().and_then(|old| old.tools.as_ref())
+            .map_or_else(|| shared.relay.as_ref().map_or(0, ToolRelay::allocate_holder), |tools| tools.holder);
         tokio::spawn(Actor::new(shared, context, holder_id, commands.clone(), recovery).run(rx));
         Self { commands }
     }

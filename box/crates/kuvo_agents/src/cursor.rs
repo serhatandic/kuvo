@@ -735,7 +735,8 @@ impl Adoption for Cursor {
                 || record.meta.get("cursorAdapter").and_then(Value::as_u64) != Some(CURSOR_ADAPTER)
                 || store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
             let idle = note.is_none();
-            let recovery = thread::Recovery::new(controller, note, record.meta, outdated);
+            let tools = self.shared.relay.as_ref().map(|relay| relay.resume_held(&session));
+            let recovery = thread::Recovery::new(controller, note, record.meta, outdated, tools);
             if (legacy_holder || shared_folder) && idle {
                 drop(t);
                 recovery.stop().await?;
