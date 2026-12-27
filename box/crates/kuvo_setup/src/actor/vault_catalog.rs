@@ -1,5 +1,4 @@
-//! The current main's signed, setup-wide vault catalogue. It contains item
-//! metadata and grants, not values or the computers' vault keys.
+//! What the setup's document signs of the Vault's list (`kuvo_store::vault_list`), which is beside it.
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -20,10 +19,7 @@ pub struct VaultSetup {
     pub term: u64,
     pub primary: String,
     pub main_here: bool,
-    pub sequence: u64,
-    /// The list in the setup document. Where it was moved beside it since this computer started, as it was.
-    pub value: Option<Arc<Value>>,
-    /// What the list beside the setup comes to (`kuvo_store::vault_list`), and its own sequence.
+    /// What the list comes to, and its sequence in the document.
     pub list: Option<(u64, Arc<Value>)>,
     /// The number of a list this main signed and doesn't know of, as another computer has it. Until
     /// it signed above that, it changes nothing.
@@ -41,8 +37,7 @@ const MOST_LED: usize = 8;
 /// Vault list has nothing to bring: it never takes the place of one that has.)
 pub(crate) fn note_led(link: &mut Link) {
     let Ok(setup) = link.setup() else { return };
-    let listed = [SharedKind::VaultList, SharedKind::VaultCatalog].iter().any(|kind| link.shared.contains_key(kind));
-    if !listed || setup.role != Role::Primary || !link.member_list().is_ok_and(|members| members.boxes.len() == 1) {
+    if !link.shared.contains_key(&SharedKind::VaultList) || setup.role != Role::Primary || !link.member_list().is_ok_and(|members| members.boxes.len() == 1) {
         return;
     }
     let now = (setup.position.id.clone(), setup.position.primary.clone());
@@ -76,26 +71,10 @@ pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
         term: link.leadership.get(&setup.position.epoch).and_then(|tip| checkpoint::certificate(&documents::verify(tip.clone()).ok()?).ok()).map_or(setup.position.epoch, |tip| tip.relay_term),
         primary: setup.position.primary.clone(),
         main_here: setup.role == Role::Primary,
-        sequence: link
-            .shared
-            .get(&SharedKind::VaultCatalog)
-            .map_or(0, |entry| entry.sequence),
-        value: link.value(SharedKind::VaultCatalog).filter(|_| !link.shared.contains_key(&SharedKind::VaultList)).cloned().map(Arc::new),
         list: link.shared.get(&SharedKind::VaultList).map(|entry| (entry.sequence, Arc::new(entry.value.clone()))),
         later: later(link).filter(|_| setup.role == Role::Primary),
         led: led(link),
     })
-}
-
-/// COMPAT(2027-03-26), goes with `vault/copies/betas.rs`: the document has no list any more once it's beside it, and the Vault may not
-/// have read it yet: it gets the first one from it.
-pub(super) fn keep_moved(before: &Option<VaultSetup>, now: &mut Option<VaultSetup>) {
-    if let (Some(before), Some(now)) = (before, now)
-        && before.id == now.id
-        && now.list.is_some()
-    {
-        now.value = before.value.clone();
-    }
 }
 
 pub struct VaultCatalogChanges {
@@ -130,33 +109,18 @@ impl SetupHandle {
 
     /// Fenced and durably signed by the setup's main, like the other shared
     /// values. The caller supplies the exact revision it used to decide.
-    pub async fn save_vault_catalog(
-        &self,
-        expected: &VaultSetup,
-        source: &str,
-        value: Value,
-    ) -> Result<Receipt, Error> {
-        self.save_vault(expected, source, SharedKind::VaultCatalog, value).await
-    }
-
-    /// The same for what the list beside the setup comes to. The first one ends the catalogue.
     pub async fn save_vault_list(&self, expected: &VaultSetup, source: &str, value: Value) -> Result<Receipt, Error> {
-        self.save_vault(expected, source, SharedKind::VaultList, value).await
-    }
-
-    async fn save_vault(&self, expected: &VaultSetup, source: &str, kind: SharedKind, value: Value) -> Result<Receipt, Error> {
         let response = self
             .request_command(Command::VaultSave {
-                kind,
                 setup: expected.id.clone(),
                 epoch: expected.epoch,
                 primary: expected.primary.clone(),
                 source: source.into(),
-                expected: (expected.sequence, expected.list.as_ref().map_or(0, |list| list.0)),
+                expected: expected.list.as_ref().map_or(0, |list| list.0),
                 value,
             })
             .await?;
         serde_json::from_value(response.value)
-            .map_err(|_| Error::Invalid("vault catalogue receipt"))
+            .map_err(|_| Error::Invalid("vault list receipt"))
     }
 }

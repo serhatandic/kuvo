@@ -446,7 +446,7 @@ mod tests {
             link.installer_invites.clear();
             link.put(&own, SharedKind::SetupSubagents, json!({"agents": {"reviewer": {"mode": "subagent"}}}), None, None).unwrap();
             eligible(&link).unwrap();
-            for kind in [SharedKind::OwnershipRecovery, SharedKind::OwnershipAssignments, SharedKind::VaultCatalog, SharedKind::VaultList] {
+            for kind in [SharedKind::OwnershipRecovery, SharedKind::OwnershipAssignments, SharedKind::VaultList] {
                 link.put(&own, kind, json!({}), None, None).unwrap();
                 eligible(&link).unwrap();
             }

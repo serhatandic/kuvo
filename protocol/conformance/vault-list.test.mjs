@@ -1,5 +1,5 @@
 // The Vault's list beside the setup document (`vaultList`), with real computers over the stand-in
-// relay: what they share, a beta's list, and a list that's old, damaged or too large.
+// relay: what they share, and a list that's old, damaged or too large.
 // Imports, a main that goes and what waits have files of their own (`vault-list-*`), to run side by side.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,11 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { until } from "./adapter.mjs";
-import { announcedAgents } from "./peer-fixture.mjs";
-import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
-import { foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
+import { foldRows, vaultFile } from "./vault-rows.mjs";
 import {
-  app, VAULT, LONG, MINUTE, bench, secret, linkFile, shared, values, noPassword, starts, joined, hear,
+  app, VAULT, LONG, MINUTE, bench, secret, shared, values, noPassword, starts, joined, hear,
   listed, paused, same, add, brings, named, has, without, counted,
 } from "./vault-list-fixture.mjs";
 
@@ -25,7 +23,7 @@ test("computers share one list, a change is a row of it, and the setup document 
   for (const each of [main, desk]) await has(each, ["First", "Second", ...many], "not all of them");
   assert.ok(await same(main, "Shop 123") && await same(desk, "First"));
   const link = shared(main);
-  assert.ok(link.vaultList && !link.vaultCatalog, Object.keys(link));
+  assert.ok(link.vaultList, Object.keys(link));
   assert.ok(JSON.stringify(link.vaultList).length < 4_000);
   assert.equal((await main.ask("DELETE", `${VAULT}/items/${second.id}`, undefined, app)).status, 200);
   await has(desk, ["First", ...many], "the removed one stayed");
@@ -43,89 +41,6 @@ test("a password file is the first thing two computers put in an empty Vault, wh
     for (const each of all) await has(each, some, "not all of them");
     assert.ok(await same(all[1 - from], "Shop 007"));
   }
-});
-
-/** Their list back in the setup document, as the betas had it, while they're off. */
-function asInTheDocument(all, pausedItems = {}, pauseVersions = {}) {
-  const [{ computer: { home } }] = all;
-  const list = { items: vaultRows(home, "items").map(({ localOriginal, ...item }) => item), grants: vaultRows(home, "grants"), pausedItems, pauseVersions };
-  for (const each of all) {
-    const link = readSetup(linkFile(each));
-    delete link.shared.vaultList; delete link.setupReplica;
-    link.shared.vaultCatalog = { sequence: 1, value: list };
-    seedEarlierSetup(linkFile(each), link);
-    fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
-  }
-}
-
-// Until every computer reads it, a beta's list is in the document. Then it's moved in one change.
-test("a beta's list moves out of the setup document as it is, also where the box is killed over it", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let all = await joined(fixture);
-  const many = ["By hand", ...named("Shop", 60)];
-  await add(all[0], "By hand");
-  await brings(all[0], many.slice(1));
-  for (const each of all) await has(each, many, "not all of them");
-  const stopped = (await listed(all[0])).find(item => item.name === "Shop 007");
-  assert.equal((await all[0].ask("POST", `${VAULT}/pause`, { item: stopped.id, paused: true }, app)).status, 200);
-  const grants = async each => (await each.ask("GET", `${VAULT}/grants`, undefined, app)).json.grants
-    .map(({ item, who, how }) => JSON.stringify([item, who.bots, how])).sort();
-  const before = await grants(all[0]);
-  for (const each of all) await each.process.stop();
-  asInTheDocument(all, { [stopped.id]: "Paused by you." }, { [`item:${stopped.id}`]: "p1" });
-  // All of it, or the word that it's still on its way (without the main, that can be until it's back).
-  const whole = async each => {
-    const answer = await each.ask("GET", VAULT, undefined, app, 60_000);
-    if (answer.status === 503 && /still getting/.test(answer.json.message)) return false;
-    assert.equal(answer.status, 200, answer.text);
-    assert.equal(answer.json.items.length, many.length, "never a part of it");
-    return true;
-  };
-  // The main dies again and again at any point of it.
-  for (let n = 0; n < 6; n++) {
-    const each = await starts(all[0].computer);
-    const other = await starts(all[1].computer);
-    await new Promise(done => setTimeout(done, n * 700));
-    each.process.child.kill("SIGKILL");
-    await each.process.exited;
-    await whole(other);
-    await other.process.stop();
-    assert.equal(values(each).length, many.length);
-    assert.equal(values(other).length, many.length);
-  }
-  all = await Promise.all(all.map(each => starts(each.computer)));
-  await until(async () => (await Promise.all(all.map(whole))).every(Boolean) && all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
-  for (const each of all) {
-    await has(each, many, "not all of them after the move");
-    assert.deepEqual(await grants(each), before);
-    assert.deepEqual(await paused(each), ["Shop 007"]);
-    assert.equal(values(each).length, many.length);
-  }
-  assert.ok(await same(all[1], "Shop 059"));
-  await add(all[1], "After");
-  await has(all[0], [...many, "After"], "a login after the move");
-});
-
-test("a beta's list that nobody changes moves by itself once every computer reads it", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let all = await joined(fixture);
-  await add(all[0], "By hand");
-  for (const each of all) await has(each, ["By hand"], "it never came");
-  for (const each of all) await each.process.stop();
-  asInTheDocument(all);
-  // As far as the main knows, the other one can't read it yet: what it last said is older.
-  const kept = path.join(all[0].computer.home, "run/peer-agents.json"), known = announcedAgents(all[0].computer.home);
-  known[all[1].key].features = known[all[1].key].features.filter(feature => feature !== "vault.list");
-  known[all[1].key].at -= 60_000;
-  fs.writeFileSync(kept, JSON.stringify(known));
-  fs.rmSync(path.join(all[0].computer.home, "run/peer-agents-changes.jsonl"), { force: true });
-  const main = await starts(all[0].computer);
-  await has(main, ["By hand"], "it isn't read where it was");
-  await new Promise(done => setTimeout(done, 5000));
-  assert.ok(shared(main).vaultCatalog && !shared(main).vaultList, "it moved before every computer reads it");
-  all = [main, await starts(all[1].computer)];
-  await until(() => all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
-  for (const each of all) await has(each, ["By hand"], "not there after the move");
 });
 
 // Neither computer's list has two logins any more, and nothing says they were removed: what a

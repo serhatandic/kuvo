@@ -146,6 +146,7 @@ impl Catalogue {
     }
 
     /// Every row the list has.
+    #[cfg(test)]
     pub(super) fn touched(&self) -> BTreeSet<String> {
         self.items.iter().map(|item| item.id.clone())
             .chain(self.paused_all.then(|| ALL.to_owned()))

@@ -24,10 +24,7 @@ pub enum SharedKind {
     OwnershipAssignments,
     OwnershipRecovery,
     MarketplaceInstallations,
-    /// Vault item metadata and policy only; never values.
-    VaultCatalog,
-    /// What the Vault's list comes to, signed: its rows are beside the setup, on each computer. Once
-    /// there is one, `VaultCatalog` counts no more.
+    /// What the Vault's list comes to, signed: its rows are beside the setup, on each computer.
     VaultList,
     SetupPersonalities,
     SetupTimeZone,
@@ -68,6 +65,10 @@ impl SharedKind {
     }
 }
 
+/// COMPAT(2027-03-26): the betas of 0.8.0 had the Vault's list itself in the document. It's beside it
+/// everywhere now. One that's still there isn't one a newer Kuvo wrote (`unknown`): it's neither kept nor told on.
+const RETIRED: &str = "vaultCatalog";
+
 /// The two maps share one namespace on disk and on the wire. Only the first is
 /// available to settings code. Keep the complete JSON for everything else,
 /// including fields this reader would omit on a typed round trip.
@@ -86,6 +87,9 @@ impl TryFrom<BTreeMap<String, Value>> for Shared {
     fn try_from(entries: BTreeMap<String, Value>) -> Result<Self, Self::Error> {
         let mut shared = Self::default();
         for (name, entry) in entries {
+            if name == RETIRED {
+                continue;
+            }
             match serde_json::from_value(Value::String(name.clone())) {
                 Ok(kind) => {
                     shared.known.insert(kind, serde_json::from_value(entry)?);
@@ -111,13 +115,6 @@ impl Shared {
     pub fn clear(&mut self) {
         self.known.clear();
         self.unknown.clear();
-    }
-
-    /// The Vault's list is in one place: once it's beside the setup, the catalogue goes.
-    pub fn one_vault_list(&mut self) {
-        if self.known.contains_key(&SharedKind::VaultList) {
-            self.known.remove(&SharedKind::VaultCatalog);
-        }
     }
 
     pub fn merge_unknown(&mut self, entries: BTreeMap<String, Value>) -> bool {
@@ -879,7 +876,7 @@ impl Link {
         let mut vault: Vec<_> = self
             .shared_outcomes
             .iter()
-            .filter(|(_, outcome)| outcome.known().is_some_and(|o| matches!(o.kind, SharedKind::VaultCatalog | SharedKind::VaultList)))
+            .filter(|(_, outcome)| outcome.known().is_some_and(|o| o.kind == SharedKind::VaultList))
             .map(|(operation, outcome)| (outcome.position(), operation.clone()))
             .collect();
         if vault.len() <= KEPT {

@@ -1,6 +1,5 @@
-//! Where the Vault's list is now: in the setup document (as the betas had it), or beside it with the
-//! document signing what it comes to (`list`). The rest of the Vault reads and changes it here,
-//! whichever it is.
+//! The Vault's list as it is now: beside the setup document, which signs what it comes to (`list`).
+//! The rest of the Vault reads and changes it here.
 use super::batches::{self, Kept};
 use super::list::Around;
 use super::rows;
@@ -33,12 +32,7 @@ impl std::ops::Deref for Current {
 impl Current {
     /// Whether the setup has a list, here or still to come.
     pub fn has_list(&self) -> bool {
-        self.setup.value.is_some() || self.setup.list.is_some()
-    }
-
-    /// Whether the list is still in the setup document, where a beta wrote it.
-    pub fn in_document(&self) -> bool {
-        self.setup.value.is_some() && self.setup.list.is_none()
+        self.setup.list.is_some()
     }
 
     /// Whether this computer has it, or had one: the last whole list counts until the next is here.
@@ -61,7 +55,7 @@ fn on_its_way() -> Error {
     Error::refused(503, "This computer is still getting your setup's vault list. Try again in a moment.")
 }
 
-/// Told as the setup's vault list changes, wherever it is.
+/// Told as the setup's vault list changes: what's signed of it, or what's here.
 pub(super) struct Changes {
     document: VaultCatalogChanges,
     beside: tokio::sync::watch::Receiver<u64>,
@@ -83,39 +77,14 @@ impl Fleet {
 
     pub(super) fn current(&self) -> Option<Current> {
         let setup = self.setup.vault_setup()?;
-        let here = match (&setup.list, &setup.value) {
-            (Some((_, signed)), before) => self.follow(signed, before.as_deref()),
-            (None, Some(value)) => self.inside(&setup, value),
-            (None, None) => Ok(None),
-        };
+        let here = setup.list.as_ref().map_or(Ok(None), |(_, signed)| self.follow(signed));
         Some(Current { setup, here })
     }
 
-    /// The catalogue in the document, read once for each it says.
-    fn inside(&self, setup: &VaultSetup, value: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
-        in_place(|| self.read_inside(setup, value))
-    }
-
-    fn read_inside(&self, setup: &VaultSetup, value: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
-        let mut inside = self.inside.lock().map_err(|_| ())?;
-        if let Some((id, sequence, list)) = &*inside
-            && (id, *sequence) == (&setup.id, setup.sequence)
-        {
-            return Ok(Some(list.clone()));
-        }
-        let list: Arc<Catalogue> = Arc::new(Deserialize::deserialize(value).map_err(|_| ())?);
-        *inside = Some((setup.id.clone(), setup.sequence, list.clone()));
-        Ok(Some(list))
-    }
-
-    fn follow(&self, signed: &Value, before: Option<&Value>) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
+    fn follow(&self, signed: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let signed = Signed::read(signed).ok_or(())?;
         self.beside(|list| {
-            let mut changed = !list.follows(&signed) && list.follow(signed)?;
-            if list.wants_the_documents() && let Some(old) = before.and_then(|before| Catalogue::deserialize(before).ok()) {
-                changed |= list.from_document(&old)?;
-                *self.inside.lock().map_err(|_| offline())? = None;
-            }
+            let changed = !list.follows(&signed) && list.follow(signed)?;
             Ok((list.catalogue()?, changed))
         }).map_err(|_| ())
     }
@@ -198,10 +167,6 @@ impl Fleet {
         if !setup.main_here {
             return Err(offline());
         }
-        if !self.beside_now(setup) {
-            let value = serde_json::to_value(catalogue).map_err(|_| invalid())?;
-            return self.setup.save_vault_catalog(setup, source, value).await.map(drop).map_err(unsaved);
-        }
         let (epoch, by, next, later) = (setup.term, setup.primary.clone(), catalogue.clone(), setup.later.is_some());
         let made = self.on_list(move |list| {
             if later || list.missing_rows() {
@@ -213,17 +178,6 @@ impl Fleet {
             Some(made) => self.sign(setup, source, made).await,
             None => Ok(()),
         }
-    }
-
-    /// Whether the list is beside the document, or starts there.
-    pub(super) fn beside_now(&self, setup: &Current) -> bool {
-        setup.list.is_some() || setup.value.is_none() && self.all_read_lists()
-    }
-
-    /// Whether every computer of the setup is known to read a list beside it.
-    pub(super) fn all_read_lists(&self) -> bool {
-        let view = self.peers.view();
-        view.roster.members.iter().all(|peer| view.advertises(&peer.key, LIST_FEATURE))
     }
 
     /// Signs a change that's staged, its rows sent ahead where they don't fit beside the signature.
@@ -266,7 +220,7 @@ impl Fleet {
         })
     }
 
-    /// Where the list here stands, for an add that may have to wait. None: it's in the document.
+    /// Where the list here stands, for an add that may have to wait. None: the setup has no list yet.
     pub(super) fn standing(&self, setup: &Current) -> Result<Option<At>> {
         match setup.list {
             Some(_) => self.beside(|list| Ok((list.at()?, false))),
@@ -276,12 +230,8 @@ impl Fleet {
 
     /// Whether the person removed this item, as the signed list says. That alone lets go of a
     /// password; an item that's merely not in a list says nothing.
-    pub(super) fn removed(&self, setup: &Current, id: &str) -> Result<bool> {
-        match setup.list {
-            Some(_) => self.beside(|list| Ok((list.removed(id)?, false))),
-            // (Nor is it where this setup's list was beside the document once: that one is older.)
-            None => Ok(!kuvo_store::vault_list::file(&self.home, &setup.id).exists()),
-        }
+    pub(super) fn removed(&self, id: &str) -> Result<bool> {
+        self.beside(|list| Ok((list.removed(id)?, false)))
     }
 
     /// The setup's items this computer keeps though the list no longer has them, and why each isn't

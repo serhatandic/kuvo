@@ -136,7 +136,7 @@ impl Fleet {
 
     /// Whether this computer adds many items at once now.
     pub fn batches(&self) -> bool {
-        self.current().is_some_and(|setup| self.beside_now(&setup))
+        self.current().is_some()
     }
 
     /// Adds these items, each with who may use it: the reason for each that wasn't, by its place.
@@ -269,7 +269,7 @@ impl Fleet {
     /// The main takes new items, all in one change: the reason for each it doesn't. `keep`: this
     /// computer hasn't their values yet.
     pub(super) async fn decide_many(&self, resident: &Arc<Resident>, from: &str, setup: &str, mut proposals: Vec<Proposal>, keep: bool) -> Result<Vec<(usize, String)>> {
-        let setup = self.current().filter(|current| current.main_here && current.id == setup && self.beside_now(current)).ok_or_else(offline)?;
+        let setup = self.current().filter(|current| current.main_here && current.id == setup).ok_or_else(offline)?;
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
         blocking(resident, |vault| vault.check_fleet_health()).await?;

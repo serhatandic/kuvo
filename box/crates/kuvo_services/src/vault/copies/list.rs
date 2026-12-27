@@ -34,14 +34,6 @@ const UNANSWERED: Duration = Duration::from_secs(30);
 /// computer that may have them is still away.
 const GOES_BACK: Duration = Duration::from_secs(600);
 
-/// The rows of a list that was in the setup document. Each is from before the list was beside it, so
-/// what was said since is told from it, also where it's moved twice.
-fn moved(old: &Catalogue, at: At) -> Result<Change> {
-    let mut change = old.change(&old.touched(), At::default(), 0, |_| Ok(None))?;
-    change.rows.push(VaultList::first_branch(at));
-    Ok(change)
-}
-
 fn broken(error: vault_list::Error) -> Error {
     eprintln!("Vault: the list couldn't be read or written: {error}");
     Error::refused(503, BROKEN)
@@ -202,8 +194,6 @@ pub(super) struct List {
     behind: Option<Behind>,
     /// The setup document is from before the last list signed: its main lacked that one as it took over.
     older: bool,
-    /// The list that was in the document was tried.
-    tried: bool,
 }
 
 impl Behind {
@@ -224,7 +214,7 @@ impl List {
         if lost {
             eprintln!("Vault: some of the list was lost on this computer's disk.");
         }
-        Ok(Self { db, signed: None, read: None, ahead: Vec::new(), behind: None, older: false, tried: false })
+        Ok(Self { db, signed: None, read: None, ahead: Vec::new(), behind: None, older: false })
     }
 
     /// The last whole list. None: this computer never had one. Where rows are missing, what the
@@ -324,23 +314,6 @@ impl List {
             self.behind = Some(Behind::new(at, since));
         }
         self.join()
-    }
-
-    /// Whether this computer never had a list beside the document, and the document's wasn't tried yet.
-    pub fn wants_the_documents(&self) -> bool {
-        !self.tried && self.behind.is_some() && self.db.head().is_ok_and(|head| head.is_none())
-    }
-
-    /// COMPAT(2027-03-26): goes with `betas.rs`. The first list beside the document is the one that was in it, which this
-    /// computer has. Answers whether it's that.
-    pub fn from_document(&mut self, old: &Catalogue) -> Result<bool> {
-        let Some(signed) = self.signed.as_ref().filter(|_| self.behind.is_some()) else { return Ok(false) };
-        if self.db.head().map_err(broken)?.is_some() {
-            return Ok(false);
-        }
-        self.tried = true;
-        let change = moved(old, signed.head.at)?;
-        self.takes(&change)
     }
 
     fn settled(&mut self) {
@@ -534,29 +507,6 @@ impl List {
             return Ok(None);
         }
         self.stage(at, by, day, change).map(Some)
-    }
-
-    /// The setup's first list, of one that was elsewhere: read back and compared before it's signed.
-    pub fn first(&mut self, epoch: u64, by: &str, list: &Catalogue) -> Result<Made> {
-        if self.db.signed().map_err(broken)?.is_some() || self.signed.is_some() {
-            return Err(offline());
-        }
-        let at = At::default().next(epoch);
-        let made = self.stage(at, by, 0, moved(list, at)?)?;
-        let sorted = |list: &Catalogue| -> Result<String> {
-            let mut value = serde_json::to_value(list).map_err(|_| invalid())?;
-            for name in ["items", "grants"] {
-                if let Some(all) = value.get_mut(name).and_then(Value::as_array_mut) {
-                    all.sort_by_cached_key(canonical);
-                }
-            }
-            Ok(canonical(&value))
-        };
-        if sorted(&Catalogue::of_rows(&self.db.staged_rows().map_err(broken)?))? != sorted(list)? {
-            self.unmade()?;
-            return Err(Error::refused(409, "The vault's list couldn't be moved as it is."));
-        }
-        Ok(made)
     }
 
     /// Whether the setup document is from before the last list here.
