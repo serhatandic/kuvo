@@ -1,6 +1,7 @@
-//! COMPAT(0.8.1): files 0.7.2 and the betas of 0.8.0 kept, and what keeps the same today. Until an
-//! update from one of them is confirmed, that version finds each as it left it. Then they go. This
-//! goes with what still reads them (`session_seed/old.rs`).
+//! COMPAT(2027-03-11): files 0.7.2 and the betas of 0.8.0 kept, and what keeps the same today. Until an
+//! update from one of them is confirmed, that version finds each as it left it. Then they go. Goes
+//! with what still reads them (`session_seed/old.rs`), when no supported update comes from 0.7.2,
+//! through the bridge or from 0.8.0-beta.104.
 
 use crate::{files, kuvo_updates::on_trial};
 use kuvo_os::timer_fires::{self, Timer};

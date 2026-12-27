@@ -4,7 +4,7 @@
 //! prompt. They're read only where Undo, Edit or a handover needs them, and go in the same
 //! transaction as the messages they're of.
 //!
-//! COMPAT: `Old` is their form in `agent.json`, where 0.8.0's betas and earlier kept them. Each
+//! COMPAT(2027-03-11): `Old` is their form in `agent.json`, where 0.8.0's betas and earlier kept them. Each
 //! conversation's is taken in once (`opened`), but not while an update is on trial: the Kuvo it may
 //! go back to reads only that, and refuses a database at version 2. Until then what's changed is
 //! changed there. `Old` goes after 0.8.0's first update, but for `beforePrompts`, which is also how a
@@ -517,7 +517,7 @@ pub(super) const FILES: &str = "snapshots";
 pub(super) const MEMORY: &str = "memoryNotes";
 const PLACES: &str = "beforePrompts";
 
-/// COMPAT: the form in `agent.json`. See the top of this file for when it goes.
+/// COMPAT(2027-03-11): the form in `agent.json`. See the top of this file for when it goes.
 pub(super) struct Old;
 
 impl Old {
@@ -670,7 +670,7 @@ impl SessionStore {
         if there { Ok(()) } else { Err(ErrorKind::NotFound.into()) }
     }
 
-    /// COMPAT: takes in what earlier versions kept in `agent.json` of the conversations nobody goes on
+    /// COMPAT(2027-03-11): takes in what earlier versions kept in `agent.json` of the conversations nobody goes on
     /// with, one at a time, once the update is confirmed. Any other is as it's next changed.
     pub async fn take_in_undo_notes(self) {
         let Some(home) = self.home() else { return };

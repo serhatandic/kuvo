@@ -1,19 +1,17 @@
 // A conversation's side chats (`kuvo.sideOf`) move with it to another computer and back, whole and
-// in the same order; one that can't go stops the move before it starts, with nothing moved; and a
-// computer too old to take them is told so, the side chats staying usable where they are.
+// in the same order; one that can't go stops the move before it starts, with nothing moved.
 // Real: two native boxes joined through a relay, the move worker on each, their session stores and
-// routes. Stand-ins: the scripted Antigravity each conversation runs on (no account, no model), and for
-// the older computer the released beta.62 box (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
+// routes. Stand-ins: the scripted Antigravity each conversation runs on (no account, no model).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, request, until } from "./adapter.mjs";
+import { request, until } from "./adapter.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
-import { headers, transcript } from "./claude.mjs";
+import { transcript } from "./claude.mjs";
 
 const main = "ses_sidesMain";
 const sides = ["ses_sidesFirst", "ses_sidesSecond"];
@@ -24,9 +22,9 @@ const said = {
 };
 
 /** Two joined computers, A (Studio) and B (Lab), with a chat on A and its two side chats. */
-async function pair(t, { older, sideModel } = {}) {
+async function pair(t, { sideModel } = {}) {
   const { computer, relay } = await conformanceBench(t, { agents: true });
-  const a = await computer("sides-a"), b = await computer("sides-b", older ? boxBinary(older) : undefined);
+  const a = await computer("sides-a"), b = await computer("sides-b");
   const { main: studio, member: lab } = seedPeerSetup(a.home, relay.url);
   seedPeerSetup(b.home, relay.url, 2);
   const chats = path.join(a.home, "chats");
@@ -141,31 +139,4 @@ test("a side chat whose agent isn't on the other computer stops the move before 
   }
   assert.deepEqual((await sidesOf(onA, main)).sort(), [...sides].sort());
   assert.deepEqual(await words(onA, sides[1]), said[sides[1]]);
-});
-
-test("an older computer that can't take side chats is told so before the move, and they stay usable here", {
-  timeout: 180000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Give the released beta.62 box: KUVO_CONFORMANCE_PREVIOUS_BOX_BIN",
-}, async t => {
-  const { a, b, onA, lab, logs } = await pair(t, { older: process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN });
-  // (The scenario is about one from before that: with a later release the move is rightly offered.)
-  if (announcedAgents(a.home)[lab.key].features.includes("moves.side-chats"))
-    return t.skip("The box given takes side chats: give the released beta.62 box, or one before it.");
-  const why = "Lab needs a newer version of Kuvo to take side chats. It updates by itself: move “Signup errors” once it has.";
-  const offered = await places(onA, main, lab);
-  assert.equal(offered.ok, false, JSON.stringify(offered));
-  assert.equal(offered.why, why);
-  assert.equal(offered.note, "Needs a Kuvo update");
-  const refused = await request(onA, "POST", "kuvo/moves", { kind: "chat", id: main, to: lab.key });
-  assert.equal(refused.status, 409, refused.text);
-  assert.equal(refused.json.message, why);
-  for (const id of [main, ...sides]) {
-    assert.ok(kept(a.home, id), `${id} stayed on Studio`);
-    assert.ok(!kept(b.home, id), `${id} reached Lab`);
-  }
-  // Still usable here: listed beside it, and a side chat takes a message.
-  assert.deepEqual((await sidesOf(onA, main)).sort(), [...sides].sort());
-  a.agents.script("Still here?", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Still here." } } }]);
-  const sent = await request(onA, "POST", `kuvo/agents/api/session/${sides[0]}/prompt`, { id: "msg_stillHere", text: "Still here?" }, headers);
-  assert.equal(sent.status, 200, sent.text);
-  await until(async () => (await words(onA, sides[0])).includes("Still here."), logs, 20000);
 });

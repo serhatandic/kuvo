@@ -118,7 +118,7 @@ pub(super) fn rename(db: &Connection, seq: &mut u64, session: &str, title: &str)
         let mut body: Value = serde_json::from_str(&slim::full(&kept, &mirror))?;
         body["title"] = json!(title);
         mirror.set("title", Some(title));
-        let kept = stored(db, &serde_json::to_string(&body)?, &mirror);
+        let kept = slim::slim(&serde_json::to_string(&body)?, &mirror);
         // (One without a number is another computer's: that one tells the others.)
         let revision = before.map(|_| {
             *seq += 1;

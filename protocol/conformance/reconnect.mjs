@@ -9,7 +9,7 @@ import path from "node:path";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
-import { saveItems, saveOlderItems } from "./queue-store.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 let cleanup;
 const { computer, relay } = await bench({ after: fn => cleanup = fn }, { agents: true, presenceEvents: true });
@@ -35,9 +35,8 @@ async function start(name, i, fresh = false) {
   const setup = seedPeerSetup(box.home, relay.url, i + 1, 3, undefined, fresh ? {} : shared);
   const peer = [setup.main, setup.member, setup.spare][i];
   if (!i) {
-    const queue = path.join(box.home, "run/work-queue");
-    if (older && i === olderIndex) saveOlderItems(queue, "usr_you", items, older);
-    else saveItems(queue, "usr_you", items);
+    // (The release before has each item whole.)
+    saveItems(path.join(box.home, "run/work-queue"), "usr_you", items, "own", older && i === olderIndex ? 1 : undefined);
     for (let n = 0; n < 180; n++) {
       box.agents.seed("ses_archived" + n, { title: "Review release changes for project " + n,
         directory: box.home, metadata: { "kuvo.archived": true } });

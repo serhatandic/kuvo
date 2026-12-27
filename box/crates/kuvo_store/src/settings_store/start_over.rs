@@ -6,7 +6,7 @@ use std::{fs, io, path::{Path, PathBuf}, sync::{Mutex, PoisonError}, time::{Dura
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 
-use super::{APPROVAL, AREAS, BUSY, FAMILY, FILE, Open, SETTINGS, STEPS, Settings, UPDATES, earlier_files, read, replace, tell, with_all};
+use super::{APPROVAL, AREAS, BUSY, FAMILY, FILE, Open, SETTINGS, STEPS, Settings, UPDATES, bridge_files, read, replace, tell, with_all};
 use crate::{files, kuvo_updates, locks::{self, FileLock}, new_sessions, settings, sqlite};
 
 /// The new one, complete. While it's there, what can't be read is still to be moved aside: whoever
@@ -15,6 +15,7 @@ const NEXT: &str = "box/settings-next.db";
 const DRAFT: &str = "box/settings-next-draft.db";
 /// Shared by everything that has the settings open, and one's alone while it moves their file.
 const LOCK: &str = "box/.settings.lock";
+const UPDATING: &str = "Kuvo is still checking its update on this computer. Try again in a few minutes.";
 
 fn beside(file: &Path, end: &str) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
@@ -107,7 +108,7 @@ pub fn start_over(home: &Path, fill: impl FnOnce() -> io::Result<()>) -> io::Res
     let alone = wait(|| locks::try_file_lock(&home.join(LOCK)).map(Some))?;
     // (Going back, that version would have what it had before.)
     if kuvo_updates::on_trial(home) {
-        return Err(io::Error::new(io::ErrorKind::ResourceBusy, new_sessions::UPDATING));
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, UPDATING));
     }
     if !begun(home)? {
         make(home, fill).map_err(|error| match error {
@@ -178,7 +179,7 @@ fn begin(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
     if let Some(betas) = kuvo_updates::betas(home) {
         replace(db, UPDATES, &nothing, &Map::from_iter([("betas".to_owned(), Value::Bool(betas))]))?;
     }
-    earlier_files::pass_over(db, home)
+    bridge_files::pass_over(db, home)
 }
 
 #[cfg(test)]
@@ -319,7 +320,7 @@ mod tests {
         let home = home.path();
         put(home, FILE, "damaged");
         put(home, "run/previous", "versions/older/bin");
-        assert_eq!(start_over(home, || Ok(())).unwrap_err().to_string(), new_sessions::UPDATING);
+        assert_eq!(start_over(home, || Ok(())).unwrap_err().to_string(), UPDATING);
         assert_eq!(fs::read(home.join(FILE)).unwrap(), b"damaged");
         fs::remove_file(home.join("run/previous")).unwrap();
         start_over(home, || Ok(())).unwrap();

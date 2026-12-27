@@ -1,6 +1,6 @@
 //! Wake-ups and watches as they were kept before the database: a folder for each bot and
 //! conversation, a file for each wake-up (named for when it's due, its letters and its repeat), a
-//! folder for each watch. 0.7.2 and the betas of 0.8.0 kept them so.
+//! folder for each watch. 0.7.2 kept them so, and the bridge that it comes through.
 //!
 //! They're taken in as Kuvo starts. Until its version is confirmed the files stay as they are, for
 //! the version it may go back to, and each start takes them in afresh; then they go to the trash.
@@ -35,8 +35,8 @@ const ROOTS: [(&str, bool); 2] = [("bots", true), ("wakes", false)];
 /// How long what's in the trash stays there.
 pub const TRASH: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
 /// A bot's folder has other things too.
-const OF_A_BOT: [&str; 11] =
-    ["wakes", "watches", "summaries", "paused", ".retry", ".cancelled", ".occurrences", ".delivering", "inbox", ".taking", ".took"];
+const OF_A_BOT: [&str; 10] =
+    ["wakes", "watches", "summaries", "paused", ".retry", ".occurrences", ".delivering", "inbox", ".taking", ".took"];
 
 /// The files were taken in, by this process: they may be put away.
 #[derive(Clone, Copy, Debug)]
@@ -611,17 +611,12 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
                 continue;
             }
             let whole = if stage { from_betas::plain(&file)? && letters(key) && from_betas::plain_name(&name) } else { kind(&file)?.is_some_and(|kind| kind.is_file()) };
-            if !whole || parsed(&name).is_none() {
+            let Some((due, _, repeat)) = parsed(&name).filter(|_| whole) else {
                 damaged.push(unclear("wake-up", key));
                 continue;
-            }
+            };
             // (One without letters of its own gets some. It keeps its name, by which it's delivered.)
             let key = if letters(key) { key.to_owned() } else { format!("Old{}", known.len()) };
-            let Some(name) = from_betas::still_due(folder, &name, &key)? else { continue };
-            let Some((due, _, repeat)) = parsed(&name) else {
-                damaged.push(unclear("wake-up", &key));
-                continue;
-            };
             all.wakes.push(Wake {
                 due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
                 repeat: repeat.map(str::to_owned),
@@ -634,7 +629,7 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
                 made: written(&file),
                 sending: text(&folder.join(".delivering").join(&name))?,
                 letters: key.clone(),
-                name,
+                name: name.clone(),
             });
             known.insert(key);
         }

@@ -402,7 +402,7 @@ async fn a_bots_own_are_taken_in_before_its_subagents() {
         home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW + 900), "Later")]);
         let folder = home.bot("bot_ada", "ses_ada", &[]);
         home.places.database.write(|tables| tables.remove_place("bot_ada")).unwrap();
-        kept::Contents { wakes: vec![wake(&format!("{}-Own", NOW + 600), "Mine")], ..Default::default() }.save_as_files(&folder).unwrap();
+        kept::Contents { wakes: vec![wake(&format!("{}-Own", NOW + 600), "Mine")], ..Default::default() }.save(&folder).unwrap();
         home.round(&engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": "ses_ada"}))]), NOW).wakes().await;
         assert_eq!(home.left("bot_ada"), [format!("{}-Own", NOW + 600), format!("{}-Ab3", NOW + 900)], "on trial: {trial}");
     }
@@ -677,7 +677,7 @@ async fn a_watch_the_person_was_asked_about_runs_where_they_were() {
     assert_eq!(home.watch("ses_ada").reading.waits, Some(Waits::Refused));
 
     let (carried, all) = (tempfile::tempdir().unwrap(), home.places.database.read(|tables| tables.all("ses_ada")).unwrap().unwrap());
-    all.save_as_files(carried.path()).unwrap();
+    all.for_another_computer().save(carried.path()).unwrap();
     let there = kept::Contents::carried(carried.path(), "ses_ada").unwrap().unwrap();
     assert_eq!((there.watches[0].check.as_str(), there.watches[0].reading.consent.clone(), there.watches[0].reading.waits), ("echo same", None, None));
 }

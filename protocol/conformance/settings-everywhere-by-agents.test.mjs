@@ -5,13 +5,12 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, until, write } from "./adapter.mjs";
-import { ASKS, SESSION, app, desk } from "./agent-desk.mjs";
+import { until, write } from "./adapter.mjs";
+import { ASKS, app, desk } from "./agent-desk.mjs";
 import { openApp } from "./app-settings.mjs";
 
 const NONE = "http://127.0.0.1:1";
 const offline = { KUVO_TEST_MARKETPLACE_CATALOG: `${NONE}/index.json`, KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_NPM_REGISTRY: NONE };
-const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 const ok = said => { assert.equal(said.isError, false, said.text); return said.text; };
 const no = said => { assert.equal(said.isError, true, said.text); return said.text; };
 const rowOf = (page, id) => page.groups.flatMap(group => group.rows).find(row => row.id === id);
@@ -30,8 +29,8 @@ function hands(d) {
   return { read, was, change, lines, undo };
 }
 
-/** Studio with the chat, and Lab in its setup; `older`: Lab runs that box. */
-async function two(t, { older } = {}) {
+/** Studio with the chat, and Lab in its setup. */
+async function two(t) {
   const d = await desk(t, offline);
   const lab = await d.computer("Lab", undefined, () => offline);
   write(path.join(lab.home, "box/opencode.json"), "{}");
@@ -44,7 +43,7 @@ async function two(t, { older } = {}) {
   const far = {
     async start() {
       // (A released program asks the real service about a setup code: this version joined for it.)
-      far.resident = lab.start(older ? boxBinary(older) : undefined);
+      far.resident = lab.start();
       far.record = await far.resident.ready();
       far.ask = lab.connect(far.record);
     },
@@ -162,15 +161,6 @@ test("what's the person's to decide on another computer waits on a card here, as
   assert.match(ok(await read({ computer: "Lab", page: "app" })), /text-size: Text size/);
   ok(await change({ computer: "Lab", page: "app", row: "text-size", value: "large" }));
   assert.equal(window.row("text-size").value, "large");
-});
-
-test("a computer whose Kuvo is older says that it needs its update, and nothing is asked", { timeout: 300000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
-  const { d, read } = await two(t, { older: previous });
-  const older = "Lab needs a newer version of Kuvo for this. It updates by itself.";
-  const said = await until(async () => { const said = await read({ computer: "Lab", page: "browser" }); return said.text === older && said; }, "It never said so.", 60000);
-  no(said);
-  for (const page of ["browser", "app"]) assert.equal(no((await d.agent([["settings_change", { computer: "Lab", page, row: "x", value: true, was: "x" }]]))[0]), older);
-  assert.deepEqual(await d.cards(), []);
 });
 
 test("an agent changes how the app looks and sounds, each with its line, and Undo puts back what came with it", { timeout: 240000 }, async t => {

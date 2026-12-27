@@ -112,10 +112,6 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-/// The first run's coding agents (#5629): one row each, ready first, with the folds' words and
-/// the card's title, line and way on.
-const WELCOME: &str = r#"{"object":{"title":"string","line?":"string","agents":{"list":{"object":{"id":"string","name":"string","icon?":"string","state":{"oneOf":[{"literal":"ready"},{"literal":"signedOut"},{"literal":"notInstalled"}]},"words":"string","action?":{"object":{"id":{"oneOf":[{"literal":"signIn"},{"literal":"install"}]},"label":"string","busy":"string","here?":{"literal":true}}}}}},"readyFold?":{"object":{"after":"number","words":"string"}},"installFold?":{"object":{"words":"string"}},"next":{"object":{"label":"string","quiet":"bool"}}}}"#;
-
 /// One of a waiting message's actions, or the queue's (#5616).
 const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string","stop?":"string"}}"#;
 
@@ -200,7 +196,6 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "GET kuvo/setup" | "GET kuvo/setup/events" => {
                 add(answer, &[], "standby", r#""string""#)?
             }
-            "GET kuvo/setup/ready" => add(answer, &[], "welcome", WELCOME)?,
             // This computer as its own app's first run names it, and how its Kuvo starts (#5629).
             "GET kuvo/info" => {
                 let Shape::Compound(Compound::OneOf(kinds)) = answer else {

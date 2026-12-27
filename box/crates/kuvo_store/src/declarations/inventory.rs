@@ -340,7 +340,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
-            // (BETA ONLY, the first two: `messages::beta_queue`.)
+            // (The first two are the bridge's: `messages::bridge_queue`.)
             Location::bytes("home/run/queues.json"),
             Location::bytes("home/run/waiting/"),
             Location {
@@ -874,7 +874,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "group_chats",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[GROUP_CHATS, Location::bytes("home/group_chats/group_chat_*/group_chat-v2.json"), Location::bytes("home/group_chats/group_chat_*/group_chat.json"), Location::bytes("home/group_chats/group_chat_*/replaced-*.json"), Location::bytes("home/group_chats/earlier/*.json")]),
+        backup: Backup::Storage(&[GROUP_CHATS, Location::bytes("home/group_chats/earlier/*.json")]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,
@@ -884,7 +884,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "groupChatPeerJournals",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[GROUP_CHATS, Location::bytes("home/group_chats/peer-v2/*.json"), Location::bytes("home/group_chats/peer-v2-files/*.json"), Location::bytes("home/group_chats/peer-v2-manage/*.json"), Location::bytes("home/group_chats/peer/*.json")]),
+        backup: Backup::Storage(&[GROUP_CHATS]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,

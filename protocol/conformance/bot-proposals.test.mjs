@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
+import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { undoNoted } from "./undo-store.mjs";
@@ -1295,53 +1295,4 @@ test("remote Delete waits for the owner and checks the name there", { timeout: 3
   const trash = path.join(lab.home, "trash");
   const moved = fs.readdirSync(trash).map(batch => path.join(trash, batch, bot.id, "bot.json")).filter(file => fs.existsSync(file));
   assert.deepEqual(moved.map(file => readJSON(file).name), ["Ranger"], "only the approved version was deleted");
-});
-
-// (A release that puts any job in place without asking: 0.8.0-beta.103, the last.)
-const older = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
-/** A bot made on that older computer, listed here. */
-async function archive(d, ask) {
-  const created = await ask("POST", "kuvo/bots", { name: "Archive", job: "File old reports." }, app, 30000);
-  assert.ok(created.status < 300, created.text);
-  const id = created.json.bot.id;
-  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === id),
-    "Archive was never listed.", 90000, 500);
-  return id;
-}
-
-// (Any release before this one.)
-test("a bot's job on an older computer, which would put any in place without asking, isn't changed from here", { timeout: 240000, skip: !older && "no 0.8.0-beta.103 (KUVO_CONFORMANCE_BETA103_BOX_BIN)" }, async t => {
-  const d = await desk(t);
-  const { ask } = await add(d, "Attic", boxBinary(older));
-  const id = await archive(d, ask);
-  const kept = async () => (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id === id);
-  const { job: line, jobDetails } = await kept();
-  for (const change of [{ job: "Build me a website." }, { add: "Never on Fridays." }]) {
-    const [said] = await d.agent(["bot_change", { bot: id, ...change }]);
-    assert.equal(said.isError, true, said.text);
-    assert.match(said.text, /Attic’s Kuvo has to update/);
-  }
-  assert.deepEqual([(await kept()).job, (await kept()).jobDetails], [line, jobDetails]);
-});
-
-// (A release from before agents made bots: 0.8.0-beta.102, the last.)
-const before = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
-test("an older computer can't make a bot from here: the agent hears so in words, and of New Bot", { timeout: 240000, skip: !before && "no 0.8.0-beta.102 (KUVO_CONFORMANCE_BETA102_BOX_BIN)" }, async t => {
-  const d = await desk(t);
-  const { ask } = await add(d, "Attic", boxBinary(before));
-  // (Once its own list has come: it's the older release that can't, not one that's still unheard.)
-  await until(async () => (await d.agent(["list_models", { computer: "Attic" }]))[0].isError === false, "Attic never answered.", 90000, 500);
-  const [refused] = await d.agent(propose({ computer: "Attic" }));
-  assert.equal(refused.isError, true, refused.text);
-  assert.match(refused.text, /Attic can’t do this from here yet[^]*New Bot[^]*Attic under Runs on/);
-  assert.deepEqual(await d.cards(), []);
-
-  const id = await archive(d, ask);
-  const [deletion] = await d.agent(["bot_delete", { bot: id }]);
-  assert.match(deletion.text, /^Asked the user/);
-  const card = await d.card();
-  assert.equal(card.proposal.accept, undefined);
-  assert.match(card.proposal.note, /Update Kuvo on Attic/);
-  assert.equal((await d.yes(card)).status, 409);
-  assert.ok((await ask("GET", "kuvo/bots", undefined, app)).json.bots.some(bot => bot.id === id));
 });

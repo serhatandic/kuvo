@@ -192,7 +192,7 @@ fn what_the_code_names_has_an_entry() {
     assert!(missing.is_empty(), "no entry in places.rs for {missing:#?}");
 }
 
-/// COMPAT(0.8.1): what's kept in a database now, by the name it had, and all that still reads or
+/// COMPAT(2027-03-11): what's kept in a database now, by the name it had, and all that still reads or
 /// removes the old file. Anything else would find it gone. Goes with `replaced.rs`.
 const REPLACED: &[(&str, &[&str])] = &[
     ("worktrees.json", &["kuvo_store/src/work.rs"]),

@@ -6,7 +6,7 @@ use kuvo_store::peer_copies::{ARCHIVE as NAME, PeerCopies};
 const GROUPS: &str = "groups";
 const ROWS: &str = "rows";
 
-/// COMPAT(0.8.1): where 0.7.2 and the betas of 0.8.0 kept it, with its changes beside it.
+/// COMPAT(2027-03-11): where 0.7.2 and the betas of 0.8.0 kept it, with its changes beside it.
 const OLD: &str = "archives-v1.json";
 
 pub(super) fn read<T: Said>(run: &Path, roster: &Roster) -> BTreeMap<ComputerKey, Arc<Copy<T>>> {

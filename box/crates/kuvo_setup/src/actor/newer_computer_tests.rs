@@ -2,7 +2,7 @@
 use super::{marketplace_replication_tests::pair, *};
 use crate::{SetupRuntime, auto_archive, edits, model::{Entry, Link}};
 
-const KIND: SharedKind = SharedKind::VaultCatalog;
+const KIND: SharedKind = SharedKind::VaultList;
 
 fn entry(value: Value) -> Entry {
     Entry { sequence: 1, value, offline_edits: None }
@@ -67,30 +67,12 @@ async fn a_member_takes_more_than_it_writes_and_can_lead_with_it() {
     task.abort();
 }
 
-/// Once the Vault's list is beside the setup, the one in it goes on every computer, and a main that
-/// was away as it moved doesn't bring it back.
+/// A main that was put back signs the list again: its entry starts over, its number goes on.
 #[tokio::test]
-async fn the_vaults_list_moves_out_of_the_setup_on_every_computer_for_good() {
+async fn a_list_signed_again_counts_by_its_number() {
     let root = tempfile::tempdir().unwrap();
     let (mut main, member) = pair(root.path()).await;
-    let (old, new) = (json!({"items": []}), json!({"at": [1, 1], "count": 0}));
-    main.link.shared.insert(KIND, entry(old.clone()));
-    let signer = main.identity.as_ref().unwrap();
-    let before = replica(&main.link, &signer.seed);
-    main.link.shared.remove(&KIND);
-    main.link.shared.insert(SharedKind::VaultList, entry(new.clone()));
-    let moved = replica(&main.link, &signer.seed);
     let (mut member, task) = member.owner(None).unwrap();
-    member.take_from_main(before.clone()).await.unwrap();
-    assert_eq!(member.link.value(KIND), Some(&old));
-    for doc in [moved, before] {
-        member.take_from_main(doc).await.unwrap();
-        assert_eq!((member.link.value(KIND), member.link.value(SharedKind::VaultList)), (None, Some(&new)));
-        // The Vault still gets the old one here, which it makes the new one from.
-        let vault = member.handle.vault_setup().unwrap();
-        assert_eq!((vault.value.as_deref(), vault.list.as_ref().map(|list| &*list.1)), (Some(&old), Some(&new)));
-    }
-    // One that was away leads, and moves the list again: its entry starts over, its number goes on.
     let mut link = member.link.clone();
     link.shared.insert(SharedKind::VaultList, Entry { sequence: 10, ..entry(json!({"at": [1, 10], "count": 0})) });
     member.commit(link).await.unwrap();
@@ -102,6 +84,30 @@ async fn the_vaults_list_moves_out_of_the_setup_on_every_computer_for_good() {
         assert_eq!(member.link.value(SharedKind::VaultList), Some(&again));
     }
     task.abort();
+}
+
+/// The Vault's list as the betas had it, still in the document of whoever was away since.
+#[tokio::test]
+async fn a_betas_vault_list_stops_no_join_or_restart_and_is_told_to_nobody() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let signer = main.identity.as_ref().unwrap();
+    let mut doc = replica(&main.link, &signer.seed).body;
+    doc["replica"]["vaultCatalog"] = json!({"sequence": 1, "value": {"items": []}});
+    doc["replica"]["setupTimeZone"] = json!({"sequence": 1, "value": "Europe/Istanbul"});
+    let doc = documents::verify(documents::sign(&signer.seed, Kind::SetupShared, main.link.setup().unwrap().position.epoch, doc).unwrap()).unwrap();
+    let (mut member, task) = member.owner(None).unwrap();
+    member.take_from_main(doc).await.unwrap();
+    assert_eq!(member.link.value(SharedKind::SetupTimeZone), Some(&json!("Europe/Istanbul")));
+    assert!(member.link.shared.unknown.is_empty());
+    drop(member);
+    task.abort();
+
+    // (So is one in this computer's own file.)
+    let mut own = serde_json::to_value(&main.link).unwrap();
+    own["shared"]["vaultCatalog"] = json!({"sequence": 1, "value": {"items": []}});
+    let link: Link = serde_json::from_value(own).unwrap();
+    assert_eq!(serde_json::to_value(&link).unwrap(), serde_json::to_value(&main.link).unwrap());
 }
 
 #[tokio::test]

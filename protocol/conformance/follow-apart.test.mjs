@@ -1,20 +1,19 @@
 // A conversation followed from another computer: every word of it comes, in order, and it's still
 // followed after it was quiet for longer than a follow nobody keeps lasts, and with nothing followed
-// nothing is said. KUVO_LEAD_BIN, where given, is an earlier release on either side.
+// nothing is said.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { boxBinary, openLine, until } from "./adapter.mjs";
+import { openLine, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
-const earlier = process.env.KUVO_LEAD_BIN && boxBinary(process.env.KUVO_LEAD_BIN);
 const app = { "x-kuvo-from": "app" };
 
-async function followed(t, { studio: onStudio, lab: onLab } = {}) {
+async function followed(t) {
   const { computer, leases } = await bench(t, { agents: true });
-  const studio = await computer("Studio", onStudio), lab = await computer("Lab", onLab);
+  const studio = await computer("Studio"), lab = await computer("Lab");
   const said = [];
   const start = async (name, box) => {
     const run = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
@@ -127,7 +126,3 @@ test("a conversation followed from another computer loses no word and stays foll
   // (About two seconds of words, then three follows kept for 80 seconds.)
   assert.ok(quiet < 60, `${quiet} messages: ${said.join(", ")}`);
 });
-for (const older of ["studio", "lab"]) {
-  test(`a conversation is followed as before where ${older === "lab" ? "its computer" : "the one that follows"} is on an earlier release`,
-    { timeout: 240000, skip: !earlier && "no earlier box (KUVO_LEAD_BIN)" }, t => followed(t, { [older]: earlier }));
-}

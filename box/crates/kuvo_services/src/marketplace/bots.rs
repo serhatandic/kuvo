@@ -212,7 +212,7 @@ pub(crate) fn seed_routines(folder: &Path, routines: &[&super::catalog::Routine]
         })
     }).collect::<std::io::Result<_>>()?;
     let place = wakes::Place { hold: paused.then(|| "paused".into()), ..Default::default() };
-    wakes::Contents { place, wakes, ..Default::default() }.save_as_files(folder)
+    wakes::Contents { place, wakes, ..Default::default() }.save(folder)
 }
 
 pub(crate) fn valid_request_id(s: &str) -> bool {

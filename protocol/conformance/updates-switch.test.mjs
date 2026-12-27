@@ -1,5 +1,4 @@
-// The legacy returning-member scenario requires the stored beta.60 executable in
-// KUVO_CONFORMANCE_BETA60_BOX_BIN; the independent-updater scenario uses KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.
+// The returning-member scenario needs the release before in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -10,10 +9,7 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { boxBinary, launch, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst, canUse, claudeEnvironment, headers, holderRecords, result, seedSession, stopFixtureHolders } from "./claude.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
-import { seedCodexSession, standInCodex } from "./codex.mjs";
-import { seedLongOutputHistory } from "./output-history.mjs";
+import { result } from "./claude.mjs";
 import { digest, encode, keypair, releaseProgram, target } from "./install-media.mjs";
 import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, box, fixtureReleaseFeed, pairedUpdateComputers } from "./updates-fixture.mjs";
 
@@ -442,19 +438,15 @@ test("scheduled keepers switch independently with a mixed earlier released resid
   }
 });
 
-// Releases before the independent updater (beta.60 and earlier) learn a release from their main
-// computer, not from its channel. Once the main runs this build it sends no packs, only what it runs.
-// Later releases no longer follow that offer: they must take the signed release from their own feed.
-for (const legacy of [true, false]) test(legacy
-  ? "a released computer that was off while its main updated takes the release its main runs"
-  : "a released independent updater that returns after its main updated switches from its own feed",
+// Its main computer says what it runs and sends no packs: each takes the signed release from its own feed.
+test("a released independent updater that returns after its main updated switches from its own feed",
 { timeout: 300000 }, async t => {
   const binary = boxBinary();
-  const variable = legacy ? "KUVO_CONFORMANCE_BETA60_BOX_BIN" : "KUVO_CONFORMANCE_PREVIOUS_BOX_BIN";
+  const variable = "KUVO_CONFORMANCE_PREVIOUS_BOX_BIN";
   const older = process.env[variable];
   if (process.platform === "win32" || !older) return t.skip(`Supply the released Unix Rust executable in ${variable}.`);
   const { main, member } = await pairedUpdateComputers(t);
-  const version = "0.8.0", previous = legacy ? "0.8.0-beta.60" : "0.8.0-beta.103", engine = "2.2.6";
+  const version = "0.8.0", previous = "0.8.0-beta.104", engine = "2.2.6";
   const initial = `versions/${previous}-000000000000/bin`;
   const native = fs.readFileSync(releaseProgram(binary));
   const source = path.join(main.env.HOME, "pack");
@@ -470,7 +462,7 @@ for (const legacy of [true, false]) test(legacy
   let hint, hintTaken;
   const empty = createServer((_req, res) => {
     feedChecks++;
-    if (feedChecks === 1 && !legacy) hintTaken = fs.fstatSync(hint).nlink === 0;
+    if (feedChecks === 1) hintTaken = fs.fstatSync(hint).nlink === 0;
     if (feedAvailable) {
       firstMemberOfferCheck ??= feedChecks;
       firstMemberOfferDownloads ??= offer.downloaded();
@@ -508,42 +500,36 @@ for (const legacy of [true, false]) test(legacy
     assert.ok(initialDownloads >= 1, "the main fetched its signed pack");
     // Beta 103 takes an existing hint before its scheduled startup check. Watch
     // that file itself, since a connected peer can leave another at the same path.
-    if (!legacy) {
-      const marker = path.join(member.home, "run/keeper-check-peer");
-      write(marker, "");
-      hint = fs.openSync(marker, "r");
-      t.after(() => fs.closeSync(hint));
-    }
+    const marker = path.join(member.home, "run/keeper-check-peer");
+    write(marker, "");
+    hint = fs.openSync(marker, "r");
+    t.after(() => fs.closeSync(hint));
     const back = performance.now();
     start(member);
-    if (!legacy) {
-      // Its main is up, but the returning independent updater has not yet reached
-      // a signed offer of its own. A peer's advertised version is not permission to install.
-      let checked, seen;
-      await until(async () => {
-        if (!feedChecks) return false;
-        try {
-          // A 404 means there is no release in the channel, not a failed check.
-          checked = readJSON(path.join(member.home, "run/update.json")).last;
-          const answer = await request(readJSON(path.join(member.home, "run/serve.json")), "GET", "kuvo/computers");
-          seen = answer.json.computers?.find(row => row.name === "Main");
-          return checked?.result === "current" && checked.version === previous
-            && seen?.reach === "connected" && seen.kuvo === version;
-        } catch { return false; }
-      }, () => `Feed checks: ${feedChecks}, last check: ${JSON.stringify(checked)}, main: ${JSON.stringify(seen)}\n${diagnostics()}`, 30000);
-      assert.equal(active(member), initial);
-      assert.equal(hintTaken, true, "the startup check must consume the waiting peer hint");
-      assert.equal(feedChecks, 1, "the hint and startup share one check of the member's feed");
-      assert.equal(offer.downloaded(), initialDownloads, "the returning computer does not follow its main's offer");
-      feedAvailable = true;
-      write(path.join(member.home, "run/keeper-check-now"), "");
-    }
+    // Its main is up, but the returning independent updater has not yet reached
+    // a signed offer of its own. A peer's advertised version is not permission to install.
+    let checked, seen;
+    await until(async () => {
+      if (!feedChecks) return false;
+      try {
+        // A 404 means there is no release in the channel, not a failed check.
+        checked = readJSON(path.join(member.home, "run/update.json")).last;
+        const answer = await request(readJSON(path.join(member.home, "run/serve.json")), "GET", "kuvo/computers");
+        seen = answer.json.computers?.find(row => row.name === "Main");
+        return checked?.result === "current" && checked.version === previous
+          && seen?.reach === "connected" && seen.kuvo === version;
+      } catch { return false; }
+    }, () => `Feed checks: ${feedChecks}, last check: ${JSON.stringify(checked)}, main: ${JSON.stringify(seen)}\n${diagnostics()}`, 30000);
+    assert.equal(active(member), initial);
+    assert.equal(hintTaken, true, "the startup check must consume the waiting peer hint");
+    assert.equal(feedChecks, 1, "the hint and startup share one check of the member's feed");
+    assert.equal(offer.downloaded(), initialDownloads, "the returning computer does not follow its main's offer");
+    feedAvailable = true;
+    write(path.join(member.home, "run/keeper-check-now"), "");
     await until(() => confirmed(member), diagnostics, releaseReturnMs);
-    if (!legacy) {
-      assert.equal(firstMemberOfferCheck, 2, "the requested check must be the next check");
-      assert.equal(firstMemberOfferDownloads, initialDownloads,
-        "the member received its own signed manifest before downloading its pack");
-    }
+    assert.equal(firstMemberOfferCheck, 2, "the requested check must be the next check");
+    assert.equal(firstMemberOfferDownloads, initialDownloads,
+      "the member received its own signed manifest before downloading its pack");
     t.diagnostic(`the returning computer updated in ${Math.round(performance.now() - back)} ms`);
     assert.ok(offer.downloaded() > initialDownloads, "each computer fetched the signed pack itself");
     const serving = readJSON(path.join(member.home, "run/serve.json"));
@@ -616,122 +602,4 @@ for (const isolated of ["Member", "Main"]) test(`${isolated === "Main" ? "the ma
   write(path.join(cut.home, "run/keeper-check-now"), "");
   await until(() => !fs.existsSync(record), "restoring feed access clears the warning");
   await until(async () => (await row())?.reason !== warning, "the peer's warning clears");
-});
-
-// Rehearse a real predecessor-to-candidate switch with held agents. The native keeper publishes the same handover marker as the
-// shell updater (a bare manual stop --switch would not publish that marker).
-test("a member starts after switching releases with a long Outputs history and held turns", { timeout: 240000 }, async t => {
-  const binary = boxBinary();
-  const predecessor = process.env.KUVO_CONFORMANCE_BETA56_BOX_BIN;
-  if (process.platform === "win32" || !predecessor) {
-    return t.skip("Supply released beta.56 in KUVO_CONFORMANCE_BETA56_BOX_BIN (the fixture uses its pre-strict Outputs index).");
-  }
-  const { computer, relay } = await bench(t);
-  const main = await computer("Studio", binary, () => ({
-    PATH: "/usr/bin:/bin", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
-    KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json",
-  }));
-  const member = await computer("Lab", boxBinary(predecessor), () => ({}), { canonical: true });
-  seedPeerSetup(main.home, relay.url, 1);
-  seedPeerSetup(member.home, relay.url, 2);
-  const home = member.home;
-  // Stress above the Mini's 5,905 versions so the old quadratic replay
-  // can also exhaust the real trial deadline on a faster or less busy host.
-  const { id: artifact, updated, longest } = seedLongOutputHistory(home, { longest: 9000 });
-  const run = path.join(home, "run");
-  const old = "versions/0.8.0-beta.56-111111111111/bin";
-  const next = "versions/0.8.0-beta.57-222222222222/bin";
-  for (const [relative, version, program] of [[old, "0.8.0-beta.56", predecessor], [next, "0.8.0-beta.57", binary.file]]) {
-    const bin = path.join(home, relative);
-    write(path.join(bin, "kuvo-start"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
-    write(path.join(bin, "kuvo-setsid"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url)), { mode: 0o700 });
-    fs.copyFileSync(program, path.join(bin, "kuvo-box"));
-    fs.chmodSync(path.join(bin, "kuvo-box"), 0o700);
-    write(path.join(bin, "box-version"), version + "\n");
-    write(path.join(bin, "../box.json"), JSON.stringify({ kuvo: "box/1", launch: "rust", version, engine: "2.2.6" }));
-    fs.mkdirSync(path.join(bin, "opencode-plugins"));
-  }
-  write(path.join(home, "active-release"), old);
-  const tools = path.join(member.env.HOME, "tools");
-  for (const name of ["launchctl", "caffeinate"]) write(path.join(tools, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-  const codexBin = standInCodex(member.env.HOME);
-  const codexSession = "ses_codex_held";
-  const claudeSession = "ses_claude_held";
-  seedCodexSession(home, codexSession, { permissions: askFirst });
-  seedSession(home, claudeSession);
-  write(path.join(member.env.HOME, "codex-script.json"), JSON.stringify({ "wait across update": [
-    ["item/started", { item: { type: "commandExecution", id: "c1", command: "make" } }],
-    { ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "make" }] },
-    ["item/completed", { item: { type: "commandExecution", id: "c1", command: "make", status: "completed", exitCode: 0 } }],
-  ] }));
-  const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
-  write(path.join(member.env.HOME, "claude-script.json"), JSON.stringify({ "wait across update": [
-    canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
-    { reply: "q1", allow: [result(["$UUID"])] },
-  ] }));
-  const claude = claudeEnvironment(binary, home, member.env, { turns: true });
-  const env = { ...claude, PATH: [tools, codexBin, claude.PATH].join(":"), KUVO_HOME: home,
-    CODEX_HOME: path.join(member.env.HOME, ".codex"), KUVO_CODEX_ROOT: member.env.HOME,
-    KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
-    KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_KEEP_ROUND: "1",
-    KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json" };
-  const keeper = launch(binary.file, ["keep"], env, home);
-  const log = () => keeper.log() + "\n" + (fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : "");
-  const ready = before => until(async () => {
-    if (before && fs.existsSync(path.join(run, "update-cannot"))) {
-      throw new Error("The trial rolled back: " + fs.readFileSync(path.join(run, "update-cannot"), "utf8") + "\n" + log());
-    }
-    try {
-      const record = readJSON(path.join(run, "serve.json"));
-      if (record.pid === before) return;
-      return (await request(record, "GET", "kuvo/info", undefined, {}, 2000)).status === 200 && record;
-    } catch {}
-  }, () => "member did not start\n" + log(), keeperTrialMs + 15000);
-  const control = (...args) => spawnSync(binary.file, ["keep", ...args], { env, cwd: home, encoding: "utf8", timeout: 30000 });
-  try {
-    const first = await ready();
-    const oldOutput = await request(first, "GET", "kuvo/artifacts/" + artifact, undefined, headers);
-    assert.equal(oldOutput.status, 200, oldOutput.text);
-    assert.equal(oldOutput.json.versions.length, longest);
-    const route = session => "kuvo/agents/api/session/" + session;
-    for (const session of [codexSession, claudeSession]) {
-      const asked = await request(first, "POST", route(session) + "/prompt", { id: "msg_" + session, text: "wait across update" }, headers);
-      assert.equal(asked.status, 200, asked.text);
-    }
-    const asks = async record => {
-      const codex = (await request(record, "GET", route(codexSession) + "/permission", undefined, headers)).json?.data?.[0];
-      const claude = (await request(record, "GET", route(claudeSession) + "/form", undefined, headers)).json?.data?.[0];
-      return codex && claude && [codex.id, claude.id];
-    };
-    const initialAsks = await until(() => asks(first), "Both held turns must be awaiting an answer");
-    const initialHolders = holderRecords(home).map(row => row.pid).sort();
-    assert.equal(initialHolders.length, 2);
-    const primary = main.start();
-    const mainRecord = await primary.ready();
-    assert.equal((await request(mainRecord, "GET", "kuvo/info")).status, 200);
-    const switched = control("select", next);
-    assert.equal(switched.status, 0, switched.stderr);
-    const began = performance.now();
-    const second = await ready(first.pid);
-    await until(() => !fs.existsSync(path.join(run, "previous")), () => "keeper didn't confirm\n" + log(), keeperTrialMs);
-    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8").trim(), next);
-    assert.equal(fs.existsSync(path.join(run, "update-cannot")), false);
-    const elapsed = Math.round(performance.now() - began);
-    assert.ok(elapsed < 60000, "The trial must not spend " + elapsed + " ms replaying a long Outputs history");
-    const newOutput = await request(second, "GET", "kuvo/artifacts/" + artifact, undefined, headers);
-    assert.equal(newOutput.status, 200, newOutput.text);
-    assert.equal(newOutput.json.versions.length, longest);
-    assert.equal(newOutput.json.versions[0].edits, 2);
-    assert.equal(newOutput.json.versions.at(-1).n, longest);
-    assert.equal(newOutput.json.updated, Date.parse(updated) / 1000);
-    const milestone = fs.readFileSync(path.join(run, "update-startup-progress"), "utf8").trim().split("\n");
-    assert.deepEqual(milestone, [String(second.pid), next, second.generation, "Serving local health requests"]);
-    assert.deepEqual(await until(() => asks(second), () => "Both held turns must survive the switch\n" + log(), 30000), initialAsks);
-    assert.deepEqual(holderRecords(home).map(row => row.pid).sort(), initialHolders);
-    t.diagnostic("new resident confirmed in " + elapsed + " ms, PID " + second.pid + "\n" + log());
-  } finally {
-    control("off");
-    await keeper.stop();
-    await stopFixtureHolders(home);
-  }
 });

@@ -68,10 +68,8 @@ pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
 // both the current queue payload and older readers' projection, and records
 // retained for retries, undo, agent inboxes and forwarding to another computer.
 const DIRECTORIES: &[&str] = &[
-    "run/waiting", // (BETA ONLY, as is `run/queues.json`: `messages::beta_queue`.)
+    "run/waiting", // (The bridge's, as is `run/queues.json`: `messages::bridge_queue`.)
     "run/queue-removals",
-    "run/prompt-receipts", // (BETA ONLY, as the next: `receipts::beta_files`.)
-    "run/draft-receipts",
     "run/owned-data/submissions",
     "run/owned-data/outbox",
     "run/owned-data/message-receipts",
@@ -214,23 +212,6 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             return Ok(());
         }
         let text = String::from_utf8_lossy(&bytes);
-        // A completed send or draft receipt answers retries without replaying
-        // the body. Its live copy is in the queue, agent inbox or transcript.
-        if let Some(parent) = path.parent() {
-            let field = if parent.ends_with("run/prompt-receipts") {
-                Some("answer")
-            } else if parent.ends_with("run/draft-receipts") {
-                Some("outcome")
-            } else {
-                None
-            };
-            if let Some(field) = field {
-                let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
-                if !receipt[field].is_null() {
-                    return Ok(());
-                }
-            }
-        }
         // Holder journals are newline-delimited, sometimes with nested JSON.
         visit(&text.replace("\\/", "/"));
         Ok(())

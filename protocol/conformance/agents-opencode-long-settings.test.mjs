@@ -32,9 +32,7 @@ async function conversation(executable, { settings, project = {}, person = {}, k
   write(theirs, JSON.stringify(person));
   write(path.join(work, "opencode.json"), JSON.stringify(project));
   write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
-  // The keeper starts beta 103 first. Give it the file it reads, for the next release to import.
-  if (kept) write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify(settings));
-  else saveSettings(home, settings);
+  saveSettings(home, settings);
   const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG: theirs };
   const start = () => startBox({ binary: boxBinary(), home, env, relay });
   const two = kept && twoReleases(boxBinary(), home, env, relay), residents = [];

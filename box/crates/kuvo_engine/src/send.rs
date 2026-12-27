@@ -535,7 +535,7 @@ async fn take(
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("message-taken");
     let kept = json!(Answer { value: answer.clone(), delivered, undo: request.undo });
-    receipt.answer(None, &request, kept).await.map_err(disk_failure)?;
+    receipt.answer(None, kept).await.map_err(disk_failure)?;
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("message-answered");
     if request.undo {

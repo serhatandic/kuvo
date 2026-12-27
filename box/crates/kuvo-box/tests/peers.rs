@@ -78,6 +78,11 @@ fn read(home: &Path, path: &str) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// The whole setup `home` has, wherever it's kept.
+fn setup_of(home: &Path) -> Value {
+    kuvo_store::link::read(&home.join("run/link.json")).unwrap().expect("a setup")
+}
+
 /// Check the condition again each time the file changes. The peers' view
 /// doesn't report every write, such as a work receipt or a replayed journal.
 async fn until_file(file: std::path::PathBuf, mut ready: impl AsyncFnMut() -> bool) {
@@ -471,7 +476,7 @@ async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_t
         while member.paired(&key).is_some() {
             time::sleep(Duration::from_millis(20)).await;
         }
-        let state = read(&a, "run/link.json");
+        let state = setup_of(&a);
         assert_eq!(state["shared"]["membershipAndAccess"]["sequence"], 3);
     })
     .await
@@ -768,7 +773,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
         assert_eq!(status, 200);
         assert_eq!(info["name"], "Computer 2");
         assert_eq!(
-            read(&c, "run/link.json")["shared"]["membershipAndAccess"]["sequence"],
+            setup_of(&c)["shared"]["membershipAndAccess"]["sequence"],
             3
         );
         let primary_endpoint = destinations.lock().await[&host(1).address].clone();
@@ -777,7 +782,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
 
         let (_reconnected, new) = start(&c).await;
         wait_for_roster(&new, std::slice::from_ref(&admin_key)).await;
-        let accepted = read(&c, "run/link.json");
+        let accepted = setup_of(&c);
         let signed =
             documents::verify(serde_json::from_value(accepted["setupReplica"].clone()).unwrap())
                 .unwrap();
@@ -5266,9 +5271,7 @@ async fn a_work_queue_turned_off_stops_encouraging_agents_to_use_it() {
     assert_eq!(status, 200);
     assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":"false"})), true).await.0, 400);
-    // An older app also says whether it shows the Work Queue: heard, and nothing changes.
     let on = json!({"useWorkQueue":true});
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await, (200, on.clone()));
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown.clone()));
     let off = json!({"useWorkQueue":false});
     assert_eq!(request(&record, "PATCH", preference, Some(off.clone()), true).await, (200, off.clone()));

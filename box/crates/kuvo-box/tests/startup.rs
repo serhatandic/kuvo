@@ -616,22 +616,19 @@ fn startup_keeps_attachments_in_pending_drafts_held_inputs_and_forwarded_message
         fs::write(&path, id).unwrap();
         json!({"uri":format!("file://{}",path.display()),"name":"file.txt"})
     };
-    put(&home, "run/draft-receipts/pending.json",
-        json!({"draft":{"message":{"files":[keep("draft")]}},"outcome":null}));
     put(&home, "agents/sessions/ses_target/agent.json",
         json!({"inbox":[{"id":"msg_held","files":[keep("held")]}],"inboxHeld":["msg_held"]}));
     put(&home, "run/owned-data/outbox/forward.json",
         json!({"queuedMessage":{"body":{"message":{"files":[keep("forwarded")]}}}}));
     kuvo_store::test_queue::save(&home, "ses_target", json!({"waiting":[{"id":"msg_kept","text":"","message":{"files":[keep("kept")]}}]}));
-    put(&home, "run/prompt-receipts/answered.json",
-        json!({"request":{"prompt":{"files":[keep("zdone")]}},"answer":{"delivered":true}}));
+    keep("zdone");
     drop(writer);
     let deadline = Instant::now() + Duration::from_secs(60);
     while home.join("attachments/ses_zdone").exists() {
-        assert!(Instant::now() < deadline, "completed receipt prevented cleanup");
+        assert!(Instant::now() < deadline, "what nothing names was kept");
         std::thread::sleep(Duration::from_millis(20));
     }
-    for id in ["draft","held","forwarded","kept"] {
+    for id in ["held","forwarded","kept"] {
         let path = home.join(format!("attachments/ses_{id}/copy/file.txt"));
         assert_eq!(fs::read_to_string(path).unwrap(), id);
     }

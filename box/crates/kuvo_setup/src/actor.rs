@@ -654,13 +654,12 @@ pub(crate) enum Command {
     QueueNumberLease,
     QueueLabelsSave(work_queue::Save),
     VaultSave {
-        kind: SharedKind,
         setup: String,
         epoch: u64,
         primary: String,
         source: String,
-        /// The sequences of the catalogue and of the list.
-        expected: (u64, u64),
+        /// The list's sequence.
+        expected: u64,
         value: Value,
     },
     MarketplaceSnapshot(Option<u64>, Value),
@@ -1371,19 +1370,16 @@ impl Owner {
                 Ok(Response::ok(json!(receipt)))
             }
             Command::QueueNumberLease => Ok(Response::ok(json!(self.work_queue_number_lease()))),
-            Command::VaultSave { kind, setup, epoch, primary, source, expected, value } => {
+            Command::VaultSave { setup, epoch, primary, source, expected, value } => {
                 let position = &self.link.setup()?.position;
                 if position.id != setup || position.epoch != epoch || position.primary != primary
                     || !self.link.member_list()?.boxes.iter().any(|peer| peer.key == source) {
                     return Err(Error::Conflict);
                 }
-                let now = |kind| self.link.shared.get(&kind).map_or(0, |entry| entry.sequence);
-                if (now(SharedKind::VaultCatalog), now(SharedKind::VaultList)) != expected
-                    || kind == SharedKind::VaultCatalog && expected.1 > 0 {
+                if self.link.shared.get(&SharedKind::VaultList).map_or(0, |entry| entry.sequence) != expected {
                     return Err(Error::Conflict);
                 }
-                let of = if kind == SharedKind::VaultList { expected.1 } else { expected.0 };
-                let receipt = self.save(kind, value, Some(of), None).await?;
+                let receipt = self.save(SharedKind::VaultList, value, Some(expected), None).await?;
                 Ok(Response::ok(json!(receipt)))
             }
             Command::MarketplaceSnapshot(after, known) => self.marketplace_snapshot(after, &known),
@@ -1442,7 +1438,6 @@ impl Owner {
         if kind == SharedKind::VaultList && vault_catalog::later(&next) <= vault_catalog::number(&next.shared[&kind].value["at"]) {
             next.extra.shift_remove(vault_catalog::LATER);
         }
-        next.shared.one_vault_list();
         self.commit(next).await?;
         if let Err(error) = self.publish(false).await {
             eprintln!("publishing saved setup values: {error}");

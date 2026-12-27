@@ -294,9 +294,9 @@ async fn what_waits_goes_on_to_the_next_update() {
     }
 }
 
-// BETA ONLY. A beta gone back to moved a message from the queue to the line, whose file was behind.
+// The Kuvo it went back to moved a message from its queue to the line. Here it still waits in the queue.
 #[tokio::test]
-async fn what_a_beta_moved_to_the_line_waits_there() {
+async fn what_was_moved_to_the_line_there_waits_once() {
     let mut home = Home::new(agent(&["msg_a"])).await;
     home.on_trial(true);
     home.restart();
@@ -307,14 +307,12 @@ async fn what_a_beta_moved_to_the_line_waits_there() {
         rows::set_whole(db, Of::Queue, CHAT, Some("{}"))
     }).await.unwrap();
     home.sends_unfiled("msg_b").await;
-    let index = home.folder.path().join("run/queues.json");
-    assert!(fs::read_to_string(&index).unwrap().contains("msg_x"));
-
     home.earlier(|inbox| inbox.push(json!(input("msg_x"))));
-    fs::write(index, json!({CHAT: {"formatVersion": 1}}).to_string()).unwrap();
     home.tried_again();
     home.restart();
-    assert_eq!(home.waits().await, ["msg_a", "msg_x", "msg_b"]);
+    assert_eq!(home.waits().await, ["msg_a", "msg_b"]);
+    let queued = home.store.kept_lines.database.read(|db| rows::messages(db, Of::Queue, CHAT)).await.unwrap();
+    assert_eq!(queued.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["msg_x"]);
 }
 
 // A turn was starting as its file could no longer be written, and the update goes back.

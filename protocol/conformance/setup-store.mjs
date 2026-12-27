@@ -71,5 +71,5 @@ export function seedEarlierSetup(file, link) {
   }
 }
 
-// Leave a stopped computer's setup as an earlier version keeps it, for that version to start with.
+/** Has `home` keep its setup where beta 104 does, in one file, for that to run on it. */
 export const leaveToEarlier = home => seedEarlierSetup(path.join(home, "run/link.json"), readSetup(path.join(home, "run/link.json")));

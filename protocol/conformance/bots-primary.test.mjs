@@ -57,7 +57,6 @@ function assertCoordinator(text) {
   }
 }
 
-
 test("a fresh setup has its greeting before sign-in, and restarting or deleting it never makes another", { timeout: 180000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const a = await computer("Studio");
@@ -120,13 +119,14 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   // independent creation receipt. The existing bot itself is then the receipt.
   const receipt = path.join(a.home, "run", "primary-bots", bot.id + ".json");
   fs.unlinkSync(receipt);
+  // Its getting-started list was put away with × in beta 104, which leaves this.
+  const description = path.join(a.home, "bots", bot.id, "bot.json");
+  write(description, JSON.stringify({ ...readJSON(description), onboardingDismissed: true, jobPending: true }));
   process = a.start();
   ask = a.connect(await process.ready());
   assert.equal((await primary(ask)).id, bot.id);
   assert.ok(fs.existsSync(receipt));
   assert.deepEqual((await transcript(ask, bot.session)).filter(row => row.type === "assistant").flatMap(row => row.content.map(part => part.text)), [welcome]);
-  const dismissed = await ask("PATCH", `kuvo/bots/${bot.id}`, { onboardingDismissed: true }, headers);
-  assert.equal(dismissed.status, 200, dismissed.text);
   assert.equal((await ask("GET", "kuvo/bots")).json.primaryOnboardingDone, true);
   assertCoordinator(instructions(a, bot));
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around|show them around/);
@@ -624,13 +624,6 @@ test("a deleted Chief is not made again after the main moves", { timeout: 180000
   assert.deepEqual(readSetup(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
 });
 
-// Setups from before the setup kept its Chief decision: run on the released program
-// (0.8.0-beta.66 or before: KUVO_CONFORMANCE_BETA66_BOX_BIN; no public release is), then updated to this one.
-const previous = process.env.KUVO_CONFORMANCE_BETA66_BOX_BIN;
-const onPrevious = {
-  skip: !previous && "Supply 0.8.0-beta.66's executable in KUVO_CONFORMANCE_BETA66_BOX_BIN.",
-  timeout: 300000,
-};
 const linkOf = box => readSetup(path.join(box.home, "run/link.json"));
 // The Chiefs a computer has now.
 function chiefs(box) {
@@ -660,49 +653,6 @@ async function update(box, running) {
 const decided = (boxes, why) => until(() => boxes.every(box => linkOf(box).shared?.setupPrimaryBot),
   () => `${why} ${JSON.stringify(boxes.map(box => [linkOf(box).shared?.setupPrimaryBotReports?.value ?? null, fs.existsSync(path.join(box.home, "run/owned-data/edit-outbox")) ? fs.readdirSync(path.join(box.home, "run/owned-data/edit-outbox")).map(f => fs.readFileSync(path.join(box.home, "run/owned-data/edit-outbox", f), "utf8")) : []]))}`, 60000, 150);
 
-async function movedBeforeUpdate(t, deleteFirst) {
-  const { computer, leases } = await bench(t, { agents: true, handover: true });
-  const released = boxBinary(previous);
-  const a = await computer("Studio", released);
-  const b = await computer("Lab", released);
-  installKit(a, true);
-  installKit(b, true);
-  let onA = a.start();
-  let askA = a.connect(await onA.ready());
-  const [id] = await until(() => chiefs(a).length && chiefs(a), "The earlier release made no Chief.", 30000, 150);
-  const setup = (await askA("GET", "kuvo/setup")).json.setup;
-  let { process: onB, ask: askB } = await addComputer(askA, b, leases, true);
-  if (deleteFirst) {
-    const removed = await askA("DELETE", `kuvo/bots/${id}`, undefined, headers);
-    assert.equal(removed.status, 200, removed.text);
-  }
-  await handOver(askA, askB);
-  assert.equal(linkOf(b).shared.setupPrimaryBot, undefined);
-  // Both update, the new main first.
-  ({ process: onB, ask: askB } = await update(b, onB));
-  ({ process: onA, ask: askA } = await update(a, onA));
-  await decided([a, b], "The setup never decided its Chief.");
-  return { a, b, id, setup, onA, onB };
-}
-
-test("a Chief made before the update stays the only one after the main moved to another computer", onPrevious, async t => {
-  const { a, b, id, setup } = await movedBeforeUpdate(t, false);
-  assert.deepEqual(linkOf(b).shared.setupPrimaryBot.value, { setup, id });
-  assert.deepEqual(chiefs(a), [id]);
-  assert.deepEqual(chiefs(b), []);
-  assert.equal(linkOf(b).primaryBotAdoption, undefined);
-});
-
-test("a Chief deleted before the main moved is not made again on update", onPrevious, async t => {
-  const { a, b, setup, onA, onB } = await movedBeforeUpdate(t, true);
-  assert.deepEqual(linkOf(b).shared.setupPrimaryBot.value, { setup, settled: true });
-  // And not after both restart.
-  await update(b, onB);
-  await update(a, onA);
-  assert.deepEqual([chiefs(a), chiefs(b)], [[], []]);
-  assert.equal(linkOf(a).primaryBotAdoption ?? linkOf(b).primaryBotAdoption, undefined);
-});
-
 test("a main computer without the app gets Chief once, from another computer's welcome", { timeout: 180000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const a = await computer("Mini");
@@ -724,38 +674,6 @@ test("a main computer without the app gets Chief once, from another computer's w
   ({ process: onB, ask: askB } = await update(b, onB));
   ({ process: onA, ask: askA } = await update(a, onA));
   await until(async () => (await askB("GET", "kuvo/bots")).json?.primaryBot === bot.id, "The other computer never listed Chief.", 30000, 150);
-  assert.deepEqual([chiefs(a), chiefs(b)], [[bot.id], []]);
-});
-
-test("a computer still on the earlier release holds the decision until it updates, across restarts", onPrevious, async t => {
-  const { computer, leases } = await bench(t, { agents: true });
-  const released = boxBinary(previous);
-  const a = await computer("Studio", released);
-  const b = await computer("Lab", released);
-  updated(a);
-  installKit(b);
-  let onA = a.start();
-  let askA = a.connect(await onA.ready());
-  let { process: onB } = await addComputer(askA, b, leases, true);
-  const keyA = (await askA("GET", "kuvo/setup")).json.you.key;
-  // Only the main updates: it reports, and waits for the other.
-  ({ process: onA, ask: askA } = await update(a, onA));
-  await until(() => linkOf(a).shared?.setupPrimaryBotReports?.value?.[keyA], "The main never reported.", 30000, 100);
-  await onA.stop();
-  assert.equal(linkOf(a).shared.setupPrimaryBot, undefined);
-  assert.deepEqual(chiefs(a), []);
-  // Restarted while it waits: still none.
-  onA = a.start(boxBinary());
-  askA = a.connect(await onA.ready());
-  assert.equal((await askA("GET", "kuvo/bots")).json.primaryBot, undefined);
-  // The other updates: one Chief, on the main.
-  ({ process: onB } = await update(b, onB));
-  const bot = await primary(askA);
-  await decided([a, b], "The decision never reached the other computer.");
-  assert.deepEqual([chiefs(a), chiefs(b)], [[bot.id], []]);
-  ({ process: onA, ask: askA } = await update(a, onA));
-  await update(b, onB);
-  assert.equal((await primary(askA)).id, bot.id);
   assert.deepEqual([chiefs(a), chiefs(b)], [[bot.id], []]);
 });
 
@@ -1024,14 +942,6 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
     if (used && !brokenJob) {
       await until(async () => (await member("GET", "kuvo/bots")).json?.primaryBot === own.id,
         "The joined computer did not restore the primary after restart.");
-      // A remote user can dismiss the retained setup's onboarding, just like Edit Bot.
-      const dismissed = await member("PATCH", `kuvo/bots/${own.id}`, { onboardingDismissed: true }, headers);
-      assert.equal(dismissed.status, 202, dismissed.text);
-      await until(async () => (await member("GET", "kuvo/bots")).json?.primaryOnboardingDone === true,
-        "The remote dismissal did not reach the primary's computer.");
-      await until(() => !instructions(a, own).includes("setup-state.json"), "Chief did not receive the dismissed instructions.");
-      assertCoordinator(instructions(a, own));
-      assert.doesNotMatch(instructions(a, own), /setup-state\.json|shows new users around/);
     }
   });
 }

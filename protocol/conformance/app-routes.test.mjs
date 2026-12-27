@@ -73,10 +73,6 @@ async function checkRoutes(t, mac) {
   const directory = await request(await box.ready(), "GET", "kuvo/group_chats");
   assert.equal(directory.status, 200, directory.text);
   assert.equal(offShape("GET", "kuvo/group_chats", directory), null);
-  // This first-run route was missed when only the shared route specs were checked.
-  const answer = await request(await box.ready(), "GET", "kuvo/setup/ready");
-  assert.equal(answer.status, 200, answer.text);
-  assert.equal(offShape("GET", "kuvo/setup/ready", answer), null);
   for (const [tab, sections] of [
     ["overview", ["computer"]],
     ["projects", ["worktrees"]],

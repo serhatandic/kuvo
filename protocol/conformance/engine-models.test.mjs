@@ -852,63 +852,6 @@ test("provider refresh refuses unavailable catalogs and engines without closing 
   assert.equal(unavailable.json.message, "OpenCode isn't running.");
 });
 
-// First run uses the same model offering and account state as Settings, but may not treat an
-// unread side as ready.
-test("first run knows a free model is not an account and a plan's ended sign-in needs attention", { timeout: 45000, skip: noScripts }, async t => {
-  const { computer } = await modelsBench(t);
-  const free = await computer("first-run-free");
-  const paid = await computer("first-run-paid");
-  const zen = { providerID: "opencode", id: "free", name: "Zen Free", cost: { input: 0, output: 0 } };
-  for (const here of [free, paid]) {
-    here.engine.providers.push({ id: "opencode" });
-    // A free provider still has a catalog entry. An empty inventory means it's loading.
-    here.engine.integrations.push({ id: "opencode", name: "Zen", methods: [], connections: [] });
-    here.engine.models.push(zen);
-  }
-  paid.engine.providers.push({ id: "github-copilot" });
-  paid.engine.models.push({ providerID: "github-copilot", id: "paid", name: "Paid" });
-  paid.engine.integrations.push({ id: "github-copilot", name: "GitHub Copilot", methods: [{ type: "oauth", id: "device", label: "Sign in" }], connections: [{ type: "credential", id: "cred_1", method: "oauth", label: "Work" }] });
-  const route = "kuvo/setup/ready";
-  const freeBox = free.start();
-  const paidBox = paid.start();
-  try {
-    const freeRecord = await freeBox.ready();
-    const ready = async (record, runs) => {
-      // The resident reads the provider inventory on demand and the model list only
-      // while OpenCode is running. Accounts opens that inventory before first-run reads it.
-      await until(async () => {
-        const account = await request(record, "GET", "kuvo/accounts/catalog");
-        return account.status === 200 && !account.json.engineDown;
-      }, "Accounts to finish reading its providers");
-      return until(async () => {
-        const reply = await request(record, "GET", route);
-        return reply.status === 200 && !reply.json.pending.includes("engine") && reply.json.runs === runs && reply;
-      }, "First run to finish reading its engine");
-    };
-    const freeReady = await ready(freeRecord, false);
-    assert.equal(freeReady.status, 200, freeReady.text);
-    assert.equal(freeReady.json.ready, false);
-    assert.equal(freeReady.json.runs, false);
-    assert.deepEqual(freeReady.json.needsYou, []);
-    assert.ok(!freeReady.json.pending.includes("engine"));
-    const paidRecord = await paidBox.ready();
-    const paidReady = await ready(paidRecord, true);
-    assert.equal(paidReady.status, 200, paidReady.text);
-    assert.equal(paidReady.json.runs, true);
-    assert.deepEqual(paidReady.json.needsYou, []);
-    assert.ok(!paidReady.json.pending.includes("engine"));
-    write(path.join(paid.home, "run", "ended-sign-ins.json"), JSON.stringify({ "github-copilot": "cred_1" }));
-    const ended = await request(paidRecord, "GET", route);
-    assert.equal(ended.status, 200, ended.text);
-    assert.equal(ended.json.ready, false);
-    assert.equal(ended.json.runs, true);
-    assert.deepEqual(ended.json.needsYou, ["github-copilot"]);
-  } finally {
-    await freeBox.stop();
-    await paidBox.stop();
-  }
-});
-
 test("a plan whose sign-in was refused shows Sign-in ended until a step works again", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("ended-plan");
@@ -945,7 +888,6 @@ test("a plan whose sign-in was refused shows Sign-in ended until a step works ag
     assert.equal(ended.actions.find(a => a.id === "signInAgain")?.label, "Sign In Again");
     assert.equal((await account("kuvo/sign-in/accounts")).state, "ended");
     assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [provider] });
-    assert.deepEqual((await request(record, "GET", "kuvo/setup/ready")).json.needsYou, [provider]);
 
     // A different credential must not inherit the old one's failure.
     connection.id = "cred_second";

@@ -885,7 +885,7 @@ impl Service {
             ],
             skills.clone(),
         );
-        let stored = stored(db, &serde_json::to_string(&body)?, &mirror);
+        let stored = slim::slim(&serde_json::to_string(&body)?, &mirror);
         db.execute("INSERT OR REPLACE INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![
             record.key,event_seq,source,received,record.at,record.session,record.computer,record.bot,record.bot_name,record.title,record.provider,record.account,record.model,record.agent,record.human,record.is_partial(),estimate_body(&body,pricing,now),count,input,cache,creation,output,skills,stored,record.supersedes,processed
         ])?;

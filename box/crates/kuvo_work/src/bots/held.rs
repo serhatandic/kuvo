@@ -53,7 +53,7 @@ const SUBMITTER_REVOKED: &str =
 const SUBMITTER_UNKNOWN: &str =
     "This work predates device tracking. Check the record before submitting it again.";
 /// What's held: Edit Bot's fields. A bot's work settings aren't: they change only where it lives.
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 8] = [
     "name",
     "look",
     "personality",
@@ -62,7 +62,6 @@ const FIELDS: [&str; 9] = [
     "jobDetails",
     "model",
     "effort",
-    "onboardingDismissed",
 ];
 /// How often what's held goes again to a computer that answers, and how long a refusal shows.
 const AGAIN_AFTER: i64 = 60_000;
@@ -731,9 +730,6 @@ impl Bots {
             .is_some_and(|it| !it.is_null() && !it.is_string())
         {
             return Err("That isn’t an effort.");
-        }
-        if change.get("onboardingDismissed").is_some_and(|value| value != &Value::Bool(true)) {
-            return Err(super::primary::DISMISS_ERROR);
         }
         Ok(change)
     }
@@ -1718,9 +1714,6 @@ fn missing_feature(
 ) -> Option<&'static str> {
     let change = change?;
     let takes = |feature: &str| features.iter().any(|each| each == feature);
-    if change.contains_key("onboardingDismissed") && !takes("bots.primary.dismiss") {
-        return Some("getting-started dismissal");
-    }
     if change.contains_key("effort") && !takes(EFFORT_FEATURE) {
         return Some("an effort");
     }

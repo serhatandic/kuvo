@@ -684,7 +684,6 @@ impl Owner {
                 shared.insert(SharedKind::VaultList, ours.clone());
             }
             next.shared = shared;
-            next.shared.one_vault_list();
             if let Some(kept) = kept {
                 next.note_kept_skills(kept);
             }
@@ -1255,7 +1254,6 @@ impl Owner {
             })
         {
             next.shared.known.extend(replica.replica.known);
-            next.shared.one_vault_list();
             changed = true;
         }
         if let Some(kept) = kept {
@@ -1513,7 +1511,6 @@ impl Owner {
     fn sends_kind_to(&self, peer: &Host, kind: SharedKind) -> bool {
         use kuvo_peers::setup_lists::{SETUP_CHOICES, SETUP_PRIMARY_BOT, SETUP_USAGE_NOTICES};
         let feature = match kind {
-            SharedKind::VaultCatalog => "vault.copies",
             SharedKind::VaultList => crate::VAULT_LIST_FEATURE,
             SharedKind::SetupAnalytics => crate::ANALYTICS_FEATURE,
             SharedKind::SetupInstructions => super::instructions::FEATURE,

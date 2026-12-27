@@ -35,7 +35,7 @@ impl PeerCopies {
         Ok(value(&rows(&self.0, name)?)?)
     }
 
-    /// COMPAT(0.8.1): the copy `name` that 0.7.2 and the betas of 0.8.0 kept in `old`, taken in
+    /// COMPAT(2027-03-11): the copy `name` that 0.7.2 and the betas of 0.8.0 kept in `old`, taken in
     /// where there's none yet, or that version made a later one after an update went back. Goes
     /// with `replaced`.
     pub fn take_in(&mut self, name: &str, old: &Path, latest: Option<(&str, usize)>) -> Result<(), Error> {
@@ -50,7 +50,7 @@ impl PeerCopies {
         self.keep_from(name, &copy, came, latest, Some(at))
     }
 
-    /// COMPAT(0.8.1): keeps `copy`, of `at`, unless the one that's here is as late.
+    /// COMPAT(2027-03-11): keeps `copy`, of `at`, unless the one that's here is as late.
     pub fn keep_later(&mut self, name: &str, copy: &Value, at: i64) -> Result<(), Error> {
         self.keep_from(name, copy, crate::now_ms() as i64, None, Some(at))
     }
@@ -96,7 +96,7 @@ impl PeerCopies {
 pub const LIBRARY: &str = "library";
 pub const CONVERSATION: &str = "conversation/";
 pub const CONVERSATIONS: usize = 64;
-/// COMPAT(0.8.1): the files of the earlier versions, in the same folder.
+/// COMPAT(2027-03-11): the files of the earlier versions, in the same folder.
 const OLD_LIBRARY: &str = "library-v1.json";
 const OLD_CONVERSATIONS: &str = "conversations";
 const OLD_ARCHIVE: [&str; 2] = ["archives-v1.json", "archives-changes-v1.jsonl"];
@@ -114,7 +114,7 @@ pub fn read(folder: &Path, name: &str) -> Option<Value> {
     taken.ok().flatten().or_else(|| serde_json::from_slice(&std::fs::read(&old).ok()?).ok())
 }
 
-/// COMPAT(0.8.1): takes in the earlier versions' files in `folder` and removes each once it's here
+/// COMPAT(2027-03-11): takes in the earlier versions' files in `folder` and removes each once it's here
 /// and on the disk. The archive's is taken in as it's first read (`kuvo_peers`), and goes once it is.
 pub(crate) fn take_in_all(folder: &Path) -> io::Result<()> {
     let conversations = folder.join(OLD_CONVERSATIONS);

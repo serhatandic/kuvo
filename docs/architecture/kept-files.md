@@ -341,13 +341,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/agents/tmp/` | by others | — | 14 days |
 | `run/agents/tool-results/**` | one each | 64 MB | 7 days |
 | `run/agents/turn-ends` | by lines | 1 MB | Its oldest half goes |
-| `run/{calls,tool-calls,tool-commands}/*.json` | one each | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `run/work/{call-answers,call-results}/*.json` | one each | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `run/{draft-receipts,prompt-receipts}/*.json` | one each | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `box/{kuvo-settings-v1,new-sessions,pins,setup-choices,choices-before}.json` | whole | 256 KB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `box/kuvo-settings-v1-migrated` | one each | 4 KB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `agents/early-versions.json` | whole | 64 KB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `agents/usage/insights.sqlite` | by rows | — | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/{calls,tool-commands}/*.json` | one each | 1 MB | An earlier version's, for minutes: nothing reads it, and it stays as it is |
+| `agents/usage/insights.sqlite` | by rows | — | An earlier version's, for minutes: nothing reads it, and it stays as it is |
 
 ## Tables
 
@@ -445,4 +440,4 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/work-queue/queue.db` | `receipt` | 30 days |
 | `run/work-queue/queue.db` | `state` | Kuvo's folder: there's one |
 | `run/work-queue/queue.db` | `step` | The newest 2,000 |
-| `agents/usage/insights.sqlite` | `*` | An earlier version's: it's taken in, or removed once an update from it is over |
+| `agents/usage/insights.sqlite` | `*` | An earlier version's, for minutes: nothing reads it, and it stays as it is |

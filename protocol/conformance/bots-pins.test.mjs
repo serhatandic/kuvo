@@ -1,13 +1,12 @@
 // The bots and group chats pinned on top of the sidebar are the same on every computer: pinned and
-// moved on each, two at once while the main computer is away, at most nine, Chief from the start and
-// never again once unpinned, and with a main computer from before pins (0.8.0-beta.102: KUVO_CONFORMANCE_BETA102_BOX_BIN).
+// moved on each, two at once while the main computer is away, at most nine, and
+// Chief from the start and never again once unpinned.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { leaveToEarlier } from "./setup-store.mjs";
 
 const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const slow = 60000;
@@ -168,26 +167,4 @@ test("Chief stays unpinned where another computer pins its first meanwhile, and 
   await attic.process.stop();
   const loft = await joins(leases, connect, await computer("Loft"));
   await shows(loft.ask, ["bot_mira", "bot_far"], "A pinned bot is missing while its computer is off.");
-});
-
-const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
-
-test("a pin made while the main computer is on an earlier Kuvo counts here, and everywhere once it updates", { timeout: 300000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
-  const { computer, leases } = await bench(t, { agents: true });
-  const [a, b] = [await computer("Studio"), await computer("Lab")];
-  bot(a, "bot_mira", "Mira");
-  let main = a.start();
-  const lab = await joins(leases, a.connect(await main.ready()), b);
-  await main.stop();
-  leaveToEarlier(a.home);
-  main = a.start(boxBinary(previous));
-  await main.ready();
-  await until(async () => (await lab.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === "bot_mira"), "Lab never listed Mira.", slow, 200);
-  assert.deepEqual(await pin(lab.ask, "bot_mira"), ["bot_mira"]);
-  const waits = await until(async () => (await pins(lab.ask)).waiting?.updates && (await pins(lab.ask)).waiting, "Lab never says what its pin waits for.", slow, 200);
-  assert.deepEqual(waits, { computer: "Studio", updates: true });
-  await main.stop();
-  const updated = asApp(a.connect(await a.start(boxBinary()).ready()));
-  await shows(updated, ["bot_mira"], "The updated main computer never had the pin.");
-  await until(async () => !(await pins(lab.ask)).waiting, "It still says that the pin waits.", slow, 200);
 });

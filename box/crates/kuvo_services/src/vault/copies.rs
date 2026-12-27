@@ -31,8 +31,6 @@ pub const FEATURE: &str = "vault.copies";
 /// Reads the list beside the setup document.
 const LIST_FEATURE: &str = kuvo_setup::VAULT_LIST_FEATURE;
 const COPY_FEATURES: [&str; 3] = [FEATURE, "vault.grants-default", pause::PAUSE_FEATURE];
-/// A main that gives a new item to whom its Add chose (`Proposal::chosen`).
-const CHOSEN: &str = "vault.run";
 /// A computer that changes or deletes an item it alone keeps when another computer asks it to
 /// (#5646): the item's value never leaves it to do so.
 pub const HOLDER_CHANGES: &str = "vault.holder-changes";
@@ -49,7 +47,6 @@ const FIELD: &str = "vaultCopies";
 
 mod activity;
 mod batches;
-mod betas;
 mod current;
 mod draft;
 mod list;
@@ -58,7 +55,6 @@ mod rows;
 pub(super) use batches::{BYTES as BYTES_AT_ONCE, Batch, Copied, ITEMS as MOST_AT_ONCE};
 pub(super) use list::Closed;
 pub(super) use pause::{PauseChange, PauseTarget, PendingPause};
-use betas::TAKEN_THERE;
 use current::{Current, refused_for_good, waits_on};
 use draft::{Draft, Names};
 use list::{Ask, List, RowsPage, Signed};
@@ -461,9 +457,8 @@ pub(super) struct Fleet {
     replies: Mutex<HashMap<String, (ComputerKey, oneshot::Sender<(u16, String)>)>>,
     catalogue_votes: Mutex<HashMap<ComputerKey, (String, u64, bool)>>,
     activity_waiters: ActivityWaiters,
-    /// The list beside the setup of this ID, once it was needed; and the catalogue in it, as it was last read.
+    /// The list beside the setup of this ID, once it was needed.
     list: Arc<Mutex<Option<(String, List)>>>,
-    inside: Mutex<Option<(String, u64, Arc<Catalogue>)>>,
     wanted: Mutex<batches::Wanted>,
     /// The setup whose list alone is kept here, once that's been seen to.
     kept_list: Mutex<Option<Option<String>>>,
@@ -492,7 +487,6 @@ impl Fleet {
             catalogue_votes: Mutex::new(HashMap::new()),
             activity_waiters: Mutex::new(HashMap::new()),
             list: Arc::default(),
-            inside: Mutex::new(None),
             wanted: Mutex::default(),
             vain: Default::default(),
             kept_list: Mutex::default(),
@@ -511,8 +505,7 @@ impl Fleet {
     }
     pub fn managed(&self) -> bool {
         self.setup.vault_setup().is_some_and(|setup| {
-            setup.value.is_some()
-                || setup.list.is_some()
+            setup.list.is_some()
                 || !setup.main_here
                 || !self.peers.view().roster.members.is_empty()
         })
@@ -1094,19 +1087,6 @@ impl Fleet {
         .map_err(|_| offline())?
     }
 
-    /// The main computer's name where it's another computer older than `vault.run`: it would give
-    /// a new item its default (My Bots) instead of who was chosen, so nothing chosen goes to it.
-    fn main_without_chosen(&self, setup: &Current) -> Result<Option<String>> {
-        if setup.main_here {
-            return Ok(None);
-        }
-        let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
-        let view = self.peers.view();
-        Ok((!view.advertises(&main, CHOSEN)).then(|| {
-            view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into())
-        }))
-    }
-
     pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let conditional = matches!(&edit, Edit::Change(_, body) if body.contains_key("expectedChanged"));
         match self.edit_item(resident, by, edit).await {
@@ -1142,10 +1122,6 @@ impl Fleet {
             if !self.peers.view().advertises(&main, feature) {
                 return Err(Error::refused(409, "Try again after the main computer updates."));
             }
-        }
-        // (Said first, before waiting on the main for anything.)
-        if matches!(&edit, Edit::Add(_, Some(_))) && let Some(name) = self.main_without_chosen(&setup)? {
-            return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once Kuvo updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
         }
         let setup = self.prepare_catalogue(resident, &setup).await?;
         let catalogue = setup.catalogue()?;
@@ -1387,23 +1363,16 @@ impl Fleet {
                     return;
                 }
                 let revision = proposal.revision.clone();
-                let unread = self.current().is_some_and(|setup| self.reads_no_list(&setup, &key));
                 let result = async {
                     let setup = self.current()
                         .filter(|setup| setup.main_here && setup.id == proposal.setup)
                         .ok_or_else(offline)?;
-                    let setup = self.prepare_catalogue(resident, &setup).await?;
+                    self.prepare_catalogue(resident, &setup).await?;
                     if self.host(&key).is_none() {
                         return Err(offline());
                     }
-                    if unread {
-                        return self.decide_unread(resident, &setup, &encode(&key), proposal).await;
-                    }
                     self.decide(resident, &encode(&key), proposal).await
                 }.await;
-                if unread && result.as_ref().is_err_and(|error| ![TAKEN_THERE, current::REMOVED].contains(&&*error.message)) {
-                    return;
-                }
                 let (status, message) = match result {
                     Ok(()) => (200, String::new()),
                     Err(error) => (error.status, error.to_string()),
@@ -1581,9 +1550,6 @@ impl Fleet {
         if let Err(error) = self.catalogue_available(resident, &setup).await {
             return Ok(error.status == 503);
         }
-        if self.move_list(resident, &setup).await? {
-            return Ok(true);
-        }
         // (What the main won't have now is kept for later, and holds up nothing else.)
         let later = |done: Result<bool>| done.unwrap_or_else(|error| {
             if error.status != 503 {
@@ -1730,12 +1696,6 @@ impl Fleet {
                     if proposal.sender != here {
                         continue;
                     }
-                    // (An add that chose who may use it, kept from before the main changed to one
-                    // older than `vault.run`: that main would give its default, so it waits.)
-                    if proposal.chosen.is_some() && matches!(self.main_without_chosen(&setup), Ok(Some(_))) {
-                        again = true;
-                        continue;
-                    }
                     let asked = self.ask(&setup, &proposal).await;
                     match &asked {
                         Err(error) if for_good(error.status) => self.refused(resident, proposal, error.status).await?,
@@ -1750,7 +1710,7 @@ impl Fleet {
             } else {
                 // (An item nobody can say anything of any more is kept with what was typed for it.)
                 // (Not a key whose save was cut short: the person was told so.)
-                let kept = setup.list.is_some() && proposal.item.is_some() && !proposal.inline_key && catalogue.item(&proposal.id).is_none() && !self.removed(&setup, &proposal.id)?;
+                let kept = setup.list.is_some() && proposal.item.is_some() && !proposal.inline_key && catalogue.item(&proposal.id).is_none() && !self.removed(&proposal.id)?;
                 let here = here.clone();
                 blocking(resident, move |vault| {
                     if kept {
@@ -1783,15 +1743,11 @@ impl Fleet {
         // Register any old, still local item before considering managed
         // deletions. This is the one-time import of separate older vaults.
         if current.iter().any(|item| needs_import(item, &setup.id)) {
-            let beside = self.beside_now(&setup);
-            if !beside || self.may_ask(&setup, batches::Kept::Batch) {
+            if self.may_ask(&setup, batches::Kept::Batch) {
                 let brought = self.import_own(resident, &setup, &catalogue, &current).await;
-                if beside {
-                    self.asked(&setup, batches::Kept::Batch, brought.is_ok());
-                }
+                self.asked(&setup, batches::Kept::Batch, brought.is_ok());
                 match brought {
                     Ok(true) => return Ok(true),
-                    Err(error) if !beside => return Err(error),
                     brought => again |= later(brought),
                 }
             } else {
@@ -1803,8 +1759,8 @@ impl Fleet {
         }
         // Remove every withdrawn or stale managed copy before using a newer
         // signed catalogue. The local vault transaction retires values and grants together.
-        // From a list beside the document that takes the person's removal of the item (or its move
-        // to one computer): one that isn't in it, or that changed, is hidden and kept.
+        // That takes the person's removal of the item (or its move to one computer): one that isn't
+        // in the list, or that changed, is hidden and kept.
         // (One changed here that the main hasn't heard of yet keeps its password.)
         let unheard = self.unheard(&setup).await?;
         let listed = catalogue.by_id();
@@ -1813,9 +1769,8 @@ impl Fleet {
             .filter(|item| item.fleet_setup.as_deref() == Some(&setup.id))
         {
             let goes = match listed.get(item.id.as_str()) {
-                Some(accepted) => accepted.only_on_computer.as_deref().is_some_and(|owner| owner != here)
-                    || setup.list.is_none() && accepted.revision != item.revision,
-                None => self.removed(&setup, &item.id)?,
+                Some(accepted) => accepted.only_on_computer.as_deref().is_some_and(|owner| owner != here),
+                None => self.removed(&item.id)?,
             } && !unheard.contains(&item.id);
             if goes {
                 let id = item.id.clone();
@@ -1882,14 +1837,14 @@ impl Fleet {
         if self.check_copy_features().is_err() {
             return Ok(false);
         }
-        if self.beside_now(setup) && self.bring_over(resident, setup, current).await? {
+        if self.bring_over(resident, setup, current).await? {
             return Ok(true);
         }
         let here = self.here()?;
         if let Some(legacy) = current.iter().find(|item| needs_import(item, &setup.id)) {
             let (setup_id, here_, legacy) = (setup.id.clone(), here.clone(), legacy.clone());
             // (Under another ID where the setup has that one, or had: it's this computer's own item.)
-            let known = catalogue.item(&legacy.id).is_some() || setup.list.is_some() && self.removed(setup, &legacy.id)?;
+            let known = catalogue.item(&legacy.id).is_some() || setup.list.is_some() && self.removed(&legacy.id)?;
             let at = self.standing(setup)?;
             let proposal = blocking(resident, move |vault| {
                 Ok(Proposal { at, ..vault.prepare_fleet_migration(&setup_id, &here_, known, &legacy)? })

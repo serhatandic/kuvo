@@ -1,20 +1,20 @@
-//! What only the betas of 0.8.0 kept beside their wake-ups' files: what was sent and cancelled, and
-//! commands on their way in from a sandbox (`inbox`, then `.taking` or `.took`).
+//! What Kuvo leaves beside its wake-ups' files that 0.7.2 has none of. The bridge (0.8.0-beta.49):
+//! what a sandbox set or cancelled and Kuvo was still to take (`inbox`, then `.taking` or `.took`).
+//! 0.8.0-beta.104, in a folder it moves to another computer: what was sent, and what was on its way.
 //!
-//! COMPAT(0.8.1): Goes with 0.8.1, when every computer on a beta has 0.8.0.
+//! COMPAT(2027-03-11): Goes when no supported upgrade comes through the bridge, and no computer on
+//! 0.8.0-beta.104 moves anything here.
 
-use std::{fs, io::{self, Read}, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
+use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use crate::files;
-use super::{Alert, Contents, Reading, Sent, Watch, from_files::{letters, names, parsed, present, text, written}};
+use super::{Alert, Reading, Sent, Watch, from_files::{letters, names, present, text, written}};
 
 /// The last delivery of a wake-up, by its letters (`.occurrences`).
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Completion {
     name: String,
-    next: Option<String>,
     delivery: Option<String>,
     delivery_session: Option<String>,
     made: Option<i64>,
@@ -99,24 +99,12 @@ pub(super) fn staged_watch(folder: &Path, key: &str) -> io::Result<Option<Watch>
 }
 
 pub(super) fn cancelled(folder: &Path, key: &str) -> io::Result<bool> {
-    for place in [".cancelled", "inbox/cancel", ".took/cancel", ".taking/cancel"] {
+    for place in ["inbox/cancel", ".took/cancel", ".taking/cancel"] {
         if present(fs::symlink_metadata(folder.join(place).join(key)))?.is_some() {
             return Ok(true);
         }
     }
     Ok(false)
-}
-
-/// The name a wake-up's file should have: its next one where the file is still of a time that went,
-/// none where it went for good.
-pub(super) fn still_due(folder: &Path, name: &str, key: &str) -> io::Result<Option<String>> {
-    let Some(sent) = completion(folder, key)? else { return Ok(Some(name.to_owned())) };
-    let due = |name: &str| parsed(name).map(|parsed| parsed.0);
-    Ok(if due(&sent.name) < due(name) {
-        Some(name.to_owned())
-    } else {
-        sent.next.filter(|_| sent.name == name)
-    })
 }
 
 pub(super) fn sent(folder: &Path, session: &str) -> io::Result<Vec<Sent>> {
@@ -135,7 +123,7 @@ pub(super) fn sent(folder: &Path, session: &str) -> io::Result<Vec<Sent>> {
     Ok(all)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Pending {
     next: i64,
     #[serde(flatten)]
@@ -146,54 +134,4 @@ struct Pending {
 pub(super) fn alert(watch: &Path) -> io::Result<Option<(Alert, i64)>> {
     let pending = text(&watch.join("pending-v1.json"))?.and_then(|text| serde_json::from_str::<Pending>(&text).ok());
     Ok(pending.map(|pending| (pending.alert, pending.next)))
-}
-
-/// The same as `Contents::save`, as a beta reads it.
-pub(super) fn write(folder: &Path, all: &Contents) -> io::Result<()> {
-    let put = |path: PathBuf, text: &str| {
-        files::create_private_dirs(files::parent(&path)?)?;
-        files::write_atomic(&path, text.as_bytes())
-    };
-    if let Some(session) = &all.place.session {
-        put(folder.join("directory"), &all.place.directory)?;
-        put(folder.join("session"), session)?;
-    }
-    if let Some(hold) = &all.place.hold {
-        put(folder.join("paused"), hold)?;
-    }
-    for wake in &all.wakes {
-        let file = folder.join("wakes").join(&wake.name);
-        put(file.clone(), &wake.note)?;
-        fs::File::options().write(true).open(file)?.set_modified(UNIX_EPOCH + Duration::from_millis(wake.made.max(0) as u64))?;
-        for (part, name, text) in [("summaries", &wake.letters, &wake.summary), (".delivering", &wake.name, &wake.sending)] {
-            if let Some(text) = text {
-                put(folder.join(part).join(name), text)?;
-            }
-        }
-    }
-    for sent in &all.sent {
-        let next = all.wakes.iter().find(|wake| wake.letters == sent.letters).map(|wake| wake.name.clone());
-        let kept = Completion {
-            name: sent.name.clone(), next, delivery: Some(sent.delivery.clone()), delivery_session: Some(sent.session.clone()), made: Some(sent.made),
-        };
-        put(folder.join(".occurrences").join(&sent.letters), &serde_json::to_string(&kept)?)?;
-    }
-    for watch in &all.watches {
-        let (at, reading) = (folder.join("watches").join(&watch.letters), &watch.reading);
-        let number = |number: i64| Some(number.to_string());
-        for (field, text) in [
-            ("every", Some(watch.every.clone())), ("check", Some(watch.check.clone())), ("note", Some(watch.note.clone())),
-            ("summary", watch.summary.clone()), ("next", number(watch.next)), ("last", reading.last.clone()),
-            ("previous", reading.previous.clone()), ("streak", number(reading.streak)), ("seen", reading.seen.and_then(number)),
-            ("paused", reading.paused.clone()),
-        ] {
-            if let Some(text) = text {
-                put(at.join(field), &text)?;
-            }
-        }
-        if let Some(alert) = &reading.alert {
-            put(at.join("pending-v1.json"), &serde_json::to_string(&Pending { next: watch.next, alert: alert.clone() })?)?;
-        }
-    }
-    Ok(())
 }

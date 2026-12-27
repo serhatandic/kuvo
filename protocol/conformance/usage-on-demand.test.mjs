@@ -1,6 +1,5 @@
 // What one computer used goes to another when somebody looks at it there, and not before. The figures
 // kept until then say they're being updated, and those of a computer that can't be asked how old they are.
-// KUVO_LEAD_BIN, where given, is an earlier release, which sends and is sent usage as it always was.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -8,11 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { boxBinary, until } from "./adapter.mjs";
+import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const isolated = folder => ({ CODEX_HOME: path.join(folder, "codex"), CLAUDE_CONFIG_DIR: path.join(folder, "claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1" });
-const earlier = process.env.KUVO_LEAD_BIN && boxBinary(process.env.KUVO_LEAD_BIN);
 const summary = "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC";
 
 /** A call of `tokens` in OpenCode on `box`. */
@@ -29,9 +27,9 @@ function used(box, tokens) {
 }
 
 /** Two computers in one setup, each counting its own; `said` has what went about usage. */
-async function pair(t, { studio: onStudio, lab: onLab } = {}) {
+async function pair(t) {
   const { computer, leases } = await bench(t);
-  const boxes = { studio: await computer("Studio", onStudio, isolated), lab: await computer("Lab", onLab, isolated) };
+  const boxes = { studio: await computer("Studio", undefined, isolated), lab: await computer("Lab", undefined, isolated) };
   const said = [], runs = {}, ask = {};
   const start = async name => {
     const run = runs[name] = boxes[name].start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
@@ -109,17 +107,3 @@ test("usage goes to another computer when it's looked at there, and says so unti
   assert.ok(off.behindComputers[0].at > 0 && off.behindComputers[0].away, JSON.stringify(off.behindComputers));
   assert.equal(off.totals.tokens, 150);
 });
-
-for (const older of ["studio", "lab"]) test(`the ${older === "lab" ? "other computer" : "main"} is on an earlier release and has all usage as before`,
-  { timeout: 240000, skip: !earlier && "no earlier box (KUVO_LEAD_BIN)" }, async t => {
-    const { boxes, ask, look, settled } = await pair(t, { [older]: earlier });
-    for (const name of ["studio", "lab"]) await ask[name]("GET", summary + "&refresh=1");
-    await settled("studio", 140, 60000);
-    await settled("lab", 140, 60000);
-    used(boxes.lab, 7);
-    used(boxes.studio, 3);
-    await settled("studio", 150, 90000);
-    await settled("lab", 150, 90000);
-    const newer = await look(older === "lab" ? "studio" : "lab");
-    assert.ok(!newer.updatingComputers && !newer.computerNotes, JSON.stringify([newer.updatingComputers, newer.computerNotes]));
-  });

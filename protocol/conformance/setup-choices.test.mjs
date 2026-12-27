@@ -1,14 +1,14 @@
 // What's chosen in Settings counts on every computer of the setup: on two and three real boxes, a
-// change on each, the main computer away, two changes at once, joining with other choices, leaving,
-// and a computer that hasn't updated yet (0.8.0-beta.102: KUVO_CONFORMANCE_BETA102_BOX_BIN).
+// change on each, the main computer away, two changes at once, joining with other choices
+// and leaving.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { readJSON, until } from "./adapter.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { leaveToEarlier, readSetup } from "./setup-store.mjs";
+import { readSetup } from "./setup-store.mjs";
 import { bench } from "./bench.mjs";
 import { choose as chooseBeside, chosen, saveSettings } from "./settings-store.mjs";
 
@@ -61,7 +61,6 @@ async function joins(leases, main, computer, binary) {
   const ask = computer.connect(await process.ready());
   return { process, ask, key: (await ask("GET", "kuvo/setup")).json.you.key };
 }
-
 
 test("a computer that joins takes the setup's choices, and what it had is kept and said once", { timeout: 240000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -256,75 +255,6 @@ test("three computers keep every choice while the main one is away, and agree on
   await has(lab.ask, "new-sessions", "branch-prefix", "after/", "The change never came to Lab.");
   assert.equal((await rowOf(back, "new-sessions", "branch-prefix")).value, agreed);
   assert.equal(await rowOf(lab.ask, "away", own), undefined);
-});
-
-const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
-const skip = !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN.";
-
-test("a computer on an earlier Kuvo keeps its own choices until it updates, and the page says so", { timeout: 300000, skip }, async t => {
-  const { computer, leases } = await bench(t);
-  const [a, b] = [await computer("Studio"), await computer("Lab")];
-  const studio = a.connect(await a.start().ready());
-  await choose(studio, "new-sessions", "branch-prefix", "sam/");
-  const lab = await joins(leases, studio, b, boxBinary(previous));
-  await until(async () => {
-    const page = (await studio("GET", "kuvo/settings/new-sessions", undefined, app)).json;
-    return page.notes?.some(note => note.words === "Lab keeps its own choices until it updates.");
-  }, "Nothing says that Lab keeps its own.", slow);
-  // (Before they were for the whole setup, the branch prefix was on the page for Git.)
-  const its = await rowOf(lab.ask, "new-sessions", "branch-prefix") ?? await rowOf(lab.ask, "git", "branch-prefix");
-  assert.notEqual(its.value, "sam/");
-  // Updated, it takes them.
-  await lab.process.stop();
-  const updated = b.connect(await b.start(boxBinary()).ready());
-  await has(updated, "new-sessions", "branch-prefix", "sam/", "The updated computer never took them.");
-  await until(async () => !(await studio("GET", "kuvo/settings/new-sessions", undefined, app)).json.notes?.length, "The page still says so.", slow);
-});
-
-test("a choice made while the main computer is on an earlier Kuvo counts here, and everywhere once it updates", { timeout: 300000, skip }, async t => {
-  const { computer, leases } = await bench(t);
-  const [a, b] = [await computer("Studio"), await computer("Lab")];
-  let main = a.start();
-  const lab = await joins(leases, a.connect(await main.ready()), b);
-  await main.stop();
-  // Only the join needed the newer debug installer. Give the simulated
-  // earlier main the complete version it would have saved itself.
-  leaveToEarlier(a.home);
-  main = a.start(boxBinary(previous));
-  await main.ready();
-  await choose(lab.ask, "new-sessions", "branch-prefix", "lab/");
-  const waits = await until(async () => {
-    const row = await rowOf(lab.ask, "new-sessions", "branch-prefix");
-    // (Away for a moment, until it's heard running an earlier one.)
-    return row.said && !row.said.words.endsWith("is back.") && row;
-  }, "Lab never says what its choice waits for.", slow);
-  assert.equal(waits.value, "lab/");
-  assert.equal(waits.said.words, "Your other computers use it once Studio updates.");
-  await main.stop();
-  const updated = a.connect(await a.start(boxBinary()).ready());
-  await has(updated, "new-sessions", "branch-prefix", "lab/", "The updated main computer never had it.");
-});
-
-test("a computer whose update can still be taken back exchanges no choices until it's kept", { timeout: 240000 }, async t => {
-  const { computer, leases } = await bench(t);
-  const [a, b] = [await computer("Studio"), await computer("Lab")];
-  const studio = a.connect(await a.start().ready());
-  // Lab as a beta left it, trying its update.
-  const old = "true", kept = name => path.join(b.home, name);
-  write(kept("box/agents-update-themselves.json"), old);
-  write(kept("run/test-storage-trial"), "versions/older/bin");
-  const lab = await joins(leases, studio, b);
-  await choose(studio, "updates", "agent-versions", "early");
-  await choose(studio, "instructions", "instructions", "Said after it.");
-  await has(lab.ask, "instructions", "instructions", "Said after it.", "Lab never had what Studio said last.");
-  await delay(3000);
-  // Going back now, the beta would find nothing agreed on that it doesn't have itself.
-  assert.deepEqual(chosen(b.home, "setup-choices"), {});
-  assert.equal(chosen(b.home, "agent-updates").themselves, true);
-  fs.rmSync(kept("run/test-storage-trial"));
-  await has(lab.ask, "updates", "agent-versions", "early", "The setup's choice never came once the update was kept.");
-  assert.equal(fs.readFileSync(kept("box/agents-update-themselves.json"), "utf8"), old);
-  assert.equal((await rowOf(studio, "updates", "agent-versions")).value, "early");
 });
 
 test("a computer that stops while it takes a choice has it whole or not at all, and never sends the old one", { timeout: 240000 }, async t => {

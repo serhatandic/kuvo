@@ -143,7 +143,7 @@ pub(super) fn carry(run: &Path, row: &Journal) -> io::Result<()> {
     let Some(folder) = original(run, row)? else { return Ok(()) };
     let all = database(run).read(|tables| tables.all(&row.thing)).map_err(io::Error::other)?;
     Contents::leave(&folder)?;
-    all.map_or(Ok(()), |all| all.save_as_files(&folder))
+    all.map_or(Ok(()), |all| all.for_another_computer().save(&folder))
 }
 
 /// They live on the other computer now, and here in the trash with its folder.
@@ -303,5 +303,27 @@ mod tests {
         mode(0o700);
         assert!(carried.is_err() && released.is_err());
         assert_eq!(after.hold, None);
+    }
+
+    /// What the person allowed a watch's check, and why it waits, is this computer's alone.
+    #[test]
+    fn what_a_watch_was_allowed_stays_here() {
+        use kuvo_store::wakes::{Reading, Waits, Watch};
+
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let reading = Reading { last: Some("sum".into()), consent: Some("yes".into()), waits: Some(Waits::Refused), ..Default::default() };
+        let watch = Watch { letters: "Its".into(), every: "5m".into(), check: "echo same".into(), note: "Look".into(), summary: None, next: 1_800_000_700, reading };
+        let place = Place { id: "ses_a".into(), session: Some("ses_a".into()), directory: "/tmp".into(), ..Default::default() };
+        let all = Contents { place, watches: vec![watch.clone()], ..Default::default() };
+        database(&run).write(|tables| tables.put_all(&all)).unwrap();
+        let row: Journal = serde_json::from_value(serde_json::json!({
+            "id": "mov_a", "thing": "ses_a", "peer": "peer", "role": "from", "stage": "holding", "sessions": ["ses_a"], "started": 1, "kind": "chat",
+            "folder": home.path().join("wakes/ses_a"),
+        })).unwrap();
+        carry(&run, &row).unwrap();
+        let there = Contents::carried(&original(&run, &row).unwrap().unwrap(), "ses_a").unwrap().unwrap();
+        assert_eq!(there.watches, [Watch { reading: Reading { last: Some("sum".into()), ..Default::default() }, ..watch.clone() }]);
+        assert_eq!(database(&run).read(|tables| tables.all("ses_a")).unwrap().unwrap().watches, [watch]);
     }
 }

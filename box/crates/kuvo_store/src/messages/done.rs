@@ -10,9 +10,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::{io, path::Path, time::Duration};
 
-pub mod old_files;
-pub mod old_receipts;
-
 /// An agent's tool call, by its key.
 pub const TOOL: &str = "tool";
 /// What another computer asked to have done here, by its call's ID. Its digest is who asked, its
@@ -133,10 +130,6 @@ fn text(value: &Value) -> Result<String, Error> {
 }
 
 pub fn find(db: &Connection, kind: &str, id: &str) -> Result<Option<Row>, Error> {
-    old_files::check(db, kind)?;
-    if old_receipts::KINDS.contains(&kind) {
-        old_receipts::take(db, kind, id)?;
-    }
     let found = db
         .prepare_cached("SELECT digest, progress, answer, at FROM done WHERE kind = ?1 AND id = ?2")?
         .query_row([kind, id], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get(3)?)))
@@ -160,7 +153,6 @@ pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>, made: 
                 return Ok(Claim::Refused(why));
             }
             db.prepare_cached("INSERT INTO done (kind, id, digest, ends) VALUES (?1, ?2, ?3, ?4)")?.execute(params![kind, id, digest, made.ends()])?;
-            old_files::keep(db, kind, id)?;
             Ok(Claim::New)
         }
     }
@@ -187,7 +179,7 @@ pub fn begin(db: &Connection, kind: &str, id: &str, digest: Option<&str>, progre
 /// How far one that's begun got. One already answered stays as it is.
 pub fn progress(db: &Connection, kind: &str, id: &str, progress: &Value) -> Result<(), Error> {
     db.prepare_cached("UPDATE done SET progress = ?3 WHERE kind = ?1 AND id = ?2 AND at IS NULL")?.execute(params![kind, id, text(progress)?])?;
-    old_files::keep(db, kind, id)
+    Ok(())
 }
 
 /// Answered at `at`. `made` is for one that wasn't begun.
@@ -196,7 +188,7 @@ pub fn answer(db: &Connection, kind: &str, id: &str, digest: Option<&str>, answe
         "INSERT INTO done (kind, id, digest, answer, at, ends) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (kind, id) DO UPDATE SET progress = NULL, answer = excluded.answer, at = excluded.at",
     )?.execute(params![kind, id, digest, text(answer)?, at, made.ends()])?;
-    old_files::keep(db, kind, id)
+    Ok(())
 }
 
 /// Takes a row out, as nothing was done: its ID can be used again.
@@ -208,12 +200,11 @@ pub fn forget(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
 /// Lets go of the answer to one that nobody asks for again. That it was answered stays.
 pub fn let_answer_go(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
     db.prepare_cached("UPDATE done SET answer = NULL WHERE kind = ?1 AND id = ?2")?.execute([kind, id])?;
-    old_files::keep(db, kind, id)
+    Ok(())
 }
 
 /// A kind's answers that are still here, by ID.
 pub fn answers(db: &Connection, kind: &str) -> Result<Vec<(String, Value)>, Error> {
-    old_files::check(db, kind)?;
     let mut query = db.prepare_cached("SELECT id, answer FROM done WHERE kind = ?1 AND at IS NOT NULL AND answer IS NOT NULL ORDER BY at, id")?;
     let rows = query.query_map([kind], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
     // (One that can't be read isn't sent again. It doesn't keep the others from it.)
@@ -224,12 +215,6 @@ pub fn answers(db: &Connection, kind: &str) -> Result<Vec<(String, Value)>, Erro
 pub fn end(db: &Connection, now: i64) -> Result<usize, Error> {
     let kinds = KINDS.map(|kind| format!("'{kind}'")).join(", ");
     let kept = age::ends(0);
-    // (One brought along from a beta's files has none yet. A call says when it was made; the IDs of
-    // the others don't.)
-    db.execute(
-        "UPDATE done SET ends = CASE WHEN kind IN (?1, ?2, ?3) THEN ?4 ELSE coalesce(at, ?5) + ?6 END WHERE ends IS NULL",
-        params![TOOL, OWNER, VAULT, NEVER, now, kept],
-    )?;
     // Of what stays only its words go: nobody waits for those by then.
     db.execute(
         "UPDATE done SET answer = NULL WHERE kind IN (?1, ?2, ?3) AND ends = ?4 AND at < ?5 AND answer IS NOT NULL",
@@ -255,7 +240,6 @@ pub async fn keep_ending(home: &Path) {
     let mut wait = HOUR;
     loop {
         tokio::time::sleep(wait).await;
-        // (While an update is on trial the betas' files are still there, and would bring them back.)
         let ended = match messages.on_trial() {
             Ok(true) => {
                 wait = HOUR;

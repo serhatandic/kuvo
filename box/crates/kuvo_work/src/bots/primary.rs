@@ -25,7 +25,6 @@ const ON_TOP: &str = "What the user wants of you on top of that. Where the two d
 const KEPT_ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
 const FIRST_KEPT_ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
 const ONBOARDING: &str = "While the user is getting started, show them around. Before suggesting a setup step, read setup-state.json in your folder: it records what this setup has done so far, not what it needs. One computer is enough. Answer their question first and offer at most one next step; never ask for credentials in chat or check in unasked.";
-pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
 const NAME: &str = "Chief";
 /// In a former Chief's `bot.json`: whether to name it after its computer was settled. It's asked
@@ -106,6 +105,7 @@ pub(super) fn told(added: &str, ours: bool, active: bool) -> super::kit::JobText
 
 pub(super) fn onboarding_active(bot: &BotHere) -> bool {
     bot.field("primarySetup").is_some()
+        // COMPAT(2027-03-11): put away with × on the list an app up to 0.8.0-beta.104 had.
         && bot.described.get("onboardingDismissed") != Some(&Value::Bool(true))
         && bot.described.get("onboardingDone") != Some(&Value::Bool(true))
 }

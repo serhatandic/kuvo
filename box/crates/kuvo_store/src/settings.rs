@@ -193,19 +193,8 @@ pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
 }
 
 /// Changes the settings in one transaction. Nothing is saved where `change` answers with an error.
-/// While an update can still be taken back, who may do what isn't changed: made stricter, it would
-/// be loose again and nobody told.
 pub fn change<T>(home: &Path, mac: bool, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
-    let can_be_lost = settings_store::can_be_lost(home);
-    write(home, mac, |fields| {
-        let rules = |fields: &Map<String, Value>| ["permissions", "policies"].map(|name| fields.get(name).cloned());
-        let before = rules(fields);
-        let made = change(fields)?;
-        if can_be_lost && rules(fields) != before {
-            return Err(io::Error::new(io::ErrorKind::ResourceBusy, crate::new_sessions::UPDATING));
-        }
-        Ok(made)
-    })
+    write(home, mac, change)
 }
 
 /// Keeps `fields` in place of all there are: what a move or an older Kuvo brings along.
@@ -830,7 +819,7 @@ mod opencode_overlay_tests {
     }
 
     #[test]
-    fn a_computer_that_starts_with_none_is_its_own_and_takes_a_betas_settings_over_opencodes() {
+    fn a_computer_that_starts_with_none_is_its_own() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         assert!(!exist(home) && !are_its_own(home));
@@ -841,20 +830,6 @@ mod opencode_overlay_tests {
         save(home, serde_json::json!({ "model": "a/b" }).as_object().unwrap()).unwrap();
         change(home, false, |fields| { fields.clear(); Ok(()) }).unwrap();
         assert_eq!(load(home, false).unwrap(), Some(Map::new()));
-
-        for (own, expected) in [(None, None), (Some(r#"{"branch_prefix":"beta/"}"#), Some("beta/"))] {
-            let home = tempfile::tempdir().unwrap();
-            let home = home.path();
-            files::write_atomic(&desktop_file(home), br#"{"branch_prefix":"opencode/"}"#).unwrap();
-            files::write_atomic(&home.join("box/kuvo-settings-v1-migrated"), b"").unwrap();
-            if let Some(own) = own { files::write_atomic(&home.join("box/kuvo-settings-v1.json"), own.as_bytes()).unwrap(); }
-            for _ in 0..2 {
-                let prefix = load(home, true).unwrap().map(|settings| settings["branch_prefix"].clone());
-                assert_eq!(prefix, expected.map(Value::from));
-                settings_store::Settings::of(home).start().unwrap();
-                initialize(home, true).unwrap();
-            }
-        }
     }
 
     #[test]

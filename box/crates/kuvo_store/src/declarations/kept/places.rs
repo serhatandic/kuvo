@@ -12,6 +12,7 @@ const ITEM: &str = "Its item is deleted, and 30 days";
 const DELIVERED: &str = "It's delivered, or can't be any more";
 const DRAFT: &str = "Its file is in place, or the next start";
 const OLD: &str = "An earlier version's: it's taken in, or removed once an update from it is over";
+const LEFT: &str = "An earlier version's, for minutes: nothing reads it, and it stays as it is";
 
 const TRANSCRIPT: &[Table] = &[
     table("message", CONVERSATION),
@@ -420,12 +421,7 @@ pub const KEPT: &[Kept] = &[
     each("run/agents/tool-results/**", 64 * MB, "7 days"),
     lines("run/agents/turn-ends", 1024, "Its oldest half goes"),
 
-    // Only the betas of 0.8.0 kept these. They go with the code that reads them.
-    each("run/{calls,tool-calls,tool-commands}/*.json", 1024, OLD),
-    each("run/work/{call-answers,call-results}/*.json", 1024, OLD),
-    each("run/{draft-receipts,prompt-receipts}/*.json", 4 * MB, OLD),
-    whole("box/{kuvo-settings-v1,new-sessions,pins,setup-choices,choices-before}.json", 256, OLD),
-    each("box/kuvo-settings-v1-migrated", 4, OLD),
-    whole("agents/early-versions.json", 64, OLD),
-    rows("agents/usage/insights.sqlite", &[table("*", OLD)], OLD),
+    // What the bridge (0.8.0-beta.49) leaves of the few minutes it runs on the way from 0.7.2.
+    each("run/{calls,tool-commands}/*.json", 1024, LEFT),
+    rows("agents/usage/insights.sqlite", &[table("*", LEFT)], LEFT),
 ];

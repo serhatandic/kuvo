@@ -18,7 +18,7 @@ pub const FILE: &str = "work/work.db";
 /// One of the lists.
 pub struct Kept {
     table: &'static str,
-    /// COMPAT(0.8.1): the file 0.7.2 and the betas of 0.8.0 kept it in. Goes with `take_in` and
+    /// COMPAT(2027-03-11): the file 0.7.2 and the betas of 0.8.0 kept it in. Goes with `take_in` and
     /// `replaced`.
     old: &'static str,
     /// Where that can't be read, it's an error until it can; else it's as nothing.

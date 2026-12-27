@@ -2016,6 +2016,25 @@ test("the Mac installer waits for a live move", async t => {
   assert.equal(status.verb, "new");
 });
 
+/** Chooses in the Settings of an app from before: this Mac may sleep, and agents ask first. */
+function chooseInApp(app) {
+  const preferences = path.join(app.home, "Library/Preferences", path.basename(app.S) + ".plist");
+  if (!fs.existsSync(preferences)) {
+    fs.mkdirSync(path.dirname(preferences), { recursive: true });
+    assert.equal(spawnSync("/usr/bin/plutil", ["-create", "binary1", preferences], { timeout: 10000 }).status, 0);
+  }
+  for (const [name, kind, value] of [["keepsAwake", "-bool", "NO"], ["toolApproval", "-string", "askFirst"]]) {
+    const changed = ["-replace", "-insert"].some(verb => spawnSync("/usr/bin/plutil", [verb, name, kind, value, preferences], { timeout: 10000 }).status === 0);
+    assert.ok(changed, name + " couldn't be chosen");
+  }
+}
+
+/** What `chooseInApp` chose, as a computer has it. */
+async function chosenOn(record) {
+  const [work, approval] = [(await request(record, "GET", "kuvo/work/settings", undefined, headers)).json, (await request(record, "GET", "kuvo/approval", undefined, headers)).json];
+  return [work?.keepsAwake, approval?.default, approval?.fullAccess];
+}
+
 // An app's signed legacy repair runs the stored bridge's own installer on
 // the released app home. Only the OS launcher and the public feed/key are
 // substituted in this disposable account; the bridge and candidate run as shipped.
@@ -2038,6 +2057,7 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
     fs.rmSync(path.join(app.bundle, "Contents/MacOS/kuvo-keys"));
     const original = fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8");
     const originalLink = fs.readFileSync(path.join(app.S, "phone-link.json"));
+    chooseInApp(app);
     const media = path.join(root, "bridge-media");
     fs.mkdirSync(media);
     fs.copyFileSync(bridge.archive, path.join(media, path.basename(bridge.archive)));
@@ -2054,7 +2074,8 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
       fs.existsSync(path.join(path.dirname(binary.file), "kuvo-keeper")), "the pack carries the keeper that was built");
     const archive = path.join(root, "native.tar");
     assert.equal(spawnSync("tar", ["cf", archive, "-C", candidateTree, "box.json", "bin", "config"], { timeout: 30000 }).status, 0);
-    const native = gzipSync(fs.readFileSync(archive), { level: 1 }), hash = digest(native);
+    // (A debug build comes close to the 100 MB the bridge takes.)
+    const native = gzipSync(fs.readFileSync(archive)), hash = digest(native);
     let publish = false, checks = 0, signed;
     const pending = [];
     const feed = createServer((req, res) => {
@@ -2170,18 +2191,53 @@ esac
       write(path.join(home, "bots", bot, "bot.json"), encode({ kuvo: 1, id: bot, name: "Bridge rehearsal bot" }));
       write(path.join(home, "bots", bot, "session"), "ses_bridge_rehearsal");
       seedSession(home, "ses_bridge_rehearsal");
-      const runningSession = "ses_bridge_turn";
+      // What a subscription's own log says was used: the bridge keeps it in its own Insights index,
+      // and this release makes a new one from the same log.
+      const provider = "claude-code@rehearsal", model = { providerID: provider, id: "claude-opus-4-6" }, spent = Date.now() - 5000;
+      const accounts = path.join(home, "agents/accounts.json"), usageSession = path.join(home, "agents/sessions/ses_bridge_usage");
+      write(accounts, encode([...(fs.existsSync(accounts) ? readJSON(accounts) : [{ formatVersion: 1 }]), { kind: "claude", id: "rehearsal", label: "Rehearsal" }]));
+      write(path.join(usageSession, "session.json"), encode({ id: "ses_bridge_usage", title: "Used on the bridge", model, agent: "build",
+        projectID: "fixture", time: { created: spent - 1000, updated: spent + 1000 }, location: { directory: home } }));
+      write(path.join(usageSession, "agent.json"), encode({ threads: { [provider]: { state: { claudeSession: "bridge-thread" } } } }));
+      write(path.join(usageSession, "messages.json"), encode([{ id: "step_usage", type: "assistant", time: { created: spent - 1000, completed: spent + 1000 },
+        model, agent: "build", tokens: { input: 200, output: 10, cache: { read: 0, write: 0 } }, content: [] }]));
+      write(path.join(home, "agents/claude/accounts/rehearsal/projects/project/bridge.jsonl"), JSON.stringify({ timestamp: new Date(spent).toISOString(),
+        sessionId: "bridge-thread", requestId: "req-bridge", message: { id: "bridge-call", model: model.id, usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 20 } } }) + "\n");
+      const used = async record => {
+        let answer;
+        assert.equal((await request(record, "POST", "kuvo/agents/api/kuvo/insights/refresh", {}, headers)).status, 202);
+        const calls = async () => (answer = await request(record, "GET", "kuvo/agents/api/kuvo/insights/sessions?period=7&zone=UTC", undefined, headers))
+          .json?.data?.sessions?.find(row => row.session === "ses_bridge_usage")?.processed === 130;
+        return until(calls, () => "Insights doesn't show what the log says: " + answer?.status + " " + answer?.text?.slice(0, 3000) + "\n" + log(), 30000);
+      };
+      assert.deepEqual(await chosenOn(old), [false, "askFirst", false]);
+      const runningSession = "ses_bridge_turn", pausedSession = "ses_bridge_waits";
+      // (The bridge's installer made the agents' folder anew, so its sign-in is given again.)
+      agents.signIn();
       agents.seed(runningSession, { directory: home, title: "Working through repair" });
+      agents.seed(pausedSession, { directory: home, title: "Paused through repair" });
       settings = await settingsEngine(home);
       agentBridge = await startClaudeBridge(boxBinary(releasedFixture("kuvo-link.js")), home, env, { engine: settings });
       // As when kuvo-start starts the companion itself, expose its actual
       // process ID to the release keeper's bridge-stop machinery.
       write(path.join(run, "agents.pid"), String(agentBridge.child.pid) + "\n");
+      await used(old);
+      assert.ok(fs.existsSync(path.join(home, "agents/usage/insights.sqlite")), "the bridge keeps Insights in its own index");
       await agents.holdTurn(runningSession);
       const oldRows = await agents.rows(old, runningSession);
       const token = oldRows.filter(row => row.type === "user").at(-1).text;
       const oldHolders = holderRecords(home).map(({ id, pid, child }) => ({ id, pid, child }));
       assert.ok(oldHolders.length, "the installed bridge holds an actual running turn");
+      // A message that waits in a paused conversation, with a file.
+      const waits = { id: "msg_bridgeWaits", text: "Waits through the update", files: [{ name: "note.txt", uri: "data:text/plain;base64,aGVsbG8=" }] };
+      const waiting = async record => (await request(record, "GET", `kuvo/sessions/${pausedSession}/queue`, undefined, headers)).json;
+      const stop = await request(old, "POST", `kuvo/sessions/${pausedSession}/stop`, {}, headers);
+      assert.equal(stop.status, 200, stop.text);
+      const sent = await request(old, "POST", `kuvo/sessions/${pausedSession}/send`, { ...waits, words: waits.text, delivery: "queue" }, headers);
+      assert.equal(sent.status, 200, sent.text);
+      const waitedThere = await waiting(old);
+      assert.deepEqual([waitedThere.paused, waitedThere.waiting?.map(row => [row.id, row.text])], [true, [[waits.id, waits.text]]], JSON.stringify(waitedThere));
+      assert.ok(fs.existsSync(path.join(run, "queues.json")) && fs.existsSync(path.join(run, "waiting", waits.id + ".json")), "the bridge keeps its queue in files");
       // 0.7.2 had no Work Queue. Items made on the short-lived bridge stay
       // in its files. The public update starts a new, empty queue.
       const queue = path.join(run, "work-queue");
@@ -2199,9 +2255,19 @@ esac
       const missing = await request(current, "GET", route, undefined, headers);
       assert.equal(missing.status, 404, missing.text);
       for (const [file, bytes] of files) assert.deepEqual(fs.readFileSync(file), bytes, path.relative(queue, file));
+      assert.deepEqual(await chosenOn(current), [false, "askFirst", false]);
+      const waitsHere = await waiting(current);
+      assert.deepEqual([waitsHere.paused, waitsHere.waiting?.map(row => [row.id, row.text])], [true, [[waits.id, waits.text]]], JSON.stringify(waitsHere));
+      assert.ok(!agents.prompts().some(text => text.includes(waits.text)), "a message of a paused conversation went by itself");
+      await until(() => !fs.existsSync(path.join(run, "queues.json")) && !fs.existsSync(path.join(run, "waiting")),
+        "the files the bridge kept its queue in are still there", 30000);
+      const resumed = await request(current, "POST", `kuvo/sessions/${pausedSession}/queue/resume`, {}, headers);
+      assert.equal(resumed.status, 200, resumed.text);
+      await until(() => agents.prompts().some(text => text.includes(waits.text)), () => "the message that waited never went\n" + log(), 30000);
       const newSetup = (await request(current, "GET", "kuvo/setup")).json;
       assert.equal(newSetup.you?.key, oldSetup.you?.key);
       assert.equal(newSetup.setup, oldSetup.setup);
+      await used(current);
       assert.equal(readJSON(path.join(home, "bots", bot, "bot.json")).name, "Bridge rehearsal bot");
       assert.equal(readJSON(path.join(home, "agents/sessions/ses_bridge_rehearsal/session.json")).id, "ses_bridge_rehearsal");
       assert.equal(fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8"), original);
@@ -2269,6 +2335,13 @@ test("kuvo-install creates a new Mac home and moves the released homes", { timeo
     await generateRelease(tag, fixture);
     t.diagnostic(`${tag} golden home generated in ${Math.round(performance.now() - start)} ms`);
     const app = readJSON(path.join(fixture, "app-world.json"));
+    // Besides its conversations: a bot, a message that waits in the bot's, and what was chosen in Settings.
+    const bot = "bot_installer", talk = "ses_installer_bot", waits = { id: "msg_installerWaits", text: "Waits through the move" };
+    write(path.join(app.S, "bots", bot, "bot.json"), encode({ kuvo: 1, id: bot, name: "Garden" }));
+    write(path.join(app.S, "bots", bot, "session"), talk);
+    seedSession(app.S, talk);
+    write(path.join(app.S, "agents/sessions", talk, "agent.json"), encode({ inbox: [{ ...waits, files: [], delivery: "queue" }], threads: {} }));
+    chooseInApp(app);
     const media = path.join(fixture, "media");
     const tree = path.join(media, "files");
     fs.cpSync(app.release, tree, { recursive: true, preserveTimestamps: true });
@@ -2459,6 +2532,17 @@ esac
       assert.equal(info.status, 200, info.text);
       assert.equal(ready.password, "installed-fixture");
       t.diagnostic(`${tag} installed keeper answered in ${Math.round(performance.now() - serving)} ms`);
+      const get = async route => (await request(ready, "GET", route, undefined, headers)).json;
+      assert.deepEqual(await chosenOn(ready), [false, "askFirst", false]);
+      const row = (await get("kuvo/bots")).bots?.find(row => row.id === bot);
+      assert.deepEqual([row?.name, row?.session], ["Garden", talk]);
+      const queue = await until(async () => {
+        const said = await get(`kuvo/sessions/${talk}/queue?items=1`);
+        return said?.items?.length && said;
+      }, "the message that waited isn't there");
+      assert.deepEqual(queue.items.map(item => item.id), [waits.id], JSON.stringify(queue));
+      const listed = Object.values((await get("kuvo/sessions/list")).sessions).map(row => row.title);
+      for (const title of ["chat", "chat (fork #1)", "git edit", "in worktree", "plain", "Claude fixture"]) assert.ok(listed.includes(title), `${title}: ${listed}`);
     } finally {
       await resident.stop();
     }

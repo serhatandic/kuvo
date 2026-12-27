@@ -16,7 +16,6 @@ mod bot_import;
 mod bot_memory;
 mod file_previews;
 mod message_files;
-mod bot_describe;
 mod model_look;
 mod finished_pages;
 mod free_model;
@@ -331,7 +330,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     // Goes when all supported peers, clients and rollback releases use the replacement.
     let retired = [
         "box.backups", "box.backups.relay", "box.backups.status", "groups", "groups.delete", "groups.edit", "groups.joinable",
-        "groups.make", "groups.mentions", "groups.seats", "groups.task-title", "mcp.catalog",
+        "groups.make", "groups.mentions", "groups.seats", "groups.task-title", "mcp.catalog", "setup.ready",
     ];
     if baseline.iter().any(|name| !retired.contains(name) && !features.iter().any(|feature| feature == name)) {
         return Err("FEATURES is missing a baseline feature".into());
@@ -382,7 +381,6 @@ fn build() -> Result<(), Box<dyn Error>> {
     skill_import::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;
     model_look::extend(&mut answers)?;
-    bot_describe::extend(&mut answers)?;
     app_settings::extend(&mut answers)?;
     at_computer::extend(&mut answers)?;
     finished_pages::extend(&mut answers)?;

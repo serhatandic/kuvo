@@ -166,13 +166,6 @@ pub(crate) struct Begun {
     from: Option<Waited>,
 }
 
-impl Begun {
-    /// What the draft is known by when it comes again.
-    pub(crate) fn digest(&self) -> String {
-        digest(&self.author, &self.draft, self.submission.as_deref())
-    }
-}
-
 fn digest(author: &str, draft: &Draft, submission: Option<&str>) -> String {
     crate::submissions::fingerprint(json!([author, draft, submission]))
 }
@@ -390,7 +383,7 @@ pub(crate) async fn submit(
         json!({ "answer": begun.decision })
     };
     let kept = kept_answer(answer.clone(), &begun.draft.text, &json!(begun.from));
-    receipt.answer(Some(digest), &begun, kept).await.map_err(store_error)?;
+    receipt.answer(Some(digest), kept).await.map_err(store_error)?;
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("draft-answered");
     Ok(answer)

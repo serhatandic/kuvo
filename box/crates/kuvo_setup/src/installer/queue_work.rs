@@ -164,7 +164,7 @@ pub(super) fn background_work(files: &Files) -> Result<bool, Error> {
             return Ok(true);
         }
     }
-    // COMPAT(0.8.1): the one file 0.7.2 and the betas kept, where no newer Kuvo has run yet.
+    // COMPAT(2027-03-11): the one file 0.7.2 and the betas kept, where no newer Kuvo has run yet.
     if files.path(&folder).exists() { return Ok(false); }
     let places = files.read::<Value>("run/work/background.json")?.unwrap_or_default();
     Ok(places.as_object().is_some_and(|places| places.values()

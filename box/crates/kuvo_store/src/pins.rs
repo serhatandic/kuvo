@@ -5,9 +5,7 @@ use std::{collections::BTreeMap, io, path::Path};
 
 use serde_json::{Map, Value};
 
-use crate::{format::ObjectFormat, settings_store::{self, PINS}};
-
-const FORMAT: ObjectFormat = ObjectFormat::additive("Pinned bots and group chats");
+use crate::settings_store::{self, PINS};
 
 /// How many can be pinned: three rows of three.
 pub const MOST: usize = 9;
@@ -151,15 +149,6 @@ fn of(kept: &Map<String, Value>) -> Pins {
     Pins(kept.iter().filter(|(id, _)| can_be_pinned(id)).filter_map(|(id, value)| Some((id.clone(), place_of(value)?))).collect())
 }
 
-/// The pins in the file an earlier Kuvo kept them in.
-pub(crate) fn earlier(file: Value) -> io::Result<Map<String, Value>> {
-    match FORMAT.decode(file).map_err(io::Error::other)?.fields.remove("pins") {
-        None => Ok(Map::new()),
-        Some(Value::Object(pins)) => Ok(pins),
-        Some(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "The pins aren't an object")),
-    }
-}
-
 /// As kept here. One that can't be read is an error: it's never taken for nothing pinned.
 pub fn read(home: &Path) -> io::Result<Pins> {
     Ok(of(&settings_store::read(home, PINS)?))
@@ -253,12 +242,17 @@ mod tests {
     fn what_a_newer_kuvo_pins_stays_and_an_unreadable_file_is_never_written_over() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
-        let file = home.path().join("box/pins.json");
-        std::fs::write(&file, "{").unwrap();
+        let (file, damaged) = (home.path().join(settings_store::FILE), "No database. ".repeat(100));
+        std::fs::write(&file, &damaged).unwrap();
         assert!(read(home.path()).is_err());
         assert!(change(home.path(), |pins| pins.pin("bot_c", None, &NOW)).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), b"{");
-        std::fs::write(&file, json!({ "formatVersion": 1, "pins": { "bot_a": 5, "folder_x": 3, "bot_b": "soon" } }).to_string()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), damaged.as_bytes());
+        std::fs::remove_file(&file).unwrap();
+        settings_store::change(home.path(), PINS, |kept| {
+            kept.extend([("bot_a".to_owned(), json!(5)), ("folder_x".to_owned(), json!(3)), ("bot_b".to_owned(), json!("soon"))]);
+            Ok(())
+        })
+        .unwrap();
         pin(home.path(), "bot_c", None);
         let kept = settings_store::read(home.path(), PINS).unwrap();
         assert_eq!((&kept["folder_x"], &kept["bot_b"]), (&json!(3), &json!("soon")));

@@ -36,7 +36,6 @@ bots
 bots.by-agents
 bots.delete-named
 bots.deletes
-bots.describe
 bots.edit
 bots.effort
 bots.elsewhere
@@ -58,7 +57,6 @@ bots.page
 bots.peer-activity
 bots.pins
 bots.primary
-bots.primary.dismiss
 bots.state
 bots.wake-ups
 box.app
@@ -314,7 +312,6 @@ setup.checkpoints
 setup.handover
 setup.mainOnly
 setup.merge
-setup.ready
 setup.relay-lease
 setup.shared-saves
 setup.welcomed

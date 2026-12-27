@@ -1158,42 +1158,6 @@ test("what adding over SSH left behind is ignored, and its routes say they are g
   assert.equal((await other("GET", "kuvo/computers/add", undefined, app)).json.tries.length, 0);
 });
 
-// A member that hasn't updated passes these on to its main computer, which has.
-test("an earlier Kuvo that still offers to add over SSH is told to use a code", {
-  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
-  timeout: 180000,
-}, async t => {
-  const { computer, leases } = await bench(t);
-  const studio = await computer("Studio");
-  const lab = await computer("Lab");
-  const app = { "x-kuvo-from": "app" };
-  const main = studio.connect(await studio.start().ready());
-  const invite = await main("POST", "kuvo/computers/add/code", {}, app);
-  assert.equal(invite.status, 201, invite.text);
-  const { setup } = (await main("GET", "kuvo/setup")).json;
-  await until(() => leases.leaseFor(setup), "Studio did not claim its relay lease.");
-  const joined = await lab.join(invite.json.code);
-  assert.equal(joined.code, 0, joined.log);
-  const member = lab.connect(await lab.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)).ready());
-  // The page it reads its main computer's answer into.
-  const page = await until(async () => {
-    const answer = await member("GET", "kuvo/computers/add", undefined, app);
-    return answer.status === 200 && answer.json.can === true && answer;
-  }, "The member never learned that its main computer can add one.");
-  assert.deepEqual([page.json.hosts, page.json.tries], [[], []]);
-  for (const [method, route, body] of [
-    ["POST", "kuvo/computers/add", { destination: "lab-server" }],
-    ["POST", "kuvo/computers/add/add_gone/answer", { answer: "trust", at: 1 }],
-    ["DELETE", "kuvo/computers/add/add_gone"],
-  ]) {
-    const began = Date.now();
-    const answer = await member(method, route, body, app, 60000);
-    assert.equal(answer.status, 404, `${method} ${route}: ${answer.text}`);
-    assert.match(answer.json.message, /no longer added over SSH/);
-    assert.ok(Date.now() - began < 20000, "It hears at once, not when its wait ends.");
-  }
-});
-
 test("a Mac that was removed is on its own with all it had, also when it was off, and joins again with a code", { timeout: 180000 }, async t => {
   const { createServer } = await import("node:http");
   const { SetupCodes } = await import("../../relay/src/setup-code.ts");

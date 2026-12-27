@@ -1,7 +1,7 @@
 //! Wake-ups and watches kept as files come into the database as they were, and the files count
 //! until the version that took them in stays.
 
-use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, Wake, from_files, hold_archived, moving};
+use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Wake, from_files, hold_archived, moving};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -82,37 +82,52 @@ fn those_of_a_released_version_come_along() {
     assert_eq!((moves.session.as_deref(), moves.hold.as_deref()), (Some("ses_moves"), Some("moving:mov_a")));
 }
 
+/// What the bridge had taken from a conversation in a sandbox, or was still to take, when its version
+/// changed: set there or cancelled there.
 #[test]
-fn what_a_beta_sent_or_cancelled_stays_so() {
-    let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("wakes/ses_a");
-    let sent = |name: &str, next: Option<&str>| json!({"name": name, "next": next, "delivery_session": "ses_was", "made": 5}).to_string();
-    put(&folder, &[
-        ("session", "ses_a"), ("summaries/Next", "The build"),
-        // Cut off right after each was settled, before its file was moved on.
-        ("wakes/1000-Next-1h", "Again"), (".occurrences/Next", &sent("1000-Next-1h", Some("1800003600-Next-1h"))),
-        ("wakes/1000-Done", "Once"), (".occurrences/Done", &sent("1000-Done", None)),
-        // One it was at.
-        ("wakes/1001-Mid", "On its way"), (".delivering/1001-Mid", "ses_was"),
-        ("wakes/1002-Not", "Cancelled"), (".cancelled/Not", "cancelled"),
-        ("wakes/9999999999-Wait-back", "Which one?"),
-        ("inbox/wakes/1003-In", "From the sandbox"), ("inbox/cancel/Off", ""), ("wakes/1004-Off", "Cancelled there"),
-        ("wakes/1005-Odd", "Its receipt can't be read"), (".occurrences/Odd", "{"),
-        ("watches/Wt1/every", "5m"), ("watches/Wt1/check", "date"), ("watches/Wt1/note", "Say"), ("watches/Wt1/next", "7"),
-        ("watches/Wt1/pending-v1.json", &json!({"id": "abc", "sum": "2/1", "message": "Changed", "next": 9, "delivery_session": "ses_was"}).to_string()),
+fn what_the_bridge_had_yet_to_take_from_a_sandbox_counts() {
+    for stage in ["inbox", ".taking", ".took"] {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("wakes/ses_a");
+        put(&folder, &[
+            ("session", "ses_a"), ("wakes/1800000500-Own", "Mine"), ("wakes/1800000600-Off", "Cancelled there"),
+            ("watches/Woff/every", "5m"), ("watches/Woff/check", "date"),
+        ]);
+        for (file, text) in [
+            ("wakes/1800000700-In-1h", "Set there"), ("summaries/In", "The build"), ("cancel/Off", ""), ("cancel/Woff", ""),
+            ("watches/Win/every", "5m"), ("watches/Win/check", "date"), ("watches/Win/note", "Say"),
+        ] {
+            write(&folder.join(stage).join(file), text);
+        }
+        let taken = from_files::take_in(home.path(), NOW).unwrap();
+        let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+        let told: Vec<_> = all.wakes.iter().map(|wake| (wake.name.as_str(), wake.note.as_str(), wake.summary.as_deref())).collect();
+        assert_eq!(told, [("1800000500-Own", "Mine", None), ("1800000700-In-1h", "Set there", Some("The build"))], "{stage}");
+        assert_eq!(all.watches.iter().map(|watch| (watch.letters.as_str(), watch.note.as_str())).collect::<Vec<_>>(), [("Win", "Say")], "{stage}");
+        from_files::settle(home.path(), NOW, &taken).unwrap();
+        assert!(!folder.exists(), "{stage}");
+    }
+}
+
+/// A computer on 0.8.0-beta.104 moves a conversation's or a bot's as files, with what was on its way.
+#[test]
+fn what_beta_104_was_at_as_it_moved_them_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    put(folder.path(), &[
+        ("directory", "/work"), ("session", "ses_a"), ("paused", "mov_a"),
+        ("wakes/1800003600-Next-1h", "Again"), ("wakes/1001-Mid", "On its way"), (".delivering/1001-Mid", "ses_a"),
+        (".occurrences/Next", &json!({"name": "1000-Next-1h", "next": "1800003600-Next-1h", "delivery": "1000-Next-1h", "delivery_session": "ses_was", "made": 5}).to_string()),
+        ("watches/Wt1/every", "5m"), ("watches/Wt1/check", "date"), ("watches/Wt1/note", "Say"), ("watches/Wt1/next", "9"), ("watches/Wt1/streak", "0"),
+        ("watches/Wt1/last", "1/1"),
+        ("watches/Wt1/pending-v1.json", &json!({"next": 9, "id": "abc", "sum": "2/1", "message": "Changed", "delivery_session": "ses_a"}).to_string()),
     ]);
-    let _taken = from_files::take_in(home.path(), 0).unwrap();
-    let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
-    let told: Vec<_> = all.wakes.iter().map(|wake| (wake.name.as_str(), wake.due.is_some(), wake.sending.as_deref())).collect();
-    assert_eq!(told, [
-        ("1001-Mid", true, Some("ses_was")), ("1003-In", true, None), ("1005-Odd", true, None),
-        ("1800003600-Next-1h", true, None), ("9999999999-Wait-back", false, None),
-    ]);
-    assert_eq!(all.wakes[3].summary.as_deref(), Some("The build"));
-    let next = all.sent.iter().find(|sent| sent.letters == "Next").unwrap();
-    assert_eq!(*next, Sent { letters: "Next".into(), name: "1000-Next-1h".into(), delivery: "1000-Next-1h".into(), session: "ses_was".into(), made: 5, at: next.at });
+    let all = Contents::carried(folder.path(), "ses_a").unwrap().unwrap();
+    assert_eq!(all.wakes.iter().map(|wake| (wake.name.as_str(), wake.sending.as_deref())).collect::<Vec<_>>(), [("1001-Mid", Some("ses_a")), ("1800003600-Next-1h", None)]);
+    let sent = &all.sent[0];
+    assert_eq!((sent.letters.as_str(), sent.delivery.as_str(), sent.session.as_str(), sent.made), ("Next", "1000-Next-1h", "ses_was", 5));
     let watch = &all.watches[0];
-    assert_eq!((watch.next, watch.reading.alert.as_ref().unwrap().id.as_str()), (9, "abc"));
+    let alert = watch.reading.alert.as_ref().unwrap();
+    assert_eq!((watch.next, watch.reading.last.as_deref(), alert.id.as_str(), alert.message.as_str(), alert.sending.as_deref()), (9, Some("1/1"), "abc", "Changed", Some("ses_a")));
 }
 
 #[test]
@@ -465,7 +480,7 @@ fn odd_entries_are_passed_over() {
     let home = tempfile::tempdir().unwrap();
     older(home.path());
     let folder = home.path().join("wakes/ses_a");
-    put(&folder, &[("watches/Foo", "not a folder"), ("inbox/cancel", "not a folder"), (".cancelled", "not a folder"), (".taking", "not a folder")]);
+    put(&folder, &[("watches/Foo", "not a folder"), ("inbox/cancel", "not a folder"), (".taking", "not a folder")]);
     write(&home.path().join("secret"), "Another's");
     fs::create_dir_all(folder.join("inbox/wakes")).unwrap();
     fs::hard_link(home.path().join("secret"), folder.join("inbox/wakes/1000-Linked")).unwrap();
@@ -487,10 +502,14 @@ fn a_folder_brings_its_own_with_it() {
     let made = tempfile::tempdir().unwrap();
     older(made.path());
     let theirs = from_files::read(&made.path().join("wakes/ses_a"), "bot_b", true).unwrap().unwrap();
-    let (new, old) = (home.path().join("bots/bot_b"), home.path().join("bots/bot_c"));
-    theirs.save(&new).unwrap();
-    theirs.save_as_files(&old).unwrap();
-    assert!(!old.join("wakes.json").exists());
+    theirs.save(&home.path().join("bots/bot_b")).unwrap();
+    // One put back from the trash of 0.7.2 has its files.
+    fs::remove_dir_all(made.path().join("wakes/ses_a/watches/Half")).unwrap();
+    fs::remove_file(made.path().join("wakes/ses_a/wakes/notes.txt")).unwrap();
+    fs::create_dir_all(home.path().join("bots/bot_c")).unwrap();
+    for part in ["wakes", "watches"] {
+        fs::rename(made.path().join("wakes/ses_a").join(part), home.path().join("bots/bot_c").join(part)).unwrap();
+    }
     let database = Database::of(home.path());
     from_files::take_carried(home.path(), |_| true).unwrap();
     assert_eq!(database.read(|tables| tables.places()).unwrap(), []);
@@ -501,22 +520,6 @@ fn a_folder_brings_its_own_with_it() {
         assert_eq!((&all.wakes, &all.watches), (&theirs.wakes, &theirs.watches), "{id}");
     }
     assert_eq!(files(home.path()), []);
-}
-
-/// There and back through a beta, which cancels one, sets another and moves a third on: what comes
-/// back is what the beta left.
-#[test]
-fn what_a_beta_changed_comes_back_from_it() {
-    let made = tempfile::tempdir().unwrap();
-    older(made.path());
-    let theirs = from_files::read(&made.path().join("wakes/ses_a"), "bot_b", true).unwrap().unwrap();
-    let folder = made.path().join("there");
-    theirs.save_as_files(&folder).unwrap();
-    fs::remove_file(folder.join("wakes/1799999990-Once")).unwrap();
-    fs::rename(folder.join("wakes/1800003600-Day-1d@0900"), folder.join("wakes/1800090000-Day-1d@0900")).unwrap();
-    write(&folder.join("wakes/1800000300-New"), "Set there");
-    let back = Contents::carried(&folder, "bot_b").unwrap().unwrap();
-    assert_eq!(back.wakes.iter().map(|wake| wake.name.as_str()).collect::<Vec<_>>(), ["1800000300-New", "1800090000-Day-1d@0900"]);
 }
 
 /// Files that can't go to the trash yet don't keep a new bot's from being taken in. What it brought is
@@ -532,7 +535,7 @@ fn a_bot_made_while_the_older_files_are_stuck_keeps_what_it_came_with() {
     let database = Database::of(home.path());
     let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
     let folder = home.path().join("bots/bot_new");
-    Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&folder).unwrap();
+    Contents { place: Place::default(), ..theirs.clone() }.save(&folder).unwrap();
     from_files::take_brought(home.path(), "bot_new").unwrap();
     assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
     assert!(from_files::take_brought(home.path(), "bot_a").is_ok());
@@ -551,7 +554,7 @@ fn a_bot_made_on_trial_brings_its_own_and_keeps_the_files() {
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     let database = Database::of(home.path());
     let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
-    Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&home.path().join("bots/bot_new")).unwrap();
+    Contents { place: Place::default(), ..theirs.clone() }.save(&home.path().join("bots/bot_new")).unwrap();
     let before = files(home.path());
     for _ in 0..2 {
         assert!(from_files::take_carried(home.path(), |_| false).unwrap());

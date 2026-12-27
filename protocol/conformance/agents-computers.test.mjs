@@ -1,13 +1,12 @@
 // An agent looks after the person's computers: `computers_read` says how each stands, and
 // `move_session` moves a conversation to another of them once the person said yes on a card, in
-// Full Access too. Real: the boxes, their relay link, moves, tools and cards. Stand-ins: the
-// scripted Antigravity each conversation runs on, and for the older computer a released box
-// (0.8.0-beta.102, the last such: KUVO_CONFORMANCE_BETA102_BOX_BIN).
+// Full Access too. Real: the boxes, their relay link, moves, tools and cards. Stand-in: the
+// scripted Antigravity each conversation runs on.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, request, until } from "./adapter.mjs";
+import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
@@ -16,13 +15,12 @@ import { transcript } from "./claude.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const everything = [{ action: "*", resource: "*", effect: "allow" }];
-const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 const kept = (box, id) => fs.existsSync(path.join(box.home, "agents/sessions", id, "session.json"));
 
 /** Studio, whose agents ask, and Lab, joined through a relay; Spare is in the setup and out of reach. */
-async function computers(t, { older, seed = () => {} } = {}) {
+async function computers(t, { seed = () => {} } = {}) {
   const { computer, relay } = await bench(t, { agents: true });
-  const studio = await computer("Studio"), lab = await computer("Lab", older ? boxBinary(older) : undefined);
+  const studio = await computer("Studio"), lab = await computer("Lab");
   const { main, member, spare, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
   seedPeerSetup(lab.home, relay.url, 2, 3);
   const heard = Date.now() - 3 * 60 * 60 * 1000;
@@ -177,13 +175,4 @@ test("a restart while its own move waits for its turn loses nothing: it goes onc
   await studio.agents.finishTurn("ses_full");
   await until(() => kept(lab, "ses_full") && !kept(studio, "ses_full"), logs, 60000);
   await until(() => !fs.readdirSync(path.join(studio.home, "run/proposals")).some(name => name.startsWith("prp_")), logs, 30000);
-});
-
-test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
-  const { tool, cards, logs } = await computers(t, { older: previous });
-  let said;
-  await until(async () => (said = (await tool("move_session", { session: "ses_build", computer: "Studio" })).text).includes("ses_build") === false, () => said + logs(), 30000);
-  assert.match(said, /^It can't be moved: The conversation is on Lab, whose Kuvo is too old to move it from here/);
-  assert.deepEqual(await cards("ses_full"), []);
-  assert.match((await tool("computers_read", { computer: "Lab" })).text, /^- Lab: on\./);
 });

@@ -604,7 +604,7 @@ fn old_id(id: &GroupChatId) -> Option<String> {
 /// Whether anything there was of the deleted chat beside its record is still here.
 pub(super) fn remains(home: &Path, id: &GroupChatId) -> bool {
     let pinned = kuvo_store::pins::read(home).is_ok_and(|pins| pins.said().any(|(pin, said)| pin == id.as_str() && kuvo_store::pins::place_of(&said).flatten().is_some()));
-    pinned || old_files::remains(home, id) || old_id(id).is_some_and(|old| {
+    pinned || old_id(id).is_some_and(|old| {
         [home.join("groups").join(&old), note_path(home, &old)].iter().any(|path| path.symlink_metadata().is_ok())
     })
 }
@@ -907,9 +907,9 @@ mod tests {
     #[test]
     fn nothing_comes_twice_while_its_note_cant_be_written() {
         let computer = Computer::new();
-        let pins = computer.home.path().join("box/pins.json");
+        let pins = computer.home.path().join(kuvo_store::settings_store::FILE);
         fs::create_dir_all(pins.parent().unwrap()).unwrap();
-        fs::write(&pins, "[{").unwrap();
+        fs::write(&pins, "No database. ".repeat(100)).unwrap();
         computer.start();
         // Unreadable pins hold up nothing, and are changed once they can be.
         let note = note_path(computer.home.path(), OLD);

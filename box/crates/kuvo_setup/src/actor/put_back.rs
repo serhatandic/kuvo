@@ -114,7 +114,6 @@ impl Owner {
                 next.shared_outcomes.entry(operation).or_insert(outcome);
             }
         }
-        next.shared.one_vault_list();
         self.commit(next).await?;
         self.publish(false).await
     }

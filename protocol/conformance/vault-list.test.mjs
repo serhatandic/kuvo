@@ -1,5 +1,5 @@
 // The Vault's list beside the setup document (`vaultList`), with real computers over the stand-in
-// relay: what they share, a beta's list, and a list that's old, damaged or too large.
+// relay: what they share, and a list that's old, damaged or too large.
 // Imports, a main that goes and what waits have files of their own (`vault-list-*`), to run side by side.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,12 +7,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { boxBinary, until } from "./adapter.mjs";
-import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
-import { foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
+import { until } from "./adapter.mjs";
+import { foldRows, vaultFile } from "./vault-rows.mjs";
 import {
-  app, VAULT, LONG, MINUTE, bench, secret, linkFile, shared, values, noPassword, starts, joined, hear,
-  listed, paused, same, add, brings, named, has, without, pending, counted,
+  app, VAULT, LONG, MINUTE, bench, secret, shared, values, noPassword, starts, joined, hear,
+  listed, paused, same, add, brings, named, has, without, counted,
 } from "./vault-list-fixture.mjs";
 
 test("computers share one list, a change is a row of it, and the setup document stays small", { timeout: LONG }, async t => {
@@ -24,7 +23,7 @@ test("computers share one list, a change is a row of it, and the setup document 
   for (const each of [main, desk]) await has(each, ["First", "Second", ...many], "not all of them");
   assert.ok(await same(main, "Shop 123") && await same(desk, "First"));
   const link = shared(main);
-  assert.ok(link.vaultList && !link.vaultCatalog, Object.keys(link));
+  assert.ok(link.vaultList, Object.keys(link));
   assert.ok(JSON.stringify(link.vaultList).length < 4_000);
   assert.equal((await main.ask("DELETE", `${VAULT}/items/${second.id}`, undefined, app)).status, 200);
   await has(desk, ["First", ...many], "the removed one stayed");
@@ -42,62 +41,6 @@ test("a password file is the first thing two computers put in an empty Vault, wh
     for (const each of all) await has(each, some, "not all of them");
     assert.ok(await same(all[1 - from], "Shop 007"));
   }
-});
-
-// Until every computer reads it, a beta's list is in the document. Then it's moved in one change.
-test("a beta's list moves out of the setup document as it is, also where the box is killed over it", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let all = await joined(fixture);
-  const many = ["By hand", ...named("Shop", 60)];
-  await add(all[0], "By hand");
-  await brings(all[0], many.slice(1));
-  for (const each of all) await has(each, many, "not all of them");
-  const stopped = (await listed(all[0])).find(item => item.name === "Shop 007");
-  assert.equal((await all[0].ask("POST", `${VAULT}/pause`, { item: stopped.id, paused: true }, app)).status, 200);
-  const grants = async each => (await each.ask("GET", `${VAULT}/grants`, undefined, app)).json.grants
-    .map(({ item, who, how }) => JSON.stringify([item, who.bots, how])).sort();
-  const before = await grants(all[0]);
-  for (const each of all) await each.process.stop();
-  // As the betas had it.
-  const list = { items: vaultRows(all[0].computer.home, "items").map(({ localOriginal, ...item }) => item), grants: vaultRows(all[0].computer.home, "grants"), pausedItems: { [stopped.id]: "Paused by you." }, pauseVersions: { [`item:${stopped.id}`]: "p1" } };
-  for (const each of all) {
-    const link = readSetup(linkFile(each));
-    delete link.shared.vaultList; delete link.setupReplica;
-    link.shared.vaultCatalog = { sequence: 1, value: list };
-    seedEarlierSetup(linkFile(each), link);
-    fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
-  }
-  // All of it, or the word that it's still on its way (without the main, that can be until it's back).
-  const whole = async each => {
-    const answer = await each.ask("GET", VAULT, undefined, app, 60_000);
-    if (answer.status === 503 && /still getting/.test(answer.json.message)) return false;
-    assert.equal(answer.status, 200, answer.text);
-    assert.equal(answer.json.items.length, many.length, "never a part of it");
-    return true;
-  };
-  // The main dies again and again at any point of it.
-  for (let n = 0; n < 6; n++) {
-    const each = await starts(all[0].computer);
-    const other = await starts(all[1].computer);
-    await new Promise(done => setTimeout(done, n * 700));
-    each.process.child.kill("SIGKILL");
-    await each.process.exited;
-    await whole(other);
-    await other.process.stop();
-    assert.equal(values(each).length, many.length);
-    assert.equal(values(other).length, many.length);
-  }
-  all = await Promise.all(all.map(each => starts(each.computer)));
-  await until(async () => (await Promise.all(all.map(whole))).every(Boolean) && all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
-  for (const each of all) {
-    await has(each, many, "not all of them after the move");
-    assert.deepEqual(await grants(each), before);
-    assert.deepEqual(await paused(each), ["Shop 007"]);
-    assert.equal(values(each).length, many.length);
-  }
-  assert.ok(await same(all[1], "Shop 059"));
-  await add(all[1], "After");
-  await has(all[0], [...many, "After"], "a login after the move");
 });
 
 // Neither computer's list has two logins any more, and nothing says they were removed: what a
@@ -255,61 +198,6 @@ test("a computer whose Vault database is damaged removes nothing on another, and
       await has(each, many, "not all of them after that", 90_000);
       for (const name of ["First", last]) assert.ok(await same(each, name), `the password of ${name}`);
     }
-  }
-});
-
-// With the released kuvo-box of a version that has no list beside the setup (0.8.0-beta.103).
-test("a computer older than the list loses no login it adds or had, and doesn't send it on and on", {
-  skip: !process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN && "Give the released beta.103 box: KUVO_TEST_BEFORE_LIST_BOX_BIN", timeout: 3 * LONG,
-}, async t => {
-  const fixture = await bench(t, MINUTE);
-  const older = boxBinary(process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN);
-  const [main, desk] = await joined(fixture);
-  await add(main, "First");
-  await has(desk, ["First"], "it never came");
-  assert.ok(shared(main).vaultList);
-  const { setup } = (await main.ask("GET", "kuvo/setup")).json;
-  const joins = async (name, own) => {
-    const computer = await fixture.computer(name, older);
-    if (own) {
-      const alone = await starts(computer);
-      await add(alone, own);
-      await alone.process.stop();
-    }
-    const invite = await main.ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-    assert.equal(invite.status, 201, invite.text);
-    await until(() => fixture.leases.leaseFor(setup), "the main never claimed its lease", 30_000);
-    // (How it joined is another test’s: this version does that here.)
-    const answer = await computer.join(invite.json.code, { joinWith: boxBinary() });
-    assert.equal(answer.code, 0, answer.log);
-    const each = await starts(computer);
-    await until(async () => (await main.ask("GET", "kuvo/computers")).json?.computers?.some(row => row.key === each.key && row.reach === "connected" && row.features?.length), `${name} wasn't heard`, 60_000);
-    return each;
-  };
-  const [spare, attic] = [await joins("Spare"), await joins("Attic", "Own")];
-  const typed = await spare.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
-  assert.equal(typed.status, 409, typed.text);
-  assert.match(typed.json.message, /shows it once Kuvo updates/);
-  await has(main, ["First", "Typed"], "it wasn't taken");
-  assert.ok(await same(main, "Typed"));
-  assert.equal(pending(spare).length, 0);
-  const [once, now] = [await without(fixture, spare, main, /"kind":"propose"/, { lets: true }), await without(fixture, attic, main, /"kind":"propose"/, { lets: true })];
-  await new Promise(done => setTimeout(done, 60_000));
-  t.diagnostic(`sent in a minute: ${once.count} and ${now.count}`);
-  assert.equal(once.count, 0, "the taken one is still sent");
-  assert.ok(now.count <= 4, `its own was sent ${now.count} times`);
-  assert.equal(values(attic).length + pending(attic).length > 0, true, "its own login went");
-  once.release(); now.release();
-
-  const updated = [];
-  for (const each of [spare, attic]) {
-    await each.process.stop();
-    const process = each.computer.start(boxBinary());
-    updated.push({ ...each, process, ask: each.computer.connect(await process.ready()) });
-  }
-  for (const each of [main, desk, ...updated]) {
-    await has(each, ["First", "Own", "Typed"], "not all of them once it's updated", 120_000);
-    for (const name of ["Own", "Typed"]) assert.ok(await same(each, name), name);
   }
 });
 

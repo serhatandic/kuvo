@@ -16,6 +16,7 @@ import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag, taggedCommand } from "./compat/tagged.mjs";
 import { announcedAgents, publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
+import { chosen, save } from "./settings-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { savedQueue } from "./line.mjs";
 import { bench } from "./bench.mjs";
@@ -455,7 +456,6 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }));
     write(path.join(home, "run/set-up-on.json"), JSON.stringify({ version: 1, salt: "c".repeat(32), machine: "d".repeat(64) }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
-    write(path.join(home, "box/pins.json"), JSON.stringify({ formatVersion: 1, pins: { bot_golden: 0, bot_gone: false, later_kind: "kept" }, future: true }));
     write(path.join(home, "run/at-computer.json"), JSON.stringify({ v: 1, own: { state: "away", since: 1790000000000 }, others: {} }));
     // The resident wrote these for ses_golden. Renew the timestamps in the private
     // copy so the proposal is still waiting (three days) and Undo is live (30 days).
@@ -465,10 +465,10 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       write(path.join(home, "run/proposals", file), JSON.stringify(record, null, 2), { mode: 0o600 });
       return record;
     });
-    const waiting = readJSON(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url));
-    waiting.groupChat.host = publicKey(readJSON(path.join(home, "run/link.json")).key);
-    write(path.join(home, "group_chats/group_chat_wait/group_chat.json"), JSON.stringify(waiting));
+    write(path.join(home, "group_chats/group_chat_wait/group_chat.json"),
+      readFileSync(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url)));
     write(path.join(home, "group_chats/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
+    write(path.join(home, "run/group-chats-away.json"), JSON.stringify({ since: 1790000000000, online: true }));
     write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
     write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
       id: "sample", original: "sample.txt", until: 4102444800000, signature: "unverified",
@@ -498,6 +498,8 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     write(path.join(wakeFolder, "session"), "ses_golden");
     renameSync(path.join(wakeFolder, "wakes/1760604800-3e5c1f7281e20bca-1w"), path.join(wakeFolder, "wakes", wakeFile));
     const wake = [wakeFile, readFileSync(path.join(wakeFolder, "wakes", wakeFile), "utf8"), readFileSync(path.join(wakeFolder, "summaries/3e5c1f7281e20bca"), "utf8")];
+    const pins = { bot_golden: 0, bot_gone: false, later_kind: "kept" };
+    save(home, "pins", pins);
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
@@ -505,7 +507,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       "bots/personalities.json",
       "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
-      "box/git.json", "box/pins.json", "box/keys/KUVO_KEY_NOTION",
+      "box/git.json", "box/keys/KUVO_KEY_NOTION",
       "groups/grp_golden/group.json", "groups/grp_golden/messages.json",
     ];
     const bytes = durable.map(file => readFileSync(path.join(home, file)));
@@ -540,7 +542,6 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     assert.equal(item.title, "Keep this item");
     assert.equal(item.number, 1);
     assert.deepEqual((await get("kuvo/bots")).bots.map(bot => bot.name), ["Golden Bot"]);
-    assert.deepEqual((await get("kuvo/group_chats")).groupChats.map(chat => chat.name).sort(), ["Golden Group", "New Group Chat"]);
     const { asks, undos } = await get("kuvo/sessions/ses_golden/asks");
     const card = asks.find(ask => ask.id === pending.id);
     assert.equal(card?.proposal?.kind, pending.kind);
@@ -560,7 +561,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     await until(() => savedQueue(home, "ses_golden")?.waiting.length === 2,
       "the expired letter did not report its failure to the saved queue");
     await proc.stop();
-    // (BETA ONLY: its files were taken in, and are gone.)
+    // (Its files were taken in, and are gone.)
     assert.equal(existsSync(queueFile), false);
     const { waiting: [first, { message, ...notice }], ...afterQueue } = savedQueue(home, "ses_golden");
     assert.match(notice.id, /^msg_[A-Za-z0-9_-]+$/);
@@ -589,6 +590,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }
     assert.deepEqual(savedItems(workQueue, "usr_you"), queueItems);
     assert.deepEqual(wakesOf(home, "ses_golden").wakes.map(({ name, note, summary }) => [name, note, summary]), [wake]);
+    assert.deepEqual(chosen(home, "pins"), pins);
     for (const { family, result, entries } of families) {
       if (!result.startsWith("Preserved")) continue;
       for (const { file, bytes } of entries) assert.deepEqual(readFileSync(path.join(root, file)), bytes, family + " · " + file);

@@ -5,7 +5,7 @@
 use std::{io, path::{Path, PathBuf}, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::settings_store::{self, UPDATES};
 
@@ -15,20 +15,6 @@ pub const FILE: &str = "box/kuvo-updates.json";
 struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     betas: Option<bool>,
-    /// COMPAT(2027-03-25): (since 2026-12-25) written from the settings' database. A beta that kept the
-    /// choice here leaves that out: then it was made there. Goes with `earlier_files`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    chosen_elsewhere: bool,
-}
-
-/// What a beta kept, as the settings' database does.
-pub(crate) fn earlier(bytes: &[u8]) -> io::Result<Map<String, Value>> {
-    Ok(serde_json::from_slice::<Kept>(bytes)?.betas.map(|betas| ("betas".to_owned(), betas.into())).into_iter().collect())
-}
-
-/// Whether the file says what the database said, not what an earlier version was told.
-pub(crate) fn is_written_out(home: &Path) -> bool {
-    kept(home).is_ok_and(|kept| kept.chosen_elsewhere)
 }
 
 fn kept(home: &Path) -> io::Result<Kept> {
@@ -91,10 +77,9 @@ pub(crate) fn write_out(home: &Path) -> io::Result<()> {
     }
     let file = home.join(FILE);
     match betas {
-        None => crate::files::remove_file_synced(&file)?,
-        Some(_) => crate::files::write_atomic(&file, &serde_json::to_vec(&Kept { betas, chosen_elsewhere: true })?)?,
+        None => crate::files::remove_file_synced(&file),
+        Some(_) => crate::files::write_atomic(&file, &serde_json::to_vec(&Kept { betas })?),
     }
-    settings_store::written_out(home)
 }
 
 /// Whether a computer running `version` gets betas: as chosen, else as the version it runs is one.

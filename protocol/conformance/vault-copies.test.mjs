@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, relayAddress, until } from "./adapter.mjs";
+import { relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { readSetup } from "./setup-store.mjs";
@@ -465,55 +465,6 @@ test("joined computers keep independent sealed copies, local-only items stay put
   assert.ok(await same(local, olderPrivate.id, secret("old-private")), "local-only copy opens without main");
 });
 
-// Before vault.run a main gives new items to My Bots. A choice of nobody
-// must travel intact or be refused before adding anything, including imports.
-test("an older main computer respects who may use new and imported items or refuses them", {
-  skip: !process.env.KUVO_CONFORMANCE_BETA66_BOX_BIN, timeout: 180000,
-}, async t => {
-  const fixture = await bench(t);
-  const main = await fixture.computer("Main", boxBinary(process.env.KUVO_CONFORMANCE_BETA66_BOX_BIN));
-  const primary = main.connect(await main.start().ready());
-  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
-  // Import needs a confirmed catalogue, even on an otherwise empty member.
-  const initial = await add(primary, "Existing", secret("initial"));
-  const b = await connect(t, fixture, main, primary, "devbox", undefined, { mainHears: false });
-  await until(async () => (await listed(b.ask)).some(item => item.id === initial.id),
-    "the main's existing catalogue did not reach the member", 30000);
-  const computers = (await b.ask("GET", "kuvo/computers")).json.computers;
-  const chosen = computers.find(row => row.key === main.key).features.includes("vault.run");
-  const added = await b.ask("POST", VAULT + "/items", {
-    kind: "note", name: "Nobody's note", values: { text: secret("nobody") }, who: [],
-  }, header);
-  assert.equal(added.status, chosen ? 200 : 409);
-
-  const source = await fixture.computer("Source");
-  const sourceAsk = source.connect(await source.start().ready());
-  const sourceItem = await sourceAsk("POST", VAULT + "/items", {
-    ...item("Imported", secret("imported")), sites: ["import.example.test"],
-  }, header);
-  assert.equal(sourceItem.status, 200);
-  const file = path.join(path.dirname(source.home), "source.json");
-  const exported = await sourceAsk("POST", VAULT + "/export", { path: file }, header);
-  assert.equal(exported.status, 200);
-  assert.equal(exported.json.items, 1);
-  const preview = await b.ask("POST", VAULT + "/import/read", { path: file }, header);
-  assert.equal(preview.status, 200);
-  assert.equal(preview.json.items.length, 1);
-  const ids = [preview.json.items[0].id];
-  const imported = await b.ask("POST", VAULT + "/import/add", { token: preview.json.token, ids, who: [] }, header);
-  assert.equal(imported.status, 200);
-  assert.deepEqual(imported.json.failed.map(item => item.sourceId), chosen ? [] : ids);
-  assert.deepEqual(imported.json.added.map(item => item.sourceId), chosen ? ids : []);
-  const expected = [initial.id];
-  if (chosen) expected.push(added.json.item.id, imported.json.added[0].id);
-  for (const ask of [primary, b.ask]) {
-    assert.deepEqual((await listed(ask)).map(item => item.id).sort(), expected.slice().sort());
-    const grants = await ask("GET", VAULT + "/grants", undefined, header);
-    assert.equal(grants.status, 200);
-    assert.deepEqual(grants.json.grants.filter(grant => grant.item !== initial.id), []);
-  }
-});
-
 async function onlyHereWhileUpdating(ask) {
   const value = secret("local");
   const kept = await add(ask, "Local", value, true);
@@ -537,41 +488,6 @@ test("an older member blocks shared Vault changes but not an only-here add", { t
   const kept = await onlyHereWhileUpdating(ask);
   const values = path.join(main.home, "box/vault/values");
   assert.deepEqual(fs.readdirSync(values), [kept.id]);
-});
-
-// The same with a released kuvo-box that old (KUVO_TEST_OLD_BOX_BIN: 0.8.0-beta.57).
-test("a released older member blocks shared Vault changes but not an only-here add", {
-  skip: !process.env.KUVO_TEST_OLD_BOX_BIN && "Give the released beta.57 box: KUVO_TEST_OLD_BOX_BIN", timeout: 120000,
-}, async t => {
-  const fixture = await bench(t);
-  const main = await fixture.computer("Main");
-  const primary = main.connect(await main.start().ready());
-  const setup = (await primary("GET", "kuvo/setup")).json;
-  const older = await fixture.computer("devbox", boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN));
-  const invite = await primary("POST", "kuvo/computers/add/code", {}, header);
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => fixture.leases.leaseFor(setup.setup), "main never claimed its lease", 30000);
-  const joined = await older.join(invite.json.code);
-  assert.equal(joined.code, 0, joined.log);
-  const previous = older.start();
-  const ask = older.connect(await previous.ready());
-  const key = (await ask("GET", "kuvo/setup")).json.you.key;
-  const heard = await until(async () => (await primary("GET", "kuvo/computers")).json?.computers?.find(row =>
-    row.key === key && row.reach === "connected" && row.features?.length), "main did not hear devbox", 30000);
-  assert.ok(!["vault.copies", "vault.grants-default", "vault.pause-setup"].every(name => heard.features.includes(name)),
-    "this release already takes Vault changes: give an older one");
-  const kept = await onlyHereWhileUpdating(primary);
-  assert.equal(fs.existsSync(itemPath(older, kept.id)), false);
-
-  // Once the member updates, it learns where the item is kept, never its value.
-  await previous.stop();
-  const updated = older.connect(await older.start(boxBinary()).ready());
-  const row = await until(async () => (await listed(updated)).find(entry => entry.id === kept.id),
-    "the private item's metadata did not catch up", 30000);
-  assert.equal(row.onlyOnComputer, setup.you.key);
-  assert.equal(row.availableHere, false);
-  assert.equal(fs.existsSync(itemPath(older, kept.id)), false);
-  assert.ok(await same(primary, kept.id, secret("local")));
 });
 
 test("a pending private item migration cannot undo a successful revocation", { timeout: 60000 }, async t => {

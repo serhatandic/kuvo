@@ -14,9 +14,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "answers":{"200":shape}
         });
         if method == "PATCH" {
-            // COMPAT(2027-06-24): `visible` from an app of 0.8.0-beta.102 or earlier, which could
-            // hide the Work Queue: taken, and nothing changes. It goes once no supported app sends it.
-            route["body"] = serde_json::json!({"object":{"visible?":"bool","useWorkQueue?":"bool"}});
+            route["body"] = serde_json::json!({"object":{"useWorkQueue":"bool"}});
         }
         answers.routes.push(serde_json::from_value::<Route>(route)?);
     }

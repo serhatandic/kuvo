@@ -40,7 +40,6 @@ bots.make
 bots.now
 bots.peer-activity
 bots.primary
-bots.primary.dismiss
 bots.state
 bots.wake-ups
 box.atWork
@@ -224,7 +223,6 @@ setup.checkpoints
 setup.handover
 setup.mainOnly
 setup.merge
-setup.ready
 setup.relay-lease
 setup.shared-saves
 setup.welcomed

@@ -866,16 +866,7 @@ impl Engine {
 
     /// What a lead may start sessions on here (list_models): the engine's only while it runs.
     pub async fn offered_models(&self) -> OfferedModels {
-        self.offered_models_with(Demand::Passive).await
-    }
-
-    /// Settings uses the same catalog but does not prolong an idle engine.
-    pub async fn settings_offered_models(&self) -> OfferedModels {
-        self.offered_models_with(Demand::Passive).await
-    }
-
-    async fn offered_models_with(&self, demand: Demand) -> OfferedModels {
-        let lease = self.opencode(demand).await;
+        let lease = self.opencode(Demand::Passive).await;
         let read_engine = catalog_for(self, lease.as_ref(), "", false);
         let read_agents = async { self.agent_models.as_ref()?.catalog(false).await.ok() };
         let (catalog, agents) = tokio::join!(read_engine, read_agents);

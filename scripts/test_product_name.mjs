@@ -20,8 +20,8 @@ function* sources(folder = "") {
 }
 
 function currentWords(file, line) {
-  // Migration from the old Mac app, and files and executables that still have those names.
-  let words = line.replace(/earlier Kuvo Code|old Kuvo Code app|Kuvo Code 0\.[567]\b|Kuvo Code\.app\b|(?:Logs|MacOS)\/Kuvo Code\b/gi, "");
+  // Migration from the old Mac app, and its folder, files and executables that still have those names.
+  let words = line.replace(/earlier Kuvo Code|old Kuvo Code app|Kuvo Code 0\.[567]\b|Kuvo Code\.app\b|Application Support\/Kuvo Code\b|(?:Logs|MacOS)\/Kuvo Code\b/gi, "");
   if (file.endsWith("mac/processes.rs")) words = words.replace('argv[0] could be just "Kuvo Code"', "");
   if (file.endsWith("mac_stage.rs") || file.endsWith("rehome.test.mjs") || file.endsWith("BoxHelperTests.swift")) {
     words = words.replaceAll('"Kuvo Code"', "").replaceAll("<string>Kuvo Code</string>", "");

@@ -648,7 +648,7 @@ impl App {
     /// The app that opened last updates with Sparkle (the versions that carry it still, until each Mac's own
     /// updater does it), or not: nothing then puts another version where it is, so the two never meet.
     pub fn note_sparkle(&self, sparkle: bool) -> io::Result<()> {
-        // COMPAT(0.7 sparkle): the app that opened last updates with Sparkle, so its updater leaves it alone.
+        // COMPAT(0.7 sparkle): [review 2027-06-26] the app that opened last updates with Sparkle, so its updater leaves it alone.
         // Goes on the user's word, once no 0.7 Mac is expected to update.
         if sparkle {
             write_whole(&self.folder.join(SPARKLE), "")

@@ -1,4 +1,4 @@
-//! COMPAT(0.8.1): what an earlier version changed in its file since it was taken in, over the list
+//! COMPAT(2027-03-11): what an earlier version changed in its file since it was taken in, over the list
 //! that's here. It went back to that version, or the person put it there by hand: once its file is
 //! gone it begins one with nothing. Goes with `take_in`.
 use serde_json::{Map, Value, json};

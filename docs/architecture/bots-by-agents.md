@@ -49,12 +49,6 @@ name: with `bots.make.unnamed` the box calls it after its first words (`kuvo_pro
 that name in `bot.json` (`provisionalName`), and asks it to name itself with `bot_change` for as long as
 it's still called that. A box without it is sent the same first-words name by the app.
 
-**Kuvo up to 0.8.0-beta.103 sent the sentence on.** It's sent to Chief as a message of the person's own ("Make a bot: …"),
-and Chief's agent proposes the bot on a card, as anywhere else. The box says who takes it and why
-(`GET kuvo/bots/describe`, `bots::describe`): a session on the computer in use while Chief's computer is
-offline, updating or older, while nobody is signed in there, or while its account is used up and
-another account has room. With no Chief it's a session too. What isn't known yet is `looking`, never a guess.
-
 **A team is one card.** `bot_propose` takes several `bots`, kept as `members` of one proposal, each with
 its own plan, id and look, and shown as a row each. A rename reserves its old row before new names
 are matched. The team keeps its own creation key, separate from a deletion of any member.

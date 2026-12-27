@@ -33,7 +33,6 @@ kuvo_agents/src/skills/antigravity.rs 1
 kuvo_agents/src/snapshots.rs 9
 kuvo_engine/src/attachment_retention.rs 1
 kuvo_engine/src/models/kept.rs 2
-kuvo_engine/src/models/picker_catalog.rs 1
 kuvo_engine/src/session_list/engine_facts.rs 1
 kuvo_installed_app/src/coming_back.rs 6
 kuvo_installed_app/src/lib.rs 2
@@ -90,9 +89,7 @@ kuvo_services/src/git/worktrees/room.rs 1
 kuvo_services/src/library/thumbnails.rs 1
 kuvo_services/src/mac_app.rs 2
 kuvo_services/src/marketplace/connections.rs 1
-kuvo_services/src/marketplace/skill_chat.rs 1
 kuvo_services/src/marketplace/skill_sources.rs 1
-kuvo_services/src/usage/insight_keep.rs 1
 kuvo_services/src/usage/insight_summary.rs 1
 kuvo_services/src/usage/insights.rs 1
 kuvo_services/src/vault/ssh_agent/unix.rs 1
@@ -115,7 +112,6 @@ kuvo_store/src/files/power.rs 1
 kuvo_store/src/link/database.rs 1
 kuvo_store/src/locks.rs 4
 kuvo_store/src/messages.rs 1
-kuvo_store/src/messages/beta_queue.rs 2
 kuvo_store/src/session_seed.rs 1
 kuvo_store/src/settings_store/start_over.rs 1
 kuvo_store/src/sqlite.rs 2
@@ -124,7 +120,6 @@ kuvo_store/src/subagents.rs 2
 kuvo_store/src/test_cuts.rs 2
 kuvo_store/src/tidy.rs 1
 kuvo_store/src/vault_list.rs 1
-kuvo_store/src/wakes/from_betas.rs 1
 kuvo_telemetry/src/store.rs 1
 kuvo_work/src/bots/import/mod.rs 4
 kuvo_work/src/bots/import/read.rs 2

@@ -214,7 +214,7 @@ impl Desk {
     /// this updates the app where it is. Some: that's all for now.
     #[cfg(target_os = "macos")]
     fn mac_first(&mut self) -> Option<Round> {
-        // COMPAT(0.7 sparkle): an app that carries Sparkle updates with it where this doesn't update it, and
+        // COMPAT(0.7 sparkle): [review 2027-06-26] an app that carries Sparkle updates with it where this doesn't update it, and
         // is left to it until it opens with this updater. Goes on the user's word, once no 0.7 Mac is
         // expected to update.
         use kuvo_installed_app::mac::{Says, Spot};
