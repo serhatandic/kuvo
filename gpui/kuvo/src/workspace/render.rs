@@ -87,7 +87,6 @@ impl Render for Workspace {
         self.last_wide = viewport;
         // The Activity column beside the conversation in view, settled before the window's layout.
         self.show_activity(cx);
-        self.update_content_visibility(cx);
         // A narrow window folds its sidebar away until it is brought out again.
         let narrow = self.narrow_at(viewport);
         if self.narrow != narrow {
@@ -97,6 +96,7 @@ impl Render for Workspace {
         }
         self.narrow = narrow;
         self.layout = self.layout_widths(viewport, cx);
+        self.update_content_visibility(cx);
         let layout = self.layout;
         let compact = layout.compact;
         self.dismiss_hidden_quick_search(window, cx);
@@ -144,19 +144,6 @@ impl Render for Workspace {
                 view.update(cx, |view, cx| view.set_on_screen(groups_on_screen, cx));
             }
         }
-        let import_on_screen = self.import_page_shown(cx).is_some() && !self.client.gate().is_held();
-        if self.import_on_screen != import_on_screen {
-            self.import_on_screen = import_on_screen;
-            if let Some((page, ..)) = &self.bot_import {
-                page.update(cx, |page, cx| {
-                    if import_on_screen {
-                        page.shown(cx);
-                    } else {
-                        page.hidden();
-                    }
-                });
-            }
-        }
         // The bot whose conversation shows: what it finished or stopped on is seen (the box's).
         let chat_open = self.bot_chat().map(|(bot, _)| bot.to_owned());
         if self.chat_open != chat_open {
@@ -170,10 +157,9 @@ impl Render for Workspace {
         if self.panel_here() && (self.panel_open || self.panel_key.as_deref() != self.panel_session()) {
             self.place_panel(cx);
         }
+        self.page_feeds(cx);
         let in_insights = self.area == Area::Insights;
-        let show_insights = in_insights && self.client.drawn_gate().has("usage.insights");
         let insights = self.insights.clone();
-        insights.update(cx, |view, cx| view.shown(show_insights, cx));
         // The Library only where this computer's Kuvo has one: its place in ⋯, ⌃7 and View ›
         // Library are hidden elsewhere, and a window left on it goes back to Sessions.
         let library_here = self.client.drawn_gate().has("library");
@@ -201,8 +187,6 @@ impl Render for Workspace {
         marketplace.update(cx, |view, cx| view.shown(in_market, cx));
         let in_library = self.area == Area::Library && library_here;
         let library = self.library.clone();
-        let show_library = in_library;
-        library.update(cx, |view, cx| view.shown(show_library, cx));
         if in_library {
             let bots = self.library_bots(cx);
             library.update(cx, |view, cx| view.set_bots(bots, cx));

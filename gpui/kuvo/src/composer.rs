@@ -1132,6 +1132,9 @@ impl Composer {
             return;
         }
         self.shown = shown;
+        if let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) {
+            picker.update(cx, |picker, cx| picker.composer_shown(shown, cx));
+        }
         cx.notify();
         if !shown {
             self.retrying = None;

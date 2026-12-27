@@ -1177,7 +1177,8 @@ fn watch_conversation(client: &BoxClient, location: &messages::Location, session
     let wants_events = wants.clone();
     let (theirs, told) = (shown.clone(), latest.clone());
     let elsewhere = matches!(location, messages::Location::Peer { .. });
-    client.line().watch(location.read_route(session, place.events_route(), "events"), move |said| {
+    let events = format!("{}?session={}&changes=append", place.events_route(), crate::paths::query_value(session));
+    client.line().watch(location.read_route(session, events, "events?changes=append"), move |said| {
         let again = match said {
             Said::Data(event) => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1242,7 +1243,7 @@ impl BoxClient {
         let line = self.line();
         for place in [Where::Engine, Where::Agents] {
             let latest = latest.clone();
-            stop.keep(line.watch(place.events_route(), move |said| match said {
+            stop.keep(line.watch(format!("{}?models=1", place.events_route()), move |said| match said {
                 Said::Data(event) if event["type"].as_str().is_some_and(|kind| crate::messages::MODELS_CHANGED.contains(&kind)) => latest.put(()),
                 Said::Gap | Said::Fresh | Said::Refused(_) => latest.put(()),
                 _ => {}

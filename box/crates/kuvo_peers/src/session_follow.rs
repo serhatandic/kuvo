@@ -296,7 +296,14 @@ pub(crate) async fn own_conversation(
             };
             match resource {
                 Resource::Events => {
-                    scoped_events(read(format!("{prefix}api/event")).await, session)
+                    let mut route = format!("{prefix}api/event");
+                    if query_value(query, "changes").as_deref() == Some("append") {
+                        let scope = form_urlencoded::Serializer::new(String::new())
+                            .append_pair("session", session).append_pair("changes", "append").finish();
+                        route.push('?');
+                        route.push_str(&scope);
+                    }
+                    scoped_events(read(route).await, session)
                 }
                 Resource::Session => read(format!("{prefix}api/session/{session}")).await,
                 _ => read(format!("{prefix}api/session/{session}/message?{query}")).await,

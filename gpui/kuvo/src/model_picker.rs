@@ -535,6 +535,7 @@ pub struct ModelPicker {
     /// A search on its way, dropped (and stopped, `cancel`) as a newer one starts.
     searching: Option<Task<()>>,
     model_events: Vec<Task<()>>,
+    on_models_changed: Option<Rc<dyn Fn(&mut Context<Self>)>>,
     /// How its lists stand, from a box that looks for new models.
     look: Option<look::Looking>,
     cancel: Arc<AtomicBool>,
@@ -654,6 +655,7 @@ impl ModelPicker {
             expanded: Default::default(),
             searching: None,
             model_events: Vec::new(),
+            on_models_changed: None,
             look: None,
             cancel: Arc::new(AtomicBool::new(false)),
             pick_when_found: None,
@@ -833,14 +835,31 @@ impl ModelPicker {
 
     /// A picker with a live composer asks again when the box says its catalog changed.
     pub fn follow_models(mut self, on_change: impl Fn(&mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Self {
-        let Some(client) = self.client.as_ref().filter(|client| client.streams()) else { return self };
+        self.on_models_changed = Some(Rc::new(on_change));
+        self.watch_models(cx);
+        self
+    }
+
+    /// A covered composer keeps its open menu and selection, but releases the feeds
+    /// that refresh the list and the status under it.
+    pub(crate) fn composer_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown {
+            self.model_events.clear();
+        } else if self.model_events.is_empty() {
+            self.follow_look(cx);
+            self.watch_models(cx);
+        }
+    }
+
+    fn watch_models(&mut self, cx: &mut Context<Self>) {
+        let Some(on_change) = self.on_models_changed.clone() else { return };
+        let Some(client) = self.client.as_ref().filter(|client| client.streams()) else { return };
         let follow = client.follow_model_changes();
         self.model_events.push(cx.spawn(async move |this, cx| {
             while follow.updates().recv().await.is_ok() {
                 if this.update(cx, |_, cx| on_change(cx)).is_err() { break; }
             }
         }));
-        self
     }
 
     pub(crate) fn replace_catalog(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {

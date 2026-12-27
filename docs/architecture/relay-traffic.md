@@ -415,6 +415,55 @@ A's setup lists and usage open, and adds a second reader. The line test in
 `gpui/kuvo_box/tests/line.rs` also removes, moves, renames and adds rows among 2,000
 subagents in one 223-byte JSON update, then skips a revision and repairs only that section.
 
-In 60.60 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
-connection carried 8,760 bytes total, including probes and heartbeats. Reopening after
+In 60.58 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
+connection carried 8,783 bytes total, including probes and heartbeats. Reopening after
 a title changed cost 1,324 bytes including subscription changes.
+
+The workspace checks the layout as well as window visibility. When Settings
+replaces a conversation, its side panel stops following too. When a narrow
+panel covers the conversation, only the panel stays live. A side chat list
+interrupted before its first answer still restores its tabs on return.
+
+When a line drops, the reader asks from the revision it last applied. On an expired
+line with the page unchanged, both 6 and 60 rows took **107 bytes** of line data
+to confirm the revision. No page crossed. On a line that can still replay missed
+events, the new revision hint leaves the existing subscription running.
+
+### While a conversation is visible
+
+The same two-computer tests start with 36 or 360 earlier turns. They count the
+bytes B sent through the relay between A displaying the previous update and A
+displaying the next one. These intervals can also include unrelated traffic.
+“Via A” means A's resident follows the session on B. “Direct” means the app
+uses its paired connection to B.
+
+| Change | Before, bytes | Now, bytes |
+| --- | ---: | ---: |
+| Start a command after 12 commands and 2,146 bytes of prose, via A | 2,374 | 1,215 |
+| Start a command after 120 and 21,386 bytes, via A | 13,736 | 1,686 |
+| Five more bytes of output after 2,968, via A | 413 | 364 |
+| Five more after 29,681, via A | 17,339 | 368 |
+| Five more after 2,968, direct | 3,322 | 429 |
+| Five more after 29,681, direct | 30,036 | 431 |
+
+The box uses the same tool labels as on the page. A reader that asks for appends
+checks the input, output prefix and finished text against what it has. A missed
+change or a failed check asks for that page. Completing the 29,686-byte output
+took 1,671 bytes via A and 1,472 direct, including the labels. The test checks
+the completed tool against B's page and limits each append and completion to
+2,500 bytes. Older readers continue to receive full events.
+
+The first 12 and 120 commands took 111,217 and 1,055,496 bytes. The next result
+added 7,722 and 7,731 bytes of new text and cost 5,133 and 5,237 bytes via A.
+One large cost remains. At the **end of the turn**, the reader still asks for
+the final page with its outcome and marks. That interval cost 125,043 and
+932,274 bytes respectively. The page still compares against the last page
+read before the turn, so it can repeat content already received as events.
+The execution and idle events in `kuvo_agents/src/inbox.rs` don't carry the final
+message ID, timestamp or turn summary needed by `kuvo_box/src/messages.rs`.
+
+`agents-session-reads.test.mjs` follows four agents on one computer. The other
+three replies of 16,000 bytes each produced 106,653 bytes of JSON events on the
+unfiltered feed, zero on the selected conversation and zero in the model picker.
+Those are event sizes before relay framing. `follow-apart.test.mjs` checks an
+older reader and an older owner separately.
