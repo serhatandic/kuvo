@@ -973,7 +973,9 @@ for (const share of [false,true]) test(share
     assert.equal(placement.error,null);
     assert.equal(run(placement.directory,'rev-parse','HEAD'),run(made.folder,'rev-parse','HEAD'));
     const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===placement.directory);
-    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder});
+    const original=(await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder);
+    assert.ok(original.id);
+    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder,id:original.id});
 
     const checkEnv=()=>{
       assert.equal(placement.env.copied,true);
@@ -1055,7 +1057,9 @@ test('a Mac project with no remote and unsaved work is copied to the sandbox ove
     assert.equal(fs.existsSync(path.join(placement.directory,'.env')),false);
     assert.equal(run(placement.directory,'status','--porcelain'),run(made.folder,'status','--porcelain'));
     const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===placement.directory);
-    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder});
+    const original=(await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder);
+    assert.ok(original.id);
+    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder,id:original.id});
 
     // A commit and an edit on the Mac: asked again, only those go.
     write(path.join(made.folder,'src','m7.js'),source(7)+'// changed\n');run(made.folder,'commit','-qam','change m7');
