@@ -34,9 +34,7 @@ async function followed(t) {
   await until(async () => (await main.ask("GET", `kuvo/peer-session/${key}/ses_far/location`, undefined, app)).json?.place === "agents", "Studio never heard of Lab's conversation", 30000);
 
   const topics = Object.fromEntries(["events", "asks/events", "queue/events"].map(what => [what, `kuvo/peer-session/${key}/ses_far/${what}`]));
-  // An old reader never opts in. An old owner gets the new reader's
-  // request and must still answer in full on the existing route.
-  if (!onStudio) topics.events += "?changes=append";
+  topics.events += "?changes=append";
   const line = await openLine(main.record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 200000);
   assert.equal(line.status, 200);
   const heard = [];
@@ -59,13 +57,8 @@ async function followed(t) {
     const data = type => heard.slice(from).map(event => event.d ?? event.data).find(event => event?.type === type)?.data;
     await until(() => data("session.text.ended"), "the answer never ended", 20000);
     const end = data("session.text.ended");
-    if (onStudio || onLab) {
-      assert.equal(end.text, words.join(""));
-      assert.equal(end.textCheck, undefined);
-    } else {
-      assert.equal(end.text, undefined);
-      assert.equal(typeof end.textCheck, "string");
-    }
+    assert.equal(end.text, undefined);
+    assert.equal(typeof end.textCheck, "string");
     if (id === "first") {
       await until(() => data("session.execution.succeeded"), "the turn never finished", 20000);
       const answer = words.join("");
@@ -74,17 +67,12 @@ async function followed(t) {
         // An older client names no words. A newer client can also open a
         // released owner's page directly, without its local resident.
         const base = "kuvo/sessions/ses_far/open?limit=100&since=";
-        const read = await box.ask("GET", base + (onStudio ? "" : "&heard=" + hint), undefined, app);
+        const read = await box.ask("GET", base + "&heard=" + hint, undefined, app);
         assert.equal(read.status, 200, read.text);
-        const compact = !onStudio && (box === main || !onLab);
-        assert.equal(read.json.heard === true, compact);
+        assert.equal(read.json.heard, true);
         const has = text => read.json.data.some(row => row.content?.some(part => part.type === "text" && text(part.text)));
-        if (compact) {
-          assert.ok(has(text => text?.$heard === 0));
-          assert.ok(!read.text.includes(answer));
-        } else {
-          assert.ok(has(text => text === answer));
-        }
+        assert.ok(has(text => text?.$heard === 0));
+        assert.ok(!read.text.includes(answer));
         const legacy = await box.ask("GET", base, undefined, app);
         assert.equal(legacy.json.heard, undefined);
         assert.ok(legacy.text.includes(answer));
@@ -94,14 +82,8 @@ async function followed(t) {
     if (id === "second") {
       await until(() => data("session.tool.success"), "the tool never ended", 20000);
       const result = data("session.tool.success");
-      if (onStudio || onLab) {
-        assert.equal(result.tool, undefined);
-        assert.equal(result.input.command, "verify");
-        assert.equal(result.content[0].text, "Verified.");
-      } else {
-        assert.equal(result.tool.state.status, "completed");
-        assert.equal(JSON.stringify(result).split("Verified.").length, 2);
-      }
+      assert.equal(result.tool.state.status, "completed");
+      assert.equal(JSON.stringify(result).split("Verified.").length, 2);
     }
   };
   await says("first", Array.from({ length: 60 }, (_, n) => `word ${n} `));
