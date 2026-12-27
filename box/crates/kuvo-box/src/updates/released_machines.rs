@@ -248,13 +248,13 @@ async fn upgrade(
         let identity = machine.identity().to_owned();
         // The media once: a machine that has this pack already (a try that didn't finish) uses it.
         let kept = machine
-            .run(&media_check(&media), Vec::new(), Duration::from_secs(120))
+            .run(&media_check(&media), io::empty(), Duration::from_secs(120))
             .await?;
         let script = install_script(&identity, &media);
-        let input = if kept.status.success() && String::from_utf8_lossy(&kept.stdout).trim() == "kept" {
-            Vec::new()
+        let input: Box<dyn io::Read + Send> = if kept.status.success() && String::from_utf8_lossy(&kept.stdout).trim() == "kept" {
+            Box::new(io::empty())
         } else {
-            media.archive
+            Box::new(media.archive)
         };
         let installed = machine
             .run(&script, input, Duration::from_secs(1200))
@@ -292,7 +292,7 @@ async fn upgrade(
             _ => Vec::new(),
         };
         let started = machine
-            .run(&member_script(&identity), membership, Duration::from_secs(120))
+            .run(&member_script(&identity), io::Cursor::new(membership), Duration::from_secs(120))
             .await?;
         let reply = last_line(&started.stdout);
         if !started.status.success() {
@@ -330,7 +330,7 @@ exec "$K/bin/kuvo-box" install-released-machine-member '{identity}'
 
 async fn probe(machine: &mut SavedMachine) -> io::Result<Option<&'static str>> {
     let probe = machine
-        .run(&probe_script(), Vec::new(), Duration::from_secs(60))
+        .run(&probe_script(), io::empty(), Duration::from_secs(60))
         .await?;
     if !probe.status.success() {
         return Err(io::Error::other(

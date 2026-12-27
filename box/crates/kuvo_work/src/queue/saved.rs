@@ -93,6 +93,11 @@ impl View {
         }
     }
 
+    /// The items that are here in any place.
+    pub fn listed(&self) -> HashSet<String> {
+        [&self.own, &self.copy].into_iter().chain(self.merges.values()).flat_map(|items| items.iter()).map(|item| item.id.clone()).collect()
+    }
+
     /// In their queues' order, and in each by ID.
     pub fn items(&self, place: &Place) -> Items {
         match place {
@@ -773,6 +778,11 @@ impl Store {
 
     pub(super) fn remove_change(&self, kind: &'static str, id: &str) -> Result<(), Error> {
         self.step(Step::Change { kind, id: id.into(), value: None })
+    }
+
+    /// How many items are known to be deleted for good.
+    pub(super) fn deletions(&self) -> Result<u64, Error> {
+        Ok(self.saved.database.read(|tables| tables.deletions())?)
     }
 
     pub(super) fn deleted(&self, setup: &str) -> Result<Vec<(String, i64)>, Error> {

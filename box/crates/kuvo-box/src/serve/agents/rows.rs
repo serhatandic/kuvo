@@ -488,6 +488,7 @@ struct Changes {
 
 #[derive(Default)]
 struct Call {
+    name: Option<String>,
     streamed: Option<sha2::Sha256>,
     input: Option<String>,
     output: Option<(usize, String)>,
@@ -558,6 +559,12 @@ impl Changes {
                 self.calls.retain(|(step, _), _| step != row);
                 data["marked"] = true.into();
             }
+            "session.tool.input.started" => {
+                // The call itself carries the input. Its name came with the start.
+                if let (Some(id), Some(name)) = (data["id"].as_str(), data["name"].as_str()) {
+                    self.calls.entry((row.to_owned(), id.to_owned())).or_default().name = Some(name.to_owned());
+                }
+            }
             "session.tool.input.delta" => {
                 if let (Some(id), Some(delta)) = (data["id"].as_str(), data["delta"].as_str()) {
                     let call = self.calls.entry((row.to_owned(), id.to_owned())).or_default();
@@ -575,7 +582,7 @@ impl Changes {
                 }
                 let called = kind == "session.tool.called";
                 let mut call = self.calls.remove(&key).unwrap_or_default();
-                // A missing row leaves the ordinary event and the client's normal read.
+                // No saved tool and no name from the writer: a real gap.
                 let Some(mut tool) = tool else { return };
                 let state = &mut tool["state"];
                 if let Some(input) = state.get("input") {
@@ -623,6 +630,20 @@ async fn mark_live(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value, c
         });
         let (groups, part) = engine.live_step(session, row, data["id"].as_str().zip(state.as_ref())).await;
         tool = part;
+        // If the stored marks aren't available, the writer still gave us the
+        // tool. Word just that part. The checked final read supplies any later
+        // marks, without asking the reader to fetch a page for one label.
+        if tool.is_none() && let (Some(id), Some(state), Some(changes)) = (data["id"].as_str(), state, changes.as_ref()) {
+            let name = data["name"].as_str().or_else(|| {
+                changes.calls.get(&(row.to_owned(), id.to_owned()))?.name.as_deref()
+            });
+            if let Some(name) = name.filter(|name| !name.is_empty()) {
+                let part = json!({"type":"tool","id":id,"name":name,"state":state});
+                let one = json!({"type":"assistant","id":row,"content":[part]});
+                tool = engine.shown_rows(session, vec![one]).await.pop()
+                    .and_then(|mut row| row["content"].as_array_mut()?.pop());
+            }
+        }
         if let Some(groups) = groups {
             data["stepGroups"] = groups;
         }
@@ -630,6 +651,38 @@ async fn mark_live(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value, c
     if let Some(changes) = changes {
         changes.mark(kind, data, tool);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_label_without_its_saved_row_still_travels_as_one_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let mut changes = Changes::default();
+    let event = json!({"sessionID":"ses_test","assistantMessageID":"step","id":"call"});
+    let mut start = event.clone();
+    start["name"] = json!("shell");
+    mark_live(&engine, "session.tool.input.started", &mut start, Some(&mut changes)).await;
+    let mut call = event.clone();
+    call["input"] = json!({"command":"make"});
+    let original = call.clone();
+    mark_live(&engine, "session.tool.called", &mut call, None).await;
+    assert_eq!(call, original);
+    mark_live(&engine, "session.tool.called", &mut call, Some(&mut changes)).await;
+    assert_eq!(call["tool"]["name"], "shell");
+    assert_eq!(call["tool"]["state"]["input"], original["input"]);
+    let mut result = start;
+    result["input"] = original["input"].clone();
+    result["content"] = json!([{"type":"text","text":"done"}]);
+    mark_live(&engine, "session.tool.success", &mut result, Some(&mut changes)).await;
+    assert_eq!(result["tool"]["state"]["content"][0]["text"], "done");
+    assert_eq!(result["inputCheck"], check(&original["input"]));
+    assert!(changes.calls.is_empty());
+    // A call with no start and no source has no name. Leave the ordinary
+    // event intact so a reader with a real gap can recover.
+    let mut missed = original.clone();
+    mark_live(&engine, "session.tool.called", &mut missed, Some(&mut changes)).await;
+    assert_eq!(missed, original);
 }
 
 /// How often a feed with nothing to say says it's there.

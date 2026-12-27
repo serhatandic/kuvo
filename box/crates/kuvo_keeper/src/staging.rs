@@ -6,7 +6,7 @@ pub use repair::{repair_selected, repair_with_fetch};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -20,15 +20,13 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Release, SELECTOR,
-    manifest::{ReleaseRef, SignedRelease, sha256},
+    manifest::{LARGEST_UNPACKED, Pack, ReleaseRef, SignedRelease},
 };
 
 pub const MAX_ENVELOPE: u64 = 1_000_000;
 /// A release's signed record (its manifest and signature), kept with it: what says which pack the
 /// computer runs.
 pub const SIGNED: &str = "boxes.json";
-pub const MAX_PACK: u64 = 100_000_000;
-const MAX_EXPANDED: u64 = 500_000_000;
 const DAMAGED: &str = "The release's files aren't what it says.";
 
 /// COMPAT(0.7 files): [review 2027-03-11] a Kuvo Code 0.7 Mac whose phone link is on copies its own bridge over
@@ -91,6 +89,19 @@ pub fn read_release(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The pack beside a release's signed record, to be checked as it's read.
+pub(crate) fn open_pack(folder: &Path, pack: &Pack) -> io::Result<File> {
+    File::open(folder.join(pack.filename()?))
+        .ok()
+        .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
+        .ok_or_else(|| io::Error::other("That release can't be read."))
+}
+
+/// What's in a pack.
+fn unpacked<R: Read>(pack: R) -> tar::Archive<io::Take<GzDecoder<R>>> {
+    tar::Archive::new(GzDecoder::new(pack).take(LARGEST_UNPACKED))
+}
+
 /// Verify the signed media carried by the installer before reporting its status.
 pub fn check_install_media(_home: &Home, source: &Path, key: &[String]) -> io::Result<SignedRelease> {
     let checked: io::Result<SignedRelease> = (|| {
@@ -101,16 +112,7 @@ pub fn check_install_media(_home: &Home, source: &Path, key: &[String]) -> io::R
         }
         let target = crate::manifest::local_target()?;
         let pack = signed.pack_for(target)?;
-        let archive = File::open(source.join(pack.filename()?))?;
-        let metadata = archive.metadata()?;
-        if !metadata.is_file() || metadata.len() > MAX_PACK {
-            return Err(damaged());
-        }
-        let mut digest = Sha256::new();
-        let size = io::copy(&mut archive.take(MAX_PACK + 1), &mut digest)?;
-        if size > MAX_PACK || pack.sha256 != format!("{:x}", digest.finalize()) {
-            return Err(damaged());
-        }
+        verify_pack(&mut open_pack(source, pack)?, pack)?;
         Ok(signed)
     })();
     checked.map_err(|_| {
@@ -121,46 +123,26 @@ pub fn check_install_media(_home: &Home, source: &Path, key: &[String]) -> io::R
     })
 }
 
-/// Probe the new programs in a private folder and leave the selected release in place.
+/// Probe the new programs in a private folder and leave the selected release in place. The pack stays
+/// on the disk: it can be larger than a small computer's memory.
 pub(crate) fn prepare(
     home: &Home,
     signed: &SignedRelease,
     target: &str,
-    bytes: &[u8],
+    archive: impl Read + Seek,
     envelope: &[u8],
     keys: &[String],
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
-    prepare_pack(
-        home,
-        signed,
-        target,
-        Cursor::new(bytes),
-        envelope,
-        StageFor::Fleet(keys),
-        step,
-    )
+    prepare_pack(home, signed, target, archive, envelope, StageFor::Fleet(keys), step)
 }
 
-/// The autonomous updater keeps the compressed archive on disk. The same
-/// signed file-list verification and publication serve offline media and peers.
-pub(crate) fn prepare_file(
-    home: &Home,
-    signed: &SignedRelease,
-    target: &str,
-    file: File,
-    envelope: &[u8],
-    step: impl Fn(crate::update_status::Step),
-) -> io::Result<ReleaseRef> {
-    let keys = crate::fleet::trusted_keys(home);
-    prepare_pack(home, signed, target, file, envelope, StageFor::Fleet(&keys), step)
-}
-
-pub(crate) fn verify_pack(reader: &mut (impl Read + Seek), expected: &str) -> io::Result<()> {
+/// Whether `reader` is `pack`, to the byte. It's read from its start again then.
+pub(crate) fn verify_pack(reader: &mut (impl Read + Seek), pack: &Pack) -> io::Result<()> {
     reader.seek(SeekFrom::Start(0))?;
     let mut digest = Sha256::new();
-    let size = io::copy(&mut (&mut *reader).take(MAX_PACK + 1), &mut digest)?;
-    if size > MAX_PACK || format!("{:x}", digest.finalize()) != expected {
+    let size = io::copy(&mut (&mut *reader).take(pack.most() + 1), &mut digest)?;
+    if size > pack.most() || format!("{:x}", digest.finalize()) != pack.sha256 {
         return Err(damaged());
     }
     reader.seek(SeekFrom::Start(0))?;
@@ -187,8 +169,8 @@ pub(crate) fn signed_file_list(
         return Err(damaged());
     }
     let mut file = File::open(folder.join("pack"))?;
-    verify_pack(&mut file, &reference.sha256)?;
-    let mut archive = tar::Archive::new(GzDecoder::new(file).take(MAX_EXPANDED));
+    verify_pack(&mut file, pack)?;
+    let mut archive = unpacked(file);
     let mut found = None;
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -243,7 +225,7 @@ fn prepare_pack(
         .then(|| kuvo_store::rental::prepare(home.root()))
         .transpose()?;
     let pack = signed.pack_for(target)?;
-    verify_pack(&mut archive, &pack.sha256)?;
+    verify_pack(&mut archive, pack)?;
     let reference = signed.reference(pack);
     let release = reference.target()?;
     let versions = home.root().join("versions");
@@ -377,10 +359,8 @@ fn unpack_checked(
 pub fn prepare_install(home: &Home, signed: &SignedRelease, source: &Path) -> io::Result<Home> {
     let target = crate::manifest::local_target()?;
     let pack = signed.pack_for(target)?;
-    let bytes = read_release(&source.join(pack.filename()?), MAX_PACK)?;
-    if sha256(&bytes) != pack.sha256 {
-        return Err(damaged());
-    }
+    let mut archive = open_pack(source, pack)?;
+    verify_pack(&mut archive, pack)?;
     let reference = signed.reference(pack);
     let install = home.updates().join("install");
     files::create_private_dirs(&install)?;
@@ -396,7 +376,7 @@ pub fn prepare_install(home: &Home, signed: &SignedRelease, source: &Path) -> io
     let media = Home::new(draft.path().to_owned())?;
     let release = media.root().join("release");
     files::create_private_dirs(&release)?;
-    unpack_checked(&release, signed, &reference, bytes.as_slice(), None)?;
+    unpack_checked(&release, signed, &reference, archive, None)?;
     probe_program(
         &release.join("bin/kuvo-box"),
         &["selftest"],
@@ -482,8 +462,7 @@ fn prepare_install_selection_for(
 ) -> io::Result<Release> {
     let target = crate::manifest::local_target()?;
     let pack = signed.pack_for(target)?;
-    let bytes = read_release(&source.join(pack.filename()?), MAX_PACK)?;
-    prepare_pack(home, signed, target, Cursor::new(bytes), envelope, purpose, |_| {})?.target()
+    prepare_pack(home, signed, target, open_pack(source, pack)?, envelope, purpose, |_| {})?.target()
 }
 
 /// Select the staged release before the installed keeper starts. On Windows a running program
@@ -793,7 +772,7 @@ fn unpack(
     source: impl Read,
     lease: Option<&crate::lease::Lease>,
 ) -> io::Result<BTreeMap<String, String>> {
-    let mut archive = tar::Archive::new(GzDecoder::new(source).take(MAX_EXPANDED));
+    let mut archive = unpacked(source);
     let mut hashes = BTreeMap::new();
     for entry in archive.entries()? {
         if let Some(lease) = lease {
@@ -845,32 +824,10 @@ fn unpack(
     Ok(hashes)
 }
 
-/// The named files of a verified pack, in the order asked; `None` for one it doesn't have.
-pub fn pack_files(bytes: &[u8], names: &[&str]) -> io::Result<Vec<Option<Vec<u8>>>> {
-    let mut found = vec![None; names.len()];
-    let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_EXPANDED));
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let raw = entry.path_bytes().into_owned();
-        let name = String::from_utf8_lossy(&raw);
-        let name = name.strip_prefix("./").unwrap_or(&name);
-        let Some(slot) = names.iter().position(|wanted| *wanted == name) else {
-            continue;
-        };
-        if !entry.header().entry_type().is_file() {
-            return Err(damaged());
-        }
-        let mut file = Vec::new();
-        entry.read_to_end(&mut file)?;
-        found[slot] = Some(file);
-    }
-    Ok(found)
-}
-
 /// Takes programs out of a verified pack into `folder`, each by its name in the pack and the one it
 /// gets there; all of them have to be in it. Streamed, as a program is large.
 pub fn take_out(pack: impl Read, programs: &[(&str, &str)], folder: &Path) -> io::Result<()> {
-    let mut archive = tar::Archive::new(GzDecoder::new(pack).take(MAX_EXPANDED));
+    let mut archive = unpacked(pack);
     let mut left: Vec<_> = programs.to_vec();
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -953,7 +910,7 @@ fn outside() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, io::{self, Read as _}};
 
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -1007,6 +964,30 @@ mod tests {
         // The main's release, the same one, is no update for it (as a candidate compares).
         let order = crate::prepare_command::version_order;
         assert!(order("0.8.0") <= version.as_deref().and_then(order));
+    }
+
+    /// (Before 0.8.0-beta.105 a pack was read up to 500 MB of what it unpacks to.)
+    #[test]
+    fn a_pack_is_read_whole_however_much_it_unpacks_to_and_is_no_larger_than_its_release_says() {
+        const LARGE: u64 = 500_000_001;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for (name, size) in [("bin/large", LARGE), ("bin/kuvo-box", 7)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size);
+            header.set_mode(0o755);
+            tar.append_data(&mut header, name, io::repeat(0).take(size)).unwrap();
+        }
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        super::take_out(bytes.as_slice(), &[("bin/kuvo-box", "taken")], scratch.path()).unwrap();
+        assert_eq!(fs::metadata(scratch.path().join("taken")).unwrap().len(), 7);
+
+        let named = |size: usize| {
+            serde_json::from_value(json!({"url": "https://example.invalid/box.tar.gz", "sha256": format!("{:x}", Sha256::digest(&bytes)), "size": size})).unwrap()
+        };
+        let check = |size| super::verify_pack(&mut io::Cursor::new(&bytes), &named(size));
+        check(bytes.len()).unwrap();
+        check(bytes.len() - 1).unwrap_err();
     }
 
     /// A first release from a package that carries its signed record (`boxes.json` beside `bin`,

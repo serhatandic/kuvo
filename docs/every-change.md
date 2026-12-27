@@ -19,14 +19,19 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Chief’s list of first steps is gone.
 - A bot’s face seen up close comes to rest when nothing has gone on for ten seconds: it blinks and looks around now and then, and Kuvo uses less power.
 
+- Watching a fast sequence of commands on another computer uses less data. Kuvo can show each command’s label without downloading the conversation again.
 - Finishing a long reply on another computer uses less data. Starting a computer also avoids sending the same setup details twice.
 - Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
 - Side chat tabs come back even if you hide the panel before their list arrives.
 - When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
 
+- Kuvo’s updates arrive on slow connections too: the download has an hour instead of five minutes. An update can also be much larger than before, up to 1 GB, so a later version never gets too big for the one you have.
 - Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
+- A file on a Work Queue item opens after another computer became the main one: Kuvo gets it from the computer that has it. If that one is off, Kuvo says which.
+- If two computers each added a file with the same name to a Work Queue item, both stay, and each opens as the right one.
+- The files of a permanently deleted Work Queue item go from every computer, also from one that was the main computer before.
 - An item deleted on beta 104 no longer comes back because an older copy of it was edited.
 - If two main computers each changed the same Work Queue item while they couldn’t reach each other, the comments and changes of both stay.
 - A computer that remembers a permanently deleted Work Queue item no longer gets the whole list again every half minute from a main computer still on beta 104.

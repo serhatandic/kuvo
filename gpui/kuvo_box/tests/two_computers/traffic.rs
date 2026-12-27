@@ -13,6 +13,7 @@ use std::sync::{
 struct Counts {
     bytes: AtomicU64,
     results: AtomicU64,
+    unmarked: AtomicU64,
     reads: AtomicU64,
 }
 struct CountLine(Arc<dyn Transport>, Arc<Counts>, Option<std::sync::mpsc::Sender<Closer>>);
@@ -30,6 +31,11 @@ impl std::io::Read for Bytes {
                 let frame: serde_json::Value = serde_json::from_slice(&self.pending)?;
                 if frame.get("d").is_some() {
                     self.total.bytes.fetch_add(self.pending.len() as u64, Ordering::Relaxed);
+                    if matches!(frame["d"]["type"].as_str(), Some("session.tool.called" | "session.tool.success" | "session.tool.failed"))
+                        && !frame["d"]["data"]["tool"].is_object()
+                    {
+                        self.total.unmarked.fetch_add(1, Ordering::SeqCst);
+                    }
                     if frame["d"]["type"] == "session.tool.success" {
                         self.total.results.fetch_add(1, Ordering::SeqCst);
                     }
@@ -510,7 +516,14 @@ fn finish_on(two: &TwoComputers, agent: &str, route: &str, app: BoxClient) {
             (!c.running && matches!(c.messages.last(), Some(Message::Idle { .. }))).then_some(c)
         });
         let end = two.carried("B") - before;
-        eprintln!("turn {agent} {count} commands via {route}: {} B streaming, {end} B end", before - start);
+        let streaming = before - start;
+        let unmarked = counts.unmarked.load(Ordering::SeqCst);
+        eprintln!("turn {agent} {count} commands via {route}: {streaming} B streaming, {end} B end, {unmarked} unmarked");
+        assert_eq!(unmarked, 0, "{agent} via {route} lost a tool label");
+        // About 10,094 new bytes per command. A's resident compresses events,
+        // while a direct connection carries the JSON and frame headers as well.
+        let per_command = if route == "nearest" { 9_800 } else { 15_500 };
+        assert!(streaming < 12_000 + count as u64 * per_command, "{agent} via {route} sent {streaming} bytes for {count} commands");
         costs.push(end);
         let page = b.open_conversation(&id, 100).unwrap().page.data;
         let mut ours = shown.messages.into_iter().rev().take(page.len()).collect::<Vec<_>>();

@@ -212,7 +212,8 @@ on their clock order.
 
 Offline edits keep one chain of revision bases. A client with an unknown base must
 refresh. Merge outstanding choices by ID, decisions by operation and additions by key.
-A settled choice leaves a `c:<choice ID>` entry in `revisions` with `[time, computer]`.
+A settled choice leaves a `c:<choice ID>` entry in `revisions` with `[time, computer]`, and a file
+taken off an item an `f:<short check of the file>`, so that no older copy brings it back (the last 200).
 If a beta 104 branch has the decision that introduced a choice and the choice itself
 is absent, the merge treats that choice as settled.
 
@@ -734,6 +735,7 @@ Before removing the first original, the source records both the completed backup
 ### Other managed files
 
 - The session attachment store owns the regular files under the box and Mac attachment roots; expiry and deletion stay with it. A Work Queue item's file list defines its promised files and sizes.
+- A Work Queue attachment is known by its digest (`queue/attachments.rs`): only bytes that match the item's entry are read as it, whatever they're called on that disk. Its bytes are on the computer that was the main as it was attached. Another one brings them as someone opens it, from the main first and then from each other computer that's connected, and the main keeps what it got. Where two copies of an item each have files of their own, it keeps all of them, the second of a name as `name 2` (an entry without a digest then has its name on disk in `named`). The receipt of an item deleted for good takes its files off every computer that has them, looked at as the number of receipts changes and once at each start.
 - Attachments are opaque bytes whatever their name.
 - A move inventories both attachment roots for the root session and carried children, plus managed references in exports and waiting prompts. Each file has its own identity, size and SHA-256, and a missing managed reference blocks the move. Installation assigns an absolute path under the destination session's attachment folder and rewrites known paths in engine exports, bridge transcripts, session metadata and the waiting queue: in generated notes only absolute-path lines of the final attachment block change; bare prose paths and provider-private native files keep their text. Moved payloads are exempt from the 14-day upload cleanup.
 - A payload-bearing or prepared-removal move needs a peer that acknowledges byte verification and format-aware relocation. The destination re-checks bytes at activation and on replay after a lost reply, and an interrupted import clears only its own files.

@@ -296,6 +296,11 @@ impl Tables<'_> {
         Ok(rows)
     }
 
+    /// How many items are deleted for good.
+    pub fn deletions(&self) -> Result<u64, sqlite::Error> {
+        Ok(self.0.prepare_cached("SELECT count(*) FROM fence WHERE kind = 'deleted'")?.query_row([], |row| row.get::<_, i64>(0))? as u64)
+    }
+
     /// Permanent item addresses, including those kept before copies carried deletions.
     pub fn deleted(&self) -> Result<Vec<(String, Value)>, sqlite::Error> {
         let mut query = self.0.prepare_cached("SELECT id, json FROM fence WHERE kind = 'deleted' ORDER BY id")?;
