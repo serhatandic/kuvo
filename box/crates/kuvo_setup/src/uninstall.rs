@@ -76,7 +76,7 @@ pub fn run(
     }
     match stopped_machine(home, check, startup) {
         Ok(outcome) => outcome,
-        Err(error) => refusal(&error.to_string()),
+        Err(error) => refusal(&crate::leaving::told(&io::Error::other(error))),
     }
 }
 
@@ -208,7 +208,7 @@ fn stopped_machine(
     }
     let entries = match removed? {
         Ok(entries) => entries,
-        Err(reason) => return Ok(refusal(reason)),
+        Err(reason) => return Ok(refusal(&reason)),
     };
     for needed in ["run/serve.needed", "run/link.needed"] {
         remove_file_synced(&files.path(needed))
@@ -250,16 +250,19 @@ fn remove_startup_entries(
     files: &Files,
     mac: bool,
     startup: impl FnOnce(bool) -> io::Result<StartupEntries>,
-) -> Result<Result<StartupEntries, &'static str>, Error> {
+) -> Result<Result<StartupEntries, String>, Error> {
     const UNCONFIRMED: &str = "Kuvo couldn’t confirm its startup entries were removed.";
-    let entries = startup(false).map_err(|source| at(files.root(), source))?;
+    let entries = match startup(false) {
+        Ok(entries) => entries,
+        Err(error) => return Ok(Err(format!("{} Nothing was deleted. Run uninstall again to go on with it.", crate::leaving::startup_stays(&error)))),
+    };
     // WSL 2's Windows sign-in task removes its record once it's gone.
     if files.path("run/wsl-task").exists() {
-        return Ok(Err(UNCONFIRMED));
+        return Ok(Err(UNCONFIRMED.into()));
     }
     if mac && entries.launch_agent.is_none() {
         return Ok(Err(
-            "Kuvo couldn’t confirm it had stopped this Mac’s background work.",
+            "Kuvo couldn’t confirm it had stopped this Mac’s background work.".into(),
         ));
     }
     if files.path("bin/kuvo-start").exists()
@@ -269,7 +272,7 @@ fn remove_startup_entries(
             entries.crontab.is_none()
         }
     {
-        return Ok(Err(UNCONFIRMED));
+        return Ok(Err(UNCONFIRMED.into()));
     }
     Ok(Ok(entries))
 }

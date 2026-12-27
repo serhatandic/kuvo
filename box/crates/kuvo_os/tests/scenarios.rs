@@ -6,7 +6,7 @@ use kuvo_os::{
         Account, Environment, Platform, box_home, join_path, windows_extended_path,
         windows_native_path, windows_wire_path,
     },
-    process::{ChildGroup, GroupWork, Priority, ProcessIdentity, ProcessState, Spawn, Stdio},
+    process::{ChildGroup, GroupSignal, GroupWork, Priority, ProcessIdentity, ProcessState, Spawn, Stdio},
     watch::{Backend, Notice, Options, Subscription, WatchHub},
 };
 use serde_json::Value;
@@ -489,6 +489,39 @@ fn an_exited_process_is_stale_even_before_its_parent_reaps_it() {
     assert_eq!(identity.state(), ProcessState::Stale);
     assert_eq!(ProcessIdentity::read(identity.pid).unwrap(), None);
     assert!(child.wait().unwrap().success());
+}
+
+/// A program that takes root's rights as it starts (`crontab`, `top`, `su`) is still this process's child: who
+/// it is, that it runs and that it has ended are all known. macOS says less of such a process than of others.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_child_that_runs_as_root_is_known_while_it_runs_and_stopped_like_any_other() {
+    let mut spec = if cfg!(target_os = "macos") {
+        let mut top = Spawn::new("/usr/bin/top", Environment::new());
+        top.args = ["-l", "0", "-s", "1", "-n", "1"].map(Into::into).into();
+        top
+    } else {
+        if rustix::process::geteuid().is_root() {
+            return eprintln!("skipped: root's own su asks for no password, so it doesn't wait");
+        }
+        // (It waits for the password, which never comes.)
+        let mut su = Spawn::new("/usr/bin/su", Environment::new());
+        su.args = ["-c", "true", "root"].map(Into::into).into();
+        su.stdin = Stdio::Pipe;
+        su
+    };
+    spec.stdout = Stdio::Null;
+    let mut child = spec.spawn().unwrap();
+    let identity = child.identity().clone();
+    // (Its rights change a moment after it's started.)
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!child.has_exited().unwrap());
+    assert_eq!(identity.state(), ProcessState::Live);
+    assert_eq!(ProcessIdentity::read(identity.pid).unwrap().as_ref(), Some(&identity));
+    child.signal(GroupSignal::Kill).unwrap();
+    bounded(|| child.has_exited().unwrap(), "it should end");
+    assert_eq!(identity.state(), ProcessState::Stale, "it has ended, though nobody has reaped it");
+    assert!(!child.wait().unwrap().success());
 }
 
 #[cfg(unix)]

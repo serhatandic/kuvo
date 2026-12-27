@@ -32,7 +32,7 @@ pub fn run(home: &Home) -> Outcome {
     let keeper = shell_kept::here(home).then(|| shell_kept::keeper(home));
     // (Its places are read while its folder is there to say them.)
     let removed = Places::for_home(home.root());
-    let result = removed.as_ref().map_err(|error| io::Error::other(error.to_string())).and_then(|places| remove(home, &job, places.clone()));
+    let result = removed.as_ref().map_err(|error| io::Error::new(error.kind(), error.to_string())).and_then(|places| remove(home, &job, places.clone()));
     // (Windows: this copy of the worker beside the folder goes once it has exited.)
     #[cfg(windows)]
     leaving::forget_worker(job.choice == leaving::Choice::All && result.is_ok());
@@ -63,7 +63,16 @@ pub fn run(home: &Home) -> Outcome {
         }
         Err(error) => {
             eprintln!("Removing Kuvo from this computer: {error}");
-            let startable = leaving::give_up(home.root(), &job, &error.to_string());
+            let startable = leaving::give_up(home.root(), &job, &error);
+            // (Kuvo Helper runs a Mac's own, and has gone: nothing else starts it again.)
+            #[cfg(target_os = "macos")]
+            if startable
+                && keeper.is_none()
+                && let Ok(places) = &removed
+                && let Err(error) = places.start_again()
+            {
+                eprintln!("Starting Kuvo again: {error}");
+            }
             // (The keeper that waited starts Kuvo now; one that has gone is started again.)
             #[cfg(unix)]
             if startable
@@ -106,7 +115,12 @@ pub fn ended(choice: leaving::Choice) -> ExitCode {
     let (answer, code) = match ended {
         Ok(None) => (serde_json::json!({"result": "done"}), ExitCode::SUCCESS),
         Ok(Some(line)) => (serde_json::json!({"result": "done", "line": line}), ExitCode::SUCCESS),
-        Err(error) => (serde_json::json!({"result": "failed", "message": error.to_string()}), ExitCode::FAILURE),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => (serde_json::json!({"result": "failed", "message": error.to_string()}), ExitCode::FAILURE),
+        // (Its worker starts Kuvo again.)
+        Err(error) => {
+            let again = "To try again, choose Remove once Kuvo has started here. If it doesn’t start, quit the app and open it again.";
+            (serde_json::json!({"result": "failed", "message": format!("{} {again}", leaving::told(&error))}), ExitCode::FAILURE)
+        }
     };
     println!("{answer}");
     code
@@ -197,7 +211,7 @@ pub fn app_alone() -> Outcome {
     let result = leaving::remove_app_alone(&places);
     if let Err(error) = &result {
         let job = Job { choice: leaving::Choice::All, after: 0, backup: None, left_setup: false, format_version: 1 };
-        leaving::give_up(&places.home, &job, &error.to_string());
+        leaving::give_up(&places.home, &job, error);
     }
     leaving::forget_worker(result.is_ok());
     println!("{}", serde_json::to_string(&result?)?);

@@ -78,6 +78,17 @@ fn into(trash: &Path, bundle: &Path) -> io::Result<()> {
 }
 
 impl Places {
+    /// Starts this Mac's Kuvo again where its removal couldn't go on. Its rescue job may be gone already
+    /// and its login job have done its work: nothing else would.
+    pub fn start_again(&self) -> io::Result<()> {
+        let agent = kuvo_keeper::mac_helper::LaunchAgent::for_account(&self.account, self.real)
+            .ok_or_else(|| io::Error::other("Kuvo has no login job here."))?;
+        let id = self.mac_app.as_ref().and_then(|app| Info::of(&app.bundle)).map(|app| app.id);
+        let started = agent.start_again(&kuvo_store::home::Home::new(self.home.clone())?, id.as_deref().unwrap_or(APP_ID))?;
+        eprintln!("Removing Kuvo: it didn’t go on, so {}", started.message());
+        Ok(())
+    }
+
     /// An app that was open as it was removed says so until it's closed. It's given a while, then
     /// ended; and with All Data, what it wrote meanwhile goes.
     pub fn after_the_mac_app(&self, choice: Choice) -> io::Result<()> {
