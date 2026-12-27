@@ -36,7 +36,7 @@ for (const last of ["active", "past_due"] as const) it(`a missed renewal and an 
   creem().failing = true;
   await minuteJob();
   assert.equal((await r.read()).exportUntil, null);
-  assert.equal((await r.subscription()).sandbox.state, "ready");
+  assert.equal((await r.subscription()).sandbox.state, last === "past_due" ? "paused" : "live");
   clock.advance(3 * DAY + MINUTE);
   await minuteJob();
   assert.ok(boat().machines.has(r.machine.id), "the last paid period alone cannot authorize deletion");
@@ -370,4 +370,238 @@ it("a passing not_found for a still listed disk cannot end export", async () => 
   assert.equal((await r.read()).revoke,false);
   assert.ok(boat().machines.has(r.machine.id));
   assert.equal((await call("GET", r.path+"/export?format=chunks-v1",{token:r.token})).status,200);
+});
+
+for (const confirmation of ["late", "missed", "unavailable"]) it(`a last-minute renewal survives ${confirmation} confirmation at the erase deadline`, async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  await deliver(creem().setStatus(r.subscriptionId, "unpaid"));
+  await minuteJob();
+  clock.advance(3 * DAY - MINUTE);
+  await minuteJob(); // ordinary read-back won't be due for another hour
+  const event = creem().renew(r.subscriptionId);
+  clock.advance(MINUTE);
+  if (confirmation === "late") await deliver(event);
+  if (confirmation === "unavailable") creem().failing = true;
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal(boat().calls.some(c => c.method === "DELETE"), false);
+  if (confirmation === "unavailable") {
+    assert.equal((await r.read()).paid, false);
+    await restart();
+    clock.advance(2 * HOUR);
+    creem().failing = false;
+    await deliver(event);
+    await minuteJob();
+  }
+  assert.equal((await r.read()).paid, true);
+  assert.equal(creem().sub(r.subscriptionId).status, "active");
+  assert.equal((await r.subscription()).sandbox.computerKey, r.computerKey);
+});
+
+it("a paid resubscribe checkout without a webhook is read before erasure", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  await minuteJob();
+  clock.advance(3 * DAY - MINUTE);
+  const hold = await call("POST", "/v1/holds", { token: r.token, body: { plan: "starter", billing: "monthly", resubscribe: r.sandboxId } });
+  assert.equal(hold.status, 201);
+  const { subscriptionId } = creem().pay(checkoutIdOf(hold.json.checkoutUrl));
+  clock.advance(MINUTE);
+  await restart();
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal(creem().sub(subscriptionId).status, "active");
+});
+
+it("an upgrade withdraws an obsolete erase request while a renewal is unresolved", async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  db().run("UPDATE rentals SET ended_at=?,phase='deleting',erase_requested=1 WHERE sandbox_id=?",clock.now(),r.sandboxId);
+  clock.advance(4 * DAY);
+  const event = creem().renew(r.subscriptionId);
+  await restart();
+  await deliver(event);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.read()).paid, true);
+  assert.equal(creem().sub(r.subscriptionId).status,"active");
+});
+
+it("a scheduled cancellation without a date preserves paid time and rechecks the date", async () => {
+  const r = await joined();
+  const end = creem().sub(r.subscriptionId).periodEnd;
+  clock.at = end - 12 * DAY;
+  creem().omitPeriodEnd = true;
+  await deliver(creem().setStatus(r.subscriptionId, "scheduled_cancel"));
+  await restart();
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.equal((await r.subscription()).periodEnd, new Date(end).toISOString());
+  clock.at = end;
+  await minuteJob();
+  clock.advance(4 * DAY);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.read()).exportUntil, null);
+  creem().omitPeriodEnd = false;
+  clock.advance(HOUR + MINUTE);
+  await minuteJob();
+  assert.equal((await r.read()).exportUntil, clock.now() + 3 * DAY);
+});
+
+it("a late cancellation after a billing outage starts three days when learned", async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  creem().setStatus(r.subscriptionId,"canceled");
+  creem().failing = true;
+  await minuteJob();
+  clock.advance(4 * DAY);
+  creem().failing = false;
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.read()).exportUntil, clock.now() + 3 * DAY);
+  await restart();
+  clock.advance(3 * DAY - MINUTE);
+  await minuteJob();
+  assert.equal((await call("GET", r.path + "/export?format=chunks-v1", { token: r.token })).status, 200);
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(boat().machines.size, 0);
+});
+
+it("an advanced past_due period cannot buy a wake or another lease", async () => {
+  const r = await joined();
+  const sub = creem().sub(r.subscriptionId);
+  clock.at = sub.periodEnd;
+  sub.periodStart = clock.now();
+  sub.periodEnd += 30 * DAY;
+  r.machine.state = "archived";
+  await deliver(creem().setStatus(r.subscriptionId, "past_due"));
+  await restart();
+  await minuteJob();
+  assert.equal((await r.own("wake")).status, 409);
+  assert.equal((await r.read()).paid, false);
+  assert.equal(boat().calls.some(c => c.path.endsWith("/resume")), false);
+});
+
+it("an old failed first checkout loses its erroneous paid flag on upgrade", async () => {
+  await setCapacity(1);
+  const token = await signIn("old@example.com");
+  const hold = await call("POST","/v1/holds",{token, body:{plan:"starter",billing:"monthly",setupId:"set_abcdefghijklmnopqrstuv"}});
+  const {subscriptionId} = creem().pay(checkoutIdOf(hold.json.checkoutUrl));
+  await deliver(creem().setStatus(subscriptionId,"past_due"));
+  db().run("UPDATE subscriptions SET paid=1 WHERE id=?",subscriptionId);
+  await restart();
+  assert.equal((await call("GET","/v1/holds/"+hold.json.id,{token})).json.state,"pending");
+});
+
+it("a lapsed past_due rental is not offered as ready or on standby", async () => {
+  const r = await joined();
+  clock.at = creem().sub(r.subscriptionId).periodEnd;
+  await deliver(creem().setStatus(r.subscriptionId,"past_due"));
+  await minuteJob();
+  const { sandbox } = await r.subscription();
+  assert.equal(sandbox.state,"paused");
+  assert.equal(sandbox.sleeping,undefined);
+  assert.equal(sandbox.exportUntil,null);
+});
+
+it("a stop that could not finish cannot use up all three export days", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  boat().stopState = "ready";
+  await minuteJob();
+  clock.advance(4 * DAY);
+  r.machine.state = "archived";
+  await restart();
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.read()).exportUntil,clock.now()+3*DAY);
+});
+
+it("a resubscribe paid just before the deadline survives a late event", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId,"canceled"));
+  await minuteJob();
+  clock.advance(3 * DAY - MINUTE);
+  const hold = await call("POST","/v1/holds",{token:r.token,body:{plan:"starter",billing:"monthly",resubscribe:r.sandboxId}});
+  assert.equal(hold.status,201);
+  const {events,subscriptionId} = creem().pay(checkoutIdOf(hold.json.checkoutUrl));
+  clock.advance(2 * HOUR);
+  await deliver(events[0]!);
+  await minuteJob();
+  assert.equal((await r.read()).paid,true);
+  assert.equal(creem().sub(subscriptionId).status,"active");
+  assert.ok(boat().machines.has(r.machine.id));
+});
+
+it("a payment that reached the ledger before the subscription keeps the disk without authorizing work", async () => {
+  const r = await joined();
+  const sub = creem().sub(r.subscriptionId);
+  clock.at = sub.periodEnd;
+  await deliver(creem().setStatus(sub.id, "unpaid"));
+  await minuteJob();
+  clock.advance(3 * DAY - MINUTE);
+  const confirmation = creem().renew(sub.id);
+  sub.status = "unpaid"; // The new transaction is visible first.
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.own("wake")).status, 409);
+  await restart();
+  sub.status = "active";
+  await deliver(confirmation);
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.ok(boat().machines.has(r.machine.id));
+});
+
+it("a retry after an explicit end is not confirmation of a new payment", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId, "unpaid"));
+  await minuteJob();
+  const until = (await r.read()).exportUntil;
+  await deliver(creem().setStatus(r.subscriptionId, "past_due"));
+  await minuteJob();
+  assert.equal((await r.own("wake")).status, 409);
+  assert.equal((await r.read()).exportUntil, until);
+});
+
+it("a checkout being processed at the deadline keeps the disk but cannot wake it", async () => {
+  const r = await joined();
+  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
+  await minuteJob();
+  clock.advance(3 * DAY - MINUTE);
+  const hold = await call("POST", "/v1/holds", {token: r.token, body: {plan: "starter", billing: "monthly", resubscribe: r.sandboxId}});
+  const checkout = checkoutIdOf(hold.json.checkoutUrl);
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.ok(boat().machines.has(r.machine.id));
+  assert.equal((await r.own("wake")).status, 409);
+  assert.ok(creem().checkouts.has(checkout));
+  clock.advance(HOUR);
+  await minuteJob();
+  assert.equal(boat().machines.size, 0);
+});
+
+it("an upgrade verifies an old past_due invoice against the paid transaction before allowing work", async () => {
+  const r = await joined();
+  const sub = creem().sub(r.subscriptionId);
+  const paidThrough = sub.periodEnd;
+  clock.at = paidThrough - DAY;
+  sub.periodStart = paidThrough;
+  sub.periodEnd += 30 * DAY;
+  await deliver(creem().setStatus(sub.id, "past_due"));
+  // Like the migration, forget the invoice date that older versions trusted.
+  db().run("UPDATE subscriptions SET period_end=NULL, checked_at=0 WHERE id=?", sub.id);
+  await restart();
+  assert.equal((await r.own("wake")).status, 409);
+  await minuteJob();
+  assert.equal((await r.read()).paid, true);
+  assert.equal((await r.subscription()).periodEnd, new Date(paidThrough).toISOString());
+  clock.at = paidThrough;
+  await minuteJob();
+  assert.equal((await r.own("wake")).status, 409);
 });

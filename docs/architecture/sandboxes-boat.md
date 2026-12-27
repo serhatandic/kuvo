@@ -76,7 +76,17 @@ once Creem confirms it); a granted one is tried again when the account service r
 call boat refuses for good pauses boat too, and the admin is mailed what was refused. Paid ones that can't be made for two different accounts within a day pause every provider until the admin ends it (a run of failures: `checkFailureRun` in `account/src/pauses.ts`). Keep the machine and account keys separate
 (`BOAT_API_KEY` and `BOAT_ACCOUNT_KEY`). See [rental settings](../../account/README.md#rented-computers-on-boatdev).
 
-The normal export window is three days. If the last heartbeat still says this computer
+For a sandbox, `subscriptions.period_end` tracks confirmed paid time. The rules in
+`account/src/rental-term.ts` distinguish a lapse in confirmation from a plan
+ending. A lapse stops work while the account service checks again. The three
+export days start once the service knows the plan ended and the disk has stopped.
+Before requesting deletion for expiry, `confirmRentalEnd` checks the subscription,
+its payments and any outstanding replacement checkouts. An uncertain answer
+keeps the disk. Grants and a single canceled unit have local end dates. After
+a delete request, a machine read must show that ID canceled, or a missing-ID
+response must agree with a complete machine list.
+
+If the last heartbeat still says this computer
 is main, erasure can wait up to seven more days for handover. A chargeback or explicit
 erase bypasses that hold. See `account/src/rentals.ts` before changing expiry.
 
@@ -85,6 +95,8 @@ machine. Only the signed-in holder of the buying setup gets the sealed download'
 opening information, in a non-cacheable `chunks-v2` response. An older reader gets
 an update-required response. The service neither saves the response nor downloads
 the disk. The inventory and chunk addresses use the same storage allowlist.
+The signed inventory path must match the object name. If the list is still
+being built, the service retries the same snapshot.
 
 On the buying computer `rental_export/layers.rs` reads the signed JSON.zst inventory
 and selects only paths beneath `__system__/home/kuvo/`. The inventory names the
@@ -99,7 +111,10 @@ the final tar. It never extracts guest paths locally. It checks space for both a
 for the destination copy. A transient download failure retries that object once.
 Expired links are replaced only for the same inventory object, layer identities,
 keys and chunk digests. Logs identify the failing step without names or addresses.
-An absent, unreadable or inconsistent source fails the export. There is no independent
+A missing source, duplicate version or failed integrity check stops the export.
+Hard links recover their contents from the same layer even if the original was
+deleted. The archive lists skipped entries such as pipes and links outside home,
+and the saved status gives their count. There is no independent
 inventory digest in the provider's response. The signed inventory is authoritative
 for deletions, which have no markers inside the individual tar files.
 

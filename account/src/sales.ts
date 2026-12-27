@@ -269,9 +269,11 @@ export interface Sale {
  * goes through the capacity check (a payment always gets its sandboxes) and is safe to repeat. A
  * hold that names an ended sandbox brings that one back if its machine is still kept and its old
  * subscription is cancelled. It never substitutes a new disk. The caller links the subscription in the same transaction, so a rental reads
- * paid the moment it's live.
+ * paid the moment it's live. Use the paid period's start for a late confirmation.
+ * A checkout with no start date could only have been opened while the disk was
+ * eligible. In doubt keep the surviving disk with its confirmed buyer.
  */
-export function recordSale(deps: Deps, holdId: string): Sale {
+export function recordSale(deps: Deps, holdId: string, paidAt: number | null = deps.clock.now()): Sale {
   const now = deps.clock.now();
   return deps.db.transaction(() => {
     const revived = deps.db.get<{ id: string; over_capacity: number }>(
@@ -284,11 +286,12 @@ export function recordSale(deps: Deps, holdId: string): Sale {
          AND sandboxes.state = 'ended' AND COALESCE(sandboxes.ended_reason, '') <> 'chargeback'
          AND (sandboxes.ends_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.id = sandboxes.subscription_id AND sub.status <> 'canceled'))
          AND EXISTS (SELECT 1 FROM rentals r WHERE r.sandbox_id = sandboxes.id AND r.machine_id IS NOT NULL
-           AND r.erase_requested = 0 AND r.deleted_at IS NULL AND COALESCE(r.ended_at, sandboxes.ended_at) + ?3 > ?2)
+           AND r.erase_requested = 0 AND r.deleted_at IS NULL AND COALESCE(r.ended_at, sandboxes.ended_at) + ?3 > COALESCE(?4, h.created_at))
        RETURNING id, over_capacity`,
       holdId,
       now,
       EXPORT_WINDOW,
+      paidAt,
     );
     if (revived) {
       // Its export window is over: the rental is paid again, and its next look wakes it on demand.

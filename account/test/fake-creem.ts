@@ -70,6 +70,7 @@ export class FakeCreem {
    */
   changeAnswers: ("ok" | "refused" | "lost" | "dropped")[] = [];
   /** Each payment (Creem's transaction), as its search lists them, by id. */
+  omitPeriodEnd = false;
   readonly payments = new Map<string, Json>();
   /**
    * How the next refunds are answered, in turn ("error": HTTP 400, nothing refunded; "pending": on
@@ -299,7 +300,7 @@ export class FakeCreem {
     object.items[0].units = sub.units;
     object.status = sub.status;
     object.current_period_start_date = iso(sub.periodStart);
-    object.current_period_end_date = iso(sub.periodEnd);
+    object.current_period_end_date = this.omitPeriodEnd ? null : iso(sub.periodEnd);
     object.next_transaction_date = iso(sub.periodEnd);
     object.canceled_at = sub.canceledAt === null ? null : iso(sub.canceledAt);
     object.last_transaction.subscription = sub.id;

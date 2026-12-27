@@ -10,6 +10,7 @@ import {
   cancelSubscription,
   changeSubscription,
   checkoutState,
+  confirmRentalEnd,
   endCancelledSandboxes,
   handleCreemWebhook,
   licenceStatus,
@@ -203,7 +204,7 @@ export async function createService(deps: Deps): Promise<Service> {
   initOwnerSettings(deps);
   const websiteHosts = Array.from(deps.config.websiteOrigins, origin => new URL(origin).hostname);
   const routes: Route[] = [];
-  const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps) : null;
+  const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps, confirmRentalEnd) : null;
   const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
   const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
