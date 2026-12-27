@@ -587,6 +587,40 @@ fn a_plan_with_a_key_is_chosen_by_its_maker(cx: &mut TestAppContext) {
     assert!(says(&opening, cx).0.contains("Alibaba is ready") || says(&opening, cx).0.contains("ready"), "{}", says(&opening, cx).0);
 }
 
+/// A key takes a while where what runs it is loaded first: its card put away meanwhile gives it up on
+/// its computer too, by the name it was sent with, so that it isn't saved after all.
+#[gpui::test]
+fn a_key_given_up_while_its_added_is_given_up_on_its_computer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    begin(cx);
+    let stand_in = new_computer(Scenario::Crowded);
+    // (Asked as the app asks, so that Escape comes before the answer.)
+    let window = cx.add_window(|_, cx| Alone { opening: cx.new(|cx| Opening::new(Step::Plans, true, cx)), drawn: Rc::default() });
+    let opening = window.root(cx).unwrap().read_with(cx, |root, _| root.opening.clone());
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1240.), px(820.)));
+    answers(&opening, &stand_in, cx);
+    soon(cx, 1.6);
+    click(cx, "opening-maker-alibaba-coding-plan");
+    cx.simulate_input("sk-made-up");
+    cx.update(|window, cx| {
+        for key in ["enter", "escape"] {
+            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    let given_up = || -> Vec<String> {
+        let actions = stand_in.seen_at("POST", "kuvo/sign-in/action").into_iter().filter_map(|seen| seen.body);
+        actions.filter(|body| body["action"] == "cancel").map(|body| body["attempt"].as_str().expect("its name").to_owned()).collect()
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while given_up().is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.run_until_parked();
+    assert!(given_up().len() == 1 && given_up()[0].starts_with("key_"), "{:?}", given_up());
+    assert!(!shown(cx, "opening-card") && matches!(now(&opening, "account-alibaba-coding-plan", cx), Now::Out { .. }));
+}
+
 #[gpui::test]
 fn another_of_a_makers_regions_takes_the_place_of_the_first(cx: &mut TestAppContext) {
     let stand_in = new_computer(Scenario::Crowded);
