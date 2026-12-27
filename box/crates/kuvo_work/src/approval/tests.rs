@@ -230,8 +230,8 @@ fn a_kept_approval_holds_while_its_rules_are_those_made_for_it() {
     assert!(!kept.stored);
 }
 
-/// The update's first start: a conversation from before approvals goes on as it ran, one from another
-/// computer or a bot's starts as a new one here, and nothing is written into any of them.
+/// The update's first start: a conversation from before approvals, a bot's too, goes on as it ran, one from another
+/// computer starts as a new one here, and nothing is written into any of them.
 #[test]
 fn older_conversations_are_told_without_a_note_in_them() {
     let (home, approvals) = machine(Some(json!({})));
@@ -245,7 +245,7 @@ fn older_conversations_are_told_without_a_note_in_them() {
     assert_eq!(kept("ses_here", 5, false), (Approval::FullAccess, Approval::FullAccess, false, false));
     assert_eq!(kept("ses_came", 5, false), (Approval::AskFirst, Approval::AskFirst, false, true));
     assert_eq!(kept("ses_new", 2000, false), (Approval::AskFirst, Approval::AskFirst, false, true));
-    assert_eq!(kept("ses_bot", 5, true), (Approval::AskFirst, Approval::AskFirst, false, false));
+    assert_eq!(kept("ses_bot", 5, true), (Approval::FullAccess, Approval::FullAccess, false, false));
     // Turned off, it says why.
     approvals.change_access(Some(false), None).unwrap();
     let shown = approvals.of(&json!({"id": "ses_here", "time": {"created": 5}}), false, &approvals.here());

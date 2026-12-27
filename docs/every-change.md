@@ -8,14 +8,20 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - When a computer’s disk is full, Kuvo goes on answering there, says what it couldn’t save, and works again once there’s room, without a restart. Before, parts of it could stop until it was started again. A full disk no longer closes the app either, where what it says goes into a file.
+- Watching commands on another computer uses less data. Kuvo gets each label without downloading the conversation again and skips extra updates that Activity already receives.
 - Finishing a long reply on another computer uses less data. Starting a computer also avoids sending the same setup details twice.
 - Following a conversation on another computer uses less data as long replies and command output arrive. Opening the model picker no longer brings in other conversations’ work.
 - Side chat tabs come back even if you hide the panel before their list arrives.
 - When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
 
+- Kuvo’s updates arrive on slow connections too: the download has an hour instead of five minutes. An update can also be much larger than before, up to 1 GB, so a later version never gets too big for the one you have.
+- A bot made on 0.7 goes on without asking after the update, as it always ran, and so do its scheduled checks. Before, it asked first until you chose a mode for it, and its checks waited for you. If you turned Full Access off on that computer, it asks.
 - Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
+- A file on a Work Queue item opens after another computer became the main one: Kuvo gets it from the computer that has it. If that one is off, Kuvo says which.
+- If two computers each added a file with the same name to a Work Queue item, both stay, and each opens as the right one.
+- The files of a permanently deleted Work Queue item go from every computer, also from one that was the main computer before.
 - An item deleted on beta 104 no longer comes back because an older copy of it was edited.
 - If two main computers each changed the same Work Queue item while they couldn’t reach each other, the comments and changes of both stay.
 - A computer that remembers a permanently deleted Work Queue item no longer gets the whole list again every half minute from a main computer still on beta 104.
@@ -28,8 +34,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Any number of settings you change while your main computer is away wait for it, and reach it in the order you made them. Before, no more than 200 could wait.
 - Never, when Kuvo offers to save a sign-in, works however many sites you said it to: past 1,000, the first one can be offered again. Before, it was refused.
 - When the settings your computers share take up all their room, Kuvo lets go of what they were before, and takes your change. Before, it could refuse it.
-- A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes.
-- A Mac you removed from your computers can join them again with a code, also after it was off. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
+- A computer you removed can’t become the main computer any more. That could happen when another took over before it had heard of the removal, and your old main computer then couldn’t save changes. It holds also when the one that removed it went to sleep right after.
+- A Mac you removed from your computers can join them again with a code, also after it was off, and while another computer leads that hasn’t heard of the removal. It’s on its own from then on, with its conversations, projects, bots and sign-ins. Before, it stayed part of the setup it was removed from and refused every code.
+- Subagents you made on a computer come along when it joins your others with a code. One with the same name as another of yours is added beside it, like reviewer-2. Before, a Mac with subagents couldn’t join.
 - If the computer or Kuvo stops while Kuvo makes one of its databases, as right after an update, Kuvo starts again and goes on with everything it had. Before, it could fail at every start after that.
 - A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
 - Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.
@@ -61,6 +68,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If an agent doesn’t open its sign-in page, Kuvo says so after a minute and a half, also when you sign in on another computer.
 - Cancel and Try Again work at any moment of an install or a sign-in, also after Kuvo was restarted in the middle. An install that was under way then goes on by itself.
 - OpenCode is found right after its install also where its installer doesn’t add it to your terminal’s settings, as with bash on a Mac. Before, Kuvo called that a failed install.
+- Cancel also gives up a key you pasted for Grok Build, Codex or one of OpenCode’s providers while Kuvo still gets what the agent needs or checks the key. Before, the key could be saved after you cancelled.
+- An OpenCode install that goes on after Kuvo was restarted no longer says it failed when it worked.
 - If an install is cut off halfway, by a full disk, Cancel or a restart, Kuvo no longer takes the half program for an installed one. It offers Install again, and that installs it.
 - Installing, updating or signing in to an agent yourself is no longer slowed down or held up while the computer is busy.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.

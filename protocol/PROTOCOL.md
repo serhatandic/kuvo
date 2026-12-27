@@ -524,6 +524,9 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
   the old main can't make setup-wide writes. A computer that's alone in its setup can save offline.
+  A renewal with a changed list also names the computers that were removed (`removed`, the latest 64). The
+  relay keeps those keys out of the lease for good, whoever leads later and whatever that one lists, so
+  a removed computer never leads. An earlier relay ignores the field.
 - **Leadership checkpoints.** The signed `leadership` certificate binds a signed
   `setup-checkpoint` manifest to the main, setup and epoch. The manifest carries `shared`
   and references the pages of earlier operation outcomes. New kinds must keep a positive,
@@ -656,7 +659,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   another main or after a change (a cancelled wipe). The main then offers it directly once more
   (`left: true`) and stops: alone, it closes its connection two minutes later and has no lease. The target
   asks for it when the relay answers its lease question with 403, or when it's offered with `left`. It
-  acts only where the signer is the main the relay names, its own lists vouch for that one ("Who can
+  acts only where the signer is the one the relay names as the main that left it, its own lists vouch for that one ("Who can
   lead"), the year (`until`) isn't over, `term` isn't below the turn it followed last, and that main hasn't
   listed it since (`sequence`). `wipe: false` never erases. It gives the relay one signed
   `{removal: "completed"}` (or `"review"` with why it can't be erased), and tells the main too (`done` with
@@ -1288,6 +1291,9 @@ owner sends the following forms. A beta 104 owner ignores the request and a beta
 never asks. A reader accepts ordinary events alongside these forms, including an ordinary
 tool event when the owner couldn't read its labels in time.
 
+- The append transcript can omit `session.background.updated`. Activity follows the command
+  list on `kuvo/work/background/:session/events`. The running turn's line still arrives as
+  `session.activity.updated`. Subscriptions without the opt-in keep the background notices.
 - A text or reasoning end can give `textCheck` in place of the block's words. A step end
   with `marked: true` finishes the displayed step in place.
 - A call or result can give `tool`, the page's labeled tool part. The call replaces the
@@ -2264,6 +2270,8 @@ What a client must know that the routes don't say.
   then its `url` is empty and the status (with `wait=<seconds>`, answered as soon as there's news)
   names the page once it's there, with `message` saying how it's going until then. A failed one may have a `reason` (`noConnection`, `stalled`, `noRoom`,
   `damaged`, `installer`, `noPage`). Starting one again ends the one before it.
+  A key can take as long: `addKey` with an `attempt` of the client's own (`key_` and random characters)
+  is given up by `cancel` with the same `attempt`, until it's saved. An older box saves it all the same.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure

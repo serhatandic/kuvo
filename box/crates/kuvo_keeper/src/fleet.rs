@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, SystemTime},
@@ -13,7 +13,8 @@ use serde::Deserialize;
 
 use crate::{
     Release, SELECTOR,
-    manifest::{AppPack, ReleaseRef, SignedRelease, local_target},
+    fetch::PACK,
+    manifest::{AppPack, Pack, ReleaseRef, SignedRelease, local_target},
     prepare_command::version_order,
     read_record, read_state, retirement, staging, update_status,
 };
@@ -23,14 +24,12 @@ mod offer;
 pub use crate::fetch::Fetcher;
 
 const MAX_BRIDGE_ENVELOPE: usize = 8192;
-/// How long a try at a feed or a release's record goes on for, and one at a pack.
+/// How long a try at a feed or a release's record goes on for.
 const RECORD: Duration = Duration::from_secs(30);
-const PACK: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Timing {
-    peer_transfer_ms: u64,
     keeper_trial_ms: u64,
 }
 
@@ -38,10 +37,6 @@ static TIMING: LazyLock<Timing> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../resources/shared/fleet-timing.json"))
         .expect("valid fleet timing")
 });
-
-pub fn peer_transfer_limit() -> Duration {
-    Duration::from_millis(TIMING.peer_transfer_ms)
-}
 
 /// Time from selecting a trial release for its resident to answer.
 pub fn keeper_trial_limit() -> Duration {
@@ -57,7 +52,7 @@ pub struct Candidate {
 pub struct InstallerMedia {
     pub pack_name: String,
     pub pack_sha256: String,
-    pub archive: Vec<u8>,
+    pub archive: File,
 }
 
 impl Candidate {
@@ -185,11 +180,11 @@ impl Candidate {
     ) -> io::Result<File> {
         let mut file = self.archive(home, keys, fetcher).await?;
         let folder = self.local()?.target()?.folder(home.root());
-        let sha256 = self.local()?.sha256;
+        let pack = self.signed.pack_for(local_target()?)?.clone();
         tokio::task::spawn_blocking(move || {
             let kept = folder.join("pack");
             let whole = File::open(&kept)
-                .is_ok_and(|mut kept| staging::verify_pack(&mut kept, &sha256).is_ok());
+                .is_ok_and(|mut kept| staging::verify_pack(&mut kept, &pack).is_ok());
             if !whole && folder.is_dir() {
                 file.seek(SeekFrom::Start(0))?;
                 let mut again = tempfile::NamedTempFile::new_in(&folder)?;
@@ -263,70 +258,27 @@ impl Candidate {
         }
     }
 
-    pub async fn download_or_held(
-        &self,
-        home: &Home,
-        key: &[String],
-        fetcher: &Fetcher,
-    ) -> io::Result<Vec<u8>> {
-        let (home, key, reference) = (home.clone(), key.to_owned(), self.local()?);
-        let held = tokio::task::spawn_blocking(move || {
-            HeldPack::find(&home, &key, &reference.version, Some(&reference.sha256))
-                .ok()??
-                .into_verified_bytes()
-                .ok()
-        })
-        .await
-        .map_err(io::Error::other)?;
-        match held {
-            Some(bytes) => Ok(bytes),
-            None => self.download(fetcher).await,
-        }
-    }
-
-    /// Reuse a verified local or peer archive, otherwise stream the signed
-    /// pack directly to a scratch file in this installation.
+    /// This computer's own pack of this release, whole: the one that's here already, or else downloaded
+    /// to a file that's gone once it's let go of.
     pub(crate) async fn archive(
         &self,
         home: &Home,
         keys: &[String],
         fetcher: &Fetcher,
     ) -> io::Result<File> {
-        let local = self.local()?;
-        let (held_home, keys, reference) = (home.clone(), keys.to_vec(), local.clone());
+        let pack = self.signed.pack_for(local_target()?)?;
+        let (held_home, keys, reference, named) = (home.clone(), keys.to_vec(), self.local()?, pack.clone());
         let held = tokio::task::spawn_blocking(move || {
-            let mut held = HeldPack::find(
-                &held_home,
-                &keys,
-                &reference.version,
-                Some(&reference.sha256),
-            )
-            .ok()??;
-            staging::verify_pack(&mut held.file, &reference.sha256).ok()?;
+            let mut held = HeldPack::find(&held_home, &keys, &reference).ok()??;
+            staging::verify_pack(&mut held.file, &named).ok()?;
             Some(held.file)
         })
         .await
         .map_err(io::Error::other)?;
-        let mut file = match held {
-            Some(file) => file,
-            None => {
-                let pack = self.signed.pack_for(local_target()?)?;
-                files::create_private_dirs(&home.updates())?;
-                let mut file = tempfile::tempfile_in(home.updates())?;
-                fetcher
-                    .save(&pack.url, staging::MAX_PACK, PACK, &mut file, |file| {
-                        staging::verify_pack(file, &local.sha256).is_ok()
-                    })
-                    .await?;
-                file
-            }
-        };
-        tokio::task::spawn_blocking(move || {
-            staging::verify_pack(&mut file, &local.sha256)?;
-            Ok(file)
-        })
-        .await
-        .map_err(io::Error::other)?
+        match held {
+            Some(file) => Ok(file),
+            None => download(home, pack, fetcher).await,
+        }
     }
 
     pub(crate) async fn prepare_file(
@@ -336,26 +288,19 @@ impl Candidate {
         step: impl Fn(update_status::Step) + Send + 'static,
     ) -> io::Result<()> {
         tokio::task::spawn_blocking(move || {
-            staging::prepare_file(
+            staging::prepare(
                 &home,
                 &self.signed,
                 local_target()?,
                 file,
                 self.envelope.as_bytes(),
+                &trusted_keys(&home),
                 step,
             )?;
             Ok(())
         })
         .await
         .map_err(io::Error::other)?
-    }
-
-    pub async fn download(&self, fetcher: &Fetcher) -> io::Result<Vec<u8>> {
-        let pack = self.signed.pack_for(local_target()?)?;
-        let reference = self.signed.reference(pack);
-        fetcher
-            .bytes(&pack.url, staging::MAX_PACK, PACK, |bytes| reference.matches_bytes(bytes))
-            .await
     }
 
     /// Carry the running signed release and its installer to an older SSH machine.
@@ -378,46 +323,46 @@ impl Candidate {
         }
         let reference = self.signed.reference(pack);
         let held = reference.target()?.folder(home.root()).join("pack");
-        let held_ref = reference.clone();
-        let cached = tokio::task::spawn_blocking(move || {
-            staging::read_release(&held, staging::MAX_PACK)
-                .ok()
-                .filter(|bytes| held_ref.matches_bytes(bytes))
+        let named = pack.clone();
+        let held = tokio::task::spawn_blocking(move || {
+            let mut held = File::open(held).ok()?;
+            staging::verify_pack(&mut held, &named).ok()?;
+            Some(held)
         })
         .await
         .map_err(io::Error::other)?;
-        let bytes = match cached {
-            Some(bytes) => bytes,
-            None => {
-                fetcher
-                    .bytes(&pack.url, staging::MAX_PACK, PACK, |bytes| reference.matches_bytes(bytes))
-                    .await
-                    .map_err(|error| io::Error::other(format!("Couldn't download {name}. {error}")))?
-            }
+        let mut pack = match held {
+            Some(file) => file,
+            None => download(home, pack, fetcher)
+                .await
+                .map_err(|error| io::Error::other(format!("Couldn't download {name}. {error}")))?,
         };
-        let envelope = self.envelope.clone();
+        let (envelope, updates) = (self.envelope.clone(), home.updates());
         tokio::task::spawn_blocking(move || {
-            if !reference.matches_bytes(&bytes) {
-                return Err(io::Error::other("The pack isn't what the release says."));
-            }
-            let mut archive = tar::Builder::new(Vec::new());
+            files::create_private_dirs(&updates)?;
+            let mut archive = tar::Builder::new(tempfile::tempfile_in(updates)?);
+            let header = |size: u64| {
+                let mut header = tar::Header::new_gnu();
+                header.set_mode(0o600);
+                header.set_size(size);
+                header
+            };
             for (path, bytes) in [
                 ("boxes.json", envelope.as_bytes()),
                 (
                     "kuvo-install",
                     include_bytes!("../../../resources/install/kuvo-install").as_slice(),
                 ),
-                (name.as_str(), bytes.as_slice()),
             ] {
-                let mut header = tar::Header::new_gnu();
-                header.set_mode(0o600);
-                header.set_size(bytes.len() as u64);
-                archive.append_data(&mut header, path, bytes)?;
+                archive.append_data(&mut header(bytes.len() as u64), path, bytes)?;
             }
+            archive.append_data(&mut header(pack.metadata()?.len()), &name, &mut pack)?;
+            let mut archive = archive.into_inner()?;
+            archive.seek(SeekFrom::Start(0))?;
             Ok(InstallerMedia {
                 pack_name: name,
                 pack_sha256: reference.sha256,
-                archive: archive.into_inner()?,
+                archive,
             })
         })
         .await
@@ -462,31 +407,32 @@ fn update_folder(home: &Home, name: &str, message: &str) -> io::Result<PathBuf> 
     Ok(folder)
 }
 
-pub struct HeldPack {
-    pub candidate: Candidate,
-    pub reference: ReleaseRef,
-    pub size: usize,
+/// A pack to a file of its own, which is gone once it's let go of. Whole, as its release names it.
+async fn download(home: &Home, pack: &Pack, fetcher: &Fetcher) -> io::Result<File> {
+    files::create_private_dirs(&home.updates())?;
+    let mut file = tempfile::tempfile_in(home.updates())?;
+    fetcher
+        .save(&pack.url, pack.most(), PACK, &mut file, |file| staging::verify_pack(file, pack).is_ok())
+        .await?;
+    let pack = pack.clone();
+    tokio::task::spawn_blocking(move || {
+        staging::verify_pack(&mut file, &pack)?;
+        Ok(file)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// A release's pack that's on this computer already, not checked yet. Its release stays while it's held.
+struct HeldPack {
     file: File,
-    folder: PathBuf,
     _lease: Option<kuvo_store::locks::FileLock>,
 }
 
 impl HeldPack {
-    pub fn find(
-        home: &Home,
-        key: &[String],
-        version: &str,
-        hash: Option<&str>,
-    ) -> io::Result<Option<Self>> {
-        let exact = match hash {
-            Some(hash) => ReleaseRef {
-                version: version.into(),
-                sha256: hash.into(),
-            }
-            .target()
-            .ok(),
-            None => None,
-        };
+    fn find(home: &Home, key: &[String], reference: &ReleaseRef) -> io::Result<Option<Self>> {
+        let version = reference.version.as_str();
+        let exact = reference.target().ok();
         let (_, running) = installed(home)?;
         let kept =
             Candidate::kept(home, key).and_then(|candidate| candidate.local().ok()?.target().ok());
@@ -519,194 +465,28 @@ impl HeldPack {
             let Ok(candidate) = Candidate::verify(text, key) else {
                 continue;
             };
-            let local = candidate.local()?;
-            if local.version != version
-                || target
-                    .as_ref()
-                    .is_some_and(|target| local.target().ok().as_ref() != Some(target))
-            {
+            if candidate.local()? != *reference {
                 continue;
             }
-            let (reference, name) = match hash {
-                Some(hash) if hash != local.sha256 => {
-                    let Some(pack) = candidate.signed.rust_pack_by_hash(hash) else {
-                        continue;
-                    };
-                    if target.is_none() {
-                        continue;
-                    }
-                    (
-                        candidate.signed.reference(pack),
-                        format!("relay-pack-{hash}"),
-                    )
-                }
-                _ => (local, "pack".into()),
-            };
-            let pack = folder.join(&name);
+            let pack = folder.join("pack");
             let Ok(path) = pack.canonicalize() else {
                 continue;
             };
             if path
                 != root
                     .join(folder.strip_prefix(home.root()).map_err(io::Error::other)?)
-                    .join(name)
+                    .join("pack")
                 || !fs::symlink_metadata(&pack)?.is_file()
             {
                 continue;
             }
             let file = File::open(pack)?;
-            let size = file.metadata()?.len();
-            if size > 0 && size <= staging::MAX_PACK {
-                return Ok(Some(Self {
-                    candidate,
-                    reference,
-                    file,
-                    folder,
-                    size: size as usize,
-                    _lease: lease,
-                }));
+            if file.metadata()?.len() > 0 {
+                return Ok(Some(Self { file, _lease: lease }));
             }
         }
         Ok(None)
     }
-
-    /// A peer may need a different target of the release we already retain.
-    /// Keep only signed, verified archives beside that release, never in its bin.
-    pub async fn mirror(
-        home: &Home,
-        key: &[String],
-        version: &str,
-        hash: &str,
-        fetcher: &Fetcher,
-    ) -> io::Result<Option<Self>> {
-        if let Some(held) = Self::find(home, key, version, Some(hash))? {
-            return Ok(Some(held));
-        }
-        let Some(source) = Self::find(home, key, version, None)? else {
-            return Ok(None);
-        };
-        let Some(pack) = source.candidate.signed.rust_pack_by_hash(hash) else {
-            return Ok(None);
-        };
-        if source._lease.is_none() || source.reference.sha256 == hash {
-            return Ok(None);
-        }
-        let reference = source.candidate.signed.reference(pack);
-        let path = source.folder.join(format!("relay-pack-{hash}"));
-        let bytes = fetcher
-            .bytes(&pack.url, staging::MAX_PACK, peer_transfer_limit(), |bytes| {
-                reference.matches_bytes(bytes)
-            })
-            .await?;
-        tokio::task::spawn_blocking(move || {
-            if !reference.matches_bytes(&bytes) {
-                return Err(not_as_signed());
-            }
-            files::write_secret(&path, &bytes)?;
-            let file = File::open(path)?;
-            Ok(Some(Self {
-                candidate: source.candidate,
-                reference,
-                size: bytes.len(),
-                file,
-                folder: source.folder,
-                _lease: source._lease,
-            }))
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
-
-    /// The whole pack, once it matches its signed manifest.
-    pub fn into_verified_bytes(mut self) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::with_capacity(self.size);
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file
-            .take(staging::MAX_PACK + 1)
-            .read_to_end(&mut bytes)?;
-        if self.reference.matches_bytes(&bytes) {
-            Ok(bytes)
-        } else {
-            Err(not_as_signed())
-        }
-    }
-}
-
-/// Why the running release can't give another system its pack.
-#[derive(Debug)]
-pub enum PackError {
-    /// This computer runs no signed release of its own.
-    NoRelease,
-    /// The release has no pack for that system.
-    NotShipped,
-    /// The pack isn't kept here and couldn't be downloaded.
-    Unreachable,
-    /// The manifest's signature or the pack's SHA-256 doesn't check out.
-    Refused,
-}
-
-/// One target's pack of the running release, checked against its signed manifest.
-pub struct VerifiedPack {
-    /// The release and the pack's SHA-256, as the manifest names them.
-    pub release: ReleaseRef,
-    /// The pack's file name at the release's location (`box-….tar.gz`).
-    pub name: String,
-    /// The signed manifest (`boxes.json`) it was checked against.
-    pub envelope: String,
-    /// The pack itself.
-    pub bytes: Vec<u8>,
-}
-
-/// The running release's verified pack for `target`, a pack name such as
-/// `x86_64-unknown-linux-musl`: the one this computer holds, one kept beside
-/// it, or one downloaded from the release's own location and kept there.
-pub async fn release_pack(
-    home: &Home,
-    key: &[String],
-    target: &str,
-    fetcher: &Fetcher,
-) -> Result<VerifiedPack, PackError> {
-    let running = installed(home)
-        .ok()
-        .and_then(|(_, running)| running)
-        .ok_or(PackError::NoRelease)?;
-    let envelope = installed_envelope(home, &running).ok_or(PackError::NoRelease)?;
-    let candidate = Candidate::verify(envelope, key).map_err(|_| PackError::Refused)?;
-    let pack = candidate
-        .signed
-        .launches_rust()
-        .then(|| candidate.signed.pack_for(target).ok())
-        .flatten()
-        .ok_or(PackError::NotShipped)?;
-    let name = pack.filename().map_err(|_| PackError::Refused)?;
-    let release = candidate.signed.reference(pack);
-    let (version, hash) = (release.version.as_str(), release.sha256.as_str());
-    for _ in 0..2 {
-        let held = HeldPack::mirror(home, key, version, hash, fetcher)
-            .await
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::InvalidData => PackError::Refused,
-                _ => PackError::Unreachable,
-            })?
-            .ok_or(PackError::NoRelease)?;
-        let kept = held.folder.join(format!("relay-pack-{hash}"));
-        match tokio::task::spawn_blocking(move || held.into_verified_bytes()).await {
-            Ok(Ok(bytes)) => {
-                return Ok(VerifiedPack {
-                    envelope: candidate.envelope().to_owned(),
-                    release,
-                    name,
-                    bytes,
-                });
-            }
-            // A kept copy that no longer matches is fetched again once.
-            _ if kept.is_file() => {
-                files::remove_file_synced(&kept).map_err(|_| PackError::Refused)?
-            }
-            _ => break,
-        }
-    }
-    Err(PackError::Refused)
 }
 
 /// The keys a release may be signed with here; a test's own home may name its own.
@@ -715,13 +495,6 @@ pub fn trusted_keys(home: &Home) -> Vec<String> {
         .ok()
         .filter(|_| crate::prepare_command::is_scratch(home).unwrap_or(false));
     crate::manifest::update_keys(fixture.as_deref())
-}
-
-fn not_as_signed() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "The pack isn't what the release says.",
-    )
 }
 
 /// The old updater kept a manual engine-data copy for thirty days. These

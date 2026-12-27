@@ -220,6 +220,52 @@ test("archiving a bot's work session, and bringing it back, changes the bot's wo
     }
   }));
 
+test("a bot's command reaches Activity and its live line without separate background notices on the append transcript", { timeout: 60000 }, () =>
+  withCodex(codex => {
+    codex.seed("ses_botCommand", { metadata: { kuvo: { bot: "bot_scout" } } });
+    const item = { type: "commandExecution", id: "cmd", command: "ls" };
+    codex.script("Look around", [
+      ["item/started", { item }], { until: "command-done" },
+      ["item/completed", { item: { ...item, status: "completed", exitCode: 0, aggregatedOutput: "src" } }],
+    ]);
+  }, async (codex, ask) => {
+    const session = "ses_botCommand";
+    const legacy = "kuvo/agents/api/event", ordinary = legacy + "?session=" + session;
+    const watch = Buffer.from(JSON.stringify({
+      legacy, ordinary, transcript: ordinary + "&changes=append", activity: `kuvo/work/background/${session}/events`,
+    })).toString("base64url");
+    const line = await openLine(codex.listener, "?watch=" + watch, "kuvo/line", headers, 50000);
+    const frames = line.frames();
+    const seen = { legacy: [], ordinary: [], transcript: [], activity: [] };
+    const allHear = type => ["legacy", "ordinary", "transcript"].every(key => seen[key].some(e => e.type === type));
+    const through = async ready => {
+      while (!ready()) {
+        const { value, done } = await frames.next();
+        assert.equal(done, false);
+        if (value.d) seen[value.t].push(value.d);
+      }
+    };
+    try {
+      await through(() => allHear("server.connected") && seen.activity.length);
+      await codex.prompt(session, "Look around");
+      await through(() => seen.activity.some(page => page.commands.some(c => c.command === "ls"))
+        && seen.transcript.some(e => e.type === "session.activity.updated" && e.data.activity?.phase === "running"));
+      codex.go("command-done");
+      await codex.idles(session);
+      // All three subscriptions see this later event on the same feed.
+      const added = await ask("POST", "kuvo/agents/api/kuvo/accounts", { agent: "codex", label: "Work" });
+      assert.equal(added.status, 200, added.text);
+      await through(() => allHear("integration.updated") && !seen.activity.at(-1).commands.length);
+      assert.ok(seen.transcript.some(e => e.type === "session.tool.success" && e.data.tool?.state.status === "completed"));
+      const notices = key => seen[key].filter(e => e.type === "session.background.updated" && e.data.sessionID === session);
+      assert.ok(notices("legacy").length);
+      assert.ok(notices("ordinary").length);
+      assert.equal(notices("transcript").length, 0);
+    } finally {
+      line.close();
+    }
+  }));
+
 test("a direct conversation and the model picker hear none of three other agents' work", { timeout: 90000 }, () =>
   withCodex(codex => {
     for (let i = 0; i < 4; i++) {

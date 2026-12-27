@@ -629,6 +629,7 @@ impl Agent for Cursor {
             )
             .await?
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.message))?;
+            crate::sign_in::keys::saving()?;
             let creds = json!({ "version": 1, "backendUrl": "https://api2.cursor.sh", "apiKey": key, "createdAtMs": now_ms() });
             self.shared.save_and_cache(
                 &creds,

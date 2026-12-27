@@ -369,6 +369,7 @@ impl Account {
     pub async fn sign_in_with_key(&self, shared: &Arc<Shared>, key: String) -> io::Result<()> {
         let _used = shared.using();
         let server = shared.server().await?;
+        crate::sign_in::keys::saving()?;
         server
             .rpc
             .request(

@@ -74,6 +74,28 @@ pub(super) fn prepare_scope(files: &Files, link: &Link) -> Result<(), Error> {
     Ok(())
 }
 
+/// A computer that joins another setup offers what it has to that one, once it's in it. Kept before
+/// the link changes: the accepted library takes the place of the local copy then.
+pub(crate) fn carry(files: &Files, link: &Link) -> Result<(), Error> {
+    let mut agents = match library(link)? {
+        Some(library) => library.agents,
+        None => subagents::read(files.root()).map_err(disk)?.unwrap_or_default(),
+    };
+    for (name, entry) in files.read::<Map<String, Value>>(subagents::IMPORT)?.unwrap_or_default() {
+        if !has(&agents, &name) {
+            agents.insert(name, entry);
+        }
+    }
+    if !agents.is_empty() {
+        files.write(subagents::IMPORT, &agents)?;
+    }
+    Ok(())
+}
+
+fn has(agents: &Map<String, Value>, name: &str) -> bool {
+    agents.keys().any(|kept| kept.to_lowercase() == name.to_lowercase())
+}
+
 impl SetupHandle {
     pub async fn save_subagents(
         &self,
@@ -143,8 +165,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Each computer's old local definitions are offered exactly once. The main
-    /// wins same-name conflicts, and retired names cannot reappear.
+    /// Each computer's own definitions are offered exactly once. Another one of a name the main has
+    /// comes under the next free name, and retired names cannot reappear.
     pub(super) async fn offer_subagent_import(&mut self) -> Result<(), Error> {
         if !self.files.path(subagents::IMPORT).is_file() || self.forwarding.importing_subagents() {
             return Ok(());
@@ -192,15 +214,14 @@ impl Owner {
         let mut library = library(&self.link)?.ok_or(Error::Conflict)?;
         if library.imported.insert(computer.to_owned()) {
             for (name, entry) in offered {
-                let lower = name.to_lowercase();
-                if !library.retired.contains(&lower)
-                    && !library
-                        .agents
-                        .keys()
-                        .any(|name| name.to_lowercase() == lower)
+                if library.retired.contains(&name.to_lowercase())
+                    || library.agents.iter().any(|(kept, same)| kept.to_lowercase() == name.to_lowercase() && *same == entry)
                 {
-                    library.agents.insert(name, entry);
+                    continue;
                 }
+                let free = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}")))
+                    .find(|name| !has(&library.agents, name) && !library.retired.contains(&name.to_lowercase()));
+                library.agents.insert(free.expect("one of them is free"), entry);
             }
             self.save(KIND, json!(library), None, None).await?;
         } else {

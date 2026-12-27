@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     Release, SELECTOR,
     manifest::{SignedRelease, local_target, update_keys},
-    staging::{self, MAX_ENVELOPE, MAX_PACK},
+    staging::{self, MAX_ENVELOPE},
 };
 
 pub fn run(args: &[OsString]) -> io::Result<ExitCode> {
@@ -83,8 +83,8 @@ pub(crate) fn prepare_update(home: &Home, folder: &Path, test_key: Option<&str>)
     let target = local_target()?;
     let pack = signed.pack_for(target)?;
     let ref_id = signed.reference(pack);
-    let result = staging::read_release(&folder.join(pack.filename()?), MAX_PACK)
-        .and_then(|bytes| staging::prepare(home, &signed, target, &bytes, &envelope, &keys, |_| {}));
+    let result = staging::open_pack(folder, pack)
+        .and_then(|archive| staging::prepare(home, &signed, target, archive, &envelope, &keys, |_| {}));
     Ok(match result {
         Ok(release) => json!({"result":"waiting","version":release.version}),
         Err(error) => {

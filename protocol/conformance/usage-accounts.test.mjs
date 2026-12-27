@@ -472,6 +472,8 @@ test('two local warning decisions for one account converge on the smaller pin an
   await refresh(ac);const setup=await ac('GET','kuvo/setup');const invite=await ac('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'PinA lease unavailable');
   const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(b,sign('fixture-b'));let br=b.start(),bc=b.connect(await br.ready());await refresh(bc);
   const row=(await reading(ac)).rows.find(r=>r.provider==='openai');await until(async()=>{const views=await Promise.all([reading(ac),reading(bc)]);return views.every(d=>d.rows.find(r=>r.id===row.id)?.boxes.length===2);},'Both account holders not known',30000,100);
+  // Either may be the one that warns: it does once it has the setup's settings.
+  await until(async()=>(await bc('GET',route)).json.data.settings.notifications?.underTenPercent===true,'PinB did not learn the notification settings',30000,100);
   const keys=(await Promise.all([reading(ac),reading(bc)])).map(d=>d.rows.find(r=>r.id===row.id).boxes.find(m=>m.here).key);const pin=[...keys].sort()[0];
   const forward=keys[0]===pin?ac:bc,source=keys[0]===pin?bc:ac;
   used=92;const crossed=await refresh(source);const fact=crossed.notices.find(n=>n.milestone==='underTenPercent');assert.ok(fact);assert.equal(fact.forwarder,pin);
@@ -599,7 +601,11 @@ test('a Claude account heard only through turns inherits the peer’s earlier wa
   await until(async()=>{const d=await read(bc);return d.notices.some(n=>n.id===fact.id)&&d.rows.find(r=>r.id===fact.row)?.rings?.short?.used===.91;},'Lab did not learn the turn warning',30000,100);
   await until(async()=>{const r=await bc('GET',route);return r.json.data.settings.notifications?.underTenPercent===true;},'Lab did not learn the notification settings');
   const repeated=await sample(b,bc,.92);assert.deepEqual(repeated.notices.map(n=>n.id),[fact.id]);
-  assert.equal(repeated.accounts.find(a=>a.provider==='claude-code').checked,undefined);
+  // The read after each turn gets no answer from this maker: what's known stays what the turns said.
+  const mine=d=>d.accounts.find(a=>a.provider==='claude-code');
+  const after=await until(async()=>{const d=await read(bc);return !d.refreshPending&&mine(d).checked&&d;},'The read after the turn did not end',20000,100);
+  assert.ok(mine(after).problem,JSON.stringify(mine(after)));assert.deepEqual(mine(after).windows.map(w=>w.used),[.92]);
+  assert.deepEqual(after.notices.map(n=>n.id),[fact.id]);
   await Promise.all([ar.stop(),br.stop()]);
   await Promise.all([stopFixtureHolders(a.home),stopFixtureHolders(b.home)]);
 });

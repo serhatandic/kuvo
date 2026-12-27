@@ -1274,6 +1274,8 @@ impl Owner {
         if !self.link.setup().is_ok_and(|setup| setup.role == Role::Member) {
             return Ok(());
         }
+        // (Its own subagents wait to hear that the main takes them.)
+        self.offer_subagent_import().await?;
         self.offer_inventory(true).await?;
         if !self.main_available() {
             for (key, (_, have)) in self.inventories.clone() {

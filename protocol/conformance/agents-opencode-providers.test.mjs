@@ -96,7 +96,15 @@ ${box.log()}`, 30000, 200);
   };
   const pick = async () => (await offered()).models.find(row => row.providerID === model.providerID && row.id === model.id);
   assert.equal(await pick(), undefined);
-  const added = await call("POST", `kuvo/sign-in/action?integration=${model.providerID}`, { action: "addKey", key: fakeKey });
+  // One given up while OpenCode starts for it is never handed over.
+  const act = body => call("POST", `kuvo/sign-in/action?integration=${model.providerID}`, body);
+  await until(() => !opencodePid(home), "OpenCode didn't stop after the account was read.", 45000, 200);
+  const adding = act({ action: "addKey", key: "fake-given-up", attempt: "key_1" });
+  await new Promise(done => setTimeout(done, 50));
+  assert.equal((await act({ action: "cancel", attempt: "key_1" })).status, 200);
+  assert.ok((await adding).status >= 400, "It was added all the same.");
+  assert.equal((await account("signedOut")).section, "addProvider");
+  const added = await act({ action: "addKey", key: fakeKey });
   assert.ok(added.status < 300, String(added.status));
   assert.ok(!added.text.includes(fakeKey), "Adding a key must not return the secret.");
   assert.equal((await account("signedIn")).section, "providers");

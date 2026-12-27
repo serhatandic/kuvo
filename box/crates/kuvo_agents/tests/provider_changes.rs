@@ -131,7 +131,7 @@ async fn provider_changes_follow_real_sign_ins_not_unfinished_slots() {
     let added = agents.add(AgentKind::Codex, None).await.unwrap();
     analytics.flush().await;
     assert!(changes().is_empty(), "an unfinished slot is not a connection yet");
-    agents.sign_in_with_key(&added.provider(), "key".into()).await.unwrap();
+    agents.sign_in_with_key(&added.provider(), "key".into(), None).await.unwrap();
     analytics.flush().await;
     assert_eq!(changes(), vec![("openai".into(), "connected".into())]);
     agents.remove(added.provider(), false).await.unwrap();
@@ -144,7 +144,7 @@ async fn provider_changes_follow_real_sign_ins_not_unfinished_slots() {
     assert_eq!(changes().len(), 2, "dropping an unfinished added account is no disconnect");
 
     let signed = agents.add(AgentKind::Codex, None).await.unwrap();
-    agents.sign_in_with_key(&signed.provider(), "key".into()).await.unwrap();
+    agents.sign_in_with_key(&signed.provider(), "key".into(), None).await.unwrap();
     analytics.flush().await;
     assert_eq!(changes().last().unwrap(), &("openai".into(), "connected".into()));
     agents.sign_out(&signed.provider()).await.unwrap();

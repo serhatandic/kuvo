@@ -15,6 +15,11 @@ pub fn put_items(home: &Path, place: &str, owner: &str, items: &Value) {
     write(home, |tables| items.as_array().unwrap().iter().try_for_each(|item| tables.put_item(place, owner, item.as_object().unwrap())));
 }
 
+#[allow(dead_code)]
+pub fn remove_item(home: &Path, place: &str, id: &str) {
+    write(home, |tables| tables.remove_item(place, id));
+}
+
 /// As it was last saved. (A box makes its database as it starts, which can keep a reader out for
 /// longer than one read waits, on a slow disk.)
 #[allow(dead_code)]

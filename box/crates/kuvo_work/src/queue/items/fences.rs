@@ -70,21 +70,8 @@ impl Writer {
             remove_deleted(&self.store, &gone)
         }).map_err(storage_refusal)?;
         drop(guard);
-        let parent = self.store.root.join("files");
-        if let Ok(resolved) = parent.canonicalize()
-            && resolved.parent() == self.store.root.canonicalize().ok().as_deref()
-            && resolved.file_name() == parent.file_name()
-        {
-            for id in gone {
-                let path = parent.join(id);
-                let result = match fs::symlink_metadata(&path) {
-                    Ok(meta) if !meta.is_dir() => files::remove_file_synced(&path),
-                    _ => files::remove_tree_synced(&path),
-                };
-                result.map_err(Error::from).map_err(storage_refusal)?;
-            }
-        }
-        Ok(())
+        let setup = crate::queue::copies::files::checked_main(&self.store).map_err(storage_refusal)?.map(|main| main.setup);
+        crate::queue::attachments::forget_deleted(&self.store, setup.as_deref()).map_err(storage_refusal)
     }
 
     /// Only the rows whose unbound index changed need writing. This is
