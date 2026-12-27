@@ -59,7 +59,8 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     agy.seed(session, providers.agy, {});
     agy.seed(damaged, providers.agy, {});
     write(path.join(agy.home, "agents/sessions", damaged, "messages-v1.sqlite"), "not a database, however long it is".repeat(100));
-    for (const words of ["before", "while full 1", "while full 2", "while full 3", "after"]) {
+    for (const words of ["the first message", "while full 1", "while full 2", "while full 3", "the last message"]) {
+      // (The stand-in goes by these words anywhere in what it's told, so nothing Kuvo adds may have them.)
       agy.script(words, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answer ${words}.` } } }]);
     }
     await agy.start({ file: logged });
@@ -70,7 +71,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     const opens = () => until(async () => (await ask("GET", "kuvo/work-queue?owner=all")).status === 200, "The queue never opened.");
     const instructions = async () => (await ask("GET", "kuvo/settings/instructions")).json.groups.flatMap(group => group.rows).find(row => row.id === "instructions");
     /** All that Kuvo said was saved: the items, and each message with its answer, once. */
-    const titlesKept = ["Kept before"], said = ["before"];
+    const titlesKept = ["Kept before"], said = ["the first message"];
     const holds = async () => {
       const list = await ask("GET", "kuvo/work-queue?owner=all");
       assert.equal(list.status, 200, list.text);
@@ -83,7 +84,7 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     };
     await opens();
     assert.equal((await add("Kept before")).status, 200);
-    assert.equal((await send("msg_before1", "before")).status, 200);
+    assert.equal((await send("msg_before1", "the first message")).status, 200);
     await agy.idles(session);
 
     // Whatever is asked of it gets its answer. A change that can't be saved is refused, with why.
@@ -118,9 +119,10 @@ test("on a full disk Kuvo answers, says what it couldn't save, keeps what it had
     await until(async () => (await add("Added after")).status === 200, "Nothing can be added once there's room.", 60000, 500);
     titlesKept.push("Added after");
     for (const round of refused) assert.equal((await send(`msg_full${round}`, `while full ${round}`)).status, 200, "the same message, sent again");
-    assert.equal((await send("msg_after1", "after")).status, 200);
-    said.push("after", ...[1, 2, 3].map(round => `while full ${round}`));
-    await until(async () => { try { await holds(); return true; } catch { return false; } }, async () => JSON.stringify(await agy.rows(session)), 45000, 250);
+    assert.equal((await send("msg_after1", "the last message")).status, 200);
+    said.push("the last message", ...[1, 2, 3].map(round => `while full ${round}`));
+    let missing;
+    await until(async () => { try { await holds(); return true; } catch (error) { missing = error.message; return false; } }, () => missing, 45000, 250);
     assert.equal(readJSON(path.join(agy.home, "run/serve.json")).pid, pid);
     assert.doesNotThrow(() => process.kill(pid, 0), "the same Kuvo all along");
     await unreadable();
