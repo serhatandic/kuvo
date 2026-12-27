@@ -758,9 +758,9 @@ impl Opening {
         all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.1, 0.3)) * stay, title(page.title.clone(), &lay, cx)));
 
         // His words, and under them all there is, the lower the more he says.
-        let now = under_title(page.says.clone(), &lay, cx);
+        let now = under_title(page.says.clone(), width(WORDS), &lay, cx);
         let turns = if there { self.since(time, self.said.since).ramp(0., 0.36) } else { 1. };
-        let words = if turns < 1. { crosses(turns, true, under_title(self.said.before.clone(), &lay, cx), now) } else { now };
+        let words = if turns < 1. { crosses(turns, true, under_title(self.said.before.clone(), width(WORDS), &lay, cx), now) } else { now };
         let line = rises(ease_out(time.ramp(0.2, 0.3)) * stay, div().debug_selector(|| "opening-says".into()).w(px(width(WORDS))).child(words));
         let line_h = if lay.small { 19. } else { 23. } * lay.text;
         let rest = ease_out(time.ramp(0.35, 0.35)) * stay;

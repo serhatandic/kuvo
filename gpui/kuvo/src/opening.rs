@@ -29,7 +29,7 @@ use kuvo_ui::{
     ActiveTheme as _, Button, ButtonSize, Display, Icon, IconName, IconSize, StyledType as _, TypeSize,
     bot::State,
     small::spinner,
-    stage::{Time, comes, ease_in_out, lerp, ramp, shows},
+    stage::{Time, comes, ease_in_out, even_width, lerp, ramp, shows},
     theme::{TextSize, scaled},
 };
 
@@ -814,10 +814,13 @@ pub(crate) fn title(words: impl Into<SharedString>, lay: &Lay, cx: &App) -> Div 
     if lay.small { line.text_size(scaled(px(24.))).line_height(scaled(px(30.))) } else { line }
 }
 
-/// Chief's words under it.
-pub(crate) fn under_title(words: impl Into<SharedString>, lay: &Lay, cx: &App) -> Div {
+/// Chief's words under it, in the middle of `room`.
+pub(crate) fn under_title(words: impl Into<SharedString>, room: f32, lay: &Lay, cx: &App) -> Div {
     let (size, height) = if lay.small { (13., 19.) } else { (15., 23.) };
-    div().w_full().text_size(scaled(px(size))).line_height(scaled(px(height))).text_color(cx.theme().colors.text_muted).text_center().child(words.into())
+    let words = words.into();
+    let wide = even_width(&words, px(size * lay.text), px(room), cx);
+    let words = div().max_w(wide).text_center().child(words);
+    div().w_full().flex().justify_center().text_size(scaled(px(size))).line_height(scaled(px(height))).text_color(cx.theme().colors.text_muted).child(words)
 }
 
 /// A thing on its way in: it comes up a little, unless nothing is to move.

@@ -402,9 +402,9 @@ impl FirstJobs {
         let found = time.told(self.since(self.came, cx).unwrap_or(0.));
         let mut all = Vec::new();
         all.extend(comes(told.mid - at.room / 2., lay.title_y, at.room, ease_out(time.ramp(0.35, 0.3)), title(ASKS, &lay, cx)));
-        let line = under_title(self.line(), &lay, cx);
+        let line = under_title(self.line(), at.line_w(), &lay, cx);
         let turns = if self.came.is_some() { found.ramp(0., 0.36) } else { 1. };
-        let line = if turns < 1. { crosses(turns, true, under_title(looking(), &lay, cx), line) } else { line };
+        let line = if turns < 1. { crosses(turns, true, under_title(looking(), at.line_w(), &lay, cx), line) } else { line };
         all.extend(comes(told.mid - at.line_w() / 2., lay.line_y, at.line_w(), ease_out(time.ramp(0.5, 0.3)), div().debug_selector(|| "first-jobs-line".into()).child(line)));
 
         // (The one that comes out of the same plan as another goes under it.)

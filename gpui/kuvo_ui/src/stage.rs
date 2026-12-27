@@ -4,7 +4,10 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Styled, Window, div, point, px};
+use gpui::{
+    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, IndentAdjustment, InspectorElementId, IntoElement, LayoutId, LineFragment, ParentElement, Pixels, Styled, Window,
+    div, point, px,
+};
 
 pub fn lerp(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
@@ -126,6 +129,23 @@ pub fn shows(x: f32, y: f32, w: f32, p: f32, child: impl IntoElement) -> Option<
     (p > 0.001).then(|| div().absolute().left(px(x)).top(px(y)).w(px(w)).opacity(p.min(1.)).child(child).into_any_element())
 }
 
+/// How wide `words` are to be in `room` where they stand in its middle: all of it where they need one
+/// line, else as narrow as they can be without needing another, so that no word is left by itself.
+pub fn even_width(words: &str, size: Pixels, room: Pixels, cx: &App) -> Pixels {
+    let mut wraps = cx.text_system().line_wrapper(gpui::font(crate::theme::UI_FONT), size);
+    let mut lines = |w: Pixels| -> usize { words.lines().map(|line| wraps.wrap_line(&[LineFragment::text(line)], w, IndentAdjustment::NoIndent).count()).sum() };
+    let breaks = lines(room);
+    if breaks == 0 {
+        return room;
+    }
+    let (mut under, mut enough) = (px(0.), room);
+    while enough - under > px(4.) {
+        let half = (under + enough) / 2.;
+        if lines(half) > breaks { under = half } else { enough = half }
+    }
+    (enough + px(2.)).min(room)
+}
+
 /// `now` in place of `before`, `p` of the way. With `turns`, the first is gone before the second
 /// comes: two lines of words never stand in each other.
 pub fn crosses(p: f32, turns: bool, before: impl IntoElement, now: impl IntoElement) -> Div {
@@ -189,6 +209,24 @@ mod tests {
         };
         assert_eq!([0., 1., 1.25, 1.5, 3., 9.].map(next), [Some(1.), Some(0.), Some(0.), Some(1.5), None, None]);
         assert_eq!((Time::over().ramp(1., 0.5), Time::over().next()), (1., None));
+    }
+
+    #[gpui::test]
+    fn words_in_the_middle_leave_none_by_itself(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (words, size) = ("From your projects on this Mac. These only read, nothing is changed.", px(13.));
+            let of = |words: &str, room: f32| f32::from(even_width(words, size, px(room), cx));
+            // As wide as they are they need one line: there's nothing to do.
+            assert_eq!(of(words, 2_000.), 2_000.);
+            let whole = (1..2_000).map(|room| room as f32).find(|room| of(words, *room) == *room && of(words, *room + 1.) == *room + 1. && of(words, *room + 40.) == *room + 40.).unwrap();
+            // A little less, and there are two: about half of it each, not all but a word and that word.
+            let two = of(words, whole - 6.);
+            assert!(two > whole * 0.45 && two < whole * 0.65, "{two} of {whole}");
+            // In room of exactly that much they stay as they are.
+            assert!((of(words, two) - two).abs() <= 4., "{} in {two}", of(words, two));
+            // Each paragraph has lines of its own.
+            assert_eq!(of("One.\nTwo.", 400.), 400.);
+        });
     }
 
     #[test]

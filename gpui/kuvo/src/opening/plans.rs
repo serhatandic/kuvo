@@ -35,6 +35,8 @@ const FOOT: f32 = 40.;
 const BAR: f32 = 70.;
 /// Room for a tile's focus ring at the top of what scrolls.
 const RING: f32 = 8.;
+/// Room for the button beside his words.
+const BESIDE: f32 = 130.;
 
 /// A piece of work turning into the plan that did it, `p` of the way (or, from 1 to 0, back into
 /// work): one frame, whose mark never leaves the window.
@@ -248,9 +250,10 @@ impl Opening {
         // (On its way out, it's another step's that he says by now.)
         let said = if self.step == Step::Screen { &self.said_before } else { &self.said };
         let turns = self.since(time, said.since).ramp(0., 0.36);
-        let now = under_title(said.now.clone(), &lay, cx);
-        let words = if turns < 1. { crosses(turns, true, under_title(said.before.clone(), &lay, cx), now) } else { now };
         let beside = self.beside_his_words(cx);
+        let room = if beside.is_some() { w - BESIDE * lay.text } else { w };
+        let now = under_title(said.now.clone(), room, &lay, cx);
+        let words = if turns < 1. { crosses(turns, true, under_title(said.before.clone(), room, &lay, cx), now) } else { now };
         let row = match beside {
             // (In the same line, the two together in the middle.)
             Some(button) => div().w_full().flex().justify_center().items_center().gap(space::S1).child(div().min_w_0().child(words)).child(div().flex_none().child(button)),
