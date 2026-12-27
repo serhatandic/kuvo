@@ -17,10 +17,27 @@ import { agentsOn, providers } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
 import { digest, encode, envelope, keypair, target } from '../../protocol/conformance/install-media.mjs';
-import { boxPack, releases } from '../../protocol/conformance/installed-app.mjs';
+import { gunzipSync, zstdCompressSync } from 'node:zlib';
+import { boxPack, releases, tar } from '../../protocol/conformance/installed-app.mjs';
 import { SetupLeases } from '../src/leases.ts';
 import { Custody, wakeClient } from '../src/custody.ts';
 import { createRelay } from '../src/relay.ts';
+
+// A stopped disk as the storage service supplies it. Provider and system files
+// must never be passed to the buyer. Changed paths appear once, removed ones never.
+function stoppedDisk(sealed) {
+  const root = "__system__/home/kuvo/";
+  const layer = files => zstdCompressSync(gunzipSync(tar(files)));
+  boat().exportLayers = [
+    layer({".ascii/host-token":Buffer.from("excluded")}),
+    layer({"__system__/etc/file":Buffer.from("excluded"), [root+"base.txt"]:Buffer.from("inherited")}),
+    layer({".bashrc":Buffer.from("excluded")}),
+    layer({[root+"work.txt"]:Buffer.from("before"), [root+"gone"]:Buffer.from("removed")}),
+    layer({[root+"work.txt"]:Buffer.from("after")}),
+  ];
+  boat().exportInventory = { [root+"base.txt"]:{from:1,size:9}, [root+"work.txt"]:{from:4,size:5} };
+  boat().exportSealed = sealed;
+}
 
 useService({}, true, false); // The fixture's resident talks directly to the local HTTP listener.
 test('a rented Rust computer drains only while idle, wakes for a view and accepts held sends after the sender leaves', {timeout:240000}, async t => {
@@ -125,9 +142,15 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   assert.equal(machine.state,'archived');
   await guestBox.stop();
   const exportRoute=`kuvo/account/rentals/${machine.env.KUVO_RENTAL_ID}/export`;
+  stoppedDisk(false);
   const exported=await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'});
   assert.equal(exported.status,200,exported.text);
-  assert.deepEqual(fs.readFileSync(path.join(exported.json.path,'generation-000000.tar.zst')),boat().exportBytes);
+  const archive=fs.readFileSync(path.join(exported.json.path,'Sandbox.tar'));
+  assert.equal(archive.toString("utf8",0,8),"base.txt");
+  assert.equal(archive.toString("utf8",512,521),"inherited");
+  assert.equal(archive.toString("utf8",1024,1032),"work.txt");
+  assert.equal(archive.toString("utf8",1536,1541),"after");
+  assert.equal(archive.length,3072);
   boat().exportBadDigest=true;
   assert.equal((await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'})).status,503);
   boat().exportBadDigest=false;boat().exportMissingBase=true;
@@ -408,6 +431,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
 
     // Exported as one file: streamed, every chunk checked, then saved and verified.
     const exportRoute=`kuvo/account/rentals/${rental}/export`;
+    stoppedDisk(true);
     const streamed=await ask('GET',`${exportRoute}/file`,undefined,60000);
     assert.equal(streamed.status,200,streamed.text);
     assert.equal(streamed.type,'application/x-tar');
@@ -418,8 +442,9 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
       const name=head.subarray(0,100).toString().replace(/\0.*$/s,'');const size=parseInt(head.subarray(124,136).toString().replace(/\0.*$/s,'').trim(),8);
       entries.push({name,bytes:streamed.bytes.subarray(at+512,at+512+size)});at+=512+Math.ceil(size/512)*512;
     }
-    assert.deepEqual(entries.map(entry=>entry.name),['README.txt','generation-000000.tar.zst']);
-    assert.deepEqual(entries[1].bytes,boat().exportBytes);
+    assert.deepEqual(entries.map(entry=>entry.name),['base.txt','work.txt']);
+    assert.deepEqual(entries[0].bytes,Buffer.from('inherited'));
+    assert.deepEqual(entries[1].bytes,Buffer.from('after'));
     const saved=await ask('POST',`${exportRoute}/saved`,{bytes:streamed.bytes.length,path:file});
     assert.equal(saved.status,200,saved.text);
     assert.equal(saved.json.state,'saved');assert.match(saved.json.words,/^✓ Saved \(.+, verified\)$/);
@@ -427,7 +452,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     // A chunk that doesn't check out stops the stream before its end, and says so.
     boat().exportBadDigest=true;
     const broken=await ask('GET',`${exportRoute}/file`,undefined,60000).catch(error=>({error}));
-    assert.ok(broken.error||broken.bytes.length<streamed.bytes.length,'the stream stopped short');
+    assert.ok(broken.error || broken.status===503,'corruption refuses the export');
     boat().exportBadDigest=false;
     await until(async()=>{const shown=(await row())?.sandbox?.export;return shown?.state==='failed'&&shown.words==='Download failed'&&shown.retryLabel==='Try Again';},'the row says the download failed',10000,100);
   } finally {

@@ -79,7 +79,7 @@ export class FakeBoat {
   exportMissingKey = false;
   exportUnknownPath = false;
   staleInventory = false;
-  exportInventory: Record<string, number> = {};
+  exportInventory: Record<string, { from: number; size: number }> = {};
   #inventory = Buffer.alloc(0);
   exportLayers: Buffer[] = [];
   #keys = new Map<string, Buffer>();
@@ -90,15 +90,20 @@ export class FakeBoat {
     if (known) return known;
     const key = this.#keys.get(snapshotId) ?? randomBytes(32);
     this.#keys.set(snapshotId, key);
+    const half = Math.floor(bytes.length / 2);
+    const frame = Buffer.concat([bytes.subarray(0, half), bytes.subarray(half)]
+      .map(part => this.#frame(snapshotId, key, part)));
+    this.#frames.set(path, frame);
+    return frame;
+  }
+  #frame(snapshotId: string, key: Buffer, bytes: Buffer): Buffer {
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, nonce);
     cipher.setAAD(Buffer.from("snapshot-frame:" + snapshotId));
     const header = Buffer.alloc(11);
     header.write("ASCENC1");
     header.writeUInt32LE(bytes.length + 16, 7);
-    const frame = Buffer.concat([header, nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
-    this.#frames.set(path, frame);
-    return frame;
+    return Buffer.concat([header, nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
   }
   exportBadDigest = false;
   /** Each chunk may come from a different bucket. Defaults to this stand-in. */
@@ -327,8 +332,8 @@ export class FakeBoat {
           // A clone of the image has new snapshot IDs, but its stored base objects
           // still use their original identities, both for encryption and inventory.
           const source = generation < Math.min(3, last) ? "image-" + generation : snapshotId;
-          for (const [path, from] of Object.entries(this.exportInventory)) {
-            if (from === generation) files[path] = { kind: "file", size: 5, mode: 384, uid: 1000, gid: 1000, mtime: 1, snapshotId: source };
+          for (const [path, {from, size}] of Object.entries(this.exportInventory)) {
+            if (from === generation) files[path] = { kind: "file", size, mode: 384, uid: 1000, gid: 1000, mtime: 1, snapshotId: source };
           }
           const layer = this.exportLayers[generation] ?? this.exportBytes;
           const half = Math.floor(layer.length / 2);
