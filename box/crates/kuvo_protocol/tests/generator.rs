@@ -54,6 +54,24 @@ fn each_route_needs_a_relay_size_or_an_explicit_file() {
 }
 
 #[test]
+fn a_route_declares_which_of_its_values_name_a_folder() {
+    let answers = || serde_json::from_value(serde_json::json!({
+        "error": "any", "passedOn": [], "routes": [{
+            "route": "GET kuvo/example", "feature": "example", "answers": {"200": "any"}
+        }]
+    })).unwrap();
+    let mut docs = serde_json::json!({"GET kuvo/example": {"relayBytes": 1}});
+    assert!(generate::routes(answers(), &docs).unwrap().contains("paths: &[]"));
+    docs["GET kuvo/example"]["paths"] = serde_json::json!({"folder": "place", "project": "projectKey"});
+    let generated = generate::routes(answers(), &docs).unwrap();
+    assert!(generated.contains(r#"("folder", crate::PathValue::Place), ("project", crate::PathValue::ProjectKey), "#));
+    for wrong in [serde_json::json!(["folder"]), serde_json::json!({"folder": "text"})] {
+        docs["GET kuvo/example"]["paths"] = wrong;
+        assert!(generate::routes(answers(), &docs).unwrap_err().contains("GET kuvo/example"));
+    }
+}
+
+#[test]
 fn enum_name_is_its_field_path_not_the_number_of_words() {
     for choices in [vec!["waiting", "ready"], vec!["waiting", "ready", "failed"]] {
         let schema = serde_json::json!({

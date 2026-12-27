@@ -9,6 +9,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.
 - While Kuvo updates, your computers keep their places and last known versions, pinned bots stay put and a conversation says once when its computer is switching.
+- On a Windows computer, a chat in a project no longer says "Couldn't check this project". Outputs of a project and Mark All as Read for a project work there too. Settings also finds an MCP server's program there when its command is a full path.
 - Opening the model picker during a background check no longer starts Codex twice to read its version.
 - In the terminal, Option on Mac and AltGr on Windows now type symbols such as `~` on a Turkish keyboard and `@` on a German one.
 - Your computers ask each other for usage history when you look at it. Closing Insights stops the next page from loading until you look again.

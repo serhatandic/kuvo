@@ -6,7 +6,7 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Bytes, Frame};
 use kuvo_protocol::{
-    ByteStatus, JsonStatus, Route, RouteSpec,
+    ByteStatus, JsonStatus, PathValue, Route, RouteSpec,
     version::{ROUTE_VERSION, ROUTE_VERSION_HEADER, UnsupportedFormatVersion},
 };
 use serde::Serialize;
@@ -672,6 +672,27 @@ impl Registry {
         ));
     }
 
+    /// A request's address with one spelling for each path; none for one that's refused.
+    fn canonical(&self, path: &str) -> Option<String> {
+        path::canonical(path, |route, name| self.names(route, name))
+    }
+
+    /// What `name` names in a request to `path`, as the routes there declare it, whatever their
+    /// method. A `kuvo/` address no route here has reaches no handler: its values pass, so that it's
+    /// answered as missing (404), which a newer client takes for an older computer.
+    fn names(&self, path: &str, name: &str) -> Option<PathValue> {
+        let at: Vec<_> = self.entries.iter()
+            .filter_map(|entry| Some((parameters(entry.route.path, path)?.len(), entry.route)))
+            .collect();
+        let Some(closest) = at.iter().map(|(params, _)| *params).min() else {
+            return path.starts_with("kuvo/").then_some(PathValue::Place);
+        };
+        at.iter().filter(|(params, _)| *params == closest)
+            .flat_map(|(_, route)| route.paths)
+            .find(|(declared, _)| *declared == name)
+            .map(|(_, names)| *names)
+    }
+
     /// Start with a line hub owned by this dispatcher. No process-global routes or lines.
     pub fn build(mut self, timing: LineTiming) -> Dispatcher {
         // The line looks through a weak dispatcher so its topic tasks cannot keep the server alive.
@@ -717,8 +738,8 @@ impl hyper::body::Body for RentalBody {
 // The line dispatches each topic separately and keeps its response open. A list
 // topic that takes a permit here keeps it as long as the client stays connected.
 // Unknown operations, editing, live conversation/file reads and terminals take a permit.
-fn rental_passive(request: &DispatchRequest) -> bool {
-    let Some(canonical) = path::canonical(&request.path) else { return false; };
+fn rental_passive(registry: &Registry, request: &DispatchRequest) -> bool {
+    let Some(canonical) = registry.canonical(&request.path) else { return false; };
     let (path, query) = canonical.split_once('?').unwrap_or((&canonical, ""));
     if request.method == Method::POST && path == "kuvo/line/watch" { return true; }
     if !matches!(request.method, Method::GET | Method::HEAD) { return false; }
@@ -799,6 +820,10 @@ impl Dispatcher {
         WeakDispatcher(Arc::downgrade(&self.0))
     }
 
+    pub(crate) fn canonical(&self, path: &str) -> Option<String> {
+        self.0.canonical(path)
+    }
+
     pub(crate) fn from_registry(inner: Arc<Registry>) -> Self {
         Self(inner)
     }
@@ -818,14 +843,14 @@ impl Dispatcher {
     ) -> Reply {
         let _step = kuvo_telemetry::steps::step("kuvo_server::dispatch::dispatch_scoped");
         // Reject before dispatching a handler; a response stream owns the admission until it ends.
-        let rental = if admissible(&request).is_ok() && !rental_passive(&request) {
+        let rental = if admissible(&request).is_ok() && !rental_passive(&self.0, &request) {
             // Resident-to-resident archive/list reads must not reset the user idle clock.
             // They still cross the same barrier, so a non-passive internal handler cannot
             // start after the drain has completed.
             let quiet = matches!(request.method, Method::GET | Method::HEAD) && matches!(request.caller.transport(),
                 Transport::Http { internal: true, .. } | Transport::Ssh { internal: true });
             let admission = if request.method == Method::POST
-                && path::canonical(&request.path).is_some_and(|path| path.split('?').next() == Some("kuvo/sessions"))
+                && self.0.canonical(&request.path).is_some_and(|path| path.split('?').next() == Some("kuvo/sessions"))
             {
                 tokio::select! {
                     biased;
@@ -903,7 +928,8 @@ impl Dispatcher {
         if let Some(activity) = self.0.activity.as_ref() {
             activity(&request.caller).await;
         }
-        request.path = path::canonical(&request.path).ok_or_else(unavailable_path)?;
+        // (No socket takes a folder in its address.)
+        request.path = path::canonical(&request.path, |_, _| None).ok_or_else(unavailable_path)?;
         let route = request.path.split('?').next().unwrap_or_default();
         let handler = self
             .0
@@ -929,7 +955,7 @@ impl Dispatcher {
         if let Some(activity) = self.0.activity.as_ref() {
             activity(&request.caller).await;
         }
-        let Some(canonical) = path::canonical(&request.path) else {
+        let Some(canonical) = self.0.canonical(&request.path) else {
             return unavailable_path().reply();
         };
         if request
@@ -969,6 +995,15 @@ impl Dispatcher {
         }
         if let Some((entry, params)) = best {
             if entry.access.admits(&request.caller) {
+                #[cfg(debug_assertions)]
+                if let Some(name) = path::undeclared(&request.path, |name| entry.route.paths.iter().any(|(declared, _)| *declared == name)) {
+                    let (method, path) = (entry.route.method, entry.route.path);
+                    return Refusal::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("{method} {path} takes a folder or file in `{name}` and doesn't declare it, so it refuses every one on Windows. Add it to its `paths` (route-docs.json)."),
+                    )
+                    .reply();
+                }
                 *answer = crate::answers::Answer::matched(&request, &extensions, Some(entry.route));
                 return (entry.handler)(request, cancel, params, self.clone(), extensions).await;
             }
@@ -978,7 +1013,7 @@ impl Dispatcher {
             )
             .reply();
         }
-        let ours = canonical == request.path && path.starts_with("kuvo/");
+        let ours = canonical.split('?').next() == Some(path) && path.starts_with("kuvo/");
         if ours && let Some(retired) = self
             .0
             .retired
@@ -1071,3 +1106,7 @@ fn parameters(pattern: &'static str, path: &str) -> Option<Vec<(&'static str, St
     }
     path.next().is_none().then_some(params)
 }
+
+#[cfg(test)]
+#[path = "folder_tests.rs"]
+mod folder_tests;

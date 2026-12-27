@@ -117,6 +117,7 @@ struct State {
     /// removal was asked: none, it doesn't describe one.
     removal: Option<Value>,
     project_starts: HashMap<String, Value>,
+    projects_closed: bool,
     project_refusal: Option<u16>,
     removal_asked: Option<Value>,
     /// It stands in for a box on another computer.
@@ -4934,6 +4935,11 @@ fn model_name(model: &Value) -> Option<String> {
 
 impl StandIn {
     /// Set the folder's next full snapshot. A change made on disk can precede its notification.
+    /// A computer that refuses to say anything of a project, as one up to 0.8.0-beta.105 does on Windows.
+    pub fn refuses_project_starts(&self) {
+        self.state().projects_closed = true;
+    }
+
     pub fn project_starts(&self, project: Value, refuse: Option<u16>) {
         let mut state = self.state();
         state.project_starts.insert(project["folder"].as_str().unwrap().to_owned(), project);
@@ -7094,6 +7100,10 @@ impl StandIn {
         if let ["kuvo", "sessions", _, "suggestion", "events"] = parts.as_slice() && older {
             self.state().seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
             return Ok(Stream { status: 404, content_type: Some("application/json".into()), reader: Box::new(std::io::Cursor::new(json!({ "message": "Not found." }).to_string().into_bytes())), closer: Closer::nothing() });
+        }
+        if route == "kuvo/project-starts/events" && self.state().projects_closed {
+            self.state().seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+            return Ok(Stream { status: 403, content_type: Some("application/json".into()), reader: Box::new(std::io::Cursor::new(json!({ "message": "That isn't available over the link." }).to_string().into_bytes())), closer: Closer::nothing() });
         }
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let folder = query(&request.path, "folder").map(decoded);

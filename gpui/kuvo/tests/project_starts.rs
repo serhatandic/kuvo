@@ -153,6 +153,32 @@ fn an_answer_settles_both_sessions_and_failure_and_away_never_drop_the_question(
     assert!(!card.read_with(cx, |card, _| card.is_asking()));
 }
 
+/// Trying again can't change it: it's the computer's version. A review the person asked for says so.
+#[gpui::test]
+fn a_computer_too_old_to_say_leaves_no_line_that_never_goes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let mac = StandIn::new(Replies::Never);
+    mac.refuses_project_starts();
+    let window = cx.add_window(|_, cx| AskCard::new(BoxClient::new(mac.clone()), "ses_here".into(), None, cx));
+    let card = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(720.), px(640.)));
+    card.update(cx, |card, cx| card.follow_project(Some(FOLDER.into()), false, cx));
+    // (Nothing is drawn, so there's no notice to wait for: the refusal is in soon after it's asked.)
+    cx.executor().allow_parking();
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    assert!(!mac.seen_at("GET", "kuvo/project-starts/events").is_empty());
+    assert!(cx.update(|_, cx| AskCard::project_notice(&card, cx).is_none()));
+    card.update(cx, |card, cx| card.follow_project(Some(FOLDER.into()), true, cx));
+    until(cx, &card, |cx| cx.update(|_, cx| AskCard::project_notice(&card, cx).is_some()));
+}
+
 #[gpui::test]
 #[ignore = "only run by the real OpenCode project-starts scenario"]
 fn answer_in_the_app(cx: &mut TestAppContext) {

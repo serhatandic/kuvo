@@ -54,6 +54,7 @@ macro_rules! any_get_route {
             type Body = ();
             const ROUTE: &'static Route = &Route {
                 relay: kuvo_protocol::RelaySize::Bytes(2000 * 1024),
+                paths: &[("project", kuvo_protocol::PathValue::Place)],
                 method: "GET",
                 path: $path,
                 feature: $feature,

@@ -6,6 +6,7 @@ impl RouteSpec for Summary {
     type Body = ();
     const ROUTE: &'static Route = &Route {
         relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+        paths: &[],
         method: "GET",
         path: "kuvo/agents/api/kuvo/insights/summary",
         feature: "",
@@ -23,6 +24,7 @@ macro_rules! usage_route {
             type Body = $body;
             const ROUTE: &'static Route = &Route {
                 relay: kuvo_protocol::RelaySize::Bytes(100 * 4096),
+                paths: &[],
                 method: $method,
                 path: $path,
                 feature: "",

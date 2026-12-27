@@ -29,6 +29,7 @@ impl kuvo_protocol::RouteSpec for WakeCommand {
     type Body = ();
     const ROUTE: &'static kuvo_protocol::Route = &kuvo_protocol::Route {
         relay: kuvo_protocol::RelaySize::Bytes(32 * 1024),
+        paths: &[],
         method: "POST",
         path: command::ROUTE,
         feature: "wakes",

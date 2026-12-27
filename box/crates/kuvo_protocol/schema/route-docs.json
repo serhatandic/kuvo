@@ -48,7 +48,7 @@
     "POST kuvo/bot-import/reminders/dismiss": {"relayBytes": 409600},
     "GET kuvo/file/preview": {"relayBytes": 4194304},
     "POST kuvo/agents/api/session/:id/edit-resend": {"relayBytes": 32768},
-    "GET kuvo/projects/remove": {"relayBytes": 2048000},
+    "GET kuvo/projects/remove": {"relayBytes": 2048000, "paths": {"directory": "place"}},
     "GET kuvo/removal": {"relayBytes": 409600},
     "POST kuvo/removal": {"relayBytes": 32768},
     "GET kuvo/work-queue/preferences": {"relayBytes": 475136},
@@ -201,11 +201,13 @@
     },
     "GET kuvo/artifacts": {
       "relayBytes": 409600,
+      "paths": {"project": "place"},
       "area": "artifacts",
       "description": "A scope's things (one of `session=`, `bot=`, `group=`, `project=`), pinned first; page with `before`."
     },
     "GET kuvo/artifacts/timeline": {
       "relayBytes": 409600,
+      "paths": {"project": "place"},
       "area": "artifacts",
       "description": "Every version made in a scope, newest first, each with its thing; `by=<bot>` for one bot's."
     },
@@ -874,11 +876,13 @@
     },
     "GET kuvo/git/files": {
       "relayBytes": 2048000,
+      "paths": {"directory": "place"},
       "area": "changes",
       "description": "A folder's changed files, grouped as a Changes panel shows them, with what each button does."
     },
     "GET kuvo/git/files/events": {
       "relayBytes": 2048000,
+      "paths": {"directory": "place"},
       "area": "changes"
     },
     "POST kuvo/git/branches": {
@@ -1278,6 +1282,7 @@
     },
     "GET kuvo/folders": {
       "relayBytes": 409600,
+      "paths": {"path": "place"},
       "area": "misc",
       "description": "The folders in one of this computer's folders, to choose one from (`files=1`: its files too)."
     },
@@ -1293,11 +1298,13 @@
     },
     "GET kuvo/folders/tree": {
       "relayBytes": 409600,
+      "paths": {"path": "place"},
       "area": "misc",
       "description": "Every file under a folder, for a project's file filter and \"@\" (`dated=1`: when each changed)."
     },
     "GET kuvo/files/find": {
       "relayBytes": 409600,
+      "paths": {"directory": "place"},
       "area": "misc",
       "description": "The files under a folder that what's typed finds, best first, and the web address it reads as."
     },
@@ -1308,6 +1315,7 @@
     },
     "GET kuvo/programs": {
       "relayBytes": 2048000,
+      "paths": {"name": "place"},
       "area": "misc",
       "description": "Whether this computer has the program an MCP server's command names, found as the engine finds it."
     },
@@ -1561,11 +1569,13 @@
     },
     "PUT kuvo/projects": {
       "relayBytes": 2048000,
+      "paths": {"directory": "place"},
       "area": "projects",
       "description": "Add a project or change one (its name, other folders, Run command)."
     },
     "DELETE kuvo/projects": {
       "relayBytes": 2048000,
+      "paths": {"directory": "place"},
       "area": "projects",
       "description": "Remove Project: off the list, its sessions archived, its settings kept. Removed: how many of its sessions were archived, and which (each client's lists hide them at once). (A project with sessions that couldn't be archived stays, and says how many were and weren't.)"
     },
@@ -1775,6 +1785,7 @@
     },
     "POST kuvo/sessions/read": {
       "relayBytes": 409600,
+      "paths": {"project": "place"},
       "area": "sessions",
       "description": "Mark All as Read: every conversation and group chat on this box marked read. Computers with sessions.read.project accept ?project=<local directory key>; group chats aren't filed under projects. Do not send a scope to older computers."
     },
@@ -1804,6 +1815,7 @@
     },
     "GET kuvo/sessions/page": {
       "relayBytes": 409600,
+      "paths": {"project": "projectKey"},
       "area": "sessions",
       "description": "A list as far as \"Show more\"'s cursor goes, in the order it shows: a project's, or Chats or Pinned (`project` is `chats` or `pinned`). With `bots=only` (`sessions.by-bots`), only the sessions bots started there, on any of your computers."
     },
@@ -1960,6 +1972,7 @@
     },
     "GET kuvo/models/offered": {
       "relayBytes": 2048000,
+      "paths": {"folder": "place"},
       "area": "sessions",
       "description": "The models a picker offers here, in order, and the one a new session starts on. Providers with the same group.id sit together under group.name, each with its own group.heading above its models. A coding-agent provider offers account.name (whole name) and account.shortName (without the agent, for account switches and search rows already showing the agent). `unavailable` entries whose models are only the agent's usual aliases carry a `state` code (`notRead`, `reading`, `timedOut`, `unreadable`) for why. `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
     },
@@ -2629,6 +2642,7 @@
     },
     "GET kuvo/worktrees/where": {
       "relayBytes": 2048000,
+      "paths": {"directory": "place"},
       "area": "worktrees",
       "description": "Where new worktrees go, as the engine reads it, with each project's folder for them."
     },
@@ -2674,11 +2688,13 @@
     },
     "GET kuvo/project-starts": {
       "relayBytes": 409600,
+      "paths": {"folder": "place"},
       "area": "projects",
       "description": "What the files of the project a folder is in (folder) would start or change by themselves once an agent works there, for every agent: servers, hooks, plugins, sign-in helpers, addresses and more, each with the person's yes or no to exactly that. Until everything that asks has a yes, agents start without it (held). With a conversation there (session), as that one goes by it: in Full Access nothing is asked, and only a no holds the project."
     },
     "GET kuvo/project-starts/events": {
       "relayBytes": 409600,
+      "paths": {"folder": "place"},
       "area": "projects",
       "description": "The same for a conversation that's open: everything first, then a line whenever something changes, with only what changed and the digests that are gone."
     },

@@ -31,7 +31,7 @@ use tokio_tungstenite::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    Body, Caller, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Reply, Transport, path,
+    Body, Caller, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Reply, Transport,
 };
 
 /// The most one request may carry. Above what any client sends (an agent's tool call with its
@@ -217,7 +217,7 @@ async fn answer(
     let Some(path) = head
         .uri
         .path_and_query()
-        .and_then(|path| path::canonical(path.as_str()))
+        .and_then(|path| dispatcher.canonical(path.as_str()))
     else {
         return empty(StatusCode::FORBIDDEN);
     };

@@ -126,6 +126,9 @@ shown (each view keeps its last state), and a read that failed because the link 
   query value is percent-decoded once and encoded again (RFC 3986), and empty parts are dropped.
   The box answers `403` for a fragment, a space at either end, a bad escape, a backslash or control
   character, `%2F` inside a part, a `.` or `..` part, or `..` in a query value.
+  Only a query value that the route declares as a folder or a file (`paths` in the schema) may hold
+  a backslash. (A box up to 0.8.0-beta.105 refuses a Windows folder with `403` on some routes, and
+  answers `403` instead of `404` for a route it doesn't have when a value holds a folder.)
 - **Shapes.** Every answer from a box's own routes matches its shape in the Rust protocol schema: only the named
   fields, and a nullable field sent as `null`, never left out. A refusal is JSON (`{message}`, or
   `{}`), never an empty body. Where the box knows when it can go on, it says so in `until`

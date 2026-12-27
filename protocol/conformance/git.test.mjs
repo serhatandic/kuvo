@@ -379,6 +379,47 @@ test("Git and project directory queries accept Windows names without accepting p
   assert.equal((await ask("PUT", "kuvo/projects" + parent, {})).status, 403);
 });
 
+// Every route that takes a folder or file in its address, and the value that names it.
+const takesPlace = [
+  ["GET", "kuvo/project-starts", "folder"], ["GET", "kuvo/project-starts/events", "folder"],
+  ["GET", "kuvo/models/offered", "folder"], ["GET", "kuvo/programs", "name"],
+  ["GET", "kuvo/folders", "path"], ["GET", "kuvo/folders/tree", "path"],
+  ["GET", "kuvo/files/find", "directory"], ["GET", "kuvo/git/files", "directory"], ["GET", "kuvo/git/files/events", "directory"],
+  ["GET", "kuvo/worktrees/where", "directory"], ["PUT", "kuvo/projects", "directory"], ["DELETE", "kuvo/projects", "directory"],
+  ["GET", "kuvo/artifacts", "project"], ["GET", "kuvo/artifacts/events", "project"],
+  ["GET", "kuvo/artifacts/timeline", "project"], ["GET", "kuvo/artifacts/timeline/events", "project"],
+  ["POST", "kuvo/sessions/read", "project"], ["GET", "kuvo/sessions/page", "project"],
+];
+
+test("A folder on Windows is taken by every route that takes one, and never a way out of it", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("WindowsFolders");
+  const record = await box.start().ready();
+  // Only how it answers: some of these stay open.
+  const ask = async (method, route) => {
+    const stop = new AbortController();
+    const reply = await fetch(`http://127.0.0.1:${record.port}/${route}`, {
+      method, body: method === "GET" ? undefined : "{}", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]),
+      headers: { authorization: "Basic " + Buffer.from(`opencode:${record.password}`).toString("base64"), "content-type": "application/json", "x-kuvo-route-version": "1" },
+    });
+    stop.abort();
+    return reply.status;
+  };
+  const refused = [];
+  for (const [method, route, name] of takesPlace) {
+    for (const folder of ["C:\\Users\\Some One\\project", "\\\\server\\share\\project", "D:\\Équipe + co\\a b"]) {
+      const status = await ask(method, `${route}?${name}=${encodeURIComponent(folder)}`);
+      if (status === 403 || status >= 500) refused.push(`${status} ${method} ${route} ${folder}`);
+    }
+    const out = await ask(method, `${route}?${name}=${encodeURIComponent("C:\\work\\..\\elsewhere")}`);
+    assert.equal(out, route === "kuvo/sessions/page" ? 400 : 403, route);
+  }
+  assert.deepEqual(refused, []);
+  // Asked of a computer without the route, a folder still says the route isn't there.
+  assert.equal((await ask("GET", "kuvo/not-a-route?folder=" + encodeURIComponent("C:\\work"))), 404);
+  assert.equal((await ask("GET", "kuvo/not-a-route?folder=" + encodeURIComponent("/work"))), 404);
+});
+
 // A real repository per scenario. The caller can set a private shell or PATH before starting.
 async function repository(t, name, configure = () => ({})) {
   const { computer } = await bench(t);

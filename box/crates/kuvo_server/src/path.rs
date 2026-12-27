@@ -1,3 +1,4 @@
+use kuvo_protocol::PathValue;
 use percent_encoding::percent_decode_str;
 
 fn decode(raw: &str, allow_backslashes: bool) -> Option<String> {
@@ -41,20 +42,30 @@ fn ascii(part: &str) -> String {
     part.chars().filter(char::is_ascii).collect()
 }
 
-/// The query values that name a folder on this computer, by route.
-const FOLDER_PATHS: &[(&str, &str)] = &[
-    ("kuvo/folders", "path"),
-    ("kuvo/folders/tree", "path"),
-    ("kuvo/files/find", "directory"),
-    ("kuvo/git/files", "directory"),
-    ("kuvo/git/files/events", "directory"),
-    ("kuvo/models/offered", "folder"),
-    ("kuvo/projects", "directory"),
-    ("kuvo/projects/remove", "directory"),
-    ("kuvo/worktrees/where", "directory"),
-];
+/// A folder or file by its full path, on any system: `/work`, `C:\work`, `C:/work`, `\\server\share`.
+#[cfg(debug_assertions)]
+fn full_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    value.len() > 1 && value.starts_with('/')
+        || value.starts_with(r"\\")
+        || bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
+}
 
-pub(crate) fn canonical(path: &str) -> Option<String> {
+/// The first value of a request's query that holds a full path its route doesn't declare. Such a
+/// route works on a Mac and refuses every folder on Windows, so a developer build refuses it
+/// everywhere. (What a person typed to find something isn't a folder the route takes.)
+#[cfg(debug_assertions)]
+pub(crate) fn undeclared(path: &str, declared: impl Fn(&str) -> bool) -> Option<String> {
+    let (_, query) = path.split_once('?')?;
+    form_urlencoded::parse(query.as_bytes())
+        .find(|(name, value)| !matches!(&**name, "q" | "find") && full_path(value) && !declared(name))
+        .map(|(name, _)| name.into_owned())
+}
+
+/// A request's address with one spelling for each path, or none for one that's refused. `names` is
+/// what a query value of this route names, as the route declares it (`Route::paths`): only such a
+/// value may hold a backslash.
+pub(crate) fn canonical(path: &str, names: impl Fn(&str, &str) -> Option<PathValue>) -> Option<String> {
     if path.contains('#') || path.starts_with(' ') || path.ends_with(' ') {
         return None;
     }
@@ -67,30 +78,30 @@ pub(crate) fn canonical(path: &str) -> Option<String> {
         }
         result.push(encode(&part, b"'$&+,;=:@"));
     }
-    let mut path = result.join("/");
-    let route = path.clone();
+    let route = result.join("/");
+    let mut path = route.clone();
     for (index, raw) in query.split('&').filter(|raw| !raw.is_empty()).enumerate() {
         path.push(if index == 0 { '?' } else { '&' });
-        let mut folder = false;
-        let mut project_key = false;
-        for (index, raw) in raw.splitn(2, '=').enumerate() {
-            let folder_value = index == 1 && folder;
-            let project_value = index == 1 && project_key;
-            let part = decode(&raw.replace('+', " "), folder_value || project_value)?;
-            // A folder may be a Windows path: `..` between either separator is still refused.
-            let separators: &[char] = if folder_value { &['/', '\\'] } else { &['/'] };
-            if !project_value && part.split(separators).any(|piece| ascii(piece) == "..") {
-                return None;
-            }
-            if index == 1 {
-                path.push('=');
-            } else {
-                // The project page validates this inventory key itself.
-                project_key = route == "kuvo/sessions/page" && part == "project";
-                folder = FOLDER_PATHS.contains(&(route.as_str(), part.as_str()));
-            }
-            path.push_str(&encode(&part, b"$,;:@/?"));
+        let (name, value) = raw.split_once('=').map_or((raw, None), |(name, value)| (name, Some(value)));
+        let name = decode(&name.replace('+', " "), false)?;
+        if steps_back(&name) {
+            return None;
         }
+        path.push_str(&encode(&name, b"$,;:@/?"));
+        let Some(value) = value else { continue };
+        let value = decode(&value.replace('+', " "), true)?;
+        // (Looked up only where it matters: most requests name no folder.)
+        let named = if value.contains('\\') || steps_back(&value) { names(&route, &name) } else { None };
+        if value.contains('\\') && named.is_none() || steps_back(&value) && named != Some(PathValue::ProjectKey) {
+            return None;
+        }
+        path.push('=');
+        path.push_str(&encode(&value, b"$,;:@/?"));
     }
     Some(path)
+}
+
+/// Whether a value has `..` between separators, a Windows path's included.
+fn steps_back(value: &str) -> bool {
+    value.split(['/', '\\']).any(|piece| ascii(piece) == "..")
 }
