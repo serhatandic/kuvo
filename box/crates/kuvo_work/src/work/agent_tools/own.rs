@@ -244,12 +244,15 @@ impl Work {
             .or(args.get("job"))
             .and_then(Value::as_str);
         let details = args.get("details").and_then(Value::as_str);
+        let mut change = Map::from_iter([("bot".into(), json!(bot.id))]);
+        for key in ["changed", "why"] {
+            if let Some(value) = args.get(key) { change.insert(key.into(), value.clone()); }
+        }
         if args.contains_key("passage") || args.contains_key("add") {
             if clear || details.is_some() {
                 return refused("Give one of these: a line to add, a passage and its replacement, or the whole job.");
             }
-            let mut change = Map::from_iter([("bot".into(), json!(bot.id))]);
-            for (field, given) in [("add", args.get("add")), ("passage", args.get("passage")), ("replacement", args.get("replacement")), ("changed", args.get("changed")), ("summary", args.get("summary").or(args.get("job")))] {
+            for (field, given) in [("add", args.get("add")), ("passage", args.get("passage")), ("replacement", args.get("replacement")), ("summary", args.get("summary").or(args.get("job")))] {
                 if let Some(given) = given { change.insert(field.into(), given.clone()); }
             }
             return self.bot_change_tool(caller, &change).await;
@@ -265,8 +268,7 @@ impl Work {
                 );
             }
         };
-        let mut change = Map::from_iter([("bot".into(), json!(bot.id)), ("job".into(), job)]);
-        if let Some(changed) = args.get("changed") { change.insert("changed".into(), changed.clone()); }
+        change.insert("job".into(), job);
         self.bot_change_tool(caller, &change).await
     }
 }

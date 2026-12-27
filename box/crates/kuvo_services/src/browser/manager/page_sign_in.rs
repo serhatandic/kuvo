@@ -199,7 +199,11 @@ pub(super) async fn sign_in(
             return Ok(text(problem, false));
         }
     }
+    let why = args["why"].as_str().and_then(kuvo_engine::ask_reason);
     let mut request = json!({"origin":address,"purpose":"sign-in"});
+    if let Some(why) = &why {
+        request["why"] = json!(why);
+    }
     if let Some(item) = args["item"].as_str() {
         request["item"] = json!(item);
     }
@@ -208,7 +212,16 @@ pub(super) async fn sign_in(
     let answer=match vault {
         Some((200,vault))=>{kept_name=vault["item"]["name"].as_str().map(str::to_owned);json!({"type":"signIn","username":vault["username"],"password":vault["values"]["password"]})},
         Some((status,error)) if status==403||status==409||(args["item"].is_string()&&status!=423)=>{let said=error["message"].as_str().unwrap_or("The vault didn't fill that.");return Ok(text(said,status!=403&&!crate::vault::asked_and_open(said)))},
-        _=>ctx.ask_user(json!({"kind":"signIn","host":host,"origin":url::Url::parse(&address).ok().map(|url| url.origin().ascii_serialization()),"username":username.is_some(),"password":password.is_some()})).await?,
+        _ => {
+            let mut ask = json!({
+                "kind":"signIn", "host":host, "username":username.is_some(), "password":password.is_some(),
+                "origin":url::Url::parse(&address).ok().map(|url| url.origin().ascii_serialization()),
+            });
+            if let Some(why) = why {
+                ask["prompt"] = json!(why);
+            }
+            ctx.ask_user(ask).await?
+        }
     };
     if answer["type"] != "signIn" {
         return Ok(text(no_answer(&answer, "sign in"), false));

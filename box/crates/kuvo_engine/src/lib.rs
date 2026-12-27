@@ -118,6 +118,7 @@ pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
 pub use delivery::files::BringsFiles;
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
+pub use asks::ask_reason;
 pub use external_asks::{
     ProposalPress, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,

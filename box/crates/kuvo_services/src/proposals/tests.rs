@@ -153,6 +153,23 @@ fn saw(card: &Value) -> Value {
     json!({ "version": card["proposal"]["version"] })
 }
 
+#[tokio::test]
+async fn a_proposals_reason_is_only_for_the_person_and_kept_short() {
+    let desk = Desk::new();
+    let mut draft = Desk::draft("Bread");
+    draft.reason = Some(format!("  Pick\n up  {}", "é".repeat(5000)));
+    desk.proposals.propose(Desk::asker(), draft).await.unwrap();
+    let card = desk.cards().await.remove(0);
+    let why = card["shown"]["why"].as_str().unwrap();
+    assert_eq!(why.chars().count(), 200);
+    assert!(why.starts_with("Pick up ") && why.ends_with('…'));
+    assert_eq!(card["proposal"]["reason"], why);
+    assert_eq!(card["shown"]["line"], "A note");
+    assert_eq!(desk.open().payload, json!({"note":"Bread"}));
+    desk.propose("Milk").await;
+    assert!(desk.cards().await[0]["shown"].get("why").is_none());
+}
+
 /// Nothing is saved until the person says so, and what's saved is the text as they left it.
 #[tokio::test]
 async fn saved_as_the_person_left_it() {
