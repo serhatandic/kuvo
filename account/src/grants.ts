@@ -14,7 +14,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { salesOpen } from "./owner-settings.ts";
 import type { Billing, PlanId } from "./plans.ts";
-import { createHold, endSandbox, recordSale, requestErase, type HoldView, type Resume } from "./sales.ts";
+import { createHold, endSandbox, recordSale, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -139,10 +139,10 @@ export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Bill
 /**
  * Ends a grant and every sandbox made from it, as a plan ends: the subscription is cancelled now,
  * the sandbox stops being live (its units free up), and the rental broker stops the machine, keeps
- * it for the export window with the usual mails, then deletes it. `erase` deletes it at the
- * next minute instead (the owner's acceptance run needn't wait for the window); it can follow a revoke.
+ * it for the export window with the usual mails, then deletes it. Older clients can still
+ * send `erase`, but cannot shorten the export window.
  */
-export async function revokeGrant(deps: Deps, id: string, erase = false): Promise<GrantView> {
+export async function revokeGrant(deps: Deps, id: string, _erase = false): Promise<GrantView> {
   const now = deps.clock.now();
   const freed = deps.db.transaction(() => {
     const row = deps.db.get<GrantRow>("SELECT * FROM grants WHERE id = ?1", id);
@@ -156,8 +156,6 @@ export async function revokeGrant(deps: Deps, id: string, erase = false): Promis
     let freed = false;
     for (const sandbox of deps.db.all<{ id: string }>("SELECT s.id FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE h.grant_id = ?1", id)) {
       if (endSandbox(deps, sandbox.id, "plan_ended")) freed = true;
-      // Asked to: skip the rest of the export window (as a full refund does) and delete at once.
-      if (erase) requestErase(deps, sandbox.id);
     }
     return freed;
   });

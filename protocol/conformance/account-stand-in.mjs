@@ -33,6 +33,7 @@ export async function accountStandIn(t, rental = undefined) {
     const rented = rental?.answer?.(req.method, req.url, body);
     if (rented) return reply(200, rented);
     if (rental && route === "GET /v1/rentals/sbx_export") return reply(200, rental.view());
+    if (rental && route === "GET /v1/rentals/sbx_export/export?format=chunks-v2") return reply(200, { ...rental.manifest(), format: "chunks-v2" });
     if (rental && route === "GET /v1/rentals/sbx_export/export?format=chunks-v1") return reply(200, rental.manifest());
     if (route === "GET /v1/me") return reply(200,{account,sessionId:"session-1"});
     if (route === "GET /v1/sessions") return reply(200,{sessions:[{id:"session-1", label:"Kuvo",createdAt:end,lastUsedAt:end,current:true}]});

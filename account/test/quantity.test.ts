@@ -2,7 +2,7 @@
 // bills one subscription for that many, and it makes that many sandboxes and rentals.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { admin, boat, call, creem, db, deliver, freshIp, minuteJob, overview, pay, setCapacity, signIn, useService } from "./http.ts";
+import { admin, boat, call, creem, endPeriod, db, deliver, freshIp, minuteJob, overview, pay, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -40,7 +40,7 @@ it("three of a plan in one checkout: one subscription, three sandboxes, three re
   await deliver(creem().setStatus(subscriptionId, "active"));
   assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes")?.n, 3);
 
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   const ended = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].sandboxes;
   assert.deepEqual(ended.map((s: any) => s.state), ["ended", "ended", "ended"]);
   assert.equal((await overview()).liveUnits, 0);
