@@ -275,12 +275,21 @@ impl Chat {
         let data = self.data.read(cx);
         let way = self.way_on(d, view).filter(|_| data.fresh());
         let quiet = data.waits(d).is_none() && d.summary.attention.is_none();
+        let said = data.status(d, cx);
+        // Where a member stopped at a sign-in, its words lead to that member's chat, which asks for it.
+        let said = match d.summary.open.as_ref().filter(|_| data.fresh() && d.summary.attention.is_some()) {
+            Some(open) => {
+                let (chat, session) = (view.clone(), open.session.clone());
+                div().id("group-chat-status-opens").debug_selector(|| "group-chat-status-opens".into()).cursor_pointer().on_click(move |_, _, cx| chat.update(cx, |_, cx| cx.emit(Event::Session(session.clone())))).child(said).into_any_element()
+            }
+            None => said,
+        };
         // (In a narrow window the way on goes under the words, in line with them.)
         line()
             .group(GROUP)
             .w_full()
             .when(!quiet, |v| v.flex_wrap())
-            .child(div().when(quiet, |v| v.flex_1()).when(!quiet, |v| v.flex_auto()).min_w_0().child(data.status(d, cx)))
+            .child(div().when(quiet, |v| v.flex_1()).when(!quiet, |v| v.flex_auto()).min_w_0().child(said))
             .children(way.map(|way| div().flex_none().when(!quiet, |v| v.pl(WORDS)).when(quiet, |v| v.invisible().group_hover(GROUP, |v| v.visible())).child(way)))
             .into_any_element()
     }
