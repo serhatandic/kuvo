@@ -370,7 +370,8 @@ impl SetupHandle {
     pub async fn rental_revoke(&self, peer: [u8; 32], expected: &str) -> Result<bool, Error> {
         if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }
         let key = encode(&peer);
-        let request = Unlink::wiping(false);
+        // (Nobody decides about files here, and the provider erases it either way.)
+        let request = Unlink::wiping(false).whatever_it_has();
         if let Some(answer) = self.unlink_main(&key, &request, Submitter::Computer).await.map_err(|_| Error::Conflict)? {
             return Ok(answer.status == 200 || answer.status == 202);
         }

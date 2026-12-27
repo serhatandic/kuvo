@@ -408,13 +408,23 @@ struct Merge<'a> {
 
 /// What names one attachment of an item, whatever the item calls it since: a second one of its name
 /// gets another as two copies meet.
-fn file_id(file: &Value) -> String {
+pub(in crate::queue) fn file_id(file: &Value) -> String {
     let named = if file["named"].is_string() { &file["named"] } else { &file["name"] };
     match (&file["anchor"], &file["sha256"]) {
         (anchor @ Value::String(_), _) => check(anchor),
         (_, digest @ Value::String(_)) => check(&json!([digest, file["at"]])),
         _ => check(&json!([named, file["size"], file["at"]])),
     }
+}
+
+/// Whether any attachment was taken off this item, and whether this one was.
+pub(in crate::queue) fn files_taken(item: &Value) -> bool {
+    item[CLOCK].as_object().is_some_and(|map| map.keys().any(|key| key.starts_with("f:")))
+}
+
+pub(in crate::queue) fn file_taken(item: &Value, file: &Value) -> bool {
+    let id = file_id(file);
+    item[CLOCK][format!("f:{id}")].is_array() && !store::array(item.get("files")).iter().any(|file| file_id(file) == id)
 }
 
 /// The attachments of both, without those that either took away (`gone`): each is a file someone put

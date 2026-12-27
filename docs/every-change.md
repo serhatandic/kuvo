@@ -21,6 +21,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.
 - A file on a Work Queue item opens after another computer became the main one: Kuvo gets it from the computer that has it. If that one is off, Kuvo says which.
+- After another computer becomes the main one, the files of Work Queue items that aren’t done come along by themselves. Nothing comes twice.
+- Removing a computer no longer loses files of Work Queue items that only it had: they’re copied to your main computer first. If it’s off, Kuvo says how many files may be only there and on which items, and you decide.
+- A file taken off a Work Queue item goes from every computer that had it. Before, one could keep it, and later call a new file of that name “spec 2.txt”.
 - If two computers each added a file with the same name to a Work Queue item, both stay, and each opens as the right one.
 - The files of a permanently deleted Work Queue item go from every computer, also from one that was the main computer before.
 - An item deleted on beta 104 no longer comes back because an older copy of it was edited.

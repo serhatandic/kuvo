@@ -3,14 +3,15 @@
 // counts what each computer sends to which, and the scripted Antigravity. With
 // KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, also with a computer on that release.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { boxBinary, until } from "./adapter.mjs";
+import { boxBinary, until, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -487,6 +488,35 @@ test("a restored main gets a permanent deletion back even after it forgot the st
   assert.equal(returns.length, 2);
   assert.ok(returns.every(row => row.bytes < 300));
   assert.equal(savedFence(main, "deleted", old.id).title, undefined);
+});
+
+test("a removed computer on beta 104 gives its files whole, and one too large for it is said", {
+  timeout: 180000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
+}, async t => {
+  const files = [3_000_000, 5_000_000].map(size => randomBytes(size));
+  const items = files.map((bytes, n) => item(n + 1, { status: "done", sessions: [], files: [{ name: "film.bin", size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("base64url"), type: "application/octet-stream", at: 1 }] }));
+  const { boxes, ask, runs, keys, start, logs } = await setUp(t, items);
+  await runs.Lab.stop();
+  goBack(boxes.Lab, boxes.Studio);
+  const file = (box, n) => path.join(root(box), "files", items[n].id, "film.bin");
+  for (const [n, bytes] of files.entries()) write(file(boxes.Lab, n), bytes);
+  await start("Lab", beta104);
+  const row = async () => (await ask.Studio("GET", "kuvo/computers")).json.computers.find(row => row.key === keys.Lab);
+  await until(async () => (await row())?.reach === "connected", logs, 30000, 100);
+  const remove = () => ask.Studio("POST", `kuvo/computers/${keys.Lab}/unlink`, {}, { "x-kuvo-from": "mac" }, 60000);
+  const first = await remove();
+  assert.equal(first.json?.removal?.state, "handing-over", first.text);
+  await until(async () => (await row()).detail, logs, 60000, 100);
+  assert.equal((await row()).detail, "Lab wasn’t removed. A file of a Work Queue item (#2) may be only on Lab. Remove Lab again to decide.");
+  assert.ok(readFileSync(file(boxes.Studio, 0)).equals(files[0]));
+  // (Nobody was there to hear it: the next one who asks does, and only then decides.)
+  const told = await remove();
+  assert.equal(told.status, 409, told.text);
+  assert.match(told.json.message, /^A file of a Work Queue item \(#2\) may be only on Lab\. It couldn’t be copied from there/);
+  assert.ok((await row()), "Lab was removed without a word");
+  const again = await remove();
+  assert.equal(again.json?.removal?.state, "unlinked", again.text);
 });
 
 test("a beta 104 member keeps permanent removals when it opens on the next version", {

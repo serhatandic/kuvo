@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{File, Metadata, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
 };
 
@@ -80,6 +80,30 @@ fn find(store: &Store, item: &str, entry: &Value, limit: u64) -> Result<(String,
 /// What the file of `entry` is called on this computer, if it's here.
 pub(super) fn called(store: &Store, item: &str, entry: &Value) -> Option<String> {
     find(store, item, entry, staging::MOST_FILE).ok().map(|(name, _)| name)
+}
+
+/// The same file, whole.
+pub(super) fn bytes(store: &Store, item: &str, entry: &Value) -> Option<Vec<u8>> {
+    find(store, item, entry, staging::MOST_FILE).ok().map(|(_, bytes)| bytes)
+}
+
+/// Whether a file of its name and size is here, without a look into it.
+pub(super) fn stands(store: &Store, item: &str, entry: &Value) -> bool {
+    [&entry["named"], &entry["name"]].into_iter().filter_map(Value::as_str)
+        .filter_map(|name| open_saved(store, item, name)?.metadata().ok())
+        .any(|file| entry["size"].as_f64() == Some(file.len() as f64))
+}
+
+/// At most `most` bytes from `from` of the file called `name` here, while it has this size.
+pub(super) fn part(store: &Store, item: &str, name: &str, size: u64, from: u64, most: usize) -> Option<Vec<u8>> {
+    let mut file = open_saved(store, item, name)?;
+    if file.metadata().ok()?.len() != size {
+        return None;
+    }
+    file.seek(io::SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(most as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// Keeps a file another computer had. Where its name is another file's here, it's called by its

@@ -57,11 +57,13 @@ pub(super) fn add_beside(shape: &mut Shape, beside: &str, extra: &Field) -> usiz
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // A settings row's action may open a sheet of the client's (`sheet`: `remove-kuvo`, on a
     // computer's Advanced tab), wherever an action may copy text; and a computer that's away is
-    // offered only Unlink Now, in its lister's words (`removal.away`, beside `handOver`). Changed
+    // offered only Unlink Now, in its lister's words (`removal.away`, beside `handOver`; `files`: how many files they say
+    // would be lost, sent back with the removal so the person isn't asked twice). Changed
     // in place, so the schema's union labels stay.
     let sheet: Field = field("sheet", serde_json::json!("string"))?;
     let away: Field = field("away", serde_json::json!({"object": {
-        "title": "string", "line": "string", "note": "string", "button": "string"
+        "title": "string", "line": "string", "note": "string", "button": "string",
+        "files?": "number"
     }}))?;
     let (mut sheets, mut aways) = (0, 0);
     for route in &mut answers.routes {

@@ -261,6 +261,7 @@ pub(super) fn register(
 
 pub struct Runtime {
     task: tokio::task::JoinHandle<()>,
+    bringing: tokio::task::JoinHandle<()>,
     pub(super) link: session_links::StartLink,
     pub(super) edits: Arc<dyn kuvo_setup::RecordEdits>,
     pub(super) archives: Arc<
@@ -280,6 +281,7 @@ pub struct Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.task.abort();
+        self.bringing.abort();
     }
 }
 
@@ -332,6 +334,7 @@ impl Writer {
         let marketplace = self.marketplace.clone();
         let library = self.library.clone();
         let library_forward = super::acts::LibraryForward(self.forward.clone());
+        let bringing = tokio::spawn(self.reads.bringing.clone().run());
         let task = tokio::spawn(async move {
             let mut exchange = Exchange::default();
             let mut setup = self.setup.clone();
@@ -441,6 +444,7 @@ impl Writer {
         });
         Runtime {
             task,
+            bringing,
             link,
             edits,
             archives,

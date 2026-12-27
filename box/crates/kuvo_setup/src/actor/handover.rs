@@ -174,6 +174,8 @@ impl Owner {
                         epoch: position.epoch,
                         key: from.to_owned(),
                         wipe,
+                        operation: None,
+                        files: None,
                     };
                     next.extra.insert(UNLINK_AFTER.into(), json!(intent));
                     self.commit(next).await?;
@@ -534,6 +536,12 @@ pub(super) struct UnlinkAfterHandover {
     pub epoch: u64,
     pub key: String,
     pub wipe: bool,
+    /// The removal asked for here, where files only that computer has come first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// How many files the person was told would be lost with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u64>,
 }
 
 /// The unlink a handover asks for: whether the old main is wiped.
@@ -548,14 +556,7 @@ impl Owner {
     /// The old main's unlink, once this computer leads at the next epoch; dropped once the setup
     /// moves on otherwise (TypeScript `unlinkPreviousMain`).
     pub(super) async fn unlink_previous_main(&mut self) -> Result<(), Error> {
-        let Some(intent) = self
-            .link
-            .extra
-            .get(UNLINK_AFTER)
-            .and_then(|value| serde_json::from_value::<UnlinkAfterHandover>(value.clone()).ok())
-        else {
-            return Ok(());
-        };
+        let Some(intent) = self.unlink_after() else { return Ok(()) };
         let setup = self.link.setup()?.clone();
         let same = setup.position.id == intent.setup;
         // (Another main with that number isn't the one that asked for it.)
@@ -566,9 +567,14 @@ impl Owner {
             if self.can_write().is_err() {
                 return Ok(());
             }
-            let done = self
-                .unlink_computer(intent.key, super::Unlink::wiping(intent.wipe), edits::Submitter::Computer)
-                .await?;
+            let done = match self.still_here(&intent.key)? {
+                true => self.unlink_computer(intent.key.clone(), intent.request(), edits::Submitter::Computer).await?,
+                false => super::Response::ok(Value::Null),
+            };
+            // (What only it has is on its way here, or can't come and was said.)
+            if done.value["removal"]["state"] == "handing-over" {
+                return Ok(());
+            }
             if done.status >= 300 && done.status != 404 {
                 return Ok(());
             }
