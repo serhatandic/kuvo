@@ -1,6 +1,6 @@
 # What Kuvo keeps
 
-Every kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_KEPT_PAGE=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).
+Every kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_TEST_WRITE_KEPT=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).
 
 Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size.
 
@@ -9,6 +9,17 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `folder-version.json` | whole | 4 KB | Kuvo's folder: there's one |
 | `active-release` | whole | 16 KB | Kuvo's folder: there's one |
 | `box.json` | whole | 256 KB | Kuvo's folder: there's one |
+| `boxes.json` | whole | 1 MB | The next install |
+| `.folder-upgrade.lock*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
+| `.folder-upgrade.lock*/*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
+| `bots.json` | whole | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `phone-link.json` | whole | 1 MB | Its saved computers are added or taken off |
+| `phone-link.json.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
+| `opencode-files/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
+| `engine/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
+| `chats/` | by others | — | The person's own |
+| `exports/` | by others | — | The person's own |
+| `ssh/` | by others | — | Kuvo is removed |
 | `updater/{state,runs}.json` | whole | 16 KB | Kuvo's folder: there's one |
 | `updater/` | by others | — | A newer updater has proved itself |
 | `machine-id` | whole | 1 KB | Kuvo's folder: there's one |
@@ -76,6 +87,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `artifacts/{settings,citations-v1}.json` | whole | 2 MB | Its conversation is deleted |
 | `artifacts/citations-changes-v1.jsonl` | by lines | 256 KB | It's folded into its file |
 | `artifacts/restore-intent.json` | whole | 256 KB | It's restored |
+| `artifacts/{log,log.brought}/*.jsonl` | one each | 64 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `artifacts/index-v1.sqlite` | by rows | — | An earlier version's: it's taken in, or removed once an update from it is over |
 | `artifacts/key` | one each | 1 KB | Kuvo's folder: there's one |
 | `artifacts/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `artifacts/copies/` | by others | — | 30 days after the file is gone, unless something still names it |
@@ -83,7 +96,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `library/backfill.json` | whole | 4 KB | Kuvo's folder: there's one |
 | `library/peers/**` | one each | 4 MB | The computer is removed |
 | `library/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
-| `library/{images,previews}/` | by others | — | Its Library item is removed |
+| `library/{images,previews,thumbnails}/` | by others | — | Its Library item is removed |
 | `bots/deleted.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `bots/kit.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `bots/personalities.json` | whole | 256 KB | Kuvo's folder: there's one |
@@ -111,6 +124,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/settings-*.db` | by rows | — | The next start with a whole one |
 | `box/vault/vault.db` | by rows | — | Kuvo's folder: there's one |
 | `box/project-starts.json` | whole | 4 KB | Kuvo's folder: there's one |
+| `box/kind` | whole | 1 KB | Kuvo's folder: there's one |
+| `box/keychain.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `box/vault/activity.jsonl` | by lines | 1 MB | Its oldest half goes |
 | `box/vault/lists/*.db` | by rows | — | Its list is over |
 | `box/vault/**` | one each | 4 MB | Its item is deleted |
@@ -373,6 +388,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `artifacts/artifacts.db` | `version` | Its file's row goes |
 | `artifacts/artifacts.db` | `scope` | Its file's row goes |
 | `artifacts/artifacts.db` | `*` | Its file's row goes |
+| `artifacts/index-v1.sqlite` | `*` | An earlier version's: it's taken in, or removed once an update from it is over |
 | `group_chats/group_chats-1.sqlite` | `chats` | The group chat is deleted |
 | `group_chats/group_chats-1.sqlite` | `rows` | The group chat is deleted |
 | `group_chats/group_chats-1.sqlite` | `mail` | It's delivered, or can't be any more |
