@@ -192,7 +192,7 @@ it("a refund whose answer is lost (a 5xx or a timeout) is never asked for again:
   assert.equal(creem().refundsAsked().length, 1);
 });
 
-it("a paid rental with nothing to refund tells the admin what Creem listed", async () => {
+it("a missing payment amount leaves the refund open", async () => {
   await setCapacity(2);
   const rental = await bound("noamount@example.com");
   // Creem lists its payment without an amount (or its list lags): nothing is chosen to refund.
@@ -200,12 +200,12 @@ it("a paid rental with nothing to refund tells the admin what Creem listed", asy
   boat().refuseCreates = forbidden;
   await minute();
   assert.equal(creem().refundsAsked().length, 0);
-  assert.equal(refundRow(rental.sandboxId).refund, "nothing");
-  assert.equal((await rental.sandbox()).refunded, undefined, "never said refunded");
-  const told = mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: A sandbox that couldn't be made had nothing to refund");
-  assert.equal(told.length, 1);
-  assert.match(told[0]!.text, new RegExp(`Sandbox ${rental.sandboxId} .*Creem listed 1 payment for its subscription \\(1 paid with no amount\\)`));
-  assert.match(told[0]!.text, /If nothing was paid, there's nothing to do/);
+  assert.equal(refundRow(rental.sandboxId).refund, "due");
+  assert.equal((await rental.sandbox()).refunded, undefined);
+  for (const payment of creem().payments.values()) payment.amount_paid = 1210;
+  clock.advance(10 * MINUTE);
+  await minute();
+  assert.equal(creem().refundsAsked().length, 1);
 });
 
 it("a pending charge at cancellation is refunded once it settles, even after a restart", async () => {
@@ -310,4 +310,26 @@ it("an empty payment list is retried across restart and the delayed charge is re
   await minute();
   assert.equal(creem().refundsAsked().length, 1);
   assert.equal(refundRow(r.sandboxId).refund, "done");
+});
+
+it("declined alone never settles a refund, alerts once and finds the delayed charge", async () => {
+  await setCapacity(1);
+  const r = await bound("partial@example.com");
+  const [id, paid] = [...creem().payments][0]!;
+  creem().payments.clear();
+  creem().payments.set("declined",{...paid,id:"declined",status:"declined",amount_paid:0});
+  boat().refuseCreates=forbidden;
+  for(let day=0;day<=16;day++){
+    if(day===8 || day===15) await restart();
+    await minute();
+    assert.equal(refundRow(r.sandboxId).refund,"due");
+    assert.equal(refundRow(r.sandboxId).refund_payments,null);
+    assert.equal(mail.to(ADMIN_EMAIL).filter(m=>m.subject.includes("14 days") && m.text.includes(r.sandboxId)).length,day>=14?1:0);
+    clock.advance(DAY);
+  }
+  creem().payments.set(id,paid);
+  await minute();
+  await minute();
+  assert.deepEqual(creem().refundsAsked(),[id]);
+  assert.equal(refundRow(r.sandboxId).refund,"done");
 });

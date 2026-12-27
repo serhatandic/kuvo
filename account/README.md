@@ -244,16 +244,15 @@ Installed boxes read these answers and drop fields they don't know, so add field
   join end the same way, without a pause. A paid one is refunded by itself (`src/refunds.ts`): its
   subscription is cancelled at once at Creem (so it never renews), then each payment for a period
   it never ran in is refunded (`POST /v1/refunds`, whole payments only), chosen once and kept on the
-  rental, including charges still pending at cancellation. Kuvo checks the amount and period
-  when those settle. An unconfirmed cancellation alerts the admin to stop renewal and blocks
+  rental. An incomplete list, pending charge or lone decline keeps the selection open.
+  The service retries and alerts the admin once after 14 days without a settled charge. An unconfirmed cancellation alerts the admin to stop renewal and blocks
   refunds until cancellation is confirmed. Kuvo reads each payment before requesting a refund
   and never asks twice while Creem has it on its way. Its owner's
   app says the payment was refunded only once Creem confirms it. A refund Creem won't make is tried
   again (10 minutes, doubling, at most 6 hours) and alerts the admin (`refund_failed`); fix it in
   Creem's dashboard and the next try sees it. Each payment is kept as asked before Creem is asked,
   so an answer lost to a timeout or a 5xx is never asked again: the admin is alerted, and the next
-  reads confirm it (only a plain no, failed, canceled or a 4xx, is asked again). Nothing refunded
-  for a paid rental also alerts the admin, with what Creem listed. A refunded rental is never made again: fixed, its owner
+  reads confirm it (only a plain no, failed, canceled or a 4xx, is asked again). A refunded rental is never made again: fixed, its owner
   buys again. A grant isn't refunded, and a restart of the service tries it (and any other failed
   rental not refunded) again from a fresh claim: fix the cause (usually the key's scopes, or a
   setting), restart, then end the provider's pause. One whose subscription bills other sandboxes
