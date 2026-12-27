@@ -218,6 +218,14 @@ impl Flight {
         }
     }
 
+    pub(super) fn resume(&mut self, received: u64) {
+        if received <= u64::from(self.count) {
+            for index in 0..received as u32 {
+                self.acknowledge(index);
+            }
+        }
+    }
+
     pub fn due(&mut self, now: Instant) -> impl Iterator<Item = u32> + '_ {
         let before = self.flying.len();
         self.flying
@@ -322,6 +330,11 @@ impl IncomingBundle {
         })
     }
 
+    /// A hole ends the prefix. Never infer a position from the number of parts.
+    pub(super) fn prefix(&self) -> u32 {
+        (0..self.size.count()).find(|i| !self.got.contains(i)).unwrap_or(self.size.count())
+    }
+
     pub fn receive(&mut self, part: &Part) -> io::Result<()> {
         let (offset, length) = self.size.offset_and_size(part.index)?;
         if part.count != self.size.count() || part.encoded.len() > 40_000 {
@@ -371,6 +384,19 @@ fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[test]
+    fn a_restart_receipt_is_constant_size_even_after_a_gigabyte() {
+        let size = BundleSize::new(MAX_BUNDLE_BYTES, &encode(&[0; 32])).unwrap();
+        let mut flight = Flight::new(&size);
+        flight.resume(u64::MAX);
+        assert_eq!(flight.acknowledged(), 0);
+        let received = size.count() - 1;
+        flight.resume(received.into());
+        assert_eq!(flight.due(Instant::now()).collect::<Vec<_>>(), [received]);
+        let bytes = serde_json::to_vec(&json!({"received":received})).unwrap();
+        assert_eq!(bytes.len() - 1, 17); // the added field, including a comma
+    }
 
     #[test]
     fn only_missing_parts_have_a_retry_deadline() {

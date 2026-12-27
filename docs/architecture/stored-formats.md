@@ -714,6 +714,12 @@ Daily backups and paired restores are retired. Keep the checks for removals alre
 
 ### Publishing a moved conversation
 
+The source journal's optional `progressAt` dates its latest saved part count.
+It bounds a restart's wait. A repeated offer can get `ready.received`, the
+number of contiguous parts kept from zero. Older senders ignore it, and a
+receiver that omits it gets the whole bundle. The hash and generation still
+have to match before either side can switch.
+
 The source journal binds the transcript digest to the generation and hash before offering a bundle. A change to its conversation family is saved before settling the new family. The destination saves the family and attachment names before installing anything. With no attachments this can be the save that claims the wake folder. Native placement has its own undo journal, so the digest of a placed chat is saved with its arrival before acknowledging it.
 
 The portable transcript is an array. A verified empty array needs no transcript file, just as for a new conversation. For other arrays, `session_store/carry.rs` builds the database in a private directory under the claimed destination. Only this disposable database skips intermediate flushes. The source, received bundle, placement journal and waiting messages keep their usual guarantees. The writer closes the database with no rows left in a side file, then a new reader compares every row in order, including retained pictures. Reusing an existing picture requires matching bytes and sealing its name. Otherwise the original stays inline.
