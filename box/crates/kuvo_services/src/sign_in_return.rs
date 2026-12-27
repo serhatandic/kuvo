@@ -57,9 +57,21 @@ fn on_this_computer(url: &url::Url) -> bool {
     }
 }
 
+/// An agent can listen on either loopback even when the computer lists only one for localhost.
+/// Keep the URL (including Host and port) as given. Only the connection address varies.
+fn local_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(timeout);
+    #[cfg(any(target_os = "linux", windows))]
+    let builder = builder.resolve_to_addrs("localhost", &[
+        (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+        (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+    ]);
+    builder.build()
+}
+
 /// A sign-in page on this computer itself, followed here, through its own hops, to where it leads.
 pub async fn page_on_the_web(page: &str) -> Followed {
-    let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(Duration::from_secs(10)).build() else { return Followed::Unreached };
+    let Ok(client) = local_client(Duration::from_secs(10)) else { return Followed::Unreached };
     let Ok(mut at) = url::Url::parse(page) else { return Followed::OwnPage };
     for _ in 0..=HOPS {
         if !on_this_computer(&at) {
@@ -84,11 +96,7 @@ pub async fn load(url: &str, accepted: bool) -> Result<Value, Refusal> {
     let Some(url) = sign_in_return(url) else {
         return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn't an address a sign-in returns to on this computer."));
     };
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(15))
-        .build()
+    let client = local_client(Duration::from_secs(15))
         .map_err(|_| Refusal::new(StatusCode::BAD_GATEWAY, "Nothing on this computer took it. Start the sign-in again."))?;
     let response = client
         .get(&url)
@@ -175,9 +183,9 @@ mod tests {
     }
 
     /// A program's page on this computer, answering each path as given: (path, status, Location).
-    async fn program(answers: Vec<(&'static str, u16, Option<String>)>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    async fn program(host: &str, answers: Vec<(&'static str, u16, Option<String>)>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
@@ -200,7 +208,7 @@ mod tests {
     /// on the web it sends the browser to; one that is a page of its own leads to none (#5635).
     #[tokio::test]
     async fn a_page_on_this_computer_is_followed_to_the_page_on_the_web_it_leads_to() {
-        let (port, _, server) = program(vec![
+        let (port, _, server) = program("127.0.0.1", vec![
             ("/start", 302, Some("/authorize".into())),
             ("/authorize", 307, Some("https://idp.example.test/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcb&state=s".into())),
             ("/own", 200, None),
@@ -220,13 +228,28 @@ mod tests {
     /// answer.
     #[tokio::test]
     async fn a_return_that_hands_on_to_another_address_here_is_followed_there() {
-        let (port, asked, server) = program(vec![
+        let (port, asked, server) = program("127.0.0.1", vec![
             ("/cb", 302, Some("http://127.0.0.1:{port}/mcp/oauth/callback?code=k&state=s2".into())),
             ("/mcp/oauth/callback", 404, None),
         ]).await;
         assert_eq!(load(&format!("http://127.0.0.1:{port}/cb?code=c&state=s"), true).await.ok(), Some(json!({"status":302})));
         assert_eq!(*asked.lock().unwrap(), ["/cb?code=c&state=s", "/mcp/oauth/callback?code=k&state=s2"]);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn localhost_reaches_the_sign_in_program_on_either_loopback() {
+        for host in ["127.0.0.1", "::1"] {
+            let (port, asked, server) = program(host, vec![
+                ("/start", 302, Some("https://example.test/login".into())),
+                ("/callback", 200, None),
+            ]).await;
+            let here = format!("http://localhost:{port}");
+            assert_eq!(page_on_the_web(&format!("{here}/start")).await, Followed::Web("https://example.test/login".into()), "{host}");
+            assert_eq!(load(&format!("{here}/callback?code=c&state=s"), true).await.ok(), Some(json!({"status":200})), "{host}");
+            assert_eq!(*asked.lock().unwrap(), ["/start", "/callback?code=c&state=s"]);
+            server.abort();
+        }
     }
 
     #[test]

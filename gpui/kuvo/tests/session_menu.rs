@@ -163,7 +163,7 @@ fn the_archived_page_the_search_and_engine_archived_sessions_follow_the_boxs_act
     cx.simulate_input("risotto");
     cx.run_until_parked();
     assert!(bounds(cx, "search-said/ses_recipes").is_some());
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("Dark mode");
     cx.run_until_parked();
     assert!(bounds(cx, "search-sessions/ses_dark").is_some());
@@ -462,7 +462,7 @@ fn delete_confirm_shows_worktree_warning_refusals_and_returns_to_landing(cx: &mu
     cx.run_until_parked();
 
     // ⇧⌘⌫ opens Delete… confirm popover with the box's exact worktree & uncommitted changes words.
-    cx.simulate_keystrokes("cmd-shift-backspace");
+    cx.simulate_keystrokes("secondary-shift-backspace");
     cx.run_until_parked();
     assert!(bounds(cx, "confirm-delete-popover").is_some());
     let popover_anchor = workspace.read_with(cx, |workspace, _| {
@@ -508,7 +508,7 @@ fn delete_never_deletes_without_confirm_popover(cx: &mut TestAppContext) {
 
     // When the box gives confirm: None, ⇧⌘⌫ refuses to delete, opens no confirm popover with client wording,
     // and surfaces the box error instead.
-    cx.simulate_keystrokes("cmd-shift-backspace");
+    cx.simulate_keystrokes("secondary-shift-backspace");
     cx.run_until_parked();
     assert!(stand_in.seen_at("DELETE", "kuvo/sessions/ses_recipes").is_empty());
     assert!(bounds(cx, "confirm-delete-popover").is_none());
@@ -545,9 +545,11 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("Hello draft");
-    cx.simulate_keystrokes("cmd-r cmd-shift-backspace cmd-backspace");
+    cx.simulate_keystrokes("secondary-r secondary-shift-backspace secondary-backspace");
     cx.run_until_parked();
-    assert_eq!(field.read_with(cx, |f, _| f.text().to_owned()), "");
+    // Command-Backspace deletes to the start of the line. Ctrl-Backspace deletes one word.
+    let remaining = if cfg!(target_os = "macos") { "" } else { "Hello " };
+    assert_eq!(field.read_with(cx, |f, _| f.text().to_owned()), remaining);
     assert!(bounds(cx, "rename-popover").is_none());
     assert!(bounds(cx, "confirm-delete-popover").is_none());
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/archive").is_empty());
@@ -555,7 +557,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     // In the search: ⌘R and ⇧⌘⌫ are ignored there too.
     click(cx, "open-search");
     cx.simulate_input("test");
-    cx.simulate_keystrokes("cmd-r cmd-shift-backspace");
+    cx.simulate_keystrokes("secondary-r secondary-shift-backspace");
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_none());
     assert!(bounds(cx, "confirm-delete-popover").is_none());
@@ -578,14 +580,14 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     }
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |w, _| w.walked().map(str::to_owned)), Some("session-chat:ses_recipes".into()));
-    cx.simulate_keystrokes("cmd-backspace");
+    cx.simulate_keystrokes("secondary-backspace");
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/archive").len(), 1);
     assert_eq!(workspace.read_with(cx, |w, _| w.walked().map(str::to_owned)), None);
     assert_eq!(workspace.read_with(cx, |w, _| w.session_menu().hovered_row.clone()), None);
 
     // Pressing ⌘⌫ (or ⌘R / ⇧⌘⌫) again right after archiving the walked row acts on nothing.
-    cx.simulate_keystrokes("cmd-backspace cmd-r cmd-shift-backspace");
+    cx.simulate_keystrokes("secondary-backspace secondary-r secondary-shift-backspace");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_dark/archive").is_empty());
     assert!(bounds(cx, "rename-popover").is_none());
@@ -595,7 +597,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     workspace.update_in(cx, |workspace, window, cx| {
         window.focus(&workspace.focus_handle(cx), cx);
     });
-    cx.simulate_keystrokes("cmd-r");
+    cx.simulate_keystrokes("secondary-r");
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_some());
     cx.simulate_keystrokes("escape");
@@ -617,7 +619,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
         workspace.toggle_project(&website_dir, cx);
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-r cmd-shift-backspace cmd-backspace");
+    cx.simulate_keystrokes("secondary-r secondary-shift-backspace secondary-backspace");
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_none());
     assert!(bounds(cx, "confirm-delete-popover").is_none());
@@ -659,7 +661,7 @@ fn active_popover_clears_when_anchor_leaves(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         window.focus(&workspace.focus_handle(cx), cx);
     });
-    cx.simulate_keystrokes("cmd-r");
+    cx.simulate_keystrokes("secondary-r");
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_some());
 
@@ -832,12 +834,12 @@ fn create_project_makes_a_new_folder_on_the_computer_picked_and_adds_it(cx: &mut
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(bounds(cx, "create-project-new-folder-problem").is_some(), "why, in place");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     assert!(bounds(cx, "create-project-new-folder-problem").is_none(), "gone as the name changes");
     cx.simulate_input("api");
     click(cx, "create-project-new-folder-make");
     assert!(bounds(cx, "create-project-new-folder-problem").is_some(), "one already there");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("garden");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -940,10 +942,10 @@ fn peer_session_menu_hover_and_shortcuts_use_the_owner(cx: &mut TestAppContext) 
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().is_pinned()));
 
     click(cx, "session-project-ses_releases");
-    session_shortcut(&workspace, cx, "cmd-backspace");
+    session_shortcut(&workspace, cx, "secondary-backspace");
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_releases").unwrap().is_archived()));
     click(cx, "session-project-ses_invoices");
-    session_shortcut(&workspace, cx, "cmd-shift-backspace");
+    session_shortcut(&workspace, cx, "secondary-shift-backspace");
     assert!(bounds(cx, "confirm-delete-popover").is_some());
     owner.set_down(true);
     click(cx, "delete-go");
@@ -987,7 +989,7 @@ fn peer_session_away_refuses_cached_actions_and_shortcuts(cx: &mut TestAppContex
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
     cx.run_until_parked();
     assert!(bounds(cx, "archive-session-project:ses_invoices").is_none());
-    session_shortcut(&workspace, cx, "cmd-backspace");
+    session_shortcut(&workspace, cx, "secondary-backspace");
     assert!(bounds(cx, "dismiss-session-error").is_some());
     assert!(here.seen_at("GET", "kuvo/sessions/ses_invoices/actions").is_empty());
     assert!(here.seen_at("POST", "kuvo/sessions/ses_invoices/archive").is_empty());
@@ -1006,7 +1008,7 @@ fn peer_session_chat_renames_and_moves_into_its_own_project(cx: &mut TestAppCont
     cx.simulate_resize(size(px(1280.), px(2000.)));
     cx.run_until_parked();
     click(cx, "session-chat-ses_invoices");
-    session_shortcut(&workspace, cx, "cmd-r");
+    session_shortcut(&workspace, cx, "secondary-r");
     assert!(bounds(cx, "rename-popover").is_some());
     cx.simulate_input("Receipts");
     cx.simulate_keystrokes("enter");

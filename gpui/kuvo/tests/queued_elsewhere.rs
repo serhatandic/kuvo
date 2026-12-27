@@ -99,7 +99,7 @@ fn a_message_queued_for_a_conversation_on_another_computer_waits_in_the_queue_no
     let before = yours(&view, cx);
 
     cx.simulate_input("Okay, it's not only that");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(yours(&view, cx), before, "not drawn in the conversation as sent");
     assert_eq!(in_queue(&view, cx), vec!["Okay, it's not only that"], "in the queue over the composer");

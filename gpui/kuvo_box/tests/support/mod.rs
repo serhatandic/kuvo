@@ -266,7 +266,14 @@ pub fn write_record(folder: &Path, pid: u32, port: u16, password: &str) {
 
 /// The app's box folder under `home`.
 pub fn app_box(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/run.kuvo.code/box")
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/run.kuvo.code/box")
+    } else {
+        // On Linux and Windows the installed programs distinguish a setup from app data alone.
+        let root = home.join(".kuvo-code");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        root
+    }
 }
 
 /// Every feature the client needs, and a few more.

@@ -397,7 +397,7 @@ mod tests {
             view.edit_sent("msg_edit", window, cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("Draft");
         cx.run_until_parked();
         (computer, view, cx)
@@ -421,7 +421,7 @@ mod tests {
         cx.run_until_parked();
         check_card(&view, cx, "Draft", None);
         cx.simulate_input(" continued");
-        cx.simulate_keystrokes("enter cmd-enter");
+        cx.simulate_keystrokes("enter secondary-enter");
         cx.run_until_parked();
         check_card(&view, cx, "Draft continued", None);
         assert!(computer.seen_at("POST", ROUTE).is_empty());

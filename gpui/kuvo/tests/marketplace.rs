@@ -216,7 +216,7 @@ fn the_field_searches_both_halves_and_offers_an_agent_when_there_is_nothing(cx: 
     click(cx, "market-search");
     cx.simulate_input("no");
     assert!(shown(cx, "market-item-notion") && !shown(cx, "market-tabs") && !shown(cx, "market-item-atlassian"));
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("atl");
     assert!(shown(cx, "market-group-hits-browse") && shown(cx, "market-item-atlassian"));
     // Down to the first row, and Return opens it.
@@ -226,7 +226,7 @@ fn the_field_searches_both_halves_and_offers_an_agent_when_there_is_nothing(cx: 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     click(cx, "market-search");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("figma tokens");
     later(cx, 300);
     assert!(shown(cx, "market-nothing"));
@@ -238,7 +238,7 @@ fn the_field_searches_both_halves_and_offers_an_agent_when_there_is_nothing(cx: 
     assert_eq!(place(cx), StartIn::Chat, "what's found is for all your work");
     let typed = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().read(cx).text().to_owned());
     assert!(typed.contains("“figma tokens”"), "{typed}");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.dispatch_action(kuvo::NewSession);
     cx.run_until_parked();
     assert_eq!(place(cx), before, "an ordinary one starts where it did");
@@ -497,7 +497,7 @@ fn a_command_whose_name_is_taken_can_be_named_and_put_on_another_computer(cx: &m
     cx.simulate_input("npx -y @modelcontextprotocol/server-filesystem ~/Projects");
     assert!(shown(cx, "market-add-name-taken"), "filesystem is on this computer already");
     click(cx, "market-add-name");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("projects");
     let checks = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
     assert_eq!(checks.last().map(|body| (body["title"].clone(), body["check"].clone())), Some((json!("projects"), json!(true))));
@@ -525,11 +525,11 @@ fn headers_stay_through_a_refused_check_and_go_with_the_link(cx: &mut TestAppCon
     cx.simulate_input("Bearer abc");
     // Ask for a check by editing the name, keeping the same destination.
     click(cx, "market-add-name");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("mcp-example-com");
     assert!(shown(cx, "market-add-check-problem") && shown(cx, "market-add-pair-value-0") && !shown(cx, "market-runs-on-here-key"));
     click(cx, "market-add-pair-value-0");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("Bearer {env:MCP_KEY}");
     click(cx, "market-add-codemode");
     click(cx, "market-add-submit");
@@ -1061,7 +1061,7 @@ fn a_name_of_your_own_is_changed_in_the_sheet_and_sent(cx: &mut TestAppContext) 
     open_integration(cx, "internal-deploy");
     more(cx, "Rename");
     assert!(shown(cx, "market-rename-field"));
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Deploys");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -1221,7 +1221,7 @@ fn with_the_token_gone_from_the_field_the_row_asks_for_it_again(cx: &mut TestApp
     let saves = || bodies(&stand_in, "POST", "kuvo/marketplace/apps/github/save-token").len();
     assert_eq!(saves(), 2, "checked, then saved");
     click(cx, "market-token-field");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     assert!(shown(cx, "market-saved-failed-hetzner-key") && !shown(cx, "market-saved-retry-hetzner-key"));
     assert!(shown(cx, "market-saved-paste-again"));
     click(cx, "market-token-save");
@@ -1671,7 +1671,7 @@ fn integration_key_is_discarded_when_destination_changes(cx: &mut TestAppContext
     click(cx, "market-api-key");
     cx.simulate_input("fake-secret");
     click(cx, "market-add-input");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("https://other.example.com/api/mcp");
     assert!(!shown(cx, "market-key-name") && !shown(cx, "market-key-use"));
     click(cx, "market-add-submit");
@@ -1989,7 +1989,7 @@ fn refused_with_extra(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &
 fn integration_key_headers_never_follow_a_link_change(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = refused_with_extra(cx);
     click(cx, "market-add-input");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("https://other.example.com/api/mcp");
     assert!(!shown(cx, "market-key-header-needed"));
     click(cx, "market-add-submit");
@@ -2003,7 +2003,7 @@ fn integration_key_headers_never_follow_a_link_change(cx: &mut TestAppContext) {
 fn integration_key_clearing_the_key_drops_the_header_prompt(cx: &mut TestAppContext) {
     let (_, _, cx) = refused_with_extra(cx);
     click(cx, "market-api-key");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     assert!(!shown(cx, "market-key-header-needed") && !shown(cx, "market-key-name"));
 }
 
@@ -2104,7 +2104,7 @@ fn opened_again_from_elsewhere_its_front_page_shows_and_back_is_where_you_were(c
         assert!(shown(cx, "market-tabs") && !shown(cx, "market-skill-page"), "{opens} opens its front page");
         assert_eq!(half(&workspace, cx), Half::Browse, "{opens}: at the half it was left at");
         assert_eq!(bounds(cx, "market-title").unwrap().top(), read, "{opens}: read as far down as it was");
-        cx.simulate_keystrokes("cmd-[");
+        cx.simulate_keystrokes("secondary-[");
         cx.run_until_parked();
         assert_eq!(area(&workspace, cx), kuvo::area::Area::Sessions, "{opens}: Back is where you were");
         // (The page is there again for the next way in.)
@@ -2175,7 +2175,7 @@ fn a_page_says_where_it_belongs_and_that_leads_up(cx: &mut TestAppContext) {
     assert!(up.right() <= here.left() && !shown(cx, "window-context"), "said once, before the title: {up:?} {here:?}");
     click(cx, "window-up");
     assert!(shown(cx, "market-tabs") && !shown(cx, "window-up"));
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert!(shown(cx, "market-skill-page"), "Back is the page it was pressed on");
 

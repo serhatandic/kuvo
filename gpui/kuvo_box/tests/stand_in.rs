@@ -83,6 +83,8 @@ fn a_record_naming_another_process_is_never_sent_the_password() {
     assert!(stand_in.seen().is_empty(), "nothing reached the port");
 }
 
+// Only macOS moved from the app bundle’s Application Support folder to a separate home.
+#[cfg(target_os = "macos")]
 #[test]
 fn this_macs_box_in_a_home_of_its_own_is_the_one_used() {
     let moved = StandInBox::start(|_| Answer::json(200, mac_info(current_features())));

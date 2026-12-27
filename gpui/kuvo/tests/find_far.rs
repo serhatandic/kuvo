@@ -206,7 +206,7 @@ fn find_goes_to_any_match_of_a_long_conversation_without_reading_whats_between(c
     let mut it = open(cx, |_| {});
     let rows = lanterns();
     let before = it.reads();
-    it.cx.simulate_keystrokes("cmd-f l a n t e r n");
+    it.cx.simulate_keystrokes("secondary-f l a n t e r n");
     it.says("find-21-of-21");
     it.goes_to(rows[20]);
     // Back one at a time, each with only what's round it.
@@ -244,7 +244,7 @@ fn a_bots_words_along_the_way_are_gone_to_in_its_chat(cx: &mut TestAppContext) {
     }
     let mut it = open_in(cx, BOT, rows, |_| {});
     let rows = lanterns();
-    it.cx.simulate_keystrokes("cmd-f l a n t e r n");
+    it.cx.simulate_keystrokes("secondary-f l a n t e r n");
     it.says("find-21-of-21");
     it.goes_to(rows[20]);
     it.cx.simulate_keystrokes("enter");
@@ -264,7 +264,7 @@ fn a_bots_words_along_the_way_are_gone_to_in_its_chat(cx: &mut TestAppContext) {
 #[gpui::test]
 fn words_only_in_the_first_message_are_shown_at_the_start_and_read_on_from(cx: &mut TestAppContext) {
     let mut it = open(cx, |_| {});
-    it.cx.simulate_keystrokes("cmd-f z a n z i b a r");
+    it.cx.simulate_keystrokes("secondary-f z a n z i b a r");
     it.says("find-1-of-1");
     it.goes_to(0);
     let keys = it.keys();
@@ -322,7 +322,7 @@ fn esc_goes_back_to_where_it_was_being_read(cx: &mut TestAppContext) {
     let mut it = open(cx, |_| {});
     it.view.update(it.cx, |view, cx| view.reveal_message(&id(2000), cx));
     it.goes_to(2000);
-    it.cx.simulate_keystrokes("cmd-f z a n z i b a r");
+    it.cx.simulate_keystrokes("secondary-f z a n z i b a r");
     it.goes_to(0);
     it.cx.simulate_keystrokes("escape");
     it.goes_to(2000);
@@ -330,7 +330,7 @@ fn esc_goes_back_to_where_it_was_being_read(cx: &mut TestAppContext) {
     it.view.update(it.cx, |view, _| view.list().jump_to_latest());
     it.cx.update(|window, _| window.refresh());
     it.cx.run_until_parked();
-    it.cx.simulate_keystrokes("cmd-f z a n z i b a r");
+    it.cx.simulate_keystrokes("secondary-f z a n z i b a r");
     it.goes_to(0);
     it.cx.simulate_keystrokes("escape");
     it.cx.run_until_parked();
@@ -356,14 +356,14 @@ fn reading_on_down_to_the_newest_goes_on_following_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_words_and_a_computer_from_before(cx: &mut TestAppContext) {
     let mut it = open(cx, |_| {});
-    it.cx.simulate_keystrokes("cmd-f q u a g m i r e");
+    it.cx.simulate_keystrokes("secondary-f q u a g m i r e");
     it.says("find-0-of-0");
     assert!(!it.is_back());
     it.cx.simulate_keystrokes("escape");
 
     // One that can't look: what's loaded is looked through, and a message is still gone to.
     it.stand_in.before_find();
-    it.cx.simulate_keystrokes("cmd-f p a r t space 3 9 8 2");
+    it.cx.simulate_keystrokes("secondary-f p a r t space 3 9 8 2");
     it.says("find-1-of-1");
     it.cx.simulate_keystrokes("escape");
     it.view.update(it.cx, |view, cx| view.reveal_message(&id(1200), cx));
@@ -377,7 +377,7 @@ fn one_letter_everywhere_goes_round_past_what_one_answer_names(cx: &mut TestAppC
     let mut it = open(cx, |_| {});
     // ("done" is in the last words of each of its 1,000 turns but those that say "lantern".)
     let count = ROWS / 4 - lanterns().iter().filter(|row| *row % 4 == 2).count();
-    it.cx.simulate_keystrokes("cmd-f i s space d o n e");
+    it.cx.simulate_keystrokes("secondary-f i s space d o n e");
     let newest: &'static str = format!("find-{count}-of-{count}").leak();
     it.says(newest);
     it.goes_to(ROWS - 2);
@@ -396,7 +396,7 @@ fn one_letter_everywhere_goes_round_past_what_one_answer_names(cx: &mut TestAppC
 fn whats_being_written_is_counted_as_it_comes(cx: &mut TestAppContext) {
     let mut it = open(cx, |_| {});
     let rows = lanterns();
-    it.cx.simulate_keystrokes("cmd-f l a n t e r n");
+    it.cx.simulate_keystrokes("secondary-f l a n t e r n");
     it.says("find-21-of-21");
     it.goes_to(rows[20]);
     let writes = |text: &str| json!({ "type": "assistant", "id": "msg_new", "time": { "created": NOW }, "content": [{ "type": "text", "text": text }] });
@@ -413,7 +413,7 @@ fn whats_being_written_is_counted_as_it_comes(cx: &mut TestAppContext) {
 fn its_computer_falls_asleep_and_wakes_while_words_are_gone_to(cx: &mut TestAppContext) {
     let mut it = open(cx, |_| {});
     let rows = lanterns();
-    it.cx.simulate_keystrokes("cmd-f l a n t e r n");
+    it.cx.simulate_keystrokes("secondary-f l a n t e r n");
     it.says("find-21-of-21");
     it.goes_to(rows[20]);
     it.stand_in.set_down(true);
@@ -474,7 +474,7 @@ fn numbers_of_93_000_rows(cx: &mut TestAppContext) {
     };
     frames(&mut it, "at the newest");
     let before = memory();
-    it.cx.simulate_keystrokes("cmd-f z a n z i b a");
+    it.cx.simulate_keystrokes("secondary-f z a n z i b a");
     let at = std::time::Instant::now();
     it.cx.simulate_keystrokes("r");
     it.goes_to(0);

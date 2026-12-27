@@ -85,7 +85,7 @@ fn after_a_big_release_the_page_is_open_once_and_back_returns(cx: &mut TestAppCo
     assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.title(cx).0.unwrap().to_string()), "What’s New");
     assert_eq!(claims(&stand_in), 1);
     // The sidebar works beside it, and Back returns to where the window opened.
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert!(workspace.read_with(cx, |workspace, _| workspace.is_landing()));
@@ -186,7 +186,7 @@ fn a_start_on_a_conversation_at_work_or_asking_is_a_note(cx: &mut TestAppContext
 fn a_start_on_a_quiet_conversation_opens_the_page_and_back_returns_to_it(cx: &mut TestAppContext) {
     let (workspace, cx) = starts_on(cx, "ses_dark");
     assert_eq!(area(&workspace, cx), Area::WhatsNew);
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     cx.run_until_parked();
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_dark"));
@@ -245,7 +245,7 @@ fn each_moved_row_opens_its_new_place(cx: &mut TestAppContext) {
         cx.run_until_parked();
         click(cx, &format!("whats-new-0-moved-{row}"));
         assert_eq!(area(&workspace, cx), opens, "row {row}");
-        cx.simulate_keystrokes("cmd-[");
+        cx.simulate_keystrokes("secondary-[");
         cx.run_until_parked();
         assert_eq!(area(&workspace, cx), Area::WhatsNew, "back from row {row}");
     }

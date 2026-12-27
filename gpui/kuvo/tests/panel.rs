@@ -70,7 +70,7 @@ fn the_panel_opens_beside_the_conversation_and_keeps_its_width(cx: &mut TestAppC
     assert!(bounds(cx, "side-panel").is_none(), "closed until it's asked for");
 
     // ⌥⌘0, as the Mac app's Show Panel: the New tab page, nothing open yet.
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     assert!(bounds(cx, "new-tab").is_some());
     assert!(bounds(cx, "tile-files").is_some(), "the session works in a folder");
@@ -87,7 +87,7 @@ fn the_panel_opens_beside_the_conversation_and_keeps_its_width(cx: &mut TestAppC
     assert_eq!(tiles[1].right(), grid.right());
     assert_eq!(tiles[1].left() - tiles[0].right(), tiles[2].top() - tiles[0].bottom(), "the same gap across and down");
     // ⌥⌘I: the session's folder's changes, as the box groups them, in a tab of their own.
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     let panel = bounds(cx, "side-panel").expect("the panel");
     let staged = bounds(cx, "change-Staged:src/components/SignupForm.tsx").expect("the sign-up form, staged");
@@ -179,7 +179,7 @@ fn a_chat_in_a_folder_of_its_own_shows_that_folder_in_the_panel(cx: &mut TestApp
 fn each_file_shows_its_diff_under_its_header_as_the_box_sends_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_tall(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
 
     // The first files show open at once, each read in the scope the box listed it with.
@@ -209,7 +209,7 @@ fn each_file_shows_its_diff_under_its_header_as_the_box_sends_it(cx: &mut TestAp
 fn staging_sends_back_what_the_box_listed_and_a_discard_is_asked_first(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_tall(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
 
     click(cx, "stage-Unstaged:src/lib/validate.ts");
@@ -262,7 +262,7 @@ fn a_discard_with_no_stamp_is_refused_as_the_box_refuses_it(cx: &mut TestAppCont
 fn a_discard_waiting_for_its_confirm_goes_once_its_file_changes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open_tall(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     click(cx, "discard-Unstaged:src/lib/validate.ts");
     assert!(bounds(cx, "discard-confirm").is_some());
@@ -300,7 +300,7 @@ fn a_discard_waiting_for_its_confirm_goes_once_its_file_changes(cx: &mut TestApp
 fn a_files_button_does_what_the_box_says_whatever_group_it_is_in(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     // The box's word alone picks the button: here one that goes against the file's group, and one
     // this app doesn't know (from a newer box).
@@ -332,7 +332,7 @@ fn a_files_button_does_what_the_box_says_whatever_group_it_is_in(cx: &mut TestAp
 fn a_binary_files_diff_says_so_as_the_box_does(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     stand_in.set_git_files(&website(), vec![json!({ "path": "public/favicon.png", "group": "unstaged", "status": "modified", "scope": "unstaged" })]);
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
@@ -357,7 +357,7 @@ fn a_merge_under_way_and_files_staged_elsewhere_are_said(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
     stand_in.set_git_state(&website(), 2, Some("merging"));
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     assert!(bounds(cx, "changes-underway").is_some());
     let files = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).changes().unwrap().read(cx).files().ready().cloned()).unwrap();
@@ -368,7 +368,7 @@ fn a_merge_under_way_and_files_staged_elsewhere_are_said(cx: &mut TestAppContext
 fn a_commit_goes_with_its_message_and_a_push_that_didnt_go_offers_push(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).changes().unwrap());
     let field = view.read_with(cx, |view, _| view.message().clone());
@@ -396,7 +396,7 @@ fn a_commit_goes_with_its_message_and_a_push_that_didnt_go_offers_push(cx: &mut 
 fn files_open_a_folder_at_a_time_and_one_that_cant_be_read_says_why(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-f");
+    cx.simulate_keystrokes("secondary-alt-f");
     cx.run_until_parked();
     let root = website();
     assert!(bounds(cx, &format!("tree-{root}/src")).is_some());
@@ -526,7 +526,7 @@ fn a_pull_request_isnt_offered_where_the_box_says_none_can_be_made(cx: &mut Test
 fn the_list_follows_the_box_as_it_changes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     // What a follow hands on (an agent's edit, staged elsewhere), taken as it would be.
     stand_in.set_git_files(&website(), vec![json!({ "path": "src/main.tsx", "group": "conflicted", "status": "modified", "scope": "uncommitted" })]);
@@ -553,7 +553,7 @@ fn tab_of(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, kind: &Kind
 fn each_conversation_keeps_its_own_tabs_and_the_panel_follows_the_one_in_view(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
 
@@ -614,7 +614,7 @@ fn tabs_keep_their_names_while_the_strip_has_room(cx: &mut TestAppContext) {
 fn the_plus_at_the_end_of_the_tabs_is_the_only_add_control_and_opens_a_new_tab(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Subagents, cx));
     cx.run_until_parked();
@@ -651,7 +651,7 @@ fn the_plus_at_the_end_of_the_tabs_is_the_only_add_control_and_opens_a_new_tab(c
 fn plus_opens_the_new_tab_page_a_tile_takes_its_place_and_closing_the_last_tab_leaves_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     assert!(bounds(cx, "panel-new-tab").is_none(), "nothing but the New tab page: no + beside it");
 
@@ -663,7 +663,7 @@ fn plus_opens_the_new_tab_page_a_tile_takes_its_place_and_closing_the_last_tab_l
 
     click(cx, "panel-new-tab");
     assert_eq!(showing(&workspace, cx), Some(Kind::New));
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes), "it took the New tab page's place too");
 
@@ -684,7 +684,7 @@ fn in_a_narrow_window_the_panel_slides_over_the_conversation_and_a_click_beside_
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
     cx.simulate_resize(size(px(740.), px(760.)));
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     let sheet = bounds(cx, "panel-sheet").expect("over the conversation");
     let content = bounds(cx, "workspace-content").unwrap();
@@ -699,7 +699,7 @@ fn in_a_narrow_window_the_panel_slides_over_the_conversation_and_a_click_beside_
 
     // A wide window again: beside it.
     cx.simulate_resize(size(px(1280.), px(820.)));
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     assert!(bounds(cx, "panel-edge").is_some());
     assert!(bounds(cx, "panel-sheet").is_none());
@@ -711,7 +711,7 @@ fn the_filter_and_the_new_tab_search_open_what_the_box_finds(cx: &mut TestAppCon
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
     let root = website();
     // Files: what the box finds for the filter, best first, in the tree's place.
-    cx.simulate_keystrokes("cmd-alt-f");
+    cx.simulate_keystrokes("secondary-alt-f");
     cx.run_until_parked();
     let filter = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).files().unwrap().read(cx).filter().clone());
     cx.update(|window, cx| window.focus(&filter.focus_handle(cx), cx));
@@ -835,7 +835,7 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
     let before = stand_in.messages_of("ses_signup").len();
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     click(cx, "tile-side-chat");
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(None)));
@@ -888,7 +888,7 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
 fn a_side_chat_starting_during_a_switch_keeps_its_original_tab(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     click(cx, "tile-side-chat");
     let tab = tab_of(&workspace, cx, &Kind::SideChat(None));
@@ -923,7 +923,7 @@ fn a_conversations_side_chats_come_back_as_tabs_when_it_opens(cx: &mut TestAppCo
     stand_in.add_side_chat("ses_signup", "ses_side_closed", "Closed before", false, Vec::new(), NOW - 600_000.);
     BoxClient::new(stand_in.clone()).archive_session("ses_side_closed", true).unwrap();
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     let kept = Kind::SideChat(Some("ses_side_kept".into()));
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes), "the tab showing stays the one it starts on");
@@ -1032,7 +1032,7 @@ fn side_chat_tabs_are_named_after_their_sessions(cx: &mut TestAppContext) {
     let long = "Which of the sign-up form's errors keep what was typed, and which clear the field?";
     stand_in.add_side_chat("ses_signup", "ses_side_long", long, false, Vec::new(), NOW - 300_000.);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     let name = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext, kind: Kind| {
         let id = tab_of(workspace, cx, &kind);
@@ -1258,7 +1258,7 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
 fn a_terminal_opens_as_a_tab_in_the_conversations_folder_and_keeps_its_shell_while_hidden(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     click(cx, "tile-terminal");
     assert!(matches!(showing(&workspace, cx), Some(Kind::Terminal(_))));
@@ -1269,7 +1269,7 @@ fn a_terminal_opens_as_a_tab_in_the_conversations_folder_and_keeps_its_shell_whi
     assert!(terminal.read_with(cx, |view, _| view.screen_text().join("\n")).contains("~/website $"));
 
     // Another tab, and back: the same shell, what it printed meanwhile there.
-    cx.simulate_keystrokes("cmd-alt-i");
+    cx.simulate_keystrokes("secondary-alt-i");
     cx.run_until_parked();
     stand_in.pty_print("pty_1", b"done\r\n");
     let tab = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().iter().find(|tab| matches!(tab.kind, Kind::Terminal(_))).map(|tab| tab.id)).unwrap();
@@ -1284,7 +1284,7 @@ fn a_macs_box_offers_no_browser_tab_until_it_has_a_browser_of_its_own(cx: &mut T
     {
         let stand_in = StandIn::at(Replies::Never, NOW);
         let (_workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-        cx.simulate_keystrokes("cmd-alt-0");
+        cx.simulate_keystrokes("secondary-alt-0");
         cx.run_until_parked();
         assert!(bounds(cx, "tile-browser").is_none(), "never one that can't open");
     }
@@ -1299,7 +1299,7 @@ fn a_conversation_on_a_machine_offers_that_machines_browser_from_a_macs_window(c
     machine.set_elsewhere(true);
     machine.browser_pages(json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": false, "canGoForward": false, "working": false }] }));
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     click(cx, "tile-browser");
     assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
@@ -1316,7 +1316,7 @@ fn a_lookup_while_drawing_finds_the_conversations_own_computer(cx: &mut TestAppC
     let machine = stand_in.peer_box("key_devbox").expect("the machine");
     machine.set_elsewhere(true);
     let (_workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     assert!(bounds(cx, "tile-browser").is_some(), "the machine's browser, not this Mac's");
 }
@@ -1477,7 +1477,7 @@ fn a_machines_browser_opens_as_a_tab_named_after_its_page(cx: &mut TestAppContex
     stand_in.set_elsewhere(true);
     stand_in.browser_pages(json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": false, "canGoForward": false, "working": false }] }));
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     click(cx, "tile-browser");
     assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
@@ -1718,7 +1718,7 @@ fn drag_across(cx: &mut VisualTestContext, file: &Entity<kuvo::panel::FileView>,
 }
 
 fn copied(cx: &mut VisualTestContext) -> Option<String> {
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes("secondary-c");
     cx.read_from_clipboard().and_then(|item| item.text())
 }
 
@@ -1742,7 +1742,7 @@ fn a_files_text_in_the_panel_is_selected_and_copied(cx: &mut TestAppContext) {
     drag_across(cx, &file, "openssl", "server.key");
     assert_eq!(copied(cx).as_deref(), Some("openssl req -new -key server.key"));
     // ⌘A: all of it.
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     assert_eq!(copied(cx).as_deref(), Some("Steps\n\nMake the request with the key below.\n\nopenssl req -new -key server.key"));
 
     // As its source, a file of code.
@@ -1961,7 +1961,7 @@ fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut
     ]});
     stand_in.browser_pages(pages.clone());
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     click(cx, "tile-browser");
     assert!(bounds(cx, "browser-overview").is_some());
@@ -2006,7 +2006,7 @@ fn browser_search_targets_its_new_page_once_and_follows_an_agent(cx: &mut TestAp
     stand_in.browser_overview();
     stand_in.browser_pages(json!({"active":"A","pages":[{"targetId":"A","url":"about:blank","placeholder":true}]}));
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     cx.run_until_parked();
     let field = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).search().clone());
     let input = "https://example.test/";

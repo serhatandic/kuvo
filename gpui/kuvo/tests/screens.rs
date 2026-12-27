@@ -697,7 +697,7 @@ fn integration_form_sends_typed_answers_and_returns_the_keyboard(cx: &mut TestAp
     click(cx, "integration-field-3");
     cx.simulate_input("sample");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
-    cx.simulate_keystrokes("cmd-a cmd-c");
+    cx.simulate_keystrokes("secondary-a secondary-c");
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("sentinel"));
     click(cx, "integration-send");
     assert_eq!(replies().len(), 1);
@@ -1696,7 +1696,7 @@ fn a_project_asked_for_leaves_the_composer_and_sends_the_folder_picked(cx: &mut 
     // Digits and Return in the folder's line are its words, never an answer; emptied, nothing goes.
     click(cx, "ask-folder");
     quiet(cx);
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     click(cx, "ask-choice-once");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in), None);
@@ -2549,7 +2549,7 @@ fn pasting_a_screenshot_or_copied_files_attaches_them_and_text_still_pastes(cx: 
 
     // A copied screenshot (a picture, no text): ⌘V attaches it, kept as a file, and names it.
     cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, screenshot.clone())));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     let attached = composer.read_with(cx, |composer, _| composer.attached().to_vec());
     assert_eq!(attached.len(), 1);
@@ -2567,14 +2567,14 @@ fn pasting_a_screenshot_or_copied_files_attaches_them_and_text_still_pastes(cx: 
     cx.write_to_clipboard(ClipboardItem {
         entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths([note.clone(), photo.clone()].into_iter().collect())), ClipboardEntry::from("list.txt\nfridge.jpg".to_owned())],
     });
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [attached[0].clone(), note.clone(), photo.clone()]);
     assert_eq!(typed(&composer, cx).0, format!("[{picture}] [list.txt] [fridge.jpg] "), "each file named; their names not pasted as text too");
 
     // Text pastes as text, as ever.
     cx.write_to_clipboard(ClipboardItem::new_string("What's in the fridge?".into()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     assert_eq!(typed(&composer, cx).0, format!("[{picture}] [list.txt] [fridge.jpg] What's in the fridge?"));
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 3);
@@ -2998,7 +2998,7 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
     click(cx, "ask-key-save");
     assert!(add().is_empty());
     click(cx, "ask-key-rename");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     click(cx, "ask-key-value");
     cx.simulate_input("test");
     cx.run_until_parked();
@@ -3008,9 +3008,9 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
     cx.simulate_input("Staging API");
     click(cx, "ask-key-done");
     click(cx, "ask-key-value");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("synthetic-secret".into()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
     for file in std::fs::read_dir(folder.path()).unwrap() {
@@ -3027,7 +3027,7 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
     let owner = || stand_in.seen_at("POST", "kuvo/vault/asks/q_openai").into_iter().map(|r| r.body.unwrap()).collect::<Vec<_>>();
     assert_eq!(owner()[1]["answer"], "releaseKey");
     click(cx, "ask-key-value");
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
     click(cx, "ask-key-save");
     assert_eq!(add().len(), 2);
@@ -3109,7 +3109,7 @@ fn vault_save_only_works_from_the_keyboard(cx: &mut TestAppContext) {
     // Tab to Rename, a new name, and Return back to the field.
     press("tab enter", cx);
     assert!(bounds(cx, "ask-key-name").is_some());
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input("Deploy key");
     cx.simulate_keystrokes("enter");
     assert!(bounds(cx, "ask-key-name").is_none() && adds().is_empty());
@@ -3276,7 +3276,7 @@ fn vault_save_only_keeps_the_value_out_of_the_conversation(cx: &mut TestAppConte
         assert_eq!(add().len(), i);
         if i == 0 {
             click(cx, "ask-key-rename");
-            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_keystrokes("secondary-a backspace");
             cx.simulate_input(name);
             click(cx, "ask-key-done");
         }
@@ -3348,7 +3348,7 @@ fn vault_entry_saves_each_kind_and_sends_only_the_new_receipt(cx: &mut TestAppCo
         let multiline = matches!(kind, "ssh-key" | "file" | "note");
         let input = if multiline { "first\nsecond" } else { "fixture" };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(input.into()));
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes("secondary-v");
         cx.run_until_parked();
         click(cx, "ask-key-save");
         let adds = stand_in.seen_at("POST", "kuvo/vault/items");
@@ -3432,7 +3432,7 @@ fn missing_api_key_can_be_declined_after_pasting(cx: &mut TestAppContext) {
     open_asking(&workspace, "ses_limits", cx);
     click(cx, "ask-key-value");
     cx.simulate_input("fixture-value");
-    cx.simulate_keystrokes("cmd-a backspace cmd-z");
+    cx.simulate_keystrokes("secondary-a backspace secondary-z");
     cx.run_until_parked();
     click(cx, "ask-key-save");
     assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty(), "no undo history");

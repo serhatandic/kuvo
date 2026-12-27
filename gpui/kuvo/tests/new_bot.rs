@@ -250,7 +250,7 @@ fn a_suggestion_fills_it_in_and_emptying_the_message_takes_it_back(cx: &mut Test
     assert!(!shown(cx, "new-suggestions"));
     assert_eq!(bounds(cx, "composer-card"), card, "nothing moves as they go");
     // Emptied, it's blank again.
-    press(cx, "cmd-a backspace");
+    press(cx, "secondary-a backspace");
     assert_eq!(written(&new, cx), (String::new(), String::new()));
     assert!(shown(cx, "new-suggestions"));
 
@@ -263,7 +263,7 @@ fn a_suggestion_fills_it_in_and_emptying_the_message_takes_it_back(cx: &mut Test
     // Changed: the words are yours, and so is its line.
     let new = new_bot(&workspace, cx);
     click(cx, "new-suggestion-garden");
-    press(cx, "cmd-a");
+    press(cx, "secondary-a");
     cx.simulate_input("Only the tomatoes.");
     press(cx, "enter");
     let sent = asked(&stand_in).pop().unwrap();
@@ -301,7 +301,7 @@ fn a_suggestion_that_changed_since_is_shown_again_before_a_bot_is_made_from_it(c
     assert!(open_bot(&workspace, cx).is_none());
     assert_eq!(error(cx), format!("“{name}” changed since you picked it. See what it comes with in Marketplace first."));
 
-    press(cx, "cmd-a");
+    press(cx, "secondary-a");
     cx.simulate_input("Only the tomatoes.");
     assert!(!shown(cx, "new-error"));
     changes("Sell the garden.", "2");
@@ -324,7 +324,7 @@ fn a_change_found_after_another_failure_is_said_before_the_next_press_counts(cx:
     let (workspace, cx) = open(cx, &stand_in);
     let new = new_bot(&workspace, cx);
     click(cx, "new-suggestion-garden");
-    press(cx, "cmd-a");
+    press(cx, "secondary-a");
     cx.simulate_input("Only the tomatoes.");
     stand_in.bots_changeable(false);
     let mut bots = ready_made();

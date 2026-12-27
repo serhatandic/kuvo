@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Signing in on another computer can now finish when the agent listens only on IPv6 and Linux or Windows lists only IPv4 for localhost.
 - Changing several settings in a row uses less data between computers. Each computer gets the changes since its last confirmed copy.
 - The first minutes with Kuvo are new. It opens close to Chief, who moves back and shows in an example what he does, while Kuvo sets itself up behind it. Then come your plans, and the app closes around him with three things to do first. Answer the example or press Skip whenever you like: nobody waits for it to end.
 - If setting up Kuvo takes long or fails, the first screen says why and what you can do. Close Kuvo halfway, and it goes on where you were.

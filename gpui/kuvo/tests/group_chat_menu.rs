@@ -131,12 +131,12 @@ fn its_title_and_the_keyboard_have_the_same(cx: &mut TestAppContext) {
 
     // The keys, with the keyboard on its row.
     workspace.update_in(cx, |workspace, window, cx| window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx));
-    cx.simulate_keystrokes("cmd-r");
+    cx.simulate_keystrokes("secondary-r");
     cx.run_until_parked();
     assert!(shown(cx, "rename-popover"), "⌘R");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-shift-backspace");
+    cx.simulate_keystrokes("secondary-shift-backspace");
     cx.run_until_parked();
     assert!(shown(cx, "confirm-delete-popover"), "⇧⌘⌫");
     click(cx, "delete-cancel");
@@ -177,7 +177,7 @@ fn a_crowded_title_leaves_its_menu_to_the_row(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!shown(cx, "session-more"));
     workspace.update_in(cx, |workspace, window, cx| window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx));
-    cx.simulate_keystrokes("cmd-r");
+    cx.simulate_keystrokes("secondary-r");
     cx.run_until_parked();
     assert!(shown(cx, "rename-popover") && !shown(cx, "session-more"));
 }

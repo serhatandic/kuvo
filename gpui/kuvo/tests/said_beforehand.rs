@@ -78,7 +78,7 @@ fn rows(view: &Entity<ConversationView>, id: &str, cx: &mut VisualTestContext) -
 /// Queues `words` for after the run: its id, not handed to the view by its box's queue yet.
 fn queue_one(stand_in: &StandIn, words: &str, cx: &mut VisualTestContext) -> String {
     cx.simulate_input(words);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     stand_in.queue_of(SESSION).last().and_then(|item| item["id"].as_str().map(str::to_owned)).expect("queued")
 }

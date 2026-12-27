@@ -333,7 +333,7 @@ fn status_chips_combine_with_the_label_youre_in(cx: &mut TestAppContext) {
     // A label's chips picked together: Back goes to the place before, the chips staying.
     click(cx, "queue-chip-backlog");
     by_label(cx, "Docs");
-    keys(cx, "cmd-[");
+    keys(cx, "secondary-[");
     assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::All), vec!["backlog".to_owned()]));
 }
 
@@ -430,7 +430,7 @@ fn no_label_survives_removing_the_last_label(cx: &mut TestAppContext) {
     keys(cx, "enter");
     click(cx, "queue-new");
     cx.simulate_input("Investigate");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     by_label(cx, "Bug");
     click(cx, "queue-more");
     click(cx, "menu-item-Remove Bug…");
@@ -484,7 +484,7 @@ fn the_search_is_the_boxs_and_shows_its_counts_of_what_it_found(cx: &mut TestApp
     click(cx, "queue-chip-open");
     // A number finds its item.
     click(cx, "queue-search");
-    keys(cx, "cmd-a backspace");
+    keys(cx, "secondary-a backspace");
     cx.simulate_input("#234");
     assert!(shown(cx, "item-wqi_234") && !shown(cx, "item-wqi_239"));
     cx.simulate_input("zzz");
@@ -608,7 +608,7 @@ fn the_queues_menus_show_each_bots_face_beside_its_name(cx: &mut TestAppContext)
     // ("Your own" is there once an item is.)
     click(cx, "queue-new");
     cx.simulate_input("Mine");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     click(cx, "queue-filter");
     let faces = [("owner-face-bot_mira", "Mira"), ("owner-face-bot_scout-offline", "Scout"), ("owner-face-bot_wren", "Wren"), ("owner-face-claude-code", "Claude Code"), ("menu-item-Your own-icon", "Your own")];
     let middle = bounds(cx, "menu-leading-1").expect("the first label's dot").center().x;
@@ -676,7 +676,7 @@ fn an_items_page_shows_what_the_box_says_of_it(cx: &mut TestAppContext) {
     // A session working on it opens where sessions are; Back comes back to the item.
     click(cx, "item-session-ses_signup");
     assert_eq!(workspace.read_with(cx, |workspace, _| (workspace.area(), workspace.opened().map(str::to_owned))), (Area::Sessions, Some("ses_signup".into())));
-    keys(cx, "cmd-[");
+    keys(cx, "secondary-[");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Queue);
     assert!(shown(cx, "item-page") && shown(cx, "item-head"));
     // Its way back goes to the list it was opened from.
@@ -842,7 +842,7 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     let seen = item_said(&stand_in, "wqi_234")["updated"]["at"].as_f64().unwrap();
     // The title is written where it is, and saved when the keyboard leaves it: no sheet.
     click(cx, "item-title");
-    keys(cx, "cmd-a backspace");
+    keys(cx, "secondary-a backspace");
     cx.simulate_input("Dark mode for Settings");
     assert!(sent(&stand_in).is_empty() && !shown(cx, "queue-sheet"));
     click(cx, "item-no-body");
@@ -851,7 +851,7 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     // The description the same way; ⌘↩ saves it too.
     assert!(shown(cx, "item-body-editor"));
     cx.simulate_input("Every section, and the sheets.");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     let now = item_said(&stand_in, "wqi_234");
     let saved = sent(&stand_in).last().cloned().unwrap();
     assert_eq!(saved["body"], "Every section, and the sheets.");
@@ -861,7 +861,7 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     // Nothing changed, nothing is sent.
     click(cx, "item-title");
     click(cx, "item-body");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(sent(&stand_in).len(), 2);
     // Saving and the changes on the page are history.
     let activity = page.read_with(cx, |page, _| page.activity());
@@ -869,8 +869,8 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words, .. } if words == "You changed the description")), "{activity:?}");
     // A title the box won't take: why not, in its words, and the words stay.
     click(cx, "item-title");
-    keys(cx, "cmd-a backspace");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-a backspace");
+    keys(cx, "secondary-enter");
     assert!(shown(cx, "queue-problem"));
 }
 
@@ -945,9 +945,9 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     point_at(cx, "item-note-1");
     click(cx, &format!("note-edit-{second}"));
     assert!(shown(cx, "note-editing") && shown(cx, "note-save"));
-    keys(cx, "cmd-a backspace");
+    keys(cx, "secondary-a backspace");
     cx.simulate_input("The email field keeps its value now.");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(sent(&stand_in), vec![json!({ "noteEdit": { "id": second, "text": "The email field keeps its value now." } })]);
     assert!(!shown(cx, "note-editing"));
     let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
@@ -987,8 +987,8 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     let reads = stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len();
     point_at(cx, "item-note-0");
     click(cx, &format!("note-edit-{second}"));
-    keys(cx, "cmd-a backspace");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-a backspace");
+    keys(cx, "secondary-enter");
     assert!(shown(cx, "queue-problem") && shown(cx, "note-editing"));
     assert!(stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len() > reads);
 }
@@ -1002,7 +1002,7 @@ fn a_save_over_an_item_changed_meanwhile_keeps_what_was_written(cx: &mut TestApp
     cx.simulate_input("My plan for it.");
     // Meanwhile an agent changes it.
     BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { priority: Some("high".into()), ..ItemChange::default() }).expect("changed meanwhile");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     // Not saved over it: said in one quiet line, and what was written is still there to save.
     assert_eq!(item_said(&stand_in, "wqi_234")["body"], "");
     assert!(shown(cx, "item-meanwhile") && page.read_with(cx, |page, _| page.changed_meanwhile()));
@@ -1085,7 +1085,7 @@ fn a_new_item_starts_as_the_box_says(cx: &mut TestAppContext) {
     assert!(shown(cx, "pick-low-on"));
     keys(cx, "escape");
     cx.simulate_input("Later, maybe");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/items"), vec![json!({ "title": "Later, maybe", "status": "backlog", "priority": "low" })]);
     assert!(shown(cx, "item-wqi_263-status-backlog") && shown(cx, "item-wqi_263-priority-low"));
 }
@@ -1147,7 +1147,7 @@ fn a_new_item_is_written_and_its_chips_picked_by_their_menus(cx: &mut TestAppCon
         assert!(shown(cx, chip), "{chip}");
     }
     // Sent as written: with no title the box says why not, in its words, and the sheet stays.
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert!(shown(cx, "sheet-error") && shown(cx, "queue-sheet"));
     assert_eq!(posted(&stand_in), vec![json!({ "title": "", "status": "todo", "priority": "normal" })]);
 
@@ -1190,7 +1190,7 @@ fn a_new_item_is_written_and_its_chips_picked_by_their_menus(cx: &mut TestAppCon
     assert_eq!(page.read_with(cx, |page, _| page.draft().clone()), kuvo::queue::Draft { status: Some("in-review".into()), priority: Some("urgent".into()), labels: vec!["lbl_bug".into(), "lbl_n1".into()], assignee: Some(("bot".into(), "bot_mira".into())), due: Some("2026-11-14".into()) });
 
     // ⌘↩ makes it: everything picked is sent, and whose queue it goes in is the box's to decide.
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert!(!shown(cx, "queue-sheet"));
     assert_eq!(
         posted(&stand_in).last(),
@@ -1221,7 +1221,7 @@ fn create_more_keeps_the_sheet_open_for_the_next_one(cx: &mut TestAppContext) {
     click(cx, "create-more");
     click(cx, "sheet-title-field");
     cx.simulate_input("One");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     // Made, and said so; the sheet stays, its text cleared, the keyboard back in the title.
     assert!(shown(cx, "queue-sheet") && shown(cx, "sheet-created") && shown(cx, "item-wqi_263"));
     assert_eq!(page.read_with(cx, |page, cx| page.item_fields().0.read(cx).text().to_owned()), "");
@@ -1276,7 +1276,7 @@ fn labels_are_made_changed_and_removed_through_the_box(cx: &mut TestAppContext) 
     click(cx, "menu-item-Edit Design…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::EditLabel("lbl_n2".into())));
     assert!(shown(cx, "color-violet-on"));
-    keys(cx, "cmd-a backspace");
+    keys(cx, "secondary-a backspace");
     cx.simulate_input("Look");
     click(cx, "color-sky");
     click(cx, "sheet-save");
@@ -1386,7 +1386,7 @@ fn assigning_your_own_item_to_a_bot_moves_it_to_that_bots_queue(cx: &mut TestApp
     let (_workspace, page, cx) = queue(cx, &stand_in);
     click(cx, "queue-new");
     cx.simulate_input("Mine for now");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(item_said(&stand_in, "wqi_263")["owner"], "usr_you");
     click(cx, "item-wqi_263");
     // For a bot of this box, the box hands it on: it's in that bot's queue from then.
@@ -1400,7 +1400,7 @@ fn assigning_your_own_item_to_a_bot_moves_it_to_that_bots_queue(cx: &mut TestApp
     click(cx, "window-up");
     click(cx, "queue-new");
     cx.simulate_input("Mine still");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     click(cx, "queue-filter");
     click(cx, "menu-item-Your own");
     assert!(shown(cx, "item-wqi_264") && !shown(cx, "item-wqi_263") && !shown(cx, "item-wqi_231"));
@@ -1541,7 +1541,7 @@ fn every_day_is_counted_from_the_boxs_today_never_this_computers(cx: &mut TestAp
     keys(cx, "2");
     assert!(shown(cx, "chip-due:Tomorrow"));
     cx.simulate_input("Soon");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/items").last().map(|body| body["due"].clone()), Some(json!("2026-11-17")));
 }
 
@@ -1722,6 +1722,10 @@ mod live {
     use kuvo::areas::Reading;
     use kuvo::queue::Act;
     use kuvo_box::work_queue::ItemChange;
+
+    fn save_key(cx: &gpui::App) -> gpui::Keystroke {
+        gpui::Keystroke::parse_with_os("secondary-enter", cx.platform_info().os).unwrap()
+    }
 
     struct Host {
         page: Entity<QueueView>,
@@ -2003,7 +2007,7 @@ mod live {
         stays(cx, 5, "with the rest, a moment later");
         assert!(bodies(&stand_in, "PATCH", OPEN).is_empty(), "nothing saved by itself");
         // Saved over it: refused, said, and what's there now is read, the words still in their field.
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         cx.run_until_parked();
         assert!(shown(cx, "item-meanwhile"));
         page.read_with(cx, |page, cx| {
@@ -2024,7 +2028,7 @@ mod live {
         cx.simulate_input("My words");
         let written = page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned());
         stand_in.set_down(true);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         cx.run_until_parked();
         assert!(shown(cx, "item-body-editor"), "still there to save again");
         assert_eq!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), written);
@@ -2032,7 +2036,7 @@ mod live {
         stand_in.set_down(false);
         page.update(cx, |page, cx| page.write_body(cx));
         cx.run_until_parked();
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         cx.run_until_parked();
         assert!(!shown(cx, "item-body-editor"));
         page.read_with(cx, |page, cx| {
@@ -2053,7 +2057,7 @@ mod live {
         cx.simulate_input("One");
         // ⌘↩, then Escape before the box answers: the sheet isn't closed under its own save, so
         // with Create more it's still there for the next one, saying what it made.
-        cx.simulate_keystrokes("cmd-enter escape");
+        cx.simulate_keystrokes("secondary-enter escape");
         cx.run_until_parked();
         assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/items").len(), 1);
         assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::New));
@@ -2226,7 +2230,7 @@ mod live {
         composer.update(cx, |composer, cx| composer.attach_named([third], cx));
         cx.run_until_parked();
         assert!(written(&page, cx).1.contains("draft/2/three.txt"));
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         let item = item_said(&stand_in, "wqi_234");
         assert_eq!(item["files"].as_array().unwrap().len(), 2);
         assert!(!item["body"].as_str().unwrap().contains("draft/"));
@@ -2241,7 +2245,7 @@ mod live {
         click(cx, "item-no-body");
         cx.simulate_input("My plan");
         cx.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            window.dispatch_keystroke(save_key(cx), cx);
             page.update(cx, |page, cx| {
                 for priority in ["low", "high"] {
                     let change = ItemChange { priority: Some(priority.into()), ..Default::default() };
@@ -2268,7 +2272,7 @@ mod live {
         cx.update(|window, cx| {
             let change = ItemChange { priority: Some("high".into()), ..Default::default() };
             page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: Box::new(change) }, cx));
-            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            window.dispatch_keystroke(save_key(cx), cx);
         });
         cx.run_until_parked();
         let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
@@ -2298,7 +2302,7 @@ mod live {
                 }
             })
         });
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         let saved = item_said(&stand_in, "wqi_234");
         assert!(saved["body"].as_str().unwrap().contains("kuvo-attachment:file/"));
         assert_eq!(written(&page, cx).1, saved["body"]);
@@ -2313,7 +2317,7 @@ mod live {
         click(cx, "item-no-body");
         cx.simulate_input("Plan");
         cx.update(|window, cx| {
-            let enter = gpui::Keystroke::parse("cmd-enter").unwrap();
+            let enter = save_key(cx);
             window.dispatch_keystroke(enter.clone(), cx);
             let title = page.read(cx).item_fields().0.clone();
             for text in ["Starting", ""] {
@@ -2329,7 +2333,7 @@ mod live {
         cx.run_until_parked();
         assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").len(), 1);
         cx.simulate_input("Finished");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Finished");
     }
 
@@ -2342,7 +2346,7 @@ mod live {
         cx.simulate_input("Mine");
         BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { body: Some("Theirs".into()), ..Default::default() }).unwrap();
         cx.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            window.dispatch_keystroke(save_key(cx), cx);
             page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: done() }, cx));
         });
         cx.run_until_parked();
@@ -2388,13 +2392,13 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-body");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         let page = restart(cx, &stand_in, folder.path());
         show(&page, cx, Some("item:wqi_234"));
         assert_eq!(written(&page, cx).1, "");
         page.update(cx, |page, cx| page.write_body(cx));
         cx.run_until_parked();
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["body"], "");
     }
 
@@ -2428,7 +2432,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_231"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Revised");
         page.update(cx, |page, cx| page.act(Act::DeleteNote("wqi_231-note-1".into()), cx));
         cx.run_until_parked();
@@ -2444,7 +2448,7 @@ mod live {
         let (workspace, _page, cx) = queue(cx, &stand_in);
         click(cx, "item-wqi_234");
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("New title");
         workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_dark", window, cx));
         cx.run_until_parked();
@@ -2459,7 +2463,7 @@ mod live {
         click(cx, "item-no-body");
         cx.simulate_input("Keep me");
         stand_in.set_down(true);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         stand_in.set_down(false);
         show(&page, cx, Some("item:wqi_231"));
         page.update(cx, |page, cx| page.act(Act::New, cx));
@@ -2506,7 +2510,7 @@ mod live {
         cx.run_until_parked();
         assert_eq!(item_said(&stand_in, "wqi_234")["priority"], "high");
         assert!(!shown(cx, "queue-problem"));
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert!(shown(cx, "item-meanwhile"));
         assert_eq!(written(&page, cx).1, "Mine");
         assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Theirs");
@@ -2520,7 +2524,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-body");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("After");
         let path = folder.path().join("trace.txt");
         std::fs::write(&path, "log").unwrap();
@@ -2533,7 +2537,7 @@ mod live {
                 if matches!(event, kuvo::queue::QueueEvent::Changed) { down.set_down(true); }
             })
         });
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         drop(events);
         assert!(shown(cx, "item-body"));
         assert_eq!(page.read_with(cx, |page, _| page.whole().map(|whole| whole.body.clone())), Some("Before".into()));
@@ -2564,7 +2568,7 @@ mod live {
         cx.run_until_parked();
         let draft = written(&page, cx).1;
         cx.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            window.dispatch_keystroke(save_key(cx), cx);
             let change = ItemChange { priority: Some("high".into()), ..Default::default() };
             page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: Box::new(change) }, cx));
         });
@@ -2598,7 +2602,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Mine");
         page.update(cx, |page, cx| page.act(Act::New, cx));
         cx.run_until_parked();
@@ -2619,7 +2623,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Left mid-word");
         show(&page, cx, None);
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Left mid-word");
@@ -2665,22 +2669,22 @@ mod live {
         let before = item_said(&stand_in, "wqi_234")["title"].clone();
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("A better title");
         stand_in.set_down(true);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert!(shown(cx, "queue-problem"));
         stand_in.set_down(false);
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], before);
         click(cx, "item-no-body");
         cx.simulate_input("Its plan");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Its plan");
         assert_eq!(written(&page, cx).0, "A better title", "still there to save");
         assert!(shown(cx, "queue-problem"), "its own problem isn't over yet");
         // Saved: over the item as the description's save left it, and the problem goes.
         click(cx, "item-title");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "A better title");
         assert!(!shown(cx, "queue-problem"));
     }
@@ -2695,12 +2699,12 @@ mod live {
         click(cx, "item-no-body");
         cx.simulate_input("My plan for it.");
         BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { priority: Some("high".into()), ..ItemChange::default() }).expect("changed meanwhile");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert!(shown(cx, "item-meanwhile"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Renamed");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Renamed");
         assert!(shown(cx, "item-meanwhile") && page.read_with(cx, |page, _| page.changed_meanwhile()));
         assert_eq!(written(&page, cx).1, "My plan for it.");
@@ -2718,7 +2722,7 @@ mod live {
         let other = item_said(&stand_in, "wqi_231")["body"].as_str().unwrap_or_default().to_owned();
         let save_and_go = |page: &Entity<QueueView>, cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
-                window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+                window.dispatch_keystroke(save_key(cx), cx);
                 page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
             });
             cx.run_until_parked();
@@ -2739,7 +2743,7 @@ mod live {
         // Not saved at all: nothing is said over the other item; its own page says why.
         page.update(cx, |page, cx| page.write_body(cx));
         cx.run_until_parked();
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Another plan.");
         stand_in.set_down(true);
         save_and_go(&page, cx);
@@ -2763,10 +2767,10 @@ mod live {
         let before = item_said(&stand_in, "wqi_234")["title"].as_str().unwrap_or_default().to_owned();
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Mine");
         stand_in.set_down(true);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         stand_in.set_down(false);
         assert_eq!(written(&page, cx).0, "Mine");
         // On its way to another computer: what it says shows, and it's read as it changes.
@@ -2798,7 +2802,7 @@ mod live {
         let seen = item_said(&stand_in, "wqi_234")["updated"]["at"].as_f64().unwrap();
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Before the restart");
         // The app quits (what's kept is written down) and starts again, reading it anew.
         cx.update(|_, cx| {
@@ -2824,7 +2828,7 @@ mod live {
         show(&page, cx, Some("item:wqi_234"));
         assert_eq!(written(&page, cx).0, "Before the restart");
         click(cx, "item-title");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234"), vec![json!({ "title": "Before the restart", "ifUpdated": seen })]);
         // Saved, it's no longer kept.
         cx.update(|_, cx| kuvo::unsent::write_now(cx).expect("written"));
@@ -2876,8 +2880,8 @@ mod live {
         click(cx, "item-no-body");
         cx.simulate_input("See this ");
         cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, out.into_inner())));
-        keys(cx, "cmd-v");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-v");
+        keys(cx, "secondary-enter");
         let saved = item_said(&stand_in, "wqi_234")["body"].as_str().unwrap_or_default().to_owned();
         assert!(saved.starts_with("See this") && !saved.contains("draft/"), "{saved}");
         assert_eq!(written(&page, cx).1, saved, "the field holds what the item says");
@@ -2887,7 +2891,7 @@ mod live {
         // Written again, it's over the item as saved, its picture's link as the box has it.
         page.update(cx, |page, cx| page.write_body(cx));
         cx.run_until_parked();
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").len() == 1, "nothing changed, nothing sent");
     }
 
@@ -2900,11 +2904,11 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("First");
         // Saved, and the title pressed again before the box answers.
         cx.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            window.dispatch_keystroke(save_key(cx), cx);
             let title = page.read(cx).item_fields().0.clone();
             window.focus(&title.focus_handle(cx), cx);
             window.refresh();
@@ -2914,7 +2918,7 @@ mod live {
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "First");
         cx.simulate_input(" again");
         BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { title: Some("Theirs".into()), ..ItemChange::default() }).expect("changed meanwhile");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Theirs", "never written over");
         assert!(shown(cx, "item-meanwhile"));
         assert_eq!(written(&page, cx).0, "First again");
@@ -2929,10 +2933,10 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("One");
         cx.update(|window, cx| {
-            let enter = gpui::Keystroke::parse("cmd-enter").unwrap();
+            let enter = save_key(cx);
             window.dispatch_keystroke(enter.clone(), cx);
             let (title, body) = page.read(cx).item_fields();
             let (title, body) = (title.clone(), body.clone());
@@ -2962,20 +2966,20 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         show(&page, cx, Some("item:wqi_234"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Kept title");
         stand_in.set_down(true);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         stand_in.set_down(false);
         click(cx, "item-no-body");
         cx.simulate_input("Its plan");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Its plan");
         let page = restart(cx, &stand_in, folder.path());
         show(&page, cx, Some("item:wqi_234"));
         assert_eq!(written(&page, cx).0, "Kept title");
         click(cx, "item-title");
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Kept title");
         assert!(!shown(cx, "item-meanwhile"));
     }
@@ -2988,16 +2992,16 @@ mod live {
         show(&page, cx, Some("item:wqi_234"));
         let before = written(&page, cx).0;
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input("Not this");
         stand_in.set_down(true);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         stand_in.set_down(false);
         assert!(shown(cx, "queue-problem"));
         click(cx, "item-title");
-        keys(cx, "cmd-a backspace");
+        keys(cx, "secondary-a backspace");
         cx.simulate_input(&before);
-        keys(cx, "cmd-enter");
+        keys(cx, "secondary-enter");
         assert!(!shown(cx, "queue-problem"));
         assert!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").is_empty());
     }
@@ -3030,7 +3034,7 @@ fn queue_editor_images_paste_into_new_and_edit_item_descriptions(cx: &mut TestAp
     cx.simulate_input("With a picture");
     keys(cx, "enter");
     cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, bytes.clone())));
-    keys(cx, "cmd-v");
+    keys(cx, "secondary-v");
     let composer = page.read_with(cx, |page, _| page.item_composer().clone());
     let paths = composer.read_with(cx, |composer, _| composer.attached().to_vec());
     assert_eq!(paths.len(), 1);
@@ -3055,10 +3059,10 @@ fn queue_editor_images_paste_into_new_and_edit_item_descriptions(cx: &mut TestAp
     cx.run_until_parked();
     click(cx, "remove-queue-image");
     assert!(composer.read_with(cx, |composer, _| composer.attached().is_empty()));
-    keys(cx, "cmd-v");
+    keys(cx, "secondary-v");
     drop_image(cx);
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 2);
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     let sent = bodies(&stand_in, "POST", "kuvo/work-queue/items");
     assert_eq!(sent.last().unwrap()["files"].as_array().unwrap().len(), 2);
     assert!(sent.last().unwrap()["files"][0]["uri"].as_str().unwrap().starts_with("data:image/png;base64,"));
@@ -3068,11 +3072,11 @@ fn queue_editor_images_paste_into_new_and_edit_item_descriptions(cx: &mut TestAp
     let composer = page.read_with(cx, |page, _| page.item_composer().clone());
     assert!(composer.read_with(cx, |composer, _| composer.attached().is_empty()));
     cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, bytes)));
-    keys(cx, "cmd-v");
+    keys(cx, "secondary-v");
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 1);
     drop_image(cx);
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 2);
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
     assert_eq!(sent.last().unwrap()["files"].as_array().unwrap().len(), 2);
 }
@@ -3092,12 +3096,12 @@ fn a_computer_without_attachments_offers_none_in_its_item_forms(cx: &mut TestApp
     cx.simulate_input("No pictures here");
     keys(cx, "enter");
     cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, out.into_inner())));
-    keys(cx, "cmd-v");
+    keys(cx, "secondary-v");
     let composer = page.read_with(cx, |page, _| page.item_composer().clone());
     assert!(composer.read_with(cx, |composer, _| composer.attached().is_empty()), "nothing attached");
     assert!(!shown(cx, "attachments"));
     assert_eq!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), "", "and no picture's name written");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     let sent = bodies(&stand_in, "POST", "kuvo/work-queue/items");
     assert!(sent.last().unwrap().get("files").is_none());
 }
@@ -3141,7 +3145,7 @@ fn queue_editor_known_numbers_are_offered_and_can_be_inserted_from_the_keyboard(
     keys(cx, "enter");
     assert_eq!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), "🖼 #234 ");
     assert!(!shown(cx, "reference-choice-234"));
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/items").last().unwrap()["body"], "🖼 #234");
 }
 
@@ -3176,7 +3180,7 @@ fn queue_editor_kept_picture_opens_from_page_and_edit_and_uses_its_saved_name(cx
     cx.simulate_mouse_move(tile.center(), None, Modifiers::default());
     cx.run_until_parked();
     click(cx, "remove-queue-image");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     let edited = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_231");
     assert!(!edited.last().unwrap()["body"].as_str().unwrap().contains("kuvo-attachment:file/review2"));
 }
@@ -3459,7 +3463,7 @@ fn comments_and_replies_are_its_activity_in_the_order_they_happened(cx: &mut Tes
     // A comment, at the end.
     click(cx, "comment-box");
     cx.simulate_input("Looks right to me.");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "Looks right to me." } })));
     let note = item_said(&stand_in, "wqi_234")["notes"][0].clone();
     assert!(shown(cx, "item-note-0") && shown(cx, "reply-0-open") && !shown(cx, "reply-0-box"), "Reply, no box yet");
@@ -3497,7 +3501,7 @@ fn a_picture_pasted_into_a_comment_or_reply_can_be_removed_before_posting(cx: &m
     let bytes = out.into_inner();
     let paste = |cx: &mut VisualTestContext| {
         cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, bytes.clone())));
-        keys(cx, "cmd-v");
+        keys(cx, "secondary-v");
     };
     let sent = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
     click(cx, "item-wqi_234");
@@ -3706,7 +3710,7 @@ fn the_search_is_over_the_list_and_takes_the_keyboard(cx: &mut TestAppContext) {
     // Always there, beside New Item; ⌘F puts the keyboard in it.
     assert!(shown(cx, "queue-search") && shown(cx, "queue-new"));
     cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(page.read(cx), cx), cx));
-    keys(cx, "cmd-f");
+    keys(cx, "secondary-f");
     cx.simulate_input("docs");
     assert_eq!(page.read_with(cx, |page, _| page.query().to_owned()), "docs");
     // Escape clears it, then gives the keyboard back to the list.
@@ -3927,7 +3931,7 @@ fn a_long_title_is_whole_in_a_narrow_window(cx: &mut TestAppContext) {
     cx.simulate_click(title.origin + gpui::point(px(2.), px(6.)), Modifiers::default());
     cx.run_until_parked();
     cx.simulate_input("Again: ");
-    keys(cx, "cmd-enter");
+    keys(cx, "secondary-enter");
     let saved = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_244").remove(0)["title"].clone();
     assert!(saved.as_str().unwrap().starts_with("Again: Switching to Rust"), "{saved}");
 }

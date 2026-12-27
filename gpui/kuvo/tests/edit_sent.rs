@@ -118,7 +118,7 @@ fn asked_edits(stand_in: &StandIn, session: &str) -> Vec<Value> {
 
 /// Everything written in the card replaced with `words`.
 fn rewrite(cx: &mut VisualTestContext, words: &str) {
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input(words);
     cx.run_until_parked();
 }
@@ -234,7 +234,7 @@ fn with_command_return_to_send_return_adds_a_line_and_command_return_sends(cx: &
     cx.run_until_parked();
     assert_eq!(card_words(&view, cx).0, format!("{ASKED}\n"), "Return adds a line");
     assert!(asked_edits(&stand_in, HERE).is_empty(), "nothing sent");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     let asked = asked_edits(&stand_in, HERE);
     assert_eq!(asked.len(), 1, "⌘Return sends");
@@ -308,7 +308,7 @@ fn long_paste() -> String {
 /// Pastes `text` where you're writing, as ⌘V does.
 fn paste(cx: &mut VisualTestContext, text: &str) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     cx.run_until_parked();
 }
 
@@ -341,7 +341,7 @@ fn an_edit_with_every_word_taken_out_still_sends(cx: &mut TestAppContext) {
     with_messages(&stand_in, HERE);
     let (_workspace, _view, cx) = open(cx, stand_in.clone(), HERE);
     edit(cx, "msg_edit");
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     cx.run_until_parked();
     click(cx, "edit-sent-send");
     let asked = asked_edits(&stand_in, HERE);
@@ -378,7 +378,7 @@ fn what_was_marked_pasted_stays_marked_in_the_edit(cx: &mut TestAppContext) {
     let (_workspace, _view, cx) = open(cx, stand_in.clone(), HERE);
     edit(cx, "msg_pasted");
     // (The caret at the start: two words before it.)
-    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-up" } else { "ctrl-home" });
     cx.simulate_input("Look. ");
     cx.run_until_parked();
     click(cx, "edit-sent-send");
@@ -531,7 +531,7 @@ fn sent_edit_drafts_remember_removing_all_words_until_escape(cx: &mut TestAppCon
     with_messages(&stand_in, HERE);
     let (_, first) = open_drafts(cx, folder.path(), &stand_in, HERE);
     edit(first, "msg_edit");
-    first.simulate_keystrokes("cmd-a backspace");
+    first.simulate_keystrokes("secondary-a backspace");
     close_drafts(first);
 
     let (view, again) = open_drafts(cx, folder.path(), &stand_in, HERE);

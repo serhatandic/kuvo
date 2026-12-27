@@ -151,7 +151,7 @@ fn a_brought_back_message_sent_changed_goes_as_a_new_one_and_the_original_stays(
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (view, composer, cx) = open(cx, stand_in.clone(), &[yours("msg_a", 10.0, "Make the second one spicier.")]);
     press(cx, "up");
-    press(cx, "cmd-right");
+    press(cx, "end");
     cx.simulate_input(" Much spicier.");
     press(cx, "enter");
 
@@ -598,7 +598,7 @@ fn selection_find_reaches_the_oldest_message_without_reading_every_page(cx: &mut
     let asked = |what: &str| stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().filter(|seen| seen.path.contains(what)).count();
     let read = |cx: &mut VisualTestContext, key: &str| view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == key));
     assert!(!read(cx, "msg_h036a"), "the one before the oldest read isn't");
-    cx.simulate_keystrokes("cmd-f i m a g e s");
+    cx.simulate_keystrokes("secondary-f i m a g e s");
     assert!(cx.debug_bounds("conversation-find").is_some());
     until_told(cx, &view, |cx| cx.debug_bounds("find-24-of-24").is_some());
     // From the newest on round to the oldest.

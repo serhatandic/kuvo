@@ -935,7 +935,7 @@ fn desktop_join_requires_a_valid_code_and_confirmed_membership(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(shown(cx, "join-invalid"));
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("k7qf2mxdab2g");
     cx.run_until_parked();
     click(cx, "join-request");
