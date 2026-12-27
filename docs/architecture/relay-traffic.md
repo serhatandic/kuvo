@@ -588,8 +588,9 @@ frames, the second bytes. The fixed event labels distinguish conversation,
 models, step output and unfiltered events. Only the route pattern or a fixed
 label can reach this log. No peer, session, query, command or result is recorded.
 For an undeclared or oversized answer the release also writes
-`Relay answer <route> bytes=<size>` and continues sending. A debug build fails
-the check. The two-computer fixture treats a violation on a writer task as a
+`Relay answer <route> bytes=<size>` at most once per route in 60 seconds and
+continues sending. A debug build fails every violation. The two-computer
+fixture treats a violation on a writer task as a
 test failure. A unit test checks every generated route even if it isn't called.
 
 The inventory is the `relayBytes` field of each of the 592 method/path entries

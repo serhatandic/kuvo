@@ -1,6 +1,10 @@
 //! Count the answers a computer sends, after projection and before transport
 //! framing. Only route patterns from the contract may reach the log.
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use http_body_util::BodyExt;
 use kuvo_protocol::RelaySize;
@@ -105,13 +109,30 @@ impl Answer {
         }
     }
 
+    // A stream can exceed its allowance on every update. Only static route
+    // names go here, and resetting the traffic totals mustn't reset the clock.
+    fn should_warn(self, now: Instant) -> bool {
+        static LAST: Mutex<BTreeMap<&'static str, Instant>> = Mutex::new(BTreeMap::new());
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last
+            .get(self.name)
+            .is_some_and(|at| now.saturating_duration_since(*at) < Duration::from_secs(60))
+        {
+            return false;
+        }
+        last.insert(self.name, now);
+        true
+    }
+
     fn check(self, bytes: usize) -> bool {
         match self.limit {
             RelaySize::File => return true,
             RelaySize::Bytes(n) if bytes <= n => return true,
             _ => {}
         }
-        eprintln!("Relay answer {} bytes={bytes}", self.name);
+        if self.should_warn(Instant::now()) {
+            eprintln!("Relay answer {} bytes={bytes}", self.name);
+        }
         debug_assert!(
             false,
             "Relay answer {} bytes={bytes}, declared {:?}",
@@ -180,6 +201,21 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_noisy_stream_warns_once_per_minute_without_silencing_other_routes() {
+        let start = Instant::now();
+        let stream = Answer::route("GET", "kuvo/agents/api/event?session=a");
+        let same = Answer::route("GET", "kuvo/agents/api/event?session=b");
+        let other = Answer::route("GET", "kuvo/agents/api/event?models=1");
+        assert!(stream.should_warn(start));
+        for line in 1..3000 {
+            assert!(!same.should_warn(start + Duration::from_millis(line * 20)));
+        }
+        assert!(other.should_warn(start + Duration::from_secs(59)));
+        assert!(same.should_warn(start + Duration::from_secs(60)));
+        assert!(!other.should_warn(start + Duration::from_secs(60)));
+    }
 
     #[test]
     fn every_route_declares_what_it_can_send() {
