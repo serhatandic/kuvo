@@ -370,6 +370,7 @@ impl Button {
         self
     }
 
+    /// Fill the row, letting the words give way to the icon and end marks.
     pub fn full_width(mut self) -> Self {
         self.full_width = true;
         self
@@ -477,7 +478,7 @@ impl Button {
         self
     }
 
-    /// It gives up room in a tight row: its label cut off with an ellipsis, then its detail.
+    /// In a tight row it can give up even its usual minimum (a square the height of the button).
     pub fn shrinks(mut self) -> Self {
         self.shrinks = true;
         self
@@ -606,7 +607,6 @@ impl RenderOnce for Button {
             _ => c.text_muted,
         };
         let said = self.said;
-        let shrinks = self.shrinks;
         // Where it leads, quieter than its words (a removal's and an off one's in their colour).
         let mark_color = match self.style {
             ButtonStyle::Outlined | ButtonStyle::Removal | ButtonStyle::Secondary | ButtonStyle::Ghost if !soft_off => c.text_muted,
@@ -653,7 +653,11 @@ impl RenderOnce for Button {
             .text_color(look.text)
             .whitespace_nowrap()
             .when(self.dot.is_some() || (self.in_place && self.loading), |d| d.relative())
-            .when(shrinks, |d| d.flex_shrink_1().min_w_0());
+            // A row may squeeze a text button even without an explicit width cap.
+            // Keep its height in columns and leave icon-only buttons at their own size.
+            .when(self.label.is_some(), |d| {
+                d.flex_shrink_1().min_h(height).min_w(if self.shrinks { px(0.) } else { height })
+            });
 
         if self.square {
             button = button.w(height);
@@ -718,6 +722,7 @@ impl RenderOnce for Button {
                 button = button.on_click(move |event, window, cx| handler(event, window, cx));
             }
         }
+        let reveal_label = self.tooltip.is_none();
         // (Empty words are no tooltip: one that's open says nothing over itself.)
         if let Some(text) = self.tooltip.filter(|text| !text.is_empty()) {
             let keys = self.tooltip_keys.clone();
@@ -741,7 +746,6 @@ impl RenderOnce for Button {
         } else {
             self.icon.map(|i| Icon::new(i).size(size).color(icon_color).into_any_element())
         };
-        let cut = self.truncate_at.is_some() || shrinks || self.label_max_w.is_some();
         let label_max_w = self.label_max_w;
         let dot = self.dot.map(|color| {
             // (Over an icon-only button's mark, at its corner; on one with words, at its own.)
@@ -753,23 +757,36 @@ impl RenderOnce for Button {
             .when_some(self.truncate_at, |button, width| button.max_w(width))
             .children(leading)
             .children(self.label.map(|label| {
-                if cut || in_place || label_selector.is_some() {
-                    div()
-                        .when(in_place, |d| d.opacity(0.))
-                        .when_some(label_selector, |d, selector| d.debug_selector(move || selector))
-                        .when(cut, |d| d.min_w_0().flex_shrink_1().truncate())
-                        .when_some(label_max_w, |d, w| d.max_w(w))
-                        .child(label)
+                // Ask the actual shaped line on hover. A width estimate misses ligatures,
+                // emoji and fallback fonts, and would need to account for every sibling.
+                let words = if reveal_label && !in_place {
+                    let text = gpui::StyledText::new(label.clone());
+                    let layout = text.layout().clone();
+                    gpui::InteractiveText::new("button-label", text)
+                        .tooltip(move |_, _, cx| {
+                            (layout.text() != label.as_str()).then(|| crate::menu::Tooltip::label(label.clone()).build(cx))
+                        })
                         .into_any_element()
                 } else {
                     label.into_any_element()
-                }
+                };
+                div()
+                    .when(in_place, |d| d.opacity(0.))
+                    .when_some(label_selector, |d, selector| d.debug_selector(move || selector))
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .truncate()
+                    .when(self.full_width && !self.start, |d| d.text_center())
+                    .when_some(label_max_w, |d, w| d.max_w(w))
+                    .child(words)
+                    .into_any_element()
             }))
             .children(self.detail.map(|detail| {
                 div()
                     .when_some(detail_selector, |d, selector| d.debug_selector(move || selector))
                     .min_w_0()
-                    .when(cut, |d| d.flex_shrink(0.001).truncate())
+                    .flex_shrink(0.001)
+                    .truncate()
                     .font_weight(crate::theme::REGULAR)
                     .text_color(detail_color)
                     .child(detail)

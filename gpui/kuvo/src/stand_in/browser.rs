@@ -11,6 +11,7 @@ pub const NO_VIEW_ON_MAC: &str = "Agents on this Mac use Kuvo’s browser panel.
 
 pub struct Browser {
     pub overview: bool,
+    pub icons: std::collections::HashMap<String, Vec<u8>>,
     /// Its keeper runs: the socket opens.
     pub running: bool,
     /// Its box answers the socket's request plainly instead, with this status and these words.
@@ -35,6 +36,7 @@ impl Default for Browser {
     fn default() -> Browser {
         Browser {
             overview: false,
+            icons: Default::default(),
             running: true,
             refused: None,
             pages: json!({ "active": null, "pages": [] }),

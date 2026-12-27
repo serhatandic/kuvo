@@ -1179,6 +1179,7 @@ const SCREENS: &[Screen] = &[
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-tabs", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-titles", width: 1340., height: 1060., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser_narrow) },
     Screen { slug: "panel-browser-new", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-passkey", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     // Your own password prompts, under the address bar (#966).
@@ -5429,6 +5430,13 @@ fn panel_browser(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wor
     workspace.show_panel(Kind::Browser(0), cx);
 }
 
+fn panel_browser_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_browser(workspace, window, cx);
+    workspace.start_resize(px(0.), cx);
+    workspace.resize_to(workspace.panel_width(), window.viewport_size().width, cx);
+    workspace.end_resize(cx);
+}
+
 /// A terminal in the session's folder (what its shell printed comes after it opens).
 fn panel_terminal(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Terminal(0), cx);
@@ -8395,7 +8403,7 @@ fn main() -> anyhow::Result<()> {
             "bot-waiting" => stand_in.refuse_bot_edit("bot_scout", "studio-mini", "studio-mini has no personality “Ship’s Cook”."),
             _ if screen.slug.starts_with("panel-browser") => {
                 stand_in.set_elsewhere(true);
-                if matches!(screen.slug, "panel-browser-tabs" | "panel-browser-new") {
+                if matches!(screen.slug, "panel-browser-tabs" | "panel-browser-titles" | "panel-browser-new") {
                     stand_in.browser_overview();
                 }
                 if screen.slug == "panel-browser-passkey" {
@@ -8405,7 +8413,18 @@ fn main() -> anyhow::Result<()> {
                     })).expect("a pending browser request");
                     stand_in.set_asks("ses_signup", vec![serde_json::json!(card)]);
                 }
-                stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
+                if screen.slug == "panel-browser-titles" {
+                    let mut icon = image::RgbImage::from_pixel(64, 64, image::Rgb([58, 96, 187]));
+                    fill_circle(&mut icon, 32, 32, 18, [245, 231, 163]);
+                    stand_in.browser_icon("example.test", encode_png(icon));
+                    stand_in.browser_pages(serde_json::json!({"active":"P","pages":[
+                        {"targetId":"P","url":"http://localhost:3000/signup","title":"😀 A guide to publishing your first illustrated book for children","pinned":true},
+                        {"targetId":"Q","url":"https://example.test/archive/editions/illustrated-books/all","title":"IllustratedBooks".repeat(8),"loading":true},
+                        {"targetId":"R","url":"https://books.example/","title":"مكتبة الكتب المصورة 😀 للأطفال واليافعين في العالم العربي","loading":true}
+                    ]}));
+                } else {
+                    stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
+                }
             },
             _ if screen.slug.starts_with("panel-") => {
                 use serde_json::json;
@@ -9381,7 +9400,7 @@ fn main() -> anyhow::Result<()> {
                 shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": width, "height": height, "scrollX": 0, "scrollY": 0 }), &jpeg);
                 cx.run_until_parked();
             }
-            if screen.slug == "panel-browser-tabs" {
+            if matches!(screen.slug, "panel-browser-tabs" | "panel-browser-titles") {
                 use base64::Engine as _;
                 let page = image::load_from_memory(&side_chat_png(false))?.to_rgb8();
                 let mut jpeg = Vec::new();
@@ -9391,6 +9410,13 @@ fn main() -> anyhow::Result<()> {
                     "data":base64::engine::general_purpose::STANDARD.encode(jpeg)
                 }));
                 cx.run_until_parked();
+                if screen.slug == "panel-browser-titles" {
+                    cx.update_window(any, |_, window, cx| {
+                        let position = gpui::point(window.viewport_size().width - px(120.), px(175.));
+                        mouse(window, cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() }));
+                    })?;
+                    cx.run_until_parked();
+                }
             } else if screen.slug == "panel-browser-new" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");

@@ -2,7 +2,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{Image, ImageFormat, ObjectFit, StyledImage as _};
 use kuvo_box::browser_view::overview as words;
-use kuvo_ui::{Button, ButtonSize, CouldntLoad, LoadingLabel, menu::ContextMenuArea, tabs::tab_preview};
+use kuvo_ui::{Button, ButtonSize, StyledType, menu::ContextMenuArea, tabs::tab_preview};
 
 #[derive(Clone)]
 pub(super) struct Creating {
@@ -27,6 +27,39 @@ struct Dragged(String, String);
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Button::new("moving-page", self.1.clone())
+    }
+}
+
+/// One read per site while its fallback is visible. Missing icons stay missing until
+/// the overview is reopened. Only ask the computer's cache, never the website.
+struct SiteIcon {
+    image: Option<Arc<Image>>,
+    _read: Task<()>,
+}
+
+impl SiteIcon {
+    fn new(client: BoxClient, host: &str, cx: &mut Context<Self>) -> Self {
+        let host = kuvo_box::paths::segment(host);
+        let read = cx.background_executor().spawn(async move {
+            let request = kuvo_box::transport::Request::get(format!("kuvo/browser/icons/{host}"));
+            let reply = client.send(&request).ok()?;
+            if !reply.is_success() {
+                return None;
+            }
+            if reply.body.starts_with(&[0, 0, 1, 0]) {
+                return Some(Arc::new(Image::from_bytes(ImageFormat::Ico, reply.body)));
+            }
+            crate::pictures::small(reply.body, 64)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(icon) = read.await {
+                this.update(cx, |this, cx| {
+                    this.image = Some(icon);
+                    cx.notify();
+                }).ok();
+            }
+        });
+        Self { image: None, _read: task }
     }
 }
 
@@ -140,9 +173,22 @@ impl BrowserView {
         }
     }
 
-    pub(super) fn overview_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn overview_body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = self.overview.as_ref().expect("overview");
         let pages = self.pages.pages.iter().filter(|page| !page.placeholder);
+        let has_icons = self.client.advertises("browser.data");
+        let mut icons = HashMap::new();
+        let mut site_icon = |address: &str, cx: &mut Context<Self>| {
+            let host = kuvo_protocol::browser::site_key(&url::Url::parse(address).ok()?)?;
+            if matches!(host.as_str(), "" | "." | "..") {
+                return None;
+            }
+            let icon = icons.entry(host.clone()).or_insert_with(|| {
+                let key = SharedString::from(format!("preview-site-{host}"));
+                window.use_keyed_state(key, cx, |_, cx| SiteIcon::new(self.client.clone(), &host, cx))
+            });
+            icon.read(cx).image.clone()
+        };
         let mut list = div()
             .id("browser-overview")
             .debug_selector(|| "browser-overview".into())
@@ -159,14 +205,46 @@ impl BrowserView {
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
-                Some((_, None)) => {
-                    CouldntLoad::new(SharedString::from(format!("preview-failed-{target}")), words::FAILED)
-                        .tile()
+                // A background tab may never finish loading. While a screenshot is
+                // expected, show the address without also requesting an icon.
+                preview => {
+                    let address = format!("preview-address-{target}");
+                    let icon = if has_icons && (page.loading || preview.is_some()) {
+                        site_icon(&page.url, cx)
+                    } else {
+                        None
+                    };
+                    let colors = &cx.theme().colors;
+                    let mark = match icon {
+                        Some(image) => {
+                            let selector = format!("preview-icon-{target}");
+                            div().debug_selector(move || selector).size(IconSize::XLarge.pixels())
+                                .child(kuvo_ui::picture(image, cx).size_full().object_fit(ObjectFit::Contain))
+                                .into_any_element()
+                        }
+                        None => Icon::new(IconName::Globe).size(IconSize::XLarge).color(colors.icon).into_any_element(),
+                    };
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .px(space::S4)
+                        .gap(space::S2)
+                        .child(mark)
+                        .child(
+                            div()
+                                .debug_selector(move || address)
+                                .w_full()
+                                .truncate()
+                                .text_center()
+                                .text_ui(TypeSize::Small)
+                                .text_color(colors.text_muted)
+                                .child(page.url.clone()),
+                        )
                         .into_any_element()
                 }
-                None => LoadingLabel::new(SharedString::from(format!("preview-loading-{target}")), words::LOADING)
-                    .tile()
-                    .into_any_element(),
             };
             let close = target.clone();
             let close = Button::icon_only(
@@ -186,6 +264,7 @@ impl BrowserView {
                 .regular()
                 .selected(self.pages.active.as_ref() == Some(&target))
                 .full_width()
+                .label_selector(format!("caption-{target}-label"))
                 .when(page.pinned, |b| b.icon(IconName::Pin));
             let select = target.clone();
             let drop_at = target.clone();
