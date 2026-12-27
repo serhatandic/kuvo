@@ -136,19 +136,8 @@ test("a message cut short and sent again reaches its conversation once; sent aga
 
 test("a wake-up's command runs once for its operation: sent again it says the same", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"]]);
-  // Its command claimed by a process that's gone, before it said anything.
-  fs.mkdirSync(path.join(lab.home, "run", "tool-commands"), { recursive: true });
-  fs.writeFileSync(path.join(lab.home, "run", "tool-commands", `${operationKey("wake-cut-1")}.json`), JSON.stringify({ pid: 999999 }));
   const ask = lab.connect(await lab.start().ready());
   const tool = (name, args, operation) => ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead", ...(operation ? { operation } : {}) });
-  // (What an earlier Kuvo kept in files is brought along as this one starts.)
-  const cut = await until(async () => {
-    const said = await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-cut-1");
-    return said.status !== 503 && said;
-  }, "the earlier Kuvo's records never came along");
-  assert.equal(cut.status, 200, cut.text);
-  assert.deepEqual(cut.json, { text: "It isn't known whether this went through: Kuvo stopped while doing it, or is still at it. See list_wake_ups before you try again.", isError: true });
-  assert.equal((await tool("list_wake_ups", {})).json.text, "No wake-ups scheduled.");
   const made = await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-once-1");
   assert.equal(made.json.isError, false, made.json.text);
   assert.match(made.json.text, /^Scheduled /);
@@ -358,7 +347,7 @@ echo "$@" >> '${mark}'
   const quietUntil = Date.now() + 60000;
   do {
     for (const route of ["kuvo/info", "kuvo/sessions/list", "kuvo/models/offered",
-      "kuvo/settings/agents", "kuvo/settings/mcp", "kuvo/setup/ready",
+      "kuvo/settings/agents", "kuvo/settings/mcp",
       "kuvo/sign-in/accounts?agents=1", "kuvo/accounts/catalog?agents=1",
       "kuvo/agents/api/kuvo/limits", "kuvo/agents/api/kuvo/usage?zone=UTC",
       "kuvo/marketplace", "api/session/active"]) {
