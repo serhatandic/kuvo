@@ -388,7 +388,7 @@ impl Bots {
         let listed = ids_of(&bots);
         let left = self.left(&listed, &view);
         let pending = view.pending_bots();
-        let mut said = json!({ "pendingComputers": pending, "bots": bots });
+        let mut said = json!({ "pendingComputers": &pending, "bots": bots });
         let setup_id = self.inner.setup.setup_id();
         let mut primary_id = setup_id.as_ref().and_then(|setup| {
             said["bots"].as_array()?.iter()
@@ -449,6 +449,9 @@ impl Bots {
             said["refused"] = json!(refused);
         }
         said["order"] = json!(order.ids(primary_id.as_deref()));
+        if primary_id.is_none() && self.inner.setup.primary_coming(&|id| self.made_primary(id), !pending.is_empty()) {
+            said["primaryComing"] = json!(true);
+        }
         let mut turns = turns;
         if let Some(id) = primary_id {
             let name = match &primary_there {

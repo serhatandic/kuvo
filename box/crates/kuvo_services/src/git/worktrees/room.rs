@@ -150,6 +150,10 @@ impl Owner {
     /// Puts the worktree at `root` away as `rule` says, and answers with what that freed. `rows`:
     /// this computer's conversations as last read. The worktree is as it was where it stays.
     pub(super) async fn put_away(&self, root: &Path, rows: &Conversations, rule: Rule) -> Result<u64, Stays> {
+        // (A version the update goes back to couldn't bring it back: it would know nothing of it.)
+        if kuvo_store::kuvo_updates::on_trial(&self.home) {
+            return Err(Stays::for_now("Kuvo is still checking its update. Try again in a moment."));
+        }
         self.recover().await;
         let _one = self.away.lock().await;
         let mut tree = read(&self.home)

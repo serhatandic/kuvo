@@ -206,6 +206,15 @@ impl Workspace {
         }
     }
 
+    /// Opens the side panel on the browser page a card asks for something on.
+    pub(super) fn show_asked_page(&mut self, page: &str, ask: &str, cx: &mut Context<Self>) {
+        self.place_panel(cx);
+        self.panel.update(cx, |panel, cx| panel.show_asked_page(page, ask, cx));
+        if !self.panel_open {
+            self.set_panel_open(true, cx);
+        }
+    }
+
     /// Opens the side panel on what the conversation sent you to (from its Outputs).
     pub fn arrive(&mut self, arrival: panel::Arrival, cx: &mut Context<Self>) {
         self.place_panel(cx);

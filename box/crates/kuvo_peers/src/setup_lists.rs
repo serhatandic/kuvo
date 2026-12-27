@@ -25,7 +25,7 @@ use kuvo_wire::{
     mail::{Envelope, MAX_PLAINTEXT},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -56,6 +56,7 @@ pub use announced::CHANGES as ANNOUNCED_CHANGES;
 mod publish;
 mod delta;
 mod word;
+mod archives;
 mod copy_changes;
 #[cfg(test)]
 mod later_tests;
@@ -64,7 +65,6 @@ use publish::*;
 
 const LIST_FILE: &str = "lists-v1.json";
 const NOTICE_FILE: &str = "notices-v1.json";
-const ARCHIVE_FILE: &str = "archives-v1.json";
 const MODELS_FILE: &str = "models-v1.json";
 /// How long a list of models asked for may take, before it's asked for again.
 const MODELS_ASKED: Millis = 60_000;
@@ -198,7 +198,10 @@ impl<T: Said> Copy<T> {
     }
 
     fn load(path: &Path) -> Option<Self> {
-        let mut kept = kept::read::<serde_json::Map<String, Value>>(path)?;
+        Self::of(kept::read(path)?)
+    }
+
+    fn of(mut kept: Map<String, Value>) -> Option<Self> {
         let (at, seen) = (kept.get("at")?.as_i64()?, kept.get("seen")?.as_i64()?);
         let short = kept.get("short").and_then(Value::as_str).map(str::to_owned);
         kept.retain(|name, _| !matches!(name.as_str(), "at" | "seen" | "short"));
@@ -208,10 +211,18 @@ impl<T: Said> Copy<T> {
 
     fn keep(&self, path: &Path) -> io::Result<()> {
         let Some(said) = &self.said else { return kept::write(path, self) };
-        let mut whole = serde_json::from_slice::<serde_json::Map<String, Value>>(said)?;
+        kept::write(path, &self.timed(said)?)
+    }
+
+    fn timed(&self, said: &[u8]) -> io::Result<Map<String, Value>> {
+        let mut whole = serde_json::from_slice::<Map<String, Value>>(said)?;
         whole.insert("at".into(), self.at.into());
         whole.insert("seen".into(), self.seen.into());
-        kept::write(path, &whole)
+        Ok(whole)
+    }
+
+    fn whole(&self) -> io::Result<Map<String, Value>> {
+        self.timed(&self.bytes().ok_or(io::ErrorKind::InvalidData)?)
     }
 }
 
@@ -826,7 +837,7 @@ impl Resident {
             eprintln!("Reading bell state: {error}");
             Default::default()
         });
-        let archive_copies = copy_changes.read(&run, &roster, ARCHIVE_FILE);
+        let archive_copies = archives::read(&run, &roster);
         let models = roster
             .members
             .iter()
@@ -1522,9 +1533,8 @@ impl Resident {
                     .and_then(|reply| Some((peer.host()?, reply)));
                 let mut missing = Vec::new();
                 use copy_changes::Since;
-                let since = |field: &str| payload.get(field).and_then(|copy| copy.get("delta")).cloned()
+                let notice_since = payload.get("noticeCopy").and_then(|copy| copy.get("delta")).cloned()
                     .map_or(Since::Whole, Since::Change);
-                let (archive_since, notice_since) = (since("archiveCopy"), since("noticeCopy"));
                 if !expand(payload.get_mut("archiveCopy"), self.view.archive_copies.get(&key)) {
                     missing.push("archiveCopy");
                 }
@@ -1561,7 +1571,7 @@ impl Resident {
                     now,
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
-                    |copy| self.copy_changes.keep(&self.run, key, ARCHIVE_FILE, copy, archive_since),
+                    |copy| archives::keep(&self.run, key, copy),
                 )?;
                 if archived.is_some() { self.copies_asked.remove(&(key, "archiveCopy")); }
                 if payload.get("noticeMarksAt").and_then(Value::as_i64)
@@ -1587,7 +1597,7 @@ impl Resident {
                         && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
                         if had != at {
-                            self.copy_changes.keep(&self.run, key, ARCHIVE_FILE, copy, Since::Same)?;
+                            archives::keep(&self.run, key, copy)?;
                         }
                         self.copies_asked.remove(&(key, "archiveCopy"));
                     } else {

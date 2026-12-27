@@ -3,6 +3,9 @@
 use super::*;
 use crate::conversation::Whose;
 
+/// How long a window that hasn't been anywhere yet waits for Chief at most.
+const CHIEF_WAITS: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Workspace {
     // MARK: A bot's conversation
 
@@ -311,6 +314,54 @@ impl Workspace {
         let Some(session) = self.bot_session(&primary.bot, cx) else { return false };
         self.open_bot_chat(&primary.bot, &session, None, window, cx);
         true
+    }
+
+    /// Whether the window waits for Chief's conversation, to open on it. (A computer that can't be
+    /// reached says so in its place.)
+    pub(super) fn awaits_chief(&self) -> bool {
+        self.chief_first && matches!(self.box_state, BoxState::Connected | BoxState::Connecting)
+    }
+
+    /// A window that hasn't been anywhere yet opens on Chief's conversation, before anything else
+    /// is drawn. Where there's none to wait for, or it doesn't come, it's on Sessions' own view.
+    /// `focused`: the landing composer has just been given the keyboard.
+    pub(super) fn open_chief_first(&mut self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chief_first {
+            return;
+        }
+        let elsewhere = self.area != Area::Sessions || !self.is_landing();
+        // (Where it opens isn't a step of yours, to go back from.)
+        self.restoring_now = true;
+        let opened = !elsewhere && self.open_chief(window, cx);
+        self.restoring_now = false;
+        let comes = match self.area_view(Area::Bots).map(|view| view.read(cx).bots()) {
+            Some(Reading::Ready(bots)) => bots.primary_coming,
+            Some(Reading::NotYet) => true,
+            _ => false,
+        };
+        if elsewhere || opened || !comes {
+            self.chief_first = false;
+            self.chief_waits = None;
+            return;
+        }
+        if focused {
+            // (Its composer isn't on screen: nothing's typed into it unseen.)
+            window.focus(&self.focus, cx);
+        }
+        if self.awaits_chief() && self.chief_waits.is_none() {
+            self.chief_waits = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(CHIEF_WAITS).await;
+                this.update_in(cx, |this, window, cx| this.stop_awaiting_chief(window, cx)).ok();
+            }));
+        }
+    }
+
+    /// Chief didn't come: Sessions' own view, with the keyboard in it.
+    pub(super) fn stop_awaiting_chief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.chief_first) && self.area == Area::Sessions && self.is_landing() {
+            window.focus(&self.landing.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     /// The bot conversation kept for Bots, where it's Chief's: what its box says to draw around

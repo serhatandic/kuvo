@@ -188,7 +188,7 @@ async fn an_undo_that_drops_the_slot_keeps_its_thread_and_a_rollback_takes_it_up
         kept_last: None,
         legacy_provider: None,
     };
-    super::super::cut_threads(&folder, &header, &mut agent, &cut, None).unwrap();
+    super::super::cut_threads(&folder, &header, &mut agent, &cut, None, &Default::default()).unwrap();
     assert_eq!(agent["threads"], json!({}));
     assert_eq!(agent[KEY], json!([{"provider":WORK,"id":FIRST}]));
     fs::write(record(home.path(), ID), serde_json::to_vec(&agent).unwrap()).unwrap();

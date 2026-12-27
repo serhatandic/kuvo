@@ -238,7 +238,7 @@ fn atomic_write_replaces_a_link_and_keeps_temporary_and_secret_files_private() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("target");
-    let file = temp.path().join("run").join("record");
+    let file = temp.path().join("any").join("record");
     fs::write(&target, b"target").unwrap();
     files::write_atomic(&file, b"old").unwrap();
     let run = file.parent().unwrap();
@@ -346,6 +346,79 @@ fn transcript_retirement_drains_its_readers_and_excludes_later_ones() {
         sqlite::open_agent_index(&database, WAIT),
         Err(sqlite::Error::Retiring(_))
     ));
+}
+
+/// A closed conversation with one message, and what SQLite has beside it now.
+fn conversation(folder: &std::path::Path) -> std::path::PathBuf {
+    fs::create_dir_all(folder).unwrap();
+    let database = folder.join("messages-v1.sqlite");
+    let db = sqlite::open_wal(&database, WAIT, "transcript", &[|db| {
+        db.execute_batch("CREATE TABLE message(body TEXT); INSERT INTO message VALUES ('first');")
+    }]).unwrap();
+    drop(db);
+    database
+}
+fn beside(database: &std::path::Path) -> Vec<(String, u64)> {
+    let mut found: Vec<_> = fs::read_dir(database.parent().unwrap()).unwrap().map(|entry| entry.unwrap())
+        .filter(|entry| entry.path() != database)
+        .map(|entry| (entry.file_name().into_string().unwrap(), entry.metadata().unwrap().len()))
+        .collect();
+    found.sort();
+    found
+}
+fn messages(db: &rusqlite::Connection) -> String {
+    db.query_row("SELECT group_concat(body, '/') FROM message", [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn reading_a_closed_conversation_leaves_nothing_beside_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = conversation(&temp.path().join("ses_read"));
+    assert_eq!(beside(&database), [], "its writer closed it");
+    let bytes = fs::read(&database).unwrap();
+    for _ in 0..3 {
+        let first = sqlite::open_agent_index(&database, WAIT).unwrap();
+        let second = sqlite::open_agent_index(&database, WAIT).unwrap();
+        assert_eq!((messages(&first), messages(&second)), ("first".into(), "first".into()));
+        assert!(first.execute("INSERT INTO message VALUES ('a reader')", []).is_err(), "a reader wrote");
+        drop(first);
+        assert_eq!(messages(&second), "first");
+    }
+    assert_eq!(beside(&database), []);
+    assert_eq!(fs::read(&database).unwrap(), bytes);
+}
+
+// The writer closes while someone still reads, or is killed: what it saved is only in the log. The
+// last reader to close puts it in the database, which stays as old as what was last written.
+#[test]
+fn the_last_reader_folds_in_a_log_its_writer_couldnt() {
+    let temp = tempfile::tempdir().unwrap();
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(20 * 24 * 60 * 60);
+    for killed in [false, true] {
+        let database = conversation(&temp.path().join(format!("ses_{killed}")));
+        let reader = (!killed).then(|| {
+            let reader = sqlite::open_agent_index(&database, WAIT).unwrap();
+            assert_eq!(messages(&reader), "first");
+            reader
+        });
+        let writer = sqlite::open_wal(&database, WAIT, "transcript", &[|_| Ok(())]).unwrap();
+        writer.execute("INSERT INTO message VALUES ('second')", []).unwrap();
+        writer.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, killed).unwrap();
+        drop(writer);
+        let log = beside(&database).into_iter().find(|(name, _)| name.ends_with("-wal")).unwrap();
+        assert!(log.1 > 0, "{killed}: {log:?}");
+        for name in ["messages-v1.sqlite", "messages-v1.sqlite-wal"] {
+            kuvo_os::files::set_modified(&database.with_file_name(name), long_ago).unwrap();
+        }
+        let last = sqlite::open_agent_index(&database, WAIT).unwrap();
+        drop(reader);
+        assert_eq!(messages(&last), "first/second");
+        drop(last);
+        assert_eq!(beside(&database), [], "{killed}");
+        let kept = fs::metadata(&database).unwrap().modified().unwrap();
+        assert!(kept.duration_since(long_ago).unwrap_or_default() < Duration::from_secs(2), "{killed}: it became newer");
+        assert_eq!(messages(&sqlite::open_agent_index(&database, WAIT).unwrap()), "first/second");
+    }
 }
 
 #[test]

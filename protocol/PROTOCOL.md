@@ -2135,7 +2135,9 @@ What a client must know that the routes don't say.
   doesn't say when, last). It never changes because a bot works or moves.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
-  call. Absence is not a request to create one, including on a joined computer.
+  call. Absence is not a request to create one, including on a joined computer. `primaryComing`
+  (`true`, optional) beside no `primaryBot`: it's still being made, or its computer's bots are still
+  being read, so a client that opens it waits, for a while at most.
   With `bots.primary.dismiss`, `primaryOnboardingDone` is optional: true stays true, false means
   still getting started, absence means unknown or no primary. Dismiss with
   `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.

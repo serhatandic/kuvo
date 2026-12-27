@@ -75,6 +75,7 @@ timers! {
     ApprovalRetry => "approval.retry",
     WorktreesMakeRoom => "worktrees.make-room",
     WorktreesSweepRest => "worktrees.sweep-rest",
+    ReplacedFiles => "files.replaced",
     TranscriptArraysRest => "transcripts.arrays-rest",
     SignInFilesLookAgain => "sign-ins.look-again",
     PeerCopyHeartbeat => "peers.copy-heartbeat",

@@ -12,7 +12,7 @@ use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use thiserror::Error;
 
@@ -110,19 +110,51 @@ pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
 /// A transcript reader owns a shared lease for the lifetime of the connection.
 /// A separate lock file stays stable across a move away and back, and is never carried.
 pub struct AgentIndex {
-    connection: Connection,
+    /// (Until it's dropped.)
+    connection: Option<Connection>,
+    path: PathBuf,
     _lease: crate::locks::FileLock,
 }
 impl Deref for AgentIndex {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        &self.connection
+        self.connection.as_ref().expect("open until it's dropped")
     }
 }
 impl DerefMut for AgentIndex {
     fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.connection
+        self.connection.as_mut().expect("open until it's dropped")
     }
+}
+impl Drop for AgentIndex {
+    /// Where this is the last connection, SQLite folds the log into the database and removes it.
+    /// The conversation is no newer for that: its database keeps the time of what was last written.
+    fn drop(&mut self) {
+        let log = beside(&self.path, "-wal");
+        let written = |path: &Path| std::fs::metadata(path).ok().filter(|file| file.len() > 0)?.modified().ok();
+        let last = written(&log).map(|at| written(&self.path).map_or(at, |kept| kept.max(at)));
+        drop(self.connection.take());
+        let closed = SystemTime::now();
+        if let Some(last) = last
+            && !log.try_exists().unwrap_or(true)
+        {
+            put_back_time(&self.path, last, closed);
+        }
+    }
+}
+
+/// Gives `path` the time `last` again, unless something was written to it after `closed`.
+fn put_back_time(path: &Path, last: SystemTime, closed: SystemTime) {
+    if std::fs::metadata(path).and_then(|file| file.modified()).is_ok_and(|at| at <= closed) {
+        let _ = platform::set_modified(path, last);
+    }
+}
+
+/// `path` with `end` after its name: a file SQLite has beside a database.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut file = path.as_os_str().to_owned();
+    file.push(end);
+    file.into()
 }
 
 fn transcript_lease(folder: &Path) -> io::Result<PathBuf> {
@@ -154,11 +186,24 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
         let _ = restrict(path);
     }
     // The connection drops before the lease, including on error paths.
-    let connection = open_index(path, busy)?;
-    Ok(AgentIndex {
-        connection,
-        _lease: lease,
-    })
+    let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
+    let index = AgentIndex { connection: Some(connection), path: path.to_owned(), _lease: lease };
+    // It changes nothing itself. But only a connection that may write can fold and remove the log
+    // as it closes: one opened to read alone left it, and SQLite's shared memory, beside every
+    // conversation that was looked at.
+    index.pragma_update(None, "query_only", true)?;
+    settle_the_disk(&index)?;
+    Ok(index)
+}
+
+/// What's folded into a database is on the disk before its log goes.
+fn settle_the_disk(connection: &Connection) -> rusqlite::Result<()> {
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    if cfg!(target_os = "macos") {
+        connection.pragma_update(None, "fullfsync", true)?;
+        connection.pragma_update(None, "checkpoint_fullfsync", true)?;
+    }
+    Ok(())
 }
 
 /// Its caller has fenced writes. Drain every reader, then hold exclusive access
@@ -248,9 +293,7 @@ impl WalBatch {
 fn restrict(path: &Path) -> io::Result<()> {
     platform::private_from_the_start(path)?;
     for end in ["-wal", "-shm"] {
-        let mut file = path.as_os_str().to_owned();
-        file.push(end);
-        let file = PathBuf::from(file);
+        let file = beside(path, end);
         if file.try_exists()? {
             platform::private_from_the_start(&file)?;
         }
@@ -266,7 +309,20 @@ pub fn open_wal_in_batch(
     steps: &[fn(&Connection) -> rusqlite::Result<()>],
     batch: Option<&WalBatch>,
 ) -> Result<Connection, Error> {
-    open_for_schema(path, busy, family, steps, batch, None)
+    open_for_schema(path, busy, family, steps, steps.len() as u32, batch, None)
+}
+
+/// `open_wal_in_batch`, of a database that its owner takes on from the last of `steps` by itself, up
+/// to version `newest`: it's opened as it is.
+pub fn open_wal_up_to(
+    path: &Path,
+    busy: Duration,
+    family: &str,
+    steps: &[Step],
+    newest: u32,
+    batch: Option<&WalBatch>,
+) -> Result<Connection, Error> {
+    open_for_schema(path, busy, family, steps, newest, batch, None)
 }
 
 fn open_for_schema(
@@ -274,6 +330,7 @@ fn open_for_schema(
     busy: Duration,
     family: &str,
     steps: &[Step],
+    newest: u32,
     batch: Option<&WalBatch>,
     page_size: Option<u32>,
 ) -> Result<Connection, Error> {
@@ -296,20 +353,16 @@ fn open_for_schema(
         }
         db
     };
-    connection.pragma_update(None, "synchronous", "FULL")?;
-    if cfg!(target_os = "macos") {
-        connection.pragma_update(None, "fullfsync", true)?;
-        connection.pragma_update(None, "checkpoint_fullfsync", true)?;
-    }
+    settle_the_disk(&connection)?;
     let current = steps.len() as u32;
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let from: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let version = format::check_version(family, Some(&Value::from(from)), 0, current)?;
-    for step in &steps[version as usize..] {
+    let version = format::check_version(family, Some(&Value::from(from)), 0, newest)?;
+    for step in steps.iter().skip(version as usize) {
         step(&transaction)?;
     }
-    if version != current {
+    if version < current {
         transaction.pragma_update(None, "user_version", current)?;
     }
     transaction.commit()?;
@@ -320,6 +373,7 @@ fn open_for_schema(
             mode,
         });
     }
+    crate::declarations::kept::opened(path, &connection)?;
     // WAL mode was verified above; do not depend on a build-time default.
     let synchronous: i64 = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
     if synchronous < 2 {
@@ -361,9 +415,7 @@ pub fn is_damaged(error: &rusqlite::Error) -> bool {
 /// `path` and SQLite's files beside it, its connections closed.
 pub fn remove_derived(path: &Path) -> io::Result<()> {
     for end in ["-wal", "-shm", ""] {
-        let mut file = path.as_os_str().to_owned();
-        file.push(end);
-        match std::fs::remove_file(PathBuf::from(file)) {
+        match std::fs::remove_file(beside(path, end)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
@@ -397,6 +449,7 @@ fn derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Op
         made.commit()?;
     }
     empty_log(&db)?;
+    crate::declarations::kept::opened(path, &db)?;
     Ok(Some(db))
 }
 
@@ -526,7 +579,7 @@ impl<S: Schema> Database<S> {
         if kept.is_none() {
             crate::files::create_private_dirs(crate::files::parent(&self.path)?)?;
             *kept = Some(open_for_schema(
-                &self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS, None, S::PAGE_SIZE,
+                &self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS, S::STEPS.len() as u32, None, S::PAGE_SIZE,
             )?);
         }
         Ok(kept.as_mut().expect("just opened"))
@@ -566,5 +619,25 @@ pub(crate) fn stop_for_test(file: &str, point: &str) {
         && REACHED.fetch_add(1, Ordering::SeqCst) == *times
     {
         std::process::abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_another_wrote_since_keeps_its_own_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("database");
+        std::fs::write(&path, "folded").unwrap();
+        let written = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (closed, last) = (SystemTime::now() + Duration::from_secs(60), SystemTime::now() - Duration::from_secs(3600));
+        platform::set_modified(&path, closed + Duration::from_secs(1)).unwrap();
+        let since = written();
+        put_back_time(&path, last, closed);
+        assert_eq!(written(), since, "a write after the log was folded in");
+        put_back_time(&path, last, closed + Duration::from_secs(5));
+        assert!(written() <= last, "nothing wrote since");
     }
 }

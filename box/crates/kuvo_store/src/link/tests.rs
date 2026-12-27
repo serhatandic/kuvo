@@ -369,8 +369,10 @@ fn the_first_setup_schema_can_be_inspected_before_writing_a_choice() {
     let home = root.path();
     let path = home.join(PATH);
     let db = rusqlite::Connection::open(home.join(FILE)).unwrap();
-    db.execute_batch("DROP TABLE choice; DROP TABLE edit; PRAGMA user_version=1")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE choice; DROP TABLE edit; DROP TABLE separated; PRAGMA user_version=1",
+    )
+    .unwrap();
     assert_eq!(read::<Value>(&path).unwrap().unwrap(), change(1));
     let schema = || {
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
@@ -380,7 +382,7 @@ fn the_first_setup_schema_can_be_inspected_before_writing_a_choice() {
     let mut next = change(2);
     next["shared"]["setupChoices"] = json!({"sequence":1,"value":{"feature":{"value":"yes"}}});
     write(&path, &next).unwrap();
-    assert_eq!(schema(), 2);
+    assert_eq!(schema(), 3);
     assert_eq!(read::<Value>(&path).unwrap().unwrap(), next);
     db.execute("DELETE FROM choice", []).unwrap();
     assert!(read::<Value>(&path).is_err());
@@ -468,4 +470,77 @@ fn a_damaged_trial_file_is_kept_and_rebuilt() {
 #[test]
 fn a_damaged_trial_state_is_kept_and_rebuilt() {
     damaged_import(true);
+}
+
+#[test]
+fn offline_versions_and_open_conflicts_survive_unrelated_edits_without_rewrites() {
+    let root = fixture(false);
+    let home = root.path();
+    let path = home.join(PATH);
+    let make = |n: usize| {
+        let mut record = change(1);
+        let labels = json!({
+            "sequence":n,"value":{"labels":[]},
+            "offlineEdits":{
+                "versions":(0..n).map(|i| json!({"revision":format!("kept-revision-{i}"),
+                    "fields":{"title":"kept-title".repeat(180),"flag":i},"deleted":false})).collect::<Vec<_>>(),
+                "choices":[{"id":"waiting","proposed":"kept-proposal","field":"title"}],
+                "receipts":[{"decision":"kept-answer"}],"additions":{"seed":"kept-seed"}
+            }
+        });
+        record["shared"]["queueLabels"] = labels;
+        record["shared"]["setupChoices"] = json!({"sequence":1,"value":{"status":false},
+           "offlineEdits":{"versions":[{"fields":{"status":false},"revision":"settings-base","deleted":false}]}});
+        let raw = serde_json::to_vec(&json!({"body":{"replica":record["shared"]}})).unwrap();
+        record["setupReplica"] = json!({"d":BASE64.encode(raw),"s":n});
+        record
+    };
+    write(&path, &make(2)).unwrap();
+    let db = rusqlite::Connection::open(home.join(FILE)).unwrap();
+    // An append must not rewrite the base, the proposal that still needs
+    // an answer, or either one's original signed bytes.
+    for (table, column) in [
+        ("shared", "json"),
+        ("choice", "json"),
+        ("edit", "json"),
+        ("piece", "bytes"),
+    ] {
+        for action in ["DELETE", "UPDATE"] {
+            db.execute_batch(&format!("CREATE TRIGGER {table}_{action} BEFORE {action} ON {table}
+                WHEN instr(CAST(old.{column} AS TEXT), 'kept-')>0 BEGIN SELECT raise(ABORT,'rewrote history'); END;")).unwrap();
+        }
+    }
+    let next = make(3);
+    write(&path, &next).unwrap();
+    drop(db);
+    assert_eq!(read::<Value>(&path).unwrap().unwrap(), next);
+}
+
+#[test]
+fn a_setup_saved_with_only_its_choices_separated_opens_and_changes() {
+    let root = fixture(false);
+    let home = root.path();
+    let path = home.join(PATH);
+    let versions = |name: &str| {
+        json!({"versions":[{"revision":format!("{name}-1"),"fields":{"one":name},"deleted":false}],
+            "choices":[{"id":format!("{name}-open"),"field":"one"}],"receipts":[],"additions":{}})
+    };
+    let mut record = change(1);
+    record["shared"]["setupChoices"] =
+        json!({"sequence":1,"value":{"one":"now"},"offlineEdits":versions("choice")});
+    write(&path, &record).unwrap();
+    database::as_schema_2(home);
+    let version = || {
+        rusqlite::Connection::open(home.join(FILE))
+            .unwrap()
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(read::<Value>(&path).unwrap().unwrap(), record);
+    assert_eq!(version(), 2, "a look doesn't change it");
+    record["shared"]["queueLabels"] =
+        json!({"sequence":1,"value":{"labels":[]},"offlineEdits":versions("label")});
+    write(&path, &record).unwrap();
+    assert_eq!(version(), 3);
+    assert_eq!(read::<Value>(&path).unwrap().unwrap(), record);
 }

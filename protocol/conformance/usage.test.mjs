@@ -1922,9 +1922,9 @@ test('a temporarily unreadable setup record does not turn accepted preferences i
   const fs=await import('node:fs');const {computer}=await bench(t);const box=await computer('RememberSettings',undefined,isolated);
   const call=box.connect(await box.start().ready());
   const changed=await call('PUT',route,{totalSpend:{show:true}});assert.equal(changed.status,200,changed.text);
-  const file=path.join(box.home,'run','link.json');
+  const file=path.join(box.home,'run','setup.head');
   const original=fs.readFileSync(file);
-  assert.ok(JSON.parse(original).setup.id,'Setup owns the preference');
+  assert.ok(readSetup(path.join(box.home,'run','link.json')).setup.id,'Setup owns the preference');
   try {
     // A file briefly replaced underneath a running resident does not mean
     // this computer left the setup or chose different settings.

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { boxBinary, boxCommand, isolatedEnv, launch, privateHome, readJSON, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { nativeSignIns } from "./engine.mjs";
+import { macHelper } from "./stand-ins/mac-helper-stand-in.mjs";
 import { openCodeSignIns, refuseSignIns, signedInBefore, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
 import { settingsOf } from "./settings-store.mjs";
 
@@ -1155,4 +1156,72 @@ test("what adding over SSH left behind is ignored, and its routes say they are g
   assert.equal(invite.status, 201, invite.text);
   const other = workshop.connect(await workshop.start().ready());
   assert.equal((await other("GET", "kuvo/computers/add", undefined, app)).json.tries.length, 0);
+});
+
+test("a Mac that was removed is on its own with all it had, also when it was off, and joins again with a code", { timeout: 180000 }, async t => {
+  const { createServer } = await import("node:http");
+  const { SetupCodes } = await import("../../relay/src/setup-code.ts");
+  const codes = new SetupCodes();
+  const server = createServer((request, response) => codes.handle(request, response, "127.0.0.1"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) });
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio", undefined, configure), mac = await computer("Workshop", undefined, configure);
+  await macHelper(t, mac.home);
+  const kept = ["attachments/local.txt", "bots/bot_kept/notes.md", "box/keys/TEST_KEY", "agents/claude/tokens/own"].map(file => path.join(mac.home, file));
+  for (const file of kept) write(file, "its own");
+  const post = async (ask, route, body) => {
+    const result = await ask("POST", route, body, { "x-kuvo-from": "app" });
+    assert.ok([200, 201].includes(result.status), result.text);
+    return result.json;
+  };
+  const link = box => readSetup(path.join(box.home, "run", "link.json"));
+  const main = studio.connect(await studio.start().ready());
+  let resident = mac.start(), app = mac.connect(await resident.ready());
+  const { setup } = (await main("GET", "kuvo/setup")).json;
+  const alone = async () => (await app("GET", "kuvo/setup")).json.computers.map(row => [row.name, row.role]);
+  const before = await alone();
+  const join = async () => {
+    const { code, ticket } = await post(main, "kuvo/computers/add/code", { short: true });
+    await until(() => leases.leaseFor(setup), "Waiting for Studio’s lease");
+    let last;
+    const reaches = state => until(async () => (last = await post(app, "kuvo/computers/join", { action: "status" })).state === state, () => `${state}: ${JSON.stringify(last)}`, 30000);
+    const asked = await post(app, "kuvo/computers/join", { action: "request", code });
+    assert.equal(asked.state, "requesting", asked.message);
+    await reaches("waiting");
+    const { request } = await post(main, "kuvo/computers/add/pairing", { ticket, action: "poll" });
+    await post(main, "kuvo/computers/add/pairing", { ticket, action: "approve", request });
+    await reaches("joined");
+    assert.equal(link(mac).setup.id, setup);
+    return link(mac).keyNow ?? (await app("GET", "kuvo/setup")).json.you.key;
+  };
+  const says = async value => {
+    const route = "kuvo/settings/instructions", row = (await main("GET", route)).json.groups[0].rows[0];
+    const change = await main("PATCH", route, { row: row.id, was: row.revision, value });
+    assert.equal(change.status, 200, change.text);
+  };
+  const text = () => link(mac).shared?.setupInstructions?.value.text;
+
+  const keys = [];
+  for (const [n, off] of [false, true].entries()) {
+    const key = await join();
+    assert.ok(!keys.includes(key), "it came back with the keys it had");
+    keys.push(key);
+    await says(`before ${n}`);
+    await until(() => text() === `before ${n}`, "the Mac never heard what the setup shares", 30000);
+    if (off) await resident.stop();
+    await post(main, `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 50 + n).toString("base64url") });
+    await says(`after ${n}`);
+    if (off) app = mac.connect(await (resident = mac.start()).ready());
+    await until(() => link(mac).setup.role === "primary" && !link(mac).localUnlink
+      && link(studio).shared.membershipAndAccess.value.removals[key].delivered, () => `It never let go of the setup.\n${resident.log()}`, 60000);
+    assert.notEqual(link(mac).setup.id, setup);
+    assert.deepEqual(await alone(), before);
+    assert.ok(!text(), `it still has what the setup shares: ${text()}`);
+    assert.equal((await post(app, "kuvo/computers/join", { action: "status" })).state, "ready");
+    for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);
+  }
+  await join();
+  for (const file of kept) assert.equal(fs.readFileSync(file, "utf8"), "its own", file);
 });

@@ -1,8 +1,34 @@
-//! The shared background-work inventory used by the session list and the work readers.
+//! What runs for sessions besides their turns, as the coding agents keep it
+//! (`kuvo_agents::background`) and the session list and the work readers read it: a small file for
+//! each session something runs for, `run/work/background/<place>.<session>.json`, gone when nothing
+//! does. `<place>` runs the work.
 
-use std::{collections::{HashMap, HashSet}, path::Path};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path};
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+/// Where they are, under `run`.
+pub const FOLDER: &str = "work/background";
+
+/// The place and the session a file there is of.
+pub fn named(file: &str) -> Option<(&str, &str)> {
+    file.strip_suffix(".json")?.split_once('.').filter(|(place, session)| !place.is_empty() && !session.is_empty())
+}
+
+/// What runs for each session, by place and session. (One that ends meanwhile isn't there.)
+pub fn kept<T: DeserializeOwned>(folder: &Path) -> BTreeMap<(String, String), T> {
+    let mut kept = BTreeMap::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if let Some((place, session)) = name.to_str().and_then(named)
+            && let Some(work) = crate::files::text_of(&entry.path()).and_then(|text| serde_json::from_str(&text).ok())
+        {
+            kept.insert((place.to_owned(), session.to_owned()), work);
+        }
+    }
+    kept
+}
 
 /// How long unfinished background work still counts as work (milliseconds).
 pub const AT_WORK_LIMIT: u64 = 6 * 3_600_000;
@@ -11,7 +37,7 @@ pub fn active_sessions(run: &Path, now: u64) -> HashSet<String> {
     active_sessions_until(run, now).0
 }
 
-/// Earliest loss of an active session, from the same file read.
+/// Earliest loss of an active session, from the same read.
 pub fn active_sessions_until(run: &Path, now: u64) -> (HashSet<String>, Option<u64>) {
     let rows = at_work(run, now);
     let next = rows.values().map(|work| work.until).min();
@@ -30,25 +56,22 @@ pub struct AtWork {
     pub subagents: bool,
 }
 
-/// Each session with background work still counting, from `run/work/background.json`.
+/// Each session with background work still counting.
 pub fn at_work(run: &Path, now: u64) -> HashMap<String, AtWork> {
     Kept::read(run).at_work(now)
 }
 
-/// What `run/work/background.json` keeps, read once: each place's sessions and what each left
-/// going (commands, tasks, and the subagents its agent keeps going in the background).
-pub struct Kept(Value);
+/// What's kept, read once: each session, and what it left going (commands, tasks, and the
+/// subagents its agent keeps going in the background).
+pub struct Kept(BTreeMap<(String, String), Value>);
 
 impl Kept {
     pub fn read(run: &Path) -> Self {
-        Self(crate::files::text_of(&run.join("work/background.json"))
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default())
+        Self(kept(&run.join(FOLDER)))
     }
 
     fn sessions(&self) -> impl Iterator<Item = (&String, &Value)> {
-        self.0.as_object().into_iter().flat_map(|places| places.values())
-            .flat_map(|place| place["sessions"].as_object().into_iter().flatten())
+        self.0.iter().map(|((_, session), work)| (session, work))
     }
 
     /// Each session with background work still counting at `now`.

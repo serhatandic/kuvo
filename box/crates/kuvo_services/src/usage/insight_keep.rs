@@ -136,6 +136,11 @@ impl Service {
         let mut db = self.open()?;
         // (Folded only once this release is confirmed: the release before it reads records only.)
         let fold = !self.on_trial();
+        // COMPAT(2027-03-11): what 0.7 kept of how far it had read goes then too: nothing reads it here.
+        if fold {
+            db.execute("DELETE FROM state WHERE key IN ('prices-v1', 'scan/lineage-v1') OR key GLOB 'scan/transcript-v1/*'
+                OR key GLOB 'scan/engine-v2/*' OR key GLOB 'scan/antigravity-v1/*'", [])?;
+        }
         self.keep_index(&mut db, now, pass, bounds, fold)
     }
 

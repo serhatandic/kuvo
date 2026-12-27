@@ -931,7 +931,7 @@ async fn destination_import(scenario: DestinationCase) {
         );
     }
     let (_, source_carry, source_store) = inventory(source.path(), ExternalAgent::default()).await;
-    let carry_folder = source.path().join("carry");
+    let carry_folder = source.path().join("run/moves/mov_away/carry");
     let packed = source_carry
         .pack(session, &carry_folder, true, u64::MAX, None)
         .await
@@ -1199,7 +1199,7 @@ async fn an_older_computers_move_carrying_its_work_queue_items_is_refused_so_it_
     // it kept for that conversation before the queue lived on the main.
     seed(source.path(), session, "Older", None, true);
     let (_, source_carry, _) = inventory(source.path(), ExternalAgent::default()).await;
-    let carry_folder = source.path().join("carry");
+    let carry_folder = source.path().join("run/moves/mov_away/carry");
     let packed = source_carry
         .pack(session, &carry_folder, true, u64::MAX, None)
         .await

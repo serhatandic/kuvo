@@ -1,6 +1,7 @@
 // The resident resolves a starter's root and admits only the named project's linked worktree. The
 // conversations it starts, and the ones that start them, are a coding agent's (the scripted Antigravity,
 // `acp.mjs`).
+import { savedWorktrees } from "./work-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -116,7 +117,7 @@ test("a new worktree is recorded under its project before the conversation is re
   assert.match(git(env, folder, "symbolic-ref", "--short", "HEAD"), /^ada\//);
   assert.equal(fs.readFileSync(path.join(folder, "file"), "utf8"), "Fixture\n");
   assert.deepEqual((await header(session)).metadata.kuvo.filed, { folder, project });
-  const stored = JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8"));
+  const stored = savedWorktrees(home);
   assert.deepEqual(stored.worktrees.map(({ folder, project }) => ({ folder, project })), [{ folder, project }]);
 });
 
@@ -135,7 +136,7 @@ test("a linked project subfolder starts the conversation in that subfolder of it
   const started = await begin({ project: "Nested project", worktree: true });
   assert.equal(started.status, 200, started.text);
   const { session, folder } = started.json;
-  const [tree] = JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8")).worktrees;
+  const [tree] = savedWorktrees(home).worktrees;
   assert.equal(tree.project, project);
   assert.equal(path.resolve(folder), path.join(tree.root, "nested"));
   assert.equal(fs.readFileSync(path.join(folder, "notes.md"), "utf8"), "In this project's folder.");
@@ -339,7 +340,7 @@ test("an interrupted start removes an unused worktree and keeps the one a conver
   });
   assert.equal(refused.status, 502, refused.text);
   assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
-  const stored = () => JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8"));
+  const stored = () => savedWorktrees(home);
   assert.deepEqual(stored().worktrees, []);
   assert.deepEqual(stored().restorable, []);
   assert.equal(git(env, project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
@@ -367,7 +368,6 @@ test("a cancelled client leaves a worktree only if it created its conversation",
   saveSettings(home, { worktree: { directory: checkoutParent } });
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Cancelled start" };
-  const stored = path.join(home, "box", "worktrees.json");
   const gate = checkoutGate(home, project);
   const make = async selected => {
     gate.reset();
@@ -385,7 +385,7 @@ test("a cancelled client leaves a worktree only if it created its conversation",
     }
   };
   await make({ providerID: "missing/provider-fixture", id: "missing" });
-  await until(() => fs.existsSync(stored) && readJSON(stored).worktrees.length === 0
+  await until(() => savedWorktrees(home)?.worktrees.length === 0
     && fs.existsSync(checkoutParent) && fs.readdirSync(checkoutParent).length === 0,
     "the unused worktree and its record to be removed");
   assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
@@ -393,7 +393,7 @@ test("a cancelled client leaves a worktree only if it created its conversation",
   assert.deepEqual(fs.readdirSync(checkoutParent), []);
   await make(model);
   const folder = await until(() => {
-    const tree = readJSON(stored).worktrees[0];
+    const tree = savedWorktrees(home).worktrees[0];
     const sessionFolder = path.join(home, "agents", "sessions");
     if (!fs.existsSync(sessionFolder)) return false;
     const sessions = fs.readdirSync(sessionFolder);
@@ -418,7 +418,7 @@ test("a new worktree from a folder in a project is made whatever model is named;
   const made = await begin({ folder: nested, worktree: true, title: "From a folder" });
   assert.equal(made.status, 200, made.text);
   assert.notEqual(fs.realpathSync(made.json.folder), fs.realpathSync(nested));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8")).worktrees.length, 1);
+  assert.equal(savedWorktrees(home).worktrees.length, 1);
   // The project named and a folder in it besides: one or the other.
   const both = await begin({ project: "Fixture", folder: nested, worktree: true, title: "Both" });
   assert.equal(both.status, 400, both.text);
@@ -479,7 +479,7 @@ test("a cancelled start_session tool keeps its conversation in one checkout and 
   });
   assert.equal(children.length, 1);
   assert.ok(again.json.text.includes(children[0].id), again.text);
-  const kept = readJSON(path.join(here.home, "box", "worktrees.json")).worktrees;
+  const kept = savedWorktrees(here.home).worktrees;
   assert.equal(kept.length, 1);
   assert.equal(kept[0].folder, children[0].location.directory);
   assert.equal(fs.readFileSync(path.join(kept[0].folder, "file"), "utf8"), "Fixture\n");

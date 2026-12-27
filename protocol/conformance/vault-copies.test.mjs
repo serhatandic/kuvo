@@ -9,6 +9,7 @@ import { bench } from "./bench.mjs";
 import { relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { readSetup } from "./setup-store.mjs";
 import { changeGrants } from "./vault-rows.mjs";
 
 const VAULT = "kuvo/vault";
@@ -38,25 +39,31 @@ async function same(ask, id, value) {
 async function holdAnnouncement(relay, main, other) {
   const wire = await loadWire(main.home, main.env);
   const link = computer => JSON.parse(fs.readFileSync(path.join(computer.home, "run/link.json")));
-  const source = link(other), destination = link(main);
-  const address = link => relayAddress(Buffer.from(link.secret, "base64url"));
-  const secret = Buffer.from(destination.key, "base64url");
-  const key = wire.publicOf(Buffer.from(source.key, "base64url"));
+  const source = link(other), destination = link(main), bytes = text => Buffer.from(text, "base64url");
+  const [from, to] = [source, destination].map(link => relayAddress(bytes(link.secret)));
   const held = [];
-  let arrivals = 0;
-  const release = relay.intercept(address(source), address(destination), packet => {
+  let arrivals = 0, last;
+  // (The relay keeps the order, and the main refuses mail with a lower number than it heard: all of it
+  // is numbered in the order it's let through, never above what the member itself has used.)
+  const pass = mail => {
+    last = last === undefined ? mail.n : last + 1;
+    const { message } = wire.sealOneWay(Buffer.from(JSON.stringify({ ...mail, n: last })), bytes(source.key), wire.publicOf(bytes(destination.key)));
+    relay.replay({ from, to, payload: wire.frame(wire.Frame.mail, 0, message) });
+  };
+  const release = relay.intercept(from, to, packet => {
     const frame = wire.readFrame(packet.payload);
     if (frame?.kind !== wire.Frame.mail) return false;
-    const mail = JSON.parse(wire.openOneWay(frame.body, secret, key).payload);
+    const mail = JSON.parse(wire.openOneWay(frame.body, bytes(destination.key), wire.publicOf(bytes(source.key))).payload);
+    if (mail.n === undefined) return false;
     if (mail.vaultCopies) arrivals++;
-    if (!mail.agents) return false;
-    held.push(packet);
+    if (mail.agents) held.push(mail);
+    else pass(mail);
     return true;
   });
   return async () => {
     await until(() => arrivals >= 2 && held.length, "The member never sent its first Vault mail.");
     release();
-    for (const packet of held) relay.replay(packet);
+    held.forEach(pass);
   };
 }
 
@@ -375,7 +382,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
     fs.readFileSync(path.join(b.other.home, "box/vault/test-system-key")), "each computer has its own system-key stand-in");
   assert.notDeepEqual(fs.readFileSync(itemPath(main, shared.id)), fs.readFileSync(itemPath(b.other, shared.id)), "each computer seals its own copy");
   for (const computer of [main, b.other]) {
-    const link = fs.readFileSync(path.join(computer.home, "run/link.json"), "utf8");
+    const link = JSON.stringify(readSetup(path.join(computer.home, "run/link.json")));
     assert.ok(!link.includes(secret("shared")) && !link.includes(secret("dev-only")), "setup catalogue contains no values");
   }
 

@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     project_starts::claude_start::{self, ClaudeStart},
     hold::{
+        INSTRUCTIONS,
         AgentProcess, Controller, Directory, Exit, HoldKind, Limits, Metadata, Output, Start,
         TurnNote,
     },
@@ -385,7 +386,7 @@ impl Recovery {
         let instructions = controller
             .welcome
             .meta
-            .get("claudeInstructions")
+            .get(INSTRUCTIONS)
             .and_then(Value::as_str)
             .map(str::to_owned);
         let saved_children = child_checkpoints(&controller.welcome.meta);
@@ -2681,7 +2682,7 @@ impl Actor {
                     .note(Metadata::from_iter([
                         ("claudeReconnect".into(), Value::Bool(pipe.can_reconnect)),
                         (
-                            "claudeInstructions".into(),
+                            INSTRUCTIONS.into(),
                             Value::String(instructions.to_owned()),
                         ),
                         (
@@ -3507,6 +3508,7 @@ impl Actor {
             turn.sink.save_state(self.state.clone()).await?;
         }
         let mut events = events;
+        let mut took = false;
         if main {
             // Said as Claude Code takes up each message it was sent. (A result names them only once
             // it's over: enough where it didn't say.)
@@ -3518,6 +3520,7 @@ impl Actor {
             } else {
                 message["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
             };
+            took = !taken.is_empty();
             let mut read = Vec::new();
             turn.steered.retain(|sent| {
                 let still = !taken.contains(&sent.native.as_str());
@@ -3647,7 +3650,10 @@ impl Actor {
         }
         if message["type"] != "result" {
             if self.deadline.is_some() && !turn.stop.stopping() {
-                self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
+                // At work again, on what it was sent as it answered: this ends with a result of its
+                // own, however long a call of it says nothing.
+                let works = took || matches!(message["type"].as_str(), Some("assistant" | "stream_event" | "user"));
+                self.deadline = (!works).then(|| Instant::now() + MISSED_TIMEOUT);
             }
             return Ok(());
         }

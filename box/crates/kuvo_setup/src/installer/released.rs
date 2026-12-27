@@ -207,20 +207,7 @@ fn pending_work(files: &Files) -> Result<bool, Error> {
             }
         }
     }
-    if let Some(value) = files.read::<Value>("run/work/background.json")? {
-        let Some(places) = value.as_object() else {
-            return Ok(true);
-        };
-        if places.values().any(|place| {
-            place
-                .get("sessions")
-                .and_then(Value::as_object)
-                .is_none_or(|sessions| !sessions.is_empty())
-        }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    super::queue_work::background_work(files)
 }
 
 fn inventory_matches(

@@ -47,6 +47,8 @@ const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 /// What a place says of the conversation while a turn runs in it.
 pub const TURN_RUNS: &str = " A turn is running. The move waits up to a minute for it to finish.";
 pub(crate) const ROUTING_FOR: Millis = 2 * 24 * 3_600_000;
+/// How long where a conversation went is kept: its computer's own list says it by then.
+const DEPARTED_FOR: Millis = 30 * 24 * 3_600_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

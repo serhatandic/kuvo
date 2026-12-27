@@ -401,6 +401,7 @@ fn run_cursor_holder_scenario() {
                     directory: workdir.clone(),
                     state: VendorState::new(),
                     background: Default::default(),
+                    person_waits: Default::default(),
                     own_turns: Default::default(),
                     completion_inbox: None,
                 })
@@ -501,6 +502,7 @@ fn run_cursor_holder_scenario() {
                     directory: workdir.clone(),
                     state,
                     background: Default::default(),
+                    person_waits: Default::default(),
                     own_turns: Default::default(),
                     completion_inbox: None,
                 })
@@ -661,6 +663,7 @@ fn run_cursor_holder_scenario() {
                     directory: workdir.clone(),
                     state,
                     background: Default::default(),
+                    person_waits: Default::default(),
                     own_turns: Default::default(),
                     completion_inbox: None,
                 })
@@ -894,6 +897,7 @@ fn run_cursor_own_folders() {
                         directory: workdir,
                         state: state.clone(),
                         background: Default::default(),
+                        person_waits: Default::default(),
                         own_turns: Default::default(),
                         completion_inbox: None,
                     })
@@ -1043,6 +1047,7 @@ fn run_cursor_removed_mid_turn() {
                     directory: home_path.clone(),
                     state: Default::default(),
                     background: Default::default(),
+                    person_waits: Default::default(),
                     own_turns: Default::default(),
                     completion_inbox: None,
                 })

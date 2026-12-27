@@ -187,6 +187,7 @@ pub async fn run(
             eprintln!("Kuvo could not bring the bots' earlier memories over: {error}");
         }
     }
+    tokio::spawn(kuvo_store::replaced::follow(home.to_owned()));
     tokio::spawn({
         let home = home.to_owned();
         async move { kuvo_store::messages::done::keep_ending(&home).await }
@@ -488,6 +489,11 @@ pub async fn run(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),
     );
+    vault.attach_person_waits(sessions.person_waits().clone());
+    browser_asks.attach_person_waits(sessions.person_waits().clone());
+    if let Some(tools) = &browser_tools {
+        tools.attach_person_waits(sessions.person_waits().clone());
+    }
     let saved_sessions = sessions.clone();
     let unsettled = kuvo_work::work::unsettled(home);
     sessions.expect_settled(unsettled.clone());
@@ -495,7 +501,13 @@ pub async fn run(
     if let Err(error) = kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac).since() {
         eprintln!("Kuvo could not keep the approvals start time: {error}");
     }
-    tokio::spawn(sessions.clone().settle_arrays());
+    tokio::spawn({
+        let sessions = sessions.clone();
+        async move {
+            sessions.clone().settle_arrays().await;
+            sessions.take_in_undo_notes().await;
+        }
+    });
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
@@ -528,10 +540,10 @@ pub async fn run(
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
-        // What its coding agents keep going, for the work routes and those that read the file.
+        // What its coding agents keep going, for the work routes and those that read it.
         let _published = sessions
             .background()
-            .publish(home.join("run/work/background.json"));
+            .publish(home.join("run").join(kuvo_store::background::FOLDER));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
         let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);

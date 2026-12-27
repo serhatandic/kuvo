@@ -273,14 +273,14 @@ fn sidebar(cx: &App) -> impl IntoElement {
         .child(NavRow::new("r-done", "Read the error codes").icon(IconName::Bot).trailing(time("3d", cx)))
 }
 
-/// Faces pinned on top of the sidebar, a row under them, and the same in the narrow sidebar.
+/// Faces pinned on top of the sidebar, a row under them, one that stands there alone, and the same in the narrow sidebar.
 fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
-    use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, bot_lines, bot_row, narrow_face, pin_place, pinned_faces};
+    use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, bot_lines, bot_row, narrow_face, pin_place, pinned_faces, place_face};
     let c = cx.theme().colors.clone();
     let face = |size| kuvo_ui::AvatarFrame::blank(size).into_any_element();
-    let focus: Vec<_> = (0..7).map(|_| cx.focus_handle()).collect();
+    let focus: Vec<_> = (0..8).map(|_| cx.focus_handle()).collect();
     let cell = |at: usize, name: &str, mark: Option<gpui::Hsla>, beside: Option<&str>, selected: bool, quiet: bool| PinnedFace {
-        selector: format!("pinned-{name}-{selected}"),
+        selector: format!("pinned-{name}-{at}-{selected}"),
         face: face(PINNED_FACE),
         mark: mark.map(|color| status_dot(color).into_any_element()),
         name: name.into(),
@@ -303,6 +303,10 @@ fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
                     .child(cell(3, "Release notes and changelog", Some(c.accent), None, false, false))
                     .child(pin_place("Drop to pin", cx)))
                 .child(bot_row("gallery-bot-row".into(), face(px(40.)), bot_lines("Wren".into(), Some(("gallery-bot-computer".into(), "lab")), line, None, false, cx), false, &focus[4], "Wren, lab".into(), cx)),
+        )
+        .child(
+            div().w(px(280.)).flex_none().p(space::S2).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
+                .child(pinned_faces().child(place_face(cell(7, "Chief", Some(c.success), None, false, false).into_any_element(), true, None))),
         )
         .child(
             div().w(px(64.)).flex_none().py(space::S2).flex().flex_col().items_center().gap(space::S0_5).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)

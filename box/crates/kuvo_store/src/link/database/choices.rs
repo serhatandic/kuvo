@@ -1,4 +1,5 @@
-//! All versions of a choice refer to the same saved field until it changes.
+//! A shared setting's earlier versions refer to the same saved field until it
+//! changes, and so does the current value of each choice.
 //! Keep the order in the parent so dropping the oldest version doesn't move
 //! the others. These local row numbers never enter a signed document.
 use super::{Group, Value, invalid, io};
@@ -51,37 +52,70 @@ impl Table {
     }
 }
 
-// An unfamiliar layout stays whole, just like any unknown shared kind.
-pub(super) fn split(
-    entry: &Value,
-    fields: &Group,
-    edits: &Group,
-) -> Option<(String, Group, Group)> {
-    let mut header = entry.clone();
-    let mut fields = Table::from(fields)?;
-    let mut edits = Table::from(edits)?;
-    fields.fields(header.get_mut("value")?)?;
-    if let Some(history) = header.get_mut("offlineEdits") {
-        if let Some(extra) = history.get_mut("additions") {
-            fields.fields(extra)?;
+// Checked before any row is made for it: an unfamiliar layout stays whole,
+// just like any unknown shared kind.
+fn familiar(history: &Value) -> bool {
+    let lists = |list| history.get(list).is_none_or(Value::is_array);
+    history.is_object()
+        && history.get("additions").is_none_or(Value::is_object)
+        && LISTS.into_iter().all(lists)
+        && history["versions"].as_array().is_none_or(|versions| {
+            versions
+                .iter()
+                .all(|version| version.get("fields").is_none_or(Value::is_object))
+        })
+}
+
+// One set of row numbers per database, including when several kinds
+// have open choices at the same time.
+pub(super) struct Tables {
+    fields: Table,
+    edits: Table,
+}
+
+impl Tables {
+    pub(super) fn new(fields: &Group, edits: &Group) -> Option<Self> {
+        Some(Self {
+            fields: Table::from(fields)?,
+            edits: Table::from(edits)?,
+        })
+    }
+
+    pub(super) fn finish(self) -> (Group, Group) {
+        (self.fields.rows, self.edits.rows)
+    }
+
+    /// The entry with row numbers in place of its earlier edits.
+    pub(super) fn split(&mut self, kind: &str, entry: &Value) -> Option<String> {
+        let values = kind == "setupChoices";
+        let prior = entry.get("offlineEdits");
+        if !prior.map_or(values, familiar) {
+            return None;
         }
-        for list in LISTS {
-            let Some(items) = history.get_mut(list) else {
-                continue;
-            };
-            for item in items.as_array_mut()? {
-                if list == "versions"
-                    && let Some(map) = item.get_mut("fields")
-                {
-                    fields.fields(map)?;
+        let mut header = entry.clone();
+        if values {
+            self.fields.fields(header.get_mut("value")?)?;
+        }
+        if let Some(history) = header.get_mut("offlineEdits") {
+            if let Some(extra) = history.get_mut("additions") {
+                self.fields.fields(extra)?;
+            }
+            for list in LISTS {
+                let Some(items) = history.get_mut(list) else {
+                    continue;
+                };
+                for item in items.as_array_mut()? {
+                    if list == "versions"
+                        && let Some(map) = item.get_mut("fields")
+                    {
+                        self.fields.fields(map)?;
+                    }
+                    *item = self.edits.keep(item.to_string());
                 }
-                *item = edits.keep(item.to_string());
             }
         }
+        Some(header.to_string())
     }
-    // With no references, leave even the empty maps as they are.
-    (!fields.rows.is_empty() || !edits.rows.is_empty())
-        .then(|| (header.to_string(), fields.rows, edits.rows))
 }
 
 fn lookup<T: serde::de::DeserializeOwned>(rows: &Group, id: &Value) -> io::Result<T> {
@@ -103,13 +137,15 @@ fn expand(fields: &Group, value: &mut Value) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn join(entry: &mut Value, fields: &Group, edits: &Group) -> io::Result<()> {
-    expand(
-        fields,
-        entry
-            .get_mut("value")
-            .ok_or_else(|| invalid("is missing its choice list"))?,
-    )?;
+pub(super) fn join(kind: &str, entry: &mut Value, fields: &Group, edits: &Group) -> io::Result<()> {
+    if kind == "setupChoices" {
+        expand(
+            fields,
+            entry
+                .get_mut("value")
+                .ok_or_else(|| invalid("is missing its choice list"))?,
+        )?;
+    }
     if let Some(history) = entry.get_mut("offlineEdits") {
         if let Some(extra) = history.get_mut("additions") {
             expand(fields, extra)?;

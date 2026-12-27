@@ -120,9 +120,21 @@ impl ArtifactDatabase {
     pub fn go_with_their_file(&self) -> Result<Vec<(String, String, Option<String>)>> {
         self.0.prepare(
             "SELECT id, json_extract(json, '$.path'), json_extract(json, '$.gone') FROM artifact
-             WHERE pinned = 0 AND json_extract(json, '$.shown') IS NULL AND json_extract(json, '$.kind') NOT IN ('memory', 'skill')
-                AND EXISTS (SELECT 1 FROM version WHERE version.id = artifact.id AND copy IS NOT NULL)",
+             WHERE pinned = 0 AND json_extract(json, '$.shown') IS NULL AND json_extract(json, '$.kind') NOT IN ('memory', 'skill')",
         )?.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
+    /// Forgets an artifact. The copies its versions kept.
+    pub fn remove(&self, id: &str) -> Result<Vec<String>> {
+        let copies = self.0.prepare_cached("DELETE FROM version WHERE id = ?1 RETURNING copy")?
+            .query_map([id], |row| row.get::<_, Option<String>>(0))?.filter_map(Result::transpose).collect::<Result<_>>()?;
+        self.0.prepare_cached("DELETE FROM artifact WHERE id = ?1")?.execute([id])?;
+        Ok(copies)
+    }
+
+    /// Forgets whose the removed artifacts were.
+    pub fn forget_scopes(&self) -> Result<()> {
+        self.0.execute("DELETE FROM scope WHERE id NOT IN (SELECT id FROM artifact)", []).map(drop)
     }
 
     /// Every artifact's ID and path.

@@ -30,6 +30,19 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
         stand_in.add_bot("bot_ops", "Ops Watcher", json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
         stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": now - 120_000. }));
     };
+    if slug.starts_with("pins-alone") {
+        stand_in.with_chief(true);
+        match slug {
+            "pins-alone-long-name" => {
+                stand_in.add_bot("bot_long", "Quarterly Infrastructure Reliability Watcher", json!({ "color": "sky", "shape": "bloom", "face": "calm" }));
+                pin(&["bot_long"]);
+            }
+            "pins-alone-group-chats" => pin(&["group_chat_search"]),
+            "pins-alone-then-two" => pin(&["bot_chief", "bot_mira"]),
+            _ => pin(&["bot_chief"]),
+        }
+        return;
+    }
     busy();
     match slug.trim_start_matches("pins-") {
         "one" => pin(&["bot_mira"]),
@@ -81,6 +94,10 @@ pub fn then(slug: &str, any: AnyWindowHandle, cx: &mut HeadlessAppContext) -> an
         "pointer" | "unheard" => vec![to(face(0), None)],
         "row-menu" => vec![down(row(0), MouseButton::Right), up(row(0), MouseButton::Right)],
         "face-menu" => vec![down(face(1), MouseButton::Right), up(face(1), MouseButton::Right)],
+        "alone-dragging" => {
+            let left = Some(MouseButton::Left);
+            vec![down(row(1), MouseButton::Left), to(row(1) + point(px(4.), px(-8.)), left), to(row(0), left), to(face(1) + point(px(-10.), px(30.)), left)]
+        }
         "dragging" => {
             let left = Some(MouseButton::Left);
             vec![down(row(1), MouseButton::Left), to(row(1) + point(px(4.), px(-8.)), left), to(row(0), left), to(face(2) + point(px(-20.), px(30.)), left)]

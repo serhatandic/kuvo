@@ -392,7 +392,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("home/run/work/awaited/"),
             Location::bytes("home/run/work/wakes.json"),
-            Location::bytes("home/run/work/background.json"),
+            Location::bytes("home/run/work/background/"),
             Location::bytes("home/run/work/asks.json"),
             Location::bytes("home/run/work/oversight.json"),
             Location::bytes("home/run/work/homes.json"),
@@ -762,7 +762,10 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
                 ..Location::bytes("home/run/outbox/answers-owed/*.json")
             },
             Location::bytes("home/run/typed-sent.json"),
-            Location::bytes("home/run/work/told.json"),
+            Location {
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("home/run/work/work.db")
+            },
             Location {
                 restore: Some(Restore::NeedsFreshApproval),
                 ..Location::bytes("home/run/outbox/sending/*.json")
@@ -1099,7 +1102,6 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
             Location::bytes("home/box/projects.json"),
-            Location::bytes("home/box/worktrees.json"),
             Location::bytes("home/box/folders.json"),
             Location::bytes("home/box/found-folders.json"),
         ]),

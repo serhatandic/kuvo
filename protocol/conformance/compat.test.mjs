@@ -254,7 +254,9 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
     const removed = await unlink();
     assert.equal(removed.status, 200, removed.text);
     assert.equal(removed.json.removal.state, "unlinked");
-    assert.deepEqual(await peerKeysOf(again), [roster.own.key]);
+    // (The list follows just after the answer.)
+    await until(async () => (await peerKeysOf(again)).join() === roster.own.key,
+      () => "the removed Mac is still listed: " + JSON.stringify(readJSON(file)), 10000);
     const link = readJSON(file);
     assert.equal(link.legacy?.[key], undefined);
     assert.equal((link.macs ?? []).includes(key), false);

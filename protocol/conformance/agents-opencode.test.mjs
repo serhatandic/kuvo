@@ -7,12 +7,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { stopFixtureHolders } from "./claude.mjs";
+import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { boxBinary, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { openApp } from "./app-settings.mjs";
 import { saveSettings, settingsOf } from "./settings-store.mjs";
 import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
 import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const headers = { "x-kuvo-from": "app" };
@@ -413,6 +414,35 @@ describe("OpenCode conversations", { skip }, () => {
     assert.ok(asked.includes("saved it in the Vault as “Runbook”") && !asked.includes(text));
   });
 
+  // (The other agents: agents-card-waits.test.mjs.)
+  test("a message sent while a call waits for the person reaches OpenCode's model in the same turn", {
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async () => {
+    const added = await call("POST", "kuvo/vault/items", { kind: "key", name: "STAGING_TOKEN", values: { value: "made-up-value" } });
+    assert.equal(added.status, 200, added.text);
+    const args = { command: "true", variables: { TOKEN: "STAGING_TOKEN" }, why: "Deploy the release." };
+    script.push({ tools: [{ name: "kuvo_call_tool", args: { name: "vault_run", arguments: args } }] }, { text: "Acting on it." });
+    const id = await begin();
+    await send(id, "Deploy the release.");
+    const asks = async () => (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? [];
+    let card;
+    await until(async () => {
+      const open = await asks();
+      for (const ask of open.filter(each => each.kind === "permission")) await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
+      return card = open.find(each => each.kind === "vault");
+    }, "The request never came.", 60000, 250);
+    const words = "Use the staging page instead", at = Date.now();
+    await send(id, words);
+    const rows = await answered(id, "Acting on it.");
+    assert.ok(Date.now() - at < 20000, "The message waited for the card.");
+    const asked = lastTurn().messages;
+    assert.equal(asked.filter(message => message.role === "user" && JSON.stringify(message.content).includes(words)).length, 1, JSON.stringify(asked).slice(-3000));
+    assert.match(JSON.stringify(asked.filter(message => message.role === "tool")), /hasn't answered yet: nothing was done/);
+    assert.equal(rows.filter(row => role(row) === "user").length, 2);
+    assert.equal((await asks()).find(each => each.kind === "vault")?.id, card.id, "Its request is still theirs to answer.");
+    await until(async () => (await messages(id)).filter(row => row.type === "idle").length === 1, "The turn didn't end.");
+  });
+
   test("OpenCode weighs call_tool as the tool it runs in Ask First", { timeout: 90000 }, async t => {
     const id = await begin({ approval: "askFirst" });
     const header = path.join(home, "agents/sessions", id, "session.json");
@@ -489,11 +519,7 @@ describe("OpenCode conversations", { skip }, () => {
     await allowOnce(id);
     await answered(id, "Original done.");
     assert.equal(fs.readFileSync(file, "utf8").trim(), "after");
-    const note = path.join(home, "agents/sessions", id, "agent.json");
-    await until(() => {
-      try { return Array.isArray(JSON.parse(fs.readFileSync(note, "utf8")).snapshots.msg_originalEdit.files); }
-      catch { return false; }
-    }, "OpenCode's snapshot did not finish.", 30000);
+    await until(() => undoNoted(path.join(home, "agents/sessions", id), "msg_originalEdit"), "OpenCode's snapshot did not finish.", 30000);
     assert.equal((await messages(id)).find(row => row.id === "msg_originalEdit").canEdit, true);
     script.push({ text: "Replacement done." });
     const response = await call("POST", `kuvo/agents/api/session/${id}/edit-resend`, {
@@ -610,6 +636,21 @@ describe("OpenCode conversations", { skip }, () => {
     assert.ok(allow.status < 300, allow.text);
     await until(async () => tools(await messages(id)).some(part => part.state?.status === "completed"), "The tool didn't finish.");
     await answered(id, "Heard next step.");
+  });
+
+  // (The other agents: agents-cut-calls.test.mjs.)
+  test("OpenCode gone while a command of it runs: the turn goes on by itself and isn't finished before", {
+    timeout: 120000, skip: (process.platform === "win32") && "OpenCode is ended by a signal.",
+  }, async () => {
+    script.push({ tools: [{ name: "shell", args: { command: "sleep 300", description: "Run the tests" } }] }, { text: "The tests pass." });
+    const id = await begin();
+    await send(id, "Run the tests.");
+    await until(async () => tools(await messages(id)).some(part => part.state?.status === "running"), "Its command never ran.", 60000);
+    await stopPids([opencodePid(home)]);
+    const rows = await answered(id, "The tests pass.");
+    const ends = await until(async () => { const found = (await messages(id)).filter(row => row.type === "idle"); return found.length && found; }, "The turn didn't end.");
+    assert.deepEqual(ends.map(row => row.outcome), ["succeeded"]);
+    assert.equal(rows.filter(row => role(row) === "user").length, 1);
   });
 
   test("another model picked goes with its next turn, with its effort", { timeout: 90000 }, async () => {

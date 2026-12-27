@@ -389,6 +389,18 @@ mod tests {
         .expect("the words")
     }
 
+    /// A bot that another agent gave something to do once told the person "I'll check…", as it was
+    /// to mark what it begins for them. Both places that say what's for them leave that out.
+    #[test]
+    fn a_bot_isnt_told_to_announce_its_own_work() {
+        let told = kit(true, true).instructions_for("Ada", "/bots/bot_a", None, None, None);
+        for words in [&*told, kuvo_store::bot_words::who_reads(false)] {
+            assert!(words.contains("[for you]") && words.contains("started sessions or handed out work"), "{words}");
+            assert!(words.contains("you're about to do or are doing yourself"), "{words}");
+            assert!(!words.contains("start work") && !words.contains("start new work"), "{words}");
+        }
+    }
+
     #[test]
     fn incomplete_bot_words_without_here_are_not_loaded() {
         let home = tempfile::tempdir().unwrap();

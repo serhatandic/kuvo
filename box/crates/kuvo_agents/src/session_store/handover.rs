@@ -6,7 +6,7 @@ mod switch;
 
 use receipts::{Proof, Resolution};
 
-use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
+use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots, undo_rows};
 use crate::{
     accounts::Provider,
     roster::Roster,
@@ -479,6 +479,7 @@ impl SessionStore {
         let prompt = prompt.to_owned();
         let session = id.to_owned();
         // (One whose start was cut short left its row, and still goes by itself.)
+        let place = self.undo_place(id);
         let mut waiting = Vec::new();
         let mut checking = Vec::new();
         for input in self.line(id).await?.unwrap_or_default() {
@@ -503,6 +504,7 @@ impl SessionStore {
                 }
                 let missed = agent.get("missedPrompts").and_then(Value::as_array).cloned().unwrap_or_default();
                 let threads = slots(folder, &header, &mut agent)?;
+                changed |= !threads.contains_key(&provider);
                 let slot = threads
                     .entry(provider.clone())
                     .or_insert_with(|| json!({"state":{}}));
@@ -525,22 +527,6 @@ impl SessionStore {
                             .collect(),
                     )
                 };
-                if !prompt.is_empty() {
-                    // Rewinding the next native turn also removes the handover
-                    // text attached to it. Keep the actual cursor before that
-                    // handover, rather than assuming the agent knew all prior
-                    // rows (another maker may have answered some of them).
-                    let checkpoints = slot.entry("beforePrompts").or_insert_with(|| json!({}));
-                    if let Some(checkpoints) = checkpoints.as_object_mut() {
-                        if !checkpoints.contains_key(&prompt) {
-                            checkpoints.insert(
-                                prompt.clone(),
-                                json!({"seen": seen, "seenSteers": steers}),
-                            );
-                            changed = true;
-                        }
-                    }
-                }
                 let prefix = if steers.is_empty() {
                     // Never let a cached summary swallow a request no agent received.
                     let mut excluded = missed.clone();
@@ -593,6 +579,15 @@ impl SessionStore {
                 }
                 if changed {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                }
+                // (After it: an earlier form of these is in that file too.)
+                if !prompt.is_empty() && undo_rows::read(folder, |undo| undo.place(&provider, &prompt))?.is_none() {
+                    // Rewinding the next native turn also removes the handover
+                    // text attached to it. Keep the actual cursor before that
+                    // handover, rather than assuming the agent knew all prior
+                    // rows (another maker may have answered some of them).
+                    let told = json!({"seen": seen, "seenSteers": steers});
+                    place.change(folder, |undo| undo.keep_place(&provider, &prompt, &told))?;
                 }
                 // A later reply can put this start behind the cursor while
                 // its receipt is still unknown. Send Again needs its words.

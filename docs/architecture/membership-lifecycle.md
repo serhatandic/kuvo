@@ -57,6 +57,10 @@ resident reconnects its relay, replaces the credentials it uses for custody
 and only then makes the short-code request. Denial or expiry leaves this
 standalone identity in place. It still takes approval to join.
 
+An unlink clears the sign-ins and keys a computer without the app has. A Mac
+lets go of the setup in the same way and keeps its own: they go only as Kuvo
+is removed from it.
+
 On a Mac the authenticated helper stages the same versioned Keychain value
 in the `phone-link` service under `pending`. The request to `/link/rotate`
 supplies `stage` and `previous`. It omits `attempt` so an older helper

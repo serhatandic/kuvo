@@ -30,6 +30,7 @@ pub(super) async fn answer(
         directory: folder,
         state: Default::default(),
         background: Default::default(),
+        person_waits: Default::default(),
         own_turns: Default::default(),
         completion_inbox: None,
     };

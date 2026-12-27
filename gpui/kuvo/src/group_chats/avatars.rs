@@ -1,9 +1,11 @@
 //! A group chat's members' faces, bots and sessions' logos alike, its leader first and large, the
-//! others small along its edge. In a list ([`crew`]) they take the room a bot's face has, so a
-//! chat's name starts where a bot's does, and up to four stand there; the title bar has the same in
-//! a row ([`faces`]). With more than four, the last place says how many aren't shown. A small face
-//! lies in front of the leader's edge and clear of the others, so nobody's eyes or logo are
-//! covered. Faces are drawn at rest, never animated.
+//! others small, tucked in behind its edge. In a list ([`crew`]) they take the room a bot's face
+//! has, so a chat's name starts where a bot's does, and up to four stand there; the title bar has
+//! the same in a row ([`faces`]). With more than four, the last place says how many aren't shown.
+//! Each lies over the one after it. Faces are drawn at rest, never animated.
+//!
+//! The sizes and places are the user's own pick, small ones partly covered: they aren't to be
+//! spread out or resized.
 
 use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, canvas, div, px};
 use kuvo_box::areas::Look;
@@ -24,8 +26,8 @@ const FEWER: usize = 2;
 /// The title bar's leader, and everyone after it.
 const FACE: f32 = 20.;
 const SMALL_FACE: f32 = 16.;
-/// How far a face in the title bar lies over the one before it.
-const OVER: f32 = 1.;
+/// How much of a small face in the title bar the one before it covers.
+const COVERED: f32 = 0.28;
 /// The room a list gives a chat's faces, in the units of [`seats`].
 const ROOM: f32 = 40.;
 
@@ -111,54 +113,40 @@ pub struct Behind {
 /// Where a face stands in a list's [`ROOM`]: its left, its top and its size.
 type Seat = (f32, f32, f32);
 
-/// Where `count` faces stand, the leader first. With `marked`, a status mark has the lower right
-/// corner, and nobody sits there.
-fn seats(count: usize, marked: bool) -> &'static [Seat] {
-    const UPPER: Seat = (24., 1., 16.);
-    const LOWER: Seat = (1., 24., 16.);
-    match (count, marked) {
+/// Where `count` faces stand, the leader first; with `more`, the last is "+N".
+fn seats(count: usize, more: bool) -> &'static [Seat] {
+    match (count, more) {
         (0 | 1, _) => &[(6., 6., 28.)],
-        (2, false) => &[(0., 0., 27.), (20., 20., 20.)],
-        (3, false) => &[(0., 0., 25.), (23., 10.5, 17.), (10.5, 23., 17.)],
-        (_, false) => &[(0., 0., 25.), UPPER, (20.5, 20.5, 16.), LOWER],
-        (2, true) => &[(0., 0., 25.), UPPER],
-        (_, true) => &[(0., 0., 25.), UPPER, LOWER],
+        (2, _) => &[(0., 0., 30.), (21., 21., 19.)],
+        (3, _) => &[(0., 0., 29.), (23., 15., 17.), (9., 23., 17.)],
+        (_, false) => &[(0., 0., 28.), (24., 7., 16.), (21.5, 21.5, 16.), (7., 24., 16.)],
+        (_, true) => &[(0., 0., 28.), (24., 7., 16.), (21.5, 21.5, 16.), (5., 26.5, 14.)],
     }
-}
-
-/// Those of `places` there's a seat for when a mark has one: the rest are counted.
-fn beside_a_mark(mut places: Vec<Place>) -> Vec<Place> {
-    let seats = PLACES - 1;
-    if places.len() > seats {
-        let left = places.drain(seats - 1..).map(|place| if let Place::More(more) = place { more } else { 1 }).sum();
-        places.push(Place::More(left));
-    }
-    places
 }
 
 /// A chat's members in the `size` a bot's face has there: the leader large, up to three others
-/// small in front of its edge. `marked` where a status mark lies over the lower right corner.
-pub fn crew(group: &str, places: Vec<Place>, size: Pixels, marked: bool, behind: &Behind, cx: &App) -> AnyElement {
+/// small behind its edge.
+pub fn crew(group: &str, places: Vec<Place>, size: Pixels, behind: &Behind, cx: &App) -> AnyElement {
     let slot = {
         let group = group.to_owned();
         div().debug_selector(move || format!("group-{group}-faces")).relative().flex_none().size(size)
     };
-    if places.is_empty() {
+    let Some(last) = places.len().checked_sub(1) else {
         return slot.flex().items_center().justify_center().child(Icon::new(IconName::Message).size(IconSize::XLarge).color(cx.theme().colors.icon)).into_any_element();
-    }
-    let places = if marked { beside_a_mark(places) } else { places };
-    let seats = seats(places.len(), marked);
+    };
+    let seats = seats(places.len(), matches!(places[last], Place::More(_)));
     let unit = size / ROOM;
-    let children = places.into_iter().zip(seats).enumerate().map(|(ix, (place, &(left, top, face)))| {
+    // Drawn last to first, so each lies over the one after it.
+    let children = places.into_iter().zip(seats).enumerate().rev().map(|(ix, (place, &(left, top, face)))| {
         let at = div().absolute().left(unit * left).top(unit * top).size(unit * face);
-        place_face(group, place, unit * face, at, (ix > 0).then_some(behind), cx)
+        place_face(group, place, unit * face, words_for(unit * face), at, (ix < last).then_some(behind), cx)
     });
     slot.children(children).into_any_element()
 }
 
 /// The gap around a face of `face` that lies over another.
 fn gap(face: Pixels) -> f32 {
-    (f32::from(face) * 0.08).clamp(1., 1.5)
+    (f32::from(face) * 0.08).clamp(1.25, 2.)
 }
 
 /// What a session's face is drawn from: its agent's logo and what tells it apart, or a
@@ -171,8 +159,13 @@ fn logo(provider: Option<&str>, cx: &App) -> (&'static str, Hsla, &'static str) 
     }
 }
 
-/// One member's face at its place, with a gap around it where it lies `over` another.
-fn place_face(group: &str, place: Place, face: Pixels, at: Div, over: Option<&Behind>, cx: &App) -> AnyElement {
+/// The size of "+N" where faces are `face` large.
+fn words_for(face: Pixels) -> Pixels {
+    (face * 0.52).clamp(px(8.), px(11.))
+}
+
+/// One member's face at its place, with a gap around it where it lies `over` another; "+N" in `words`.
+fn place_face(group: &str, place: Place, face: Pixels, words: Pixels, at: Div, over: Option<&Behind>, cx: &App) -> AnyElement {
     let group = group.to_owned();
     match place {
         Place::Session { id, provider } => {
@@ -205,19 +198,17 @@ fn place_face(group: &str, place: Place, face: Pixels, at: Div, over: Option<&Be
                 }))
                 .into_any_element()
         }
-        Place::More(more) => {
-            let size = (face * 0.6).clamp(px(8.), px(11.));
-            at.debug_selector(move || format!("group-{group}-more-{more}"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(size)
-                .line_height(size)
-                .font_weight(MEDIUM)
-                .text_color(cx.theme().colors.text_muted)
-                .child(format!("+{}", more.min(99)))
-                .into_any_element()
-        }
+        Place::More(more) => at
+            .debug_selector(move || format!("group-{group}-more-{more}"))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(words)
+            .line_height(words)
+            .font_weight(MEDIUM)
+            .text_color(cx.theme().colors.text_muted)
+            .child(format!("+{}", more.min(99)))
+            .into_any_element(),
     }
 }
 
@@ -226,21 +217,26 @@ pub fn faces(group: &str, places: Vec<Place>, behind: &Behind, cx: &App) -> AnyE
     let c = &cx.theme().colors;
     let id = group.to_owned();
     let slot = div().debug_selector(move || format!("group-{id}-faces")).relative().flex_none().h(px(FACE));
-    if places.is_empty() {
+    let Some(last) = places.len().checked_sub(1) else {
         return slot.w(px(FACE)).flex().items_center().child(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)).into_any_element();
-    }
+    };
     let mut end = 0.;
-    let children: Vec<AnyElement> = places.into_iter().enumerate().map(|(ix, place)| {
-        let (face, over) = match (ix, &place) {
+    let stands: Vec<_> = places.into_iter().enumerate().map(|(ix, place)| {
+        let (face, covered) = match (ix, &place) {
             (0, _) => (FACE, 0.),
-            (_, Place::More(_)) => (SMALL_FACE, -space::S0_5.as_f32()),
-            _ => (SMALL_FACE, OVER),
+            // (Under its edge only a little, so the "+" shows.)
+            (_, Place::More(_)) => (SMALL_FACE, 1.),
+            _ => (SMALL_FACE, SMALL_FACE * COVERED),
         };
-        let left = end - over;
+        let left = end - covered;
         end = left + face;
+        (place, left, face)
+    }).collect();
+    // Drawn last to first, so each lies over the one after it.
+    let children: Vec<AnyElement> = stands.into_iter().enumerate().rev().map(|(ix, (place, left, face))| {
         // (The small ones stand a little lower, as in a list.)
         let at = div().absolute().top(px((FACE - face) * 0.75)).left(px(left)).size(px(face));
-        place_face(group, place, px(face), at, (ix > 0).then_some(behind), cx)
+        place_face(group, place, px(face), words_for(px(FACE)), at, (ix < last).then_some(behind), cx)
     }).collect();
     slot.w(px(end)).children(children).into_any_element()
 }
@@ -275,37 +271,16 @@ mod tests {
         assert_eq!(ids(&chat(3)), ["bot_e", "bot_d", "bot_c"]);
         assert_eq!(ids(&chat(4)), ["bot_e", "bot_d", "bot_c", "bot_b"]);
         assert_eq!(ids(&chat(5)), ["bot_e", "bot_d", "bot_c", "+2"]);
-        assert_eq!(ids(&beside_a_mark(chat(3))), ["bot_e", "bot_d", "bot_c"]);
-        assert_eq!(ids(&beside_a_mark(chat(4))), ["bot_e", "bot_d", "+2"]);
-        assert_eq!(ids(&beside_a_mark(chat(5))), ["bot_e", "bot_d", "+3"]);
     }
 
-    /// Whoever sits there, no face covers another's eyes or logo, all stay in a bot's room, and a
-    /// status mark's corner is left alone.
+    /// The arrangement the user picked, number for number: the leader large, the others behind it.
     #[test]
-    fn the_leader_is_the_largest_and_the_others_stand_clear() {
-        let middle = |(left, top, face): Seat| (left + face / 2., top + face / 2.);
-        let apart = |a: Seat, b: Seat| (middle(a).0 - middle(b).0).hypot(middle(a).1 - middle(b).1);
-        // (Half of what a body reaches across; a logo reaches less.)
-        let body = |seat: Seat| seat.2 * 0.49;
-        for (count, marked) in (1..=PLACES).map(|count| (count, false)).chain((1..PLACES).map(|count| (count, true))) {
-            let seats = seats(count, marked);
-            assert_eq!(seats.len(), count);
-            assert!(seats.iter().all(|&(left, top, face)| left >= 0. && top >= 0. && left + face <= ROOM && top + face <= ROOM), "{seats:?}");
-            for (ix, &small) in seats.iter().enumerate().skip(1) {
-                assert!(small.2 >= 16. && small.2 < seats[0].2, "{seats:?}");
-                // (It lies over the leader's edge: the inner three quarters, its eyes, stay free.)
-                assert!(apart(seats[0], small) - body(small) - 1.5 >= body(seats[0]) * 0.75, "{seats:?}");
-                assert!(seats[ix + 1..].iter().all(|&other| apart(small, other) >= body(small) + body(other) + 1.), "{seats:?}");
-            }
-            for size in [52., 32.] {
-                // (An 18 px disc, 3 px outside the corner.)
-                let mark = ((size - 6.) * ROOM / size, 9. * ROOM / size);
-                let clear = |seat: Seat| (middle(seat).0 - mark.0).hypot(middle(seat).1 - mark.0) >= mark.1 + body(seat);
-                assert!(!marked || seats[1..].iter().all(|&seat| clear(seat)), "{seats:?} at {size}");
-            }
-        }
-        assert!(seats(2, false)[1].2 > seats(3, false)[1].2 && seats(3, false)[1].2 > seats(4, false)[1].2);
+    fn the_leader_is_large_and_the_others_are_tucked_in_behind_it() {
+        assert_eq!(seats(1, false), [(6., 6., 28.)]);
+        assert_eq!(seats(2, false), [(0., 0., 30.), (21., 21., 19.)]);
+        assert_eq!(seats(3, false), [(0., 0., 29.), (23., 15., 17.), (9., 23., 17.)]);
+        assert_eq!(seats(4, false), [(0., 0., 28.), (24., 7., 16.), (21.5, 21.5, 16.), (7., 24., 16.)]);
+        assert_eq!(seats(4, true), [(0., 0., 28.), (24., 7., 16.), (21.5, 21.5, 16.), (5., 26.5, 14.)]);
     }
 
     #[test]

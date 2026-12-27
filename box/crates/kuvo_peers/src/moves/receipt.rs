@@ -1,9 +1,9 @@
-//! Immutable destination decisions. Routing hints may expire while receipts still answer retries.
+//! Immutable destination decisions. Receipts answer retries for a year.
 
 use std::{
     io,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock};
@@ -16,6 +16,8 @@ use super::{
 };
 use crate::{directory::ComputerKey, reach::Millis};
 
+/// How long a decision answers a computer that asks again.
+const DECIDED_FOR: Duration = Duration::from_secs(365 * 24 * 3600);
 const RECEIPT: ObjectFormat = ObjectFormat::additive("Move ownership receipt");
 const HINT: ObjectFormat = ObjectFormat::additive("Move routing hint");
 
@@ -193,7 +195,21 @@ impl<'a> Receipts<'a> {
                 },
             )?;
         }
-        self.save(&self.path(id), RECEIPT, decision)
+        self.save(&self.path(id), RECEIPT, decision)?;
+        self.forget_old();
+        Ok(())
+    }
+
+    /// Those of moves long over. (A computer that was away asks for its own when it's back.)
+    fn forget_old(&self) {
+        let Some(before) = SystemTime::now().checked_sub(DECIDED_FOR) else { return };
+        for folder in ["moves/decisions", "moves/decision-hints"] {
+            for entry in std::fs::read_dir(self.run.join(folder)).into_iter().flatten().flatten() {
+                if entry.metadata().and_then(|found| found.modified()).is_ok_and(|at| at < before) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
 
     fn read(&self, id: &str) -> Result<Option<(Decision, PathBuf)>, Error> {

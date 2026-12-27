@@ -71,9 +71,9 @@ pub(crate) fn claude_start(home: &Home, folder: &Path, view: &View) -> io::Resul
     Ok(start)
 }
 
-/// The project's folders from its top down, then its main checkout where it's a worktree.
+/// The project's folders from the farthest down, then its main checkout where it's a worktree.
 fn places(view: &View) -> (Vec<PathBuf>, Option<PathBuf>) {
-    (view.found.levels.clone(), view.found.levels.first().and_then(|top| super::main_checkout(top)))
+    (view.found.levels.clone(), super::main_checkout(&view.found.top))
 }
 
 fn held(home: &Home, view: &View) -> io::Result<ClaudeStart> {
@@ -92,7 +92,8 @@ fn held(home: &Home, view: &View) -> io::Result<ClaudeStart> {
     // (It reads those of a folder it's given, but not of the ones above. Giving it those too would
     // let it read and change more than it may without asking.)
     let mut said = Vec::new();
-    if let Some(here) = levels.last() {
+    let here = &view.found.folder;
+    if levels.contains(here) {
         if CLAUDE_MD.iter().chain(&[".claude/rules"]).any(|path| here.join(path).exists()) {
             start.folder = Some(here.clone());
         }

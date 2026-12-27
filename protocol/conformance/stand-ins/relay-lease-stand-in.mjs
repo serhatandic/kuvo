@@ -58,12 +58,14 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         }
         return answer(200, { kept: true });
       }
-      const { setup, action, computer, sign, term, high, roster, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
+      const { setup, action, computer, sign, term, high, roster: listed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
       calls.push({ action, computer, term, bytes: body.length });
       if (offline.has(computer)) return response.writeHead(503).end();
       const at = now();
       let lease = leases.get(setup);
       const member = lease?.roster?.[computer] === sign, left = removals.get(setup) ?? {};
+      // (One a main removed stays out with the keys it had, whoever still lists it.)
+      const roster = listed && Object.fromEntries(Object.entries(listed).filter(([key, sign]) => key === computer || !keepsRemovals || left[key]?.sign !== sign));
       if (["remove", "removal"].includes(action)) {
         if (!keepsRemovals) return answer(400, {});
         if (!lease || action === "remove" && (!member || lease.holder !== computer)) return answer(403, {});

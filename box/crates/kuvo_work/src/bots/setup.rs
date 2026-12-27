@@ -22,6 +22,10 @@ pub trait Setup: Send + Sync + 'static {
     fn link_id(&self) -> Option<String>;
     /// The accepted setup identity, used to distinguish a guide brought from another setup.
     fn setup_id(&self) -> Option<String> { None }
+    /// Whether the setup's Chief is still to be made here, or to be heard of, going by `made`
+    /// (whether this computer made one with that id) and whether another computer's bots are
+    /// still being read.
+    fn primary_coming(&self, _made: &dyn Fn(&str) -> bool, _reading: bool) -> bool { false }
     /// This computer's own secret, as its setup holds it: on a Mac it's in your Keychain, never
     /// in a file the bots could read.
     fn own_secret(&self) -> Option<[u8; 32]> {

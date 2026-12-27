@@ -193,6 +193,29 @@ test("an existing setup gets one Chief on update, ready past getting started", {
   assert.equal(adoption.setup, setup);
 });
 
+test("a setup without its Chief yet says one is coming, until it's there or was deleted", { timeout: 120000 }, async t => {
+  const { computer } = await bench(t);
+  const a = await computer("Studio");
+  installKit(a);
+  const running = a.start();
+  const ask = a.connect(await running.ready());
+  const bots = async () => (await ask("GET", "kuvo/bots")).json;
+  await until(async () => (await bots()).primaryComing === true, "Nobody was welcomed here yet: its Chief comes after that.", 20000, 100);
+  assert.equal((await bots()).primaryBot, undefined);
+  assert.equal((await ask("POST", "kuvo/setup/welcomed", { welcomed: true })).status, 200);
+  const seen = [];
+  const chief = await until(async () => {
+    const said = await bots();
+    seen.push(said.primaryComing === true || said.primaryBot !== undefined);
+    return said.primaryBot;
+  }, "Chief wasn't made.", 20000, 20);
+  assert.ok(seen.every(Boolean), "it never says there's none on the way there");
+  assert.equal((await bots()).primaryComing, undefined);
+  assert.equal((await ask("DELETE", `kuvo/bots/${chief}`, undefined, headers)).status, 200);
+  const none = await bots();
+  assert.deepEqual([none.primaryBot, none.primaryComing], [undefined, undefined]);
+});
+
 test("restarting an updated setup keeps its single Chief", { timeout: 180000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const a = await computer("Studio");

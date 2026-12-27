@@ -16,6 +16,7 @@ import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex 
 import { setWakes } from "./wakes.mjs";
 import { savedLine } from "./line.mjs";
 import { choose } from "./settings-store.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const picker = "kuvo/models/offered?refresh=1";
@@ -2947,7 +2948,7 @@ for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsup
       }
       const record = path.join(codex.home, "agents/sessions", id, "agent.json");
       await until(() => {
-        try { return Array.isArray(JSON.parse(fs.readFileSync(record, "utf8")).snapshots.msg_nativeLater.files); } catch { return false; }
+        return undoNoted(path.dirname(record), "msg_nativeLater");
       }, "Snapshot did not finish.");
       const old = codex.sent("turn/start")[0].params.threadId;
       const ask = (method, suffix, body) => request(codex.listener, method, codex.route(id) + suffix, body, headers, 45000);

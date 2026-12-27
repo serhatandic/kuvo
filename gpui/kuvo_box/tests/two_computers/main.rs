@@ -969,24 +969,47 @@ fn get(url: &str) -> (String, String) {
     (head.to_owned(), body.to_owned())
 }
 
-/// A POST of JSON on 127.0.0.1 with `headers`, as an agent's MCP client sends one (HTTP/1.0, so
-/// its body is whole): its status and its body.
-fn post(url: &str, headers: &[(String, String)], body: &serde_json::Value) -> (u16, String) {
-    use std::io::{Read, Write};
-    let rest = url.strip_prefix("http://").expect("an http address");
-    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let mut stream = std::net::TcpStream::connect(host).expect("reached");
-    let body = body.to_string();
-    let mut head = format!("POST {path} HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n", body.len());
-    for (name, value) in headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+/// The program an agent was given for an MCP server, started with only what it was given.
+struct GivenProgram {
+    child: std::process::Child,
+    said: std::sync::mpsc::Receiver<serde_json::Value>,
+}
+
+impl GivenProgram {
+    fn start(given: &serde_json::Value) -> Self {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let text = |value: &serde_json::Value| value.as_str().expect("text").to_owned();
+        let mut command = Command::new(given["command"].as_str().expect("the program that reaches it"));
+        command.args(given["args"].as_array().into_iter().flatten().map(text)).env_clear()
+            .envs(given["env"].as_array().into_iter().flatten().map(|each| (text(&each["name"]), text(&each["value"]))));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (say, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if say.send(serde_json::from_str(&line).expect("one message a line")).is_err() { return; }
+            }
+        });
+        Self { child, said }
     }
-    write!(stream, "{head}\r\n{body}").expect("asked");
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).expect("its answer");
-    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
-    let status = head.split(' ').nth(1).and_then(|status| status.parse().ok()).unwrap_or_default();
-    (status, body.to_owned())
+
+    /// Its answer to this request.
+    fn ask(&mut self, id: u64, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::Write;
+        writeln!(self.child.stdin.as_mut().unwrap(), "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).expect("asked");
+        loop {
+            let said = self.said.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|error| panic!("no answer to {method}: {error}"));
+            if said["id"] == id { return said; }
+        }
+    }
+}
+
+impl Drop for GivenProgram {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// B's stand-in native agent listens on IPv6, and A's connection layer on IPv4, at the
@@ -1077,16 +1100,16 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
             line["message"]["params"]["mcpServers"].as_array()?.iter().find(|server| server["name"] == "Cloudflare-MCP").cloned()
         })
     });
-    let url = given["url"].as_str().expect("its address on B's relay");
-    assert!(url.starts_with("http://127.0.0.1:") && !url.contains(&server.origin), "the relay's, not the server's: {url}");
-    let headers = given["headers"].as_array().into_iter().flatten().map(|header| (header["name"].as_str().unwrap().to_owned(), header["value"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
-    assert!(headers.iter().all(|(_, value)| value != &signed), "the agent is never given the sign-in itself");
+    // A program of B's Kuvo, which reaches it by B's private socket: no address, and not the sign-in.
+    let told = given.to_string();
+    assert!(given["url"].is_null() && !told.contains(&server.origin), "it was given the server's address");
+    assert!(!told.contains(signed.trim_start_matches("Bearer ")), "the agent is never given the sign-in itself");
+    let mut program = GivenProgram::start(&given);
     let listed_before = server.calls().iter().filter(|call| call["method"] == "tools/list").count();
-    let (status, _) = post(url, &headers, &json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent","version":"1"}}}));
-    assert_eq!(status, 200);
-    let (status, listed) = post(url, &headers, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
-    assert_eq!(status, 200, "{listed}");
-    assert!(listed.contains("list_zones"), "{listed}");
+    let started = program.ask(0, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent","version":"1"}}));
+    assert!(started["result"].is_object(), "{started}");
+    let listed = program.ask(1, "tools/list", json!({}));
+    assert!(listed["result"]["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "list_zones")), "{listed}");
     let calls = server.calls();
     let through = calls.iter().filter(|call| call["method"] == "tools/list").collect::<Vec<_>>();
     assert_eq!(through.len(), listed_before + 1, "{calls:?}");

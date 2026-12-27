@@ -1,6 +1,7 @@
 //! Ownership, conflict and backup policies for the frozen home layout.
 
 mod inventory;
+pub mod kept;
 pub use inventory::DATA_DECLARATIONS;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

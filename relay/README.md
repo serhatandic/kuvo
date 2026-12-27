@@ -107,7 +107,12 @@ and 32 rows at most, and past either the ones left first go. Rows are deleted wh
 of them, and after a year. 20,000 setups may have one, about 60 MB as usual and 1 GB at the very most; past that,
 the one that left something longest ago goes, never the new one.
 
-No answer about a lease waits for these files to be read. Work on them is done one step at a time, in one of the
+A main computer that took over before it heard of a removal still lists that computer, which could then lead the setup.
+So one that something was left for, or that said it's done, stays out of the lease's list with the keys it had, whoever
+leads. The file is read for that when a list gets longer, and once for each such setup after the relay started. If it
+can't be read, the list counts as it was sent, and the next renewal looks again.
+
+No other answer about a lease waits for these files to be read. Work on them is done one step at a time, in one of the
 three writers' turns, so a lease's save waits for one step at most; at most 64 steps wait, and two seconds for an
 answer. When a removal can't be saved, the answer says it isn't kept (`kept: false`), and the main computer tells the
 other itself. What can't be read or saved just then is answered 503, to be asked again. A damaged file is as if

@@ -30,7 +30,6 @@ use tokio_util::sync::CancellationToken;
 
 const MOST_NAMED: usize = 20;
 const WATCHED: &[&str] = &[
-    "work/background.json",
     "peer-agents.json",
     kuvo_peers::setup_lists::ANNOUNCED_CHANGES,
     "peer-reach.json",
@@ -247,7 +246,7 @@ impl Menu {
             let run = menu.home.join("run");
             let hub = kuvo_os::watch::WatchHub::default();
             let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-            files.set_files(WATCHED.iter().map(|name| run.join(name)).collect());
+            files.set_targets(WATCHED.iter().map(|name| run.join(name)).collect(), vec![(run.join(background::FOLDER), false)]);
             let mut queue_edits = kuvo_work::queue::changes();
             let mut bots = kuvo_os::watch::FileSet::new(hub);
             bots.set_child_files(menu.home.join("bots"), ["bot.json", "session"]);

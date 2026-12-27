@@ -15,7 +15,7 @@ const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const RETIRED: [&str; 2] = ["work/sent.json", ".system-asking"];
 
 /// The retired files and what Grok Build kept of deleted conversations at once, and again with the
-/// agents' old temporary files some time after the start and then once a day.
+/// agents' old temporary files and what grows without an end (`kuvo_store::tidy`) some time after the start and then once a day.
 pub(super) fn follow(home: Home, sessions: SessionStore) -> JoinHandle<()> {
     tokio::spawn(async move {
         let run = home.run();
@@ -27,6 +27,7 @@ pub(super) fn follow(home: Home, sessions: SessionStore) -> JoinHandle<()> {
         loop {
             timer_fires::sleep(Timer::AgentScratchDaily, wait).await;
             wait = EVERY;
+            tidy(&home).await;
             let_go(&home, &sessions).await;
             if let Err(error) = kuvo_agents::scratch::sweep(&home, &sessions).await {
                 eprintln!("The agents' old temporary files stay for now: {error}");
@@ -44,6 +45,13 @@ async fn let_go(home: &Home, sessions: &SessionStore) {
     }
     if let Err(error) = folders::retire_shared(home).await {
         eprintln!("What Grok Build's conversations shared before stays for now: {error}");
+    }
+}
+
+async fn tidy(home: &Home) {
+    let home = home.root().to_owned();
+    if let Err(error) = tokio::task::spawn_blocking(move || kuvo_store::tidy::all(&home)).await.map_err(std::io::Error::other).and_then(|done| done) {
+        eprintln!("What nothing needs any more stays for now: {error}");
     }
 }
 

@@ -271,11 +271,15 @@ async fn fixture(agent: Arc<Agent>, home: Arc<tempfile::TempDir>) -> Fixture {
     work.recover_background_commands().await;
     let watch = Watching(work.watch());
     // (Once it follows: what happened before a box knew of its sessions isn't news.)
-    let told = home.path().join("run/work/told.json");
-    while !told.exists() {
+    while told_in(home.path())["since"].is_null() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     Fixture { home, _peers: peers, _watch: watch, agent, routes: registry.build(LineTiming::default()) }
+}
+
+/// What was told of every session, as it's kept.
+fn told_in(home: &Path) -> Value {
+    kuvo_store::work::TOLD.read(&home.join("run")).unwrap().unwrap_or_default()
 }
 
 async fn fresh(agent: Arc<Agent>) -> Fixture {
@@ -334,25 +338,21 @@ impl Fixture {
 
     /// Waits for its finish to be kept until something it left running ends.
     async fn holds(&self) {
-        let waited = self.home.path().join("run/work/told.json");
         let held = async {
             loop {
-                let told: Value = std::fs::read(&waited).ok().and_then(|told| serde_json::from_slice(&told).ok()).unwrap_or_default();
-                if told["waiting"][WORK].is_object() {
+                if told_in(self.home.path())["waiting"][WORK].is_object() {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
         if tokio::time::timeout(Duration::from_secs(20), held).await.is_err() {
-            panic!("not held: {:#?}\n{}", self.told(), std::fs::read_to_string(waited).unwrap_or_default());
+            panic!("not held: {:#?}\n{}", self.told(), told_in(self.home.path()));
         }
     }
 
     fn kept(&self) -> Value {
-        let file = self.home.path().join("run/work/told.json");
-        let told: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        told["sessions"][WORK].clone()
+        told_in(self.home.path())["sessions"][WORK].clone()
     }
 
     async fn stop(&self) {

@@ -34,7 +34,6 @@ pub(super) struct Entry {
 pub(super) enum Staged {
     Saved(Box<Entry>),
     Conflict,
-    Full,
 }
 
 impl Outbox {
@@ -68,10 +67,6 @@ impl Outbox {
             } else {
                 Staged::Conflict
             });
-        }
-        let count = self.all()?.iter().filter(|entry| entry.queued_edit.is_some()).count();
-        if count >= MAX_PENDING {
-            return Ok(Staged::Full);
         }
         let entry = Entry {
             setup: setup.into(),

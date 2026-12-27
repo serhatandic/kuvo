@@ -11,6 +11,7 @@ import test from "node:test";
 import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { wakesOf } from "./wakes.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const SESSION = "ses_chief";
@@ -830,7 +831,7 @@ test("going back in a bot's chat takes back what it changed about itself, and Re
     await until(async () => (await d.rows(chat)).at(-1)?.type === "idle", "Its turn never ended.", 30000);
     d.box.agents.forget(text);
     // (Its files are noted just after.)
-    await until(() => Array.isArray(readJSON(path.join(d.box.home, "agents/sessions", chat, "agent.json")).memoryNotes?.turns?.[message]?.files), "Its memory wasn't noted.", 15000);
+    await until(() => undoNoted(path.join(d.box.home, "agents/sessions", chat), message, "memory"), "Its memory wasn't noted.", 15000);
     return message;
   };
   const first = await changes();

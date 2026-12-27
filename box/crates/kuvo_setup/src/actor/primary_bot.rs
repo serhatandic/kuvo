@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::Owner;
+use super::{Owner, PrimaryDecision};
 use crate::{
     Error, SharedKind, edits,
     model::{Link, Role},
@@ -128,6 +128,34 @@ pub(crate) fn decide(computers: &[String], reports: &Map<String, Value>) -> Opti
         welcomed |= reports.get(computer).and_then(Report::read)?.welcomed;
     }
     (!computers.is_empty() && welcomed).then_some(Decision::Make)
+}
+
+/// How the setup stands about its Chief, as this computer knows it.
+pub(super) fn standing(files: &Files, link: &Link) -> PrimaryDecision {
+    let Ok(setup) = link.setup() else {
+        return PrimaryDecision::None;
+    };
+    if let Some(decided) = link.value(DECISION) {
+        return decided["id"].as_str().filter(|id| is_primary(id))
+            .map_or(PrimaryDecision::None, |id| PrimaryDecision::Named(id.to_owned()));
+    }
+    if setup.role != Role::Primary || crate::leaving::rented(files.root()) {
+        return PrimaryDecision::None;
+    }
+    let Ok(members) = link.member_list() else {
+        return PrimaryDecision::None;
+    };
+    // (As it will be decided once someone here is welcomed.)
+    let mut reports = link.value(REPORTS).and_then(Value::as_object).cloned().unwrap_or_default();
+    for report in reports.values_mut() {
+        report["welcomed"] = json!(true);
+    }
+    let computers: Vec<String> = members.boxes.into_iter().map(|peer| peer.key).collect();
+    match decide(&computers, &reports) {
+        Some(Decision::Make) => PrimaryDecision::AfterWelcome,
+        Some(Decision::Keep(Evidence::Id(id))) => PrimaryDecision::Named(id),
+        _ => PrimaryDecision::None,
+    }
 }
 
 /// The setup a Chief with this id was made for, as this computer recorded it, when it was

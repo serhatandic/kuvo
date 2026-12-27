@@ -12,6 +12,7 @@ use std::{
 
 use kuvo_os::watch::{WatchHub, FileSet};
 use sha2::{Digest, Sha256};
+use kuvo_store::peer_copies::{self, LIBRARY, PeerCopies};
 use kuvo_peers::{
     copy_delta,
     memory_read::{Answer, Handle as MemoryReads, Kind as ReadKind, Read},
@@ -48,7 +49,6 @@ use tokio::{
 const LIBRARY_FEATURE: &str = "library";
 const MERGED_LIBRARY_FEATURE: &str = "line.merged-library";
 const CHANGES_FEATURE: &str = "data.library-change-copy";
-const LIBRARY_FILE: &str = "library-v1.json";
 /// Where an older computer's whole copy of its outputs is kept: computers now ask each other for
 /// the page they show (#5206), and one that does has its old copy removed. (Until every computer
 /// answers for its own outputs.)
@@ -336,13 +336,15 @@ struct PeerAdapter {
 }
 
 impl PeerAdapter {
-    fn peer_copy_path(&self, key: &str, file: &str) -> PathBuf {
-        self.run.join("peers").join(key).join(file)
+    fn library_copy(&self, key: &str) -> Option<(i64, Value)> {
+        if !valid_peer_key(key) { return None; }
+        let val = kept_library(&self.run.join("peers").join(key))?;
+        Some((val.get("seen")?.as_i64()?, val))
     }
 
-    fn read_peer_snapshot(&self, key: &str, file: &str) -> Option<(i64, Value)> {
+    fn old_outputs(&self, key: &str) -> Option<(i64, Value)> {
         if !valid_peer_key(key) { return None; }
-        let val: Value = serde_json::from_str(&fs::read_to_string(self.peer_copy_path(key, file)).ok()?).ok()?;
+        let val: Value = serde_json::from_slice(&fs::read(self.run.join("peers").join(key).join(OLD_OUTPUTS_FILE)).ok()?).ok()?;
         Some((val.get("seen")?.as_i64()?, val))
     }
 
@@ -359,7 +361,7 @@ impl PeerAdapter {
         if let Some(query) = query {
             for member in view.roster.members.iter().filter(|peer| !view.advertises(&peer.key, CHANGES_FEATURE)) {
                 let key = encode(&member.key);
-                let seen = self.read_peer_snapshot(&key, LIBRARY_FILE).map(|(seen, _)| seen)
+                let seen = self.library_copy(&key).map(|(seen, _)| seen)
                     .or_else(|| kept_part(&self.run.join("library/peers"), &key, query).map(|kept| kept.seen));
                 if let Some(due) = seen.map(|at| at.saturating_add(180_001)).filter(|at| *at > now) {
                     next = Some(next.map_or(due, |old| old.min(due)));
@@ -520,7 +522,7 @@ impl OutputsPeers for PeerAdapter {
                     Err(PeerOutputs::Away(unanswered_message(&name)))
                 } else if !view.advertises(&key, OUTPUTS_PAGES_FEATURE) {
                     // (An older computer still sends its whole copy: its page is made from it.)
-                    Err(match self.read_peer_snapshot(&id, OLD_OUTPUTS_FILE)
+                    Err(match self.old_outputs(&id)
                         .and_then(|(_, copy)| serde_json::from_value::<Vec<PeerOutputRow>>(copy.get("artifacts")?.clone()).ok())
                     {
                         Some(rows) => PeerOutputs::There(page_of_rows(rows, &asked, OUTPUTS_PAGE)),
@@ -528,7 +530,7 @@ impl OutputsPeers for PeerAdapter {
                     })
                 } else {
                     if self.news.cleared.lock().unwrap().insert(key) {
-                        let _ = fs::remove_file(self.peer_copy_path(&id, OLD_OUTPUTS_FILE));
+                        let _ = fs::remove_file(self.run.join("peers").join(&id).join(OLD_OUTPUTS_FILE));
                     }
                     Ok(asked)
                 };
@@ -655,7 +657,7 @@ impl LibraryPeers for PeerAdapter {
             for member in &view.roster.members {
                 let key_str = encode(&member.key);
                 let computer = PeerComputer { key: key_str.clone(), name: member.name.clone(), here: false };
-                let copy = self.read_peer_snapshot(&key_str, LIBRARY_FILE);
+                let copy = self.library_copy(&key_str);
                 let legacy = copy.is_none().then(|| kept_part(&dir, &key_str, query)).flatten();
                 let seen = copy.as_ref().map(|(s, _)| *s).or_else(|| legacy.as_ref().map(|k| k.seen));
                 let aged = !view.advertises(&member.key, CHANGES_FEATURE) && seen.is_some_and(|s| now - s > 180_000);
@@ -757,8 +759,8 @@ async fn sync_peer_snapshots(
                             updated = true;
                         }
                         let older = !peers.view().advertises(key, OUTPUTS_PAGES_FEATURE);
-                        let streams = [("libraryCopy", LIBRARY_FILE), ("outputCopy", OLD_OUTPUTS_FILE)];
-                        for (field, file) in streams.into_iter().filter(|(field, _)| *field == "libraryCopy" || older) {
+                        let streams = ["libraryCopy", "outputCopy"];
+                        for field in streams.into_iter().filter(|field| *field == "libraryCopy" || older) {
                             let Some(copy) = envelope.0.get(field).and_then(Value::as_object) else { continue };
                             let library = field == "libraryCopy";
                             // (A copy too large for one mail comes in parts: kept until it's whole,
@@ -777,10 +779,10 @@ async fn sync_peer_snapshots(
                                 None => Some(copy.clone()),
                             };
                             if let Some(mut doc) = whole {
-                                let path = run.join("peers").join(&key_str).join(file);
+                                let folder = run.join("peers").join(&key_str);
                                 if library && let Some(delta) = doc.shift_remove("delta") {
                                     let Some(at) = doc.get("at").and_then(Value::as_i64) else { continue };
-                                    let base = saved_library(&path);
+                                    let base = saved_library(&folder);
                                     if base.as_ref().is_some_and(|copy| copy["at"].as_i64() >= Some(at)) {
                                         continue;
                                     }
@@ -799,14 +801,14 @@ async fn sync_peer_snapshots(
                                     updated.insert("at".into(), json!(at));
                                     doc = updated;
                                 }
-                                if !keep_copy(&path, &mut doc, now) {
+                                if !(if library { keep_library(&folder, &mut doc, now) } else { keep_outputs(&folder.join(OLD_OUTPUTS_FILE), &mut doc, now) }) {
                                     if library {
                                         updated |= news.receiving.lock().unwrap().remove(key).is_some();
                                     }
                                     continue;
                                 }
                                 if library {
-                                    copies.remember(*key, path, doc);
+                                    copies.remember(*key, folder, doc);
                                     news.receiving.lock().unwrap().remove(key);
                                     news.library_came();
                                 } else {
@@ -945,8 +947,12 @@ impl Stream {
     }
 }
 
-fn saved_library(path: &Path) -> Option<Map<String, Value>> {
-    let doc: Map<String, Value> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+fn kept_library(folder: &Path) -> Option<Value> {
+    peer_copies::read(folder, LIBRARY)
+}
+
+fn saved_library(folder: &Path) -> Option<Map<String, Value>> {
+    let Some(Value::Object(doc)) = kept_library(folder) else { return None };
     doc.get("items")?.as_array()?;
     doc.get("at")?.as_i64()?;
     Some(doc)
@@ -982,9 +988,9 @@ struct Copies {
 }
 
 impl Copies {
-    fn remember(&mut self, key: [u8; 32], path: PathBuf, doc: Map<String, Value>) {
+    fn remember(&mut self, key: [u8; 32], folder: PathBuf, doc: Map<String, Value>) {
         let digest = Sha256::digest(library_bytes(doc));
-        self.kept.insert(key, (path, encode(&digest)));
+        self.kept.insert(key, (folder, encode(&digest)));
     }
 
     fn ready_mail(&mut self, key: &[u8; 32], request: bool) -> Envelope {
@@ -995,13 +1001,13 @@ impl Copies {
         };
         payload.insert("libraryDeltas".into(), json!(true));
         if !self.kept.contains_key(key) {
-            let path = self.run.join("peers").join(encode(key)).join(LIBRARY_FILE);
-            if let Some(doc) = saved_library(&path) { self.remember(*key, path, doc); }
+            let folder = self.run.join("peers").join(encode(key));
+            if let Some(doc) = saved_library(&folder) { self.remember(*key, folder, doc); }
         }
         // A remove and rejoin may occur between snapshots of the roster.
-        // Never acknowledge the old copy after its file was removed.
-        if let Some((path, digest)) = self.kept.get(key)
-            && path.is_file()
+        // Never acknowledge the old copy after it was removed.
+        if let Some((folder, digest)) = self.kept.get(key)
+            && PeerCopies::kept(folder).is_some_and(|copies| matches!(copies.field(LIBRARY, "at"), Ok(Some(_))))
         {
             payload.insert("libraryDigest".into(), json!(digest));
         }
@@ -1243,20 +1249,33 @@ async fn follow_agents(recorder: Recorder, source: Arc<AgentsSource>) {
     }
 }
 
-/// Keep the sender's clock separate from our receipt time, including across restarts.
-fn keep_copy(path: &std::path::Path, doc: &mut Map<String, Value>, now: i64) -> bool {
+fn keep_library(folder: &Path, doc: &mut Map<String, Value>, now: i64) -> bool {
+    let kept = PeerCopies::open(folder).and_then(|mut copies| {
+        let before = |field| copies.field(LIBRARY, field).ok().flatten().and_then(|at| at.as_i64());
+        let newer = received(before("at"), before("seen"), doc, now);
+        if newer { copies.keep(LIBRARY, &Value::Object(doc.clone()), None)?; }
+        Ok(newer)
+    });
+    kept.unwrap_or_else(|error| { eprintln!("Keeping another computer's Library: {error}"); false })
+}
+
+fn keep_outputs(path: &Path, doc: &mut Map<String, Value>, now: i64) -> bool {
+    let prior = fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
+    received(prior["at"].as_i64(), prior["seen"].as_i64(), doc, now)
+        && serde_json::to_vec(doc).ok().is_some_and(|bytes| kuvo_store::files::write_secret(path, &bytes).is_ok())
+}
+
+/// Whether `doc` is newer than the copy kept. Keep the sender's clock separate from our receipt
+/// time, including across restarts.
+fn received(before: Option<i64>, seen: Option<i64>, doc: &mut Map<String, Value>, now: i64) -> bool {
     let Some(at) = doc.get("at").and_then(Value::as_i64) else { return false };
-    let prior = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     // Old Rust copies stamped both clocks with receipt time; that clock
     // cannot establish the ordering of another computer's mail.
-    if prior.as_ref().filter(|copy| copy["at"] != copy["seen"])
-        .and_then(|copy| copy["at"].as_i64()).is_some_and(|old| at <= old) {
-        return false;
-    }
+    if before != seen && before.is_some_and(|before| at <= before) { return false; }
     // Keep a distinguishable receipt stamp even when both clocks agree to
     // the millisecond (the previous format used identical stamps).
     doc.insert("seen".into(), Value::from(if now == at { now.saturating_add(1) } else { now }));
-    serde_json::to_vec(doc).ok().is_some_and(|bytes| kuvo_store::files::write_secret(path, &bytes).is_ok())
+    true
 }
 
 #[cfg(test)]
@@ -1266,34 +1285,49 @@ mod copy_tests {
     #[tokio::test]
     async fn a_rejoined_peer_is_asked_for_its_removed_library() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("library.json");
+        let path = home.path().join("peer");
         let mut copies = Copies::new(home.path());
         let key = [1; 32];
         let mut doc = Map::from_iter([("at".into(), json!(10)), ("items".into(), json!([]))]);
-        assert!(keep_copy(&path, &mut doc, 20));
+        assert!(keep_library(&path, &mut doc, 20));
         copies.remember(key, path.clone(), doc);
         assert!(copies.ready_mail(&key, true).0.contains_key("libraryDigest"));
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
         for request in [true, false] {
             assert!(!copies.ready_mail(&key, request).0.contains_key("libraryDigest"));
         }
     }
 
+    /// What 0.7.2 kept of a computer that's off.
+    #[test]
+    fn a_library_kept_by_an_earlier_kuvo_is_there_after_the_update() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("run/peers/key");
+        let kept = json!({"at": 20, "seen": 30, "items": [{"id": "it"}]});
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("library-v1.json"), kept.to_string()).unwrap();
+        assert_eq!(kept_library(&folder), Some(kept.clone()));
+        kuvo_store::replaced::remove(home.path()).unwrap();
+        assert!(!folder.join("library-v1.json").exists());
+        assert_eq!(kept_library(&folder), Some(kept));
+    }
+
     #[test]
     fn older_copy_cannot_replace_newer_copy() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("library.json");
+        let path = home.path().join("peer");
         let copy = |at| Map::from_iter([("at".into(), json!(at))]);
-        assert!(keep_copy(&path, &mut copy(20), 100));
-        assert!(!keep_copy(&path, &mut copy(19), 101));
-        assert!(!keep_copy(&path, &mut copy(20), 102));
-        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(kept, json!({"at":20,"seen":100}));
-        assert!(keep_copy(&path, &mut copy(21), 103));
-        assert!(keep_copy(&path, &mut copy(104), 104));
-        assert!(!keep_copy(&path, &mut copy(103), 105));
-        std::fs::write(&path, br#"{"at":999,"seen":999}"#).unwrap();
-        assert!(keep_copy(&path, &mut copy(105), 1000));
+        assert!(keep_library(&path, &mut copy(20), 100));
+        assert!(!keep_library(&path, &mut copy(19), 101));
+        assert!(!keep_library(&path, &mut copy(20), 102));
+        assert_eq!(kept_library(&path).unwrap(), json!({"at":20,"seen":100}));
+        assert!(keep_library(&path, &mut copy(21), 103));
+        assert!(keep_library(&path, &mut copy(104), 104));
+        assert!(!keep_library(&path, &mut copy(103), 105));
+        let outputs = home.path().join("outputs.json");
+        std::fs::write(&outputs, br#"{"at":999,"seen":999}"#).unwrap();
+        assert!(keep_outputs(&outputs, &mut copy(105), 1000));
+        assert!(!keep_outputs(&outputs, &mut copy(104), 1001));
     }
 }
 

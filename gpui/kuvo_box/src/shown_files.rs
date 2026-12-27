@@ -13,15 +13,20 @@ use crate::transport::Request;
 const SHOW_FILE: &str = "show_file";
 const SHOW_IN_PANEL: &str = "show_in_panel";
 
-/// A file or folder an agent showed in the side panel (`kuvo_show_in_panel`, #5162): its
+/// A file, folder or browser page an agent showed in the side panel (`kuvo_show_in_panel`, #5162): its
 /// box only says whether it goes ahead; clients open it from the call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelShow {
     /// The call's id, unique in its conversation.
     pub id: String,
-    /// Its full path on the conversation's computer.
+    /// Its full path on the conversation's computer, or the page's address.
     pub path: String,
     pub folder: bool,
+}
+
+/// Whether what's shown is a page of the browser, by its address.
+pub fn is_page(path: &str) -> bool {
+    path.starts_with("https://") || path.starts_with("http://")
 }
 
 /// Every call in this step that went ahead, in order.
@@ -30,13 +35,18 @@ pub fn panel_shows(step: &Step) -> Vec<PanelShow> {
         .iter()
         .filter_map(|content| match content {
             Content::Tool { id, name, state, .. } if crate::own_tools::is(name, SHOW_IN_PANEL) && state.get("status").and_then(Value::as_str) == Some("completed") => {
-                let path = state.pointer("/input/path")?.as_str()?.trim_end_matches('/');
+                let input = |name: &str| state.pointer(name).and_then(Value::as_str);
+                let path = match input("/input/path").filter(|path| !path.is_empty()) {
+                    Some(path) => Some(path.trim_end_matches('/')).filter(|path| !path.is_empty()).unwrap_or("/"),
+                    // (Its box checked the address only where no path came with it.)
+                    None => input("/input/url").filter(|url| is_page(url))?,
+                };
                 // (Its box's answer names "the folder" or "the file" it went ahead with.)
                 let said = state.get("output").and_then(Value::as_str).map(str::to_owned).or_else(|| {
                     state.get("content")?.as_array()?.iter().find_map(|part| part.get("text")?.as_str().map(str::to_owned))
                 });
                 let folder = said.is_some_and(|said| said.contains(": the folder "));
-                (!path.is_empty()).then(|| PanelShow { id: id.clone(), path: path.to_owned(), folder })
+                Some(PanelShow { id: id.clone(), path: path.to_owned(), folder })
             }
             _ => None,
         })
@@ -243,6 +253,21 @@ mod tests {
     use super::*;
     use crate::transport::{Closer, Response, Stream, Transport};
     use serde_json::json;
+
+    #[test]
+    fn what_an_agent_shows_in_the_panel_is_a_file_a_folder_or_a_page() {
+        let show = |id: &str, input: Value, said: &str| json!({ "type": "tool", "id": id, "name": "kuvo_show_in_panel", "state": { "status": "completed", "input": input, "output": said } });
+        let step: Step = serde_json::from_value(json!({ "id": "msg_1", "time": {}, "content": [
+            show("a", json!({ "path": "/work/plan.md" }), "Shown: the file /work/plan.md is open"),
+            show("b", json!({ "path": "/work/" }), "Shown: the folder /work is open"),
+            show("c", json!({ "url": "https://bank.example/check/" }), "Sent"),
+            show("d", json!({ "url": "javascript:alert(1)" }), "Sent"),
+            show("e", json!({ "path": "", "url": "https://shop.example/" }), "Sent"),
+            show("f", json!({ "path": "/", "url": "https://mail.example/" }), "Shown: the folder / is open"),
+        ] })).unwrap();
+        let shown: Vec<_> = panel_shows(&step).into_iter().map(|show| (show.id, show.path, show.folder)).collect();
+        assert_eq!(shown, [("a".into(), "/work/plan.md".into(), false), ("b".into(), "/work".into(), true), ("c".into(), "https://bank.example/check/".to_owned(), false), ("e".into(), "https://shop.example/".to_owned(), false), ("f".into(), "/".into(), true)] as [(String, String, bool); 5]);
+    }
 
     #[test]
     fn extracts_each_completed_show_file_in_step_order_without_checking_disk() {
