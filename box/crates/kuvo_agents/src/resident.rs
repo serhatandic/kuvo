@@ -1,21 +1,27 @@
 //! The resident owns one roster and serializes changes to its accounts.
 
 use kuvo_os::timer_fires::{self, Timer};
-use std::{collections::HashMap, io, sync::Arc};
+use std::{collections::HashMap, io, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
     time::Instant,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     accounts::{Account, AgentKind, Provider},
     feed::Feed,
     roster::{Factory, Roster},
     runtime::{AdoptedTurn, RecoveryFailure, Runtime},
-    sign_in::{Request, SignIns, Started, Status, Time},
+    sign_in::{Attempt, Page, Request, SignIns, Started, Status, Time, starting::{Starting, given_up_while_loading}},
 };
 
 pub const ACCOUNT_ALREADY_ADDED: &str = "That account is already added on this computer.";
+
+/// How long a sign-in asked for is waited on for its page, before it's answered without one.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(5);
+/// How long the one before it has to stop.
+const TAKES_OVER: Duration = Duration::from_secs(15);
 
 type Answer<T> = oneshot::Sender<io::Result<T>>;
 
@@ -34,6 +40,8 @@ pub struct ResidentAgents {
     roster: watch::Receiver<Arc<Roster>>,
     sign_ins: Arc<Mutex<SignIns>>,
     sign_in_changes: watch::Sender<u64>,
+    /// The keys being added: each given up by the next, while what its agent needs is loaded.
+    adding_keys: Arc<std::sync::Mutex<HashMap<Provider, CancellationToken>>>,
     adopted: Arc<[AdoptedTurn]>,
     feed: Feed,
     subagents: Option<crate::custom_subagents::Source>,
@@ -83,6 +91,7 @@ impl ResidentAgents {
                 roster: updates,
                 sign_ins,
                 sign_in_changes,
+                adding_keys: Arc::default(),
                 adopted: adopted.into(),
                 feed: Feed::default(),
                 subagents: None,
@@ -104,6 +113,16 @@ impl ResidentAgents {
 
     pub fn adopted_turns(&self) -> &[AdoptedTurn] {
         &self.adopted
+    }
+
+    /// Someone needs `kind`'s agent (none: any): a program of it that was found wanting is looked at
+    /// again, and there again if it's whole after all.
+    pub(crate) async fn look_again(&self, kind: Option<AgentKind>) {
+        let back = crate::program_updates::whole::look_again(&self.home, kind).await;
+        for entry in self.roster().all().iter().filter(|entry| back.contains(&entry.account.kind)) {
+            entry.credentials_changed().await;
+            self.feed.emit("integration.updated", serde_json::json!({ "integrationID": entry.account.provider().to_string() }));
+        }
     }
 
     /// Tell clients on `feed` (the one the agents' adapters tell on).
@@ -133,9 +152,10 @@ impl ResidentAgents {
     ) -> io::Result<Started> {
         let resident = self.clone();
         let provider = provider.clone();
-        let (answer, reply) = oneshot::channel();
+        let (mut answer, reply) = oneshot::channel();
         tokio::spawn(async move {
-            let started = resident.start_sign_in_owned(&provider, request).await;
+            // (Whoever asked can go at any moment: then it's given up at once.)
+            let started = resident.start_sign_in_owned(&provider, request, answer.closed()).await;
             if let Err(Ok(started)) = answer.send(started) {
                 let _ = resident.cancel_sign_in(&provider, &started.id).await;
             }
@@ -143,40 +163,59 @@ impl ResidentAgents {
         reply.await.map_err(|_| io::Error::other("The coding agents are stopping."))?
     }
 
+    /// The account to itself, for a sign-in or a key asked for now. One already under way is over: it was
+    /// given up, or the app that began it started again and no longer knows of it.
+    async fn take_over(&self, provider: &Provider, entry: &crate::roster::Entry) -> io::Result<tokio::sync::OwnedMutexGuard<()>> {
+        let busy = match entry.admission() {
+            Ok(gate) => return Ok(gate),
+            Err(busy) => busy,
+        };
+        let asked = self.sign_ins.lock().await.cancel_provider(provider);
+        if let Some(key) = self.adding_keys.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(provider) {
+            key.cancel();
+        }
+        if asked {
+            self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
+        }
+        tokio::time::timeout(TAKES_OVER, entry.sign_in_gate.clone().lock_owned()).await.map_err(|_| busy)
+    }
+
     async fn start_sign_in_owned(
         &self,
         provider: &Provider,
         mut request: Request,
+        gone: impl Future<Output = ()>,
     ) -> io::Result<Started> {
         self.not_removed(provider.kind)?;
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
-        let gate = entry.admission()?;
-        let provisional = entry.account.pending_sign_in;
-        let agent = entry.agent.clone();
         if request.remote && !entry.agent.remote_sign_in() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Sign in on the computer it runs on: its page comes back there.",
             ));
         }
+        let gate = self.take_over(provider, entry).await?;
+        let provisional = entry.account.pending_sign_in;
+        let agent = entry.agent.clone();
         request.browser_return &= request.remote;
         let plan = crate::sign_in::plan_of(&request.method);
-        let attempt = entry.agent.sign_in(request).await?;
-        let Status::Pending { page } = attempt.status() else {
-            attempt.cancel();
-            return Err(io::Error::other("The sign-in is over. Start it again."));
+        let (attempt, mut refused) = Starting::begin(provider.kind.display_name(), {
+            let agent = agent.clone();
+            Box::pin(async move { agent.sign_in(request).await })
+        });
+        let method = move |page: &Page| crate::sign_in::Method {
+            kind: match page.mode {
+                crate::sign_in::Mode::Code => kuvo_telemetry::catalog::SignInMethod::DeviceCode,
+                crate::sign_in::Mode::Auto => kuvo_telemetry::catalog::SignInMethod::Browser,
+            },
+            plan,
         };
         let mut attempts = self.sign_ins.lock().await;
         let now = Instant::now();
         attempts.expire(now);
-        self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
-        let kind = match page.mode {
-            crate::sign_in::Mode::Code => kuvo_telemetry::catalog::SignInMethod::DeviceCode,
-            crate::sign_in::Mode::Auto => kuvo_telemetry::catalog::SignInMethod::Browser,
-        };
-        let method = crate::sign_in::Method { kind, plan };
-        let id = match attempts.track(provider.clone(), attempt.clone(), now, method) {
+        let unknown = crate::sign_in::Method { kind: kuvo_telemetry::catalog::SignInMethod::Browser, plan };
+        let id = match attempts.track(provider.clone(), attempt.clone(), now, unknown) {
             Ok(id) => id,
             Err(error) => {
                 attempt.cancel();
@@ -186,20 +225,34 @@ impl ResidentAgents {
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
         // The gate protects saved accounts too: Cancel must not return while
         // their native credential writer can still outlive a subsequent Remove.
-        attempts.own_cancellation(&id);
+        attempts.own_cancellation(&id, now);
         let completion = attempts.completion(provider, &id).expect("just tracked sign-in");
         drop(attempts);
+        let following = attempt.clone();
         // The native program reports completion even if the sign-in sheet closes or the
         // client goes away. Keep the status for a later poll, but process success now.
+        let asked = provider;
         let provider = provider.clone();
         let commands = self.commands.clone();
         let feed = self.feed.clone();
+        let changes = self.sign_in_changes.clone();
         let tracked = Arc::downgrade(&self.sign_ins);
         let attempt_id = id.clone();
         tokio::spawn(async move {
+            // (Said once the gate is free.)
+            let _over = completion.over.clone().drop_guard();
             let _gate = gate;
+            let attempt = following;
+            let paged = tokio::select! {
+                paged = attempt.paged() => paged.as_ref().map(method),
+                () = completion.stop.cancelled() => None,
+            };
+            if let Some(tracked) = tracked.upgrade() {
+                tracked.lock().await.begun(&attempt_id, paged, Instant::now());
+                changes.send_modify(|change| *change = change.wrapping_add(1));
+            }
             let ended = tokio::select! {
-                ended = attempt.terminal() => ended.unwrap_or_else(|_| Status::Failed { message: "The sign-in ended before it finished. Try again.".into() }),
+                ended = attempt.terminal() => ended.unwrap_or_else(|_| Status::Failed { message: "The sign-in ended before it finished. Try again.".into(), reason: None }),
                 _ = completion.stop.cancelled() => {
                     let cancelled = attempt.cancel_and_wait().await;
                     if let Err(error) = &cancelled {
@@ -235,7 +288,9 @@ impl ResidentAgents {
                 agent.discover_signed_in_models().await;
             }
             let step = if ended == Status::Complete { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
-            crate::sign_in::signed_in(&provider, step, Some(method));
+            if paged.is_some() {
+                crate::sign_in::signed_in(&provider, step, paged);
+            }
             if ended == Status::Complete {
                 crate::turn_facts::provider_changed(provider.kind, true);
             }
@@ -245,6 +300,21 @@ impl ResidentAgents {
                 tracked.lock().await.release_attempt(&provider, &attempt_id);
             }
         });
+        // Most have their page in a moment. It's answered without one as soon as it takes longer.
+        tokio::select! {
+            () = attempt.shown() => {}
+            () = tokio::time::sleep(ANSWERED_WITHIN) => {}
+            () = gone => {}
+        }
+        if let Ok(error) = refused.try_recv() {
+            self.sign_ins.lock().await.cancel(asked, &id);
+            return Err(error);
+        }
+        let page = match attempt.status() {
+            Status::Pending { page } => Page { message: None, ..page },
+            // (Its status says how it ended.)
+            _ => Page { url: String::new(), instructions: String::new(), mode: crate::sign_in::Mode::Auto, accepts_code: false, user_code: None, message: None },
+        };
         Ok(Started {
             id,
             page,
@@ -286,27 +356,30 @@ impl ResidentAgents {
     }
 
     pub async fn cancel_sign_in(&self, provider: &Provider, id: &str) -> io::Result<()> {
-        if self.sign_ins.lock().await.cancel(provider, id) {
-            self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
-            if let Some(gate) = self.roster().find(provider).map(|entry| entry.sign_in_gate.clone()) {
-                let _finished = gate.lock_owned().await;
-            }
-            Ok(())
-        } else {
-            Err(over())
-        }
+        let completion = {
+            let mut attempts = self.sign_ins.lock().await;
+            let completion = attempts.completion(provider, id).ok_or_else(over)?;
+            attempts.cancel(provider, id);
+            completion
+        };
+        self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
+        // (This one's end, not the account's gate: the next sign-in can have that already.)
+        completion.over.cancelled().await;
+        Ok(())
     }
 
     pub async fn sign_in_with_key(&self, provider: &Provider, key: String) -> io::Result<()> {
         self.not_removed(provider.kind)?;
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
-        let gate = entry.admission()?;
+        let gate = self.take_over(provider, entry).await?;
         let provisional = entry.account.pending_sign_in;
         let agent = entry.agent.clone();
         let provider = provider.clone();
         let commands = self.commands.clone();
         let feed = self.feed.clone();
+        let (adding, again) = (self.adding_keys.clone(), CancellationToken::new());
+        adding.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(provider.clone(), again.clone());
         // The caller may close its sheet after the native key is saved. The
         // resident still owns the operation through account settlement.
         tokio::spawn(async move {
@@ -324,9 +397,10 @@ impl ResidentAgents {
                     }
                     checked?;
                 }
-                agent.sign_in_with_key(key.trim().into()).await?;
+                given_up_while_loading(again, agent.sign_in_with_key(key.trim().into())).await?;
                 settle_sign_in(&commands, &feed, &provider).await
             }.await;
+            adding.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&provider);
             let step = if signed.is_ok() { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
             crate::sign_in::signed_in(&provider, step, Some(method));
             signed?;
@@ -563,7 +637,7 @@ async fn settle_sign_in(commands: &mpsc::Sender<Command>, feed: &Feed, provider:
 async fn complete_sign_in(commands: &mpsc::Sender<Command>, feed: &Feed, provider: &Provider) -> Status {
     match settle_sign_in(commands, feed, provider).await {
         Ok(()) => Status::Complete,
-        Err(error) => Status::Failed { message: error.to_string() },
+        Err(error) => Status::Failed { message: error.to_string(), reason: None },
     }
 }
 

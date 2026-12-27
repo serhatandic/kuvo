@@ -139,6 +139,13 @@ impl Owner {
         self.status
     }
 
+    pub(super) fn work(&self, so_far: &mut super::GroupWork) {
+        // (Reaped, its number can be another group's.)
+        if self.status.is_none() {
+            so_far.add(group_work(self.child.id()));
+        }
+    }
+
     fn signal(&self, signal: Signal) -> io::Result<()> {
         // The leader is still our unreaped child, so its PID (also the PGID) cannot be recycled.
         let pid = Pid::from_raw(self.child.id() as i32).expect("positive child PID");
@@ -434,6 +441,65 @@ pub(super) fn read_start(pid: u32) -> io::Result<Option<String>> {
     Ok(start_record(pid)?.and_then(|(start, live)| live.then_some(start)))
 }
 
+/// What each live member of `group` has done, its leader among them.
+#[cfg(target_os = "linux")]
+fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
+    // SAFETY: sysconf is a pure query; a non-positive answer means an unknown tick rate.
+    let ticks = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|ticks| *ticks > 0).unwrap_or(100);
+    let Ok(processes) = std::fs::read_dir("/proc") else { return Vec::new() };
+    processes
+        .filter_map(|process| process.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|pid| {
+            // SAFETY: getpgid only queries a PID.
+            if unsafe { libc::getpgid(i32::try_from(pid).ok()?) } != group as i32 {
+                return None;
+            }
+            let stat = linux_stat(pid).ok()??;
+            if stat.group != group || !stat.live {
+                return None;
+            }
+            // (Every write a process makes counts here, to a file in memory too.)
+            let written = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()
+                .and_then(|text| text.lines().find_map(|line| line.strip_prefix("wchar:")?.trim().parse().ok()))
+                .unwrap_or(0);
+            Some(((pid, stat.start.to_string()), (written, Duration::from_millis(stat.cpu_ticks.saturating_mul(1000) / ticks))))
+        })
+        .collect()
+}
+
+/// (macOS doesn't add what an ended process wrote to its parent's, as Linux does: one that comes and
+/// goes between two looks isn't counted.)
+#[cfg(target_os = "macos")]
+fn group_work(group: u32) -> Vec<((u32, String), (u64, Duration))> {
+    let (numer, denom) = mach_timebase();
+    let mut members = vec![0_i32; 32];
+    let count = loop {
+        // SAFETY: members is writable for its advertised length.
+        let count = unsafe { libc::proc_listpgrppids(group as i32, members.as_mut_ptr().cast(), size_of_val(members.as_slice()) as i32) };
+        let count = usize::try_from(count).unwrap_or(0);
+        if count < members.len() {
+            break count;
+        }
+        members.resize(members.len() * 2, 0);
+    };
+    members[..count]
+        .iter()
+        .filter(|pid| **pid > 0)
+        .filter_map(|&pid| {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+            // SAFETY: the buffer has the type RUSAGE_INFO_V4 fills.
+            if unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast()) } != 0 {
+                return None;
+            }
+            // SAFETY: zeroed, then filled by the successful call above.
+            let usage = unsafe { usage.assume_init() };
+            let ticks = usage.ri_user_time.saturating_add(usage.ri_system_time);
+            let busy = Duration::from_nanos(ticks.saturating_mul(numer) / denom);
+            Some(((pid as u32, usage.ri_proc_start_abstime.to_string()), (usage.ri_logical_writes, busy)))
+        })
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn group_has_live_members(group: u32) -> io::Result<bool> {
     for process in std::fs::read_dir("/proc")? {
@@ -497,6 +563,8 @@ fn group_has_live_members(group: u32) -> io::Result<bool> {
 struct LinuxStat {
     group: u32,
     start: u64,
+    /// Its processor time, its own and the system's for it.
+    cpu_ticks: u64,
     live: bool,
     stopped: bool,
 }
@@ -537,14 +605,19 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
         .and_then(|field| std::str::from_utf8(field).ok())
         .and_then(|field| field.parse().ok())
         .ok_or_else(|| io::Error::other("missing process group ID"))?;
+    let mut ticks = || fields.next().and_then(|field| std::str::from_utf8(field).ok()?.parse::<u64>().ok()).unwrap_or(0);
+    // (Eight fields lie between the group and these two.)
+    let _ = (0..8).map(|_| ticks()).count();
+    let cpu_ticks = ticks().saturating_add(ticks());
     let start = fields
-        .nth(16)
+        .nth(6)
         .and_then(|field| std::str::from_utf8(field).ok())
         .and_then(|field| field.parse().ok())
         .ok_or_else(|| io::Error::other("missing process start time"))?;
     Ok(Some(LinuxStat {
         group,
         start,
+        cpu_ticks,
         live: !matches!(state, b"Z" | b"X" | b"x"),
         stopped: matches!(state, b"T" | b"t"),
     }))

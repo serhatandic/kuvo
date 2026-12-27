@@ -2212,6 +2212,10 @@ What a client must know that the routes don't say.
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
   Its page, instructions and code come in the start answer; a pending `kuvo/sign-in/status` may
   leave them out (OpenCode says them once), so a client keeps those it has until a status changes them.
+  A coding agent's sign-in answers within seconds, also while what the agent needs is still loaded:
+  then its `url` is empty and the status (with `wait=<seconds>`, answered as soon as there's news)
+  names the page once it's there, with `message` saying how it's going until then. A failed one may have a `reason` (`noConnection`, `stalled`, `noRoom`,
+  `damaged`, `installer`, `noPage`). Starting one again ends the one before it.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure

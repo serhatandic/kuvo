@@ -265,6 +265,8 @@ struct Inner {
     /// Each program's version and the newest, as last known, by program.
     maintained: Plain<HashMap<String, Maintenance>>,
     deferred: Plain<HashMap<String, std::time::Instant>>,
+    /// When the accounts were last read with a program found wanting.
+    looked_again: Plain<Option<std::time::Instant>>,
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
@@ -341,6 +343,7 @@ impl AccountRows {
             home,
             maintained: Plain::default(),
             deferred: Plain::default(),
+            looked_again: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
             installs: Default::default(),
@@ -352,8 +355,10 @@ impl AccountRows {
         if rows.0.notices.recover_interrupted() || migrated {
             rows.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
+        crate::program_updates::whole::recall(&rows.0.home);
         rows.check_programs();
         rows.follow_programs();
+        rows.resume_installs();
         rows
     }
 
@@ -386,6 +391,7 @@ impl AccountRows {
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
                 chosen = agent_updates(&rows.0.home);
+                rows.0.agents.look_again(None).await;
                 for entry in rows.programs() {
                     rows.remember_program(&entry).await;
                 }
@@ -470,7 +476,7 @@ impl AccountRows {
             && crate::program_updates::rental::needs_install(&self.0.home, value.installed.as_deref())
             && !self.0.agents.removed().has(AgentKind::OpenCode)
         {
-            drop(self.0.updates.update(Arc::new(entry.clone())));
+            drop(self.0.updates.update_by_itself(Arc::new(entry.clone())));
         }
     }
 
@@ -548,7 +554,7 @@ impl AccountRows {
             }) {
                 attempts.insert(program.to_owned(), (latest.clone(), std::time::Instant::now()));
                 drop(attempts);
-                drop(self.0.updates.update(Arc::new(own.clone())));
+                drop(self.0.updates.update_by_itself(Arc::new(own.clone())));
             }
         }
         let (decided, before) = self.0.updates.with_running(program, |running| {
@@ -638,6 +644,15 @@ impl AccountRows {
         };
         let stamp = file_stamp(&definition.executable);
         let mut value = self.0.updates.maintenance(&definition, newest).await;
+        // (Half a program, whoever's installer left it: not installed, and offered to be.)
+        if value.installed.is_none() && stamp.is_some() && !crate::program_updates::whole::look(&self.0.home, &definition.executable).await {
+            for each in self.0.agents.roster().all().iter().filter(|each| each.account.kind == entry.account.kind) {
+                // (What was read of it before, that it's here, is over.)
+                each.credentials_changed().await;
+            }
+            tell(self.feed(), &self.0.agents, entry.account.kind.name());
+            return None;
+        }
         if entry.account.kind == AgentKind::OpenCode
             && value.compatibility.is_none() && value.installed.is_some()
             && *lock(&self.0.opencode_staged) != stamp
@@ -710,6 +725,11 @@ impl AccountRows {
 
     /// Every account's row (`fresh`: asked anew).
     pub async fn list(&self, fresh: bool) -> Vec<Value> {
+        if fresh {
+            self.0.agents.look_again(None).await;
+        } else {
+            self.look_again_beside();
+        }
         let (roster, names) = (self.0.agents.roster(), self.names());
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
@@ -717,9 +737,27 @@ impl AccountRows {
         distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now, &names))).await)
     }
 
+    /// Someone looks at the accounts, so the programs found wanting are looked at again: not waited
+    /// for, as a row that changes is told. One look serves the reads of the next half a minute.
+    fn look_again_beside(&self) {
+        const SERVES: Duration = Duration::from_secs(30);
+        if !crate::program_updates::whole::any() {
+            return;
+        }
+        let mut looked = lock(&self.0.looked_again);
+        if looked.is_none_or(|at| at.elapsed() >= crate::moving::or_for_tests("KUVO_TEST_LOOKS_AGAIN_MS", SERVES)) {
+            *looked = Some(std::time::Instant::now());
+            let agents = self.0.agents.clone();
+            tokio::spawn(async move { agents.look_again(None).await });
+        }
+    }
+
     /// Settings reads ordinary account facts while program maintenance fills in later. `versions`:
     /// whether it's checked for this, or only what's known is listed.
     pub async fn list_deferred(&self, versions: Versions) -> Vec<Value> {
+        if versions != Versions::Known {
+            self.look_again_beside();
+        }
         let (roster, names) = (self.0.agents.roster(), self.names());
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
@@ -786,6 +824,7 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
+        self.0.agents.look_again(Some(entry.account.kind)).await;
         Some(self.row(entry, true, Versions::Now, &self.names()).await)
     }
 
@@ -819,6 +858,7 @@ impl AccountRows {
         let defer_versions = versions != Versions::Now;
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
+        let going = self.0.installs.is_going(entry.account.kind);
         let (reading, maintained) = tokio::join!(
             self.read_account(entry, fresh, defer_versions, names),
             async {
@@ -919,7 +959,11 @@ impl AccountRows {
             "methods": facts.methods,
             "connections": connections,
         });
-        row["metadata"]["programInstall"] = json!(own.then(|| self.0.installs.standing(kind, account.installed)).flatten());
+        row["metadata"]["programInstall"] = json!(own.then(|| {
+            // (One that ended while this was read, as not there yet: what it came to is told right after.)
+            self.0.installs.standing(kind, account.installed)
+                .or_else(|| (going && !account.installed).then(|| json!({ "state": "installing" })))
+        }).flatten());
         // (What it doesn't know it leaves out, as the reference does.)
         row["metadata"] = without_nones(row["metadata"].take());
         row

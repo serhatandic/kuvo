@@ -603,8 +603,46 @@ impl BoxClient {
     }
 
     /// How a sign-in goes, as the box says (the engine's status, with its failure in words).
-    pub fn sign_in_status(&self, side: Side, account: &str, attempt: &str) -> Result<Status> {
-        let wait = if self.streams() { "" } else { "&wait=20" };
+    /// Another computer answers once there's news, instead of being asked each second.
+    /// `heard`: what this said last of it.
+    pub fn sign_in_status(&self, side: Side, account: &str, attempt: &str, heard: Option<&Status>) -> Result<Status> {
+        if self.here() {
+            return self.sign_in_status_within(side, account, attempt, "");
+        }
+        let key = account_return_key(side, account, attempt);
+        let Some(stands) = self.sign_in_return(&key) else {
+            return self.sign_in_status_within(side, account, attempt, "&wait=20");
+        };
+        // This computer waits for the page's return, and how that goes is news of its own: said as
+        // it comes, whatever the other computer still waits for.
+        let Some(heard) = heard else { return self.sign_in_status_within(side, account, attempt, "") };
+        let news = || self.sign_in_return(&key).filter(|now| heard.browser_return != Some(*now))
+            .map(|now| Status { browser_return: Some(now), ..heard.clone() });
+        if let Some(news) = news() {
+            return Ok(news);
+        }
+        if stands != BrowserReturn::Waiting {
+            return self.sign_in_status_within(side, account, attempt, "&wait=20");
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let asking = (self.clone(), account.to_owned(), attempt.to_owned());
+        std::thread::Builder::new().name("sign-in-status".into()).spawn(move || {
+            let (client, account, attempt) = asking;
+            let _ = tell.send(client.sign_in_status_within(side, &account, &attempt, "&wait=20"));
+        }).map_err(|error| Error::Unreachable(error.to_string()))?;
+        loop {
+            match told.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(status) => return status,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return self.sign_in_status_within(side, account, attempt, ""),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Some(news) = news() {
+                return Ok(news);
+            }
+        }
+    }
+
+    fn sign_in_status_within(&self, side: Side, account: &str, attempt: &str, wait: &str) -> Result<Status> {
         let status = self.value(&sign_in_client(Request::get(format!("kuvo/sign-in/status?integration={}&attempt={}{}{wait}", query_value(account), query_value(attempt), side.agents_query()))));
         if matches!(&status, Err(Error::Refused(refusal)) if refusal.status == 404) {
             self.stop_sign_in_return(&account_return_key(side, account, attempt));
@@ -649,7 +687,7 @@ impl BoxClient {
     pub fn return_sign_in_address(&self, side: Side, account: &str, attempt: &str, address: &str) -> Result<()> {
         // An agent may change from its browser return to a native code prompt after the dialog
         // already offered paste-back. Only switch to native submission if its status says so.
-        if !address.contains("://") && self.sign_in_status(side, account, attempt).is_ok_and(|status| status.is_pending() && status.mode.as_deref() == Some("code")) {
+        if !address.contains("://") && self.sign_in_status_within(side, account, attempt, "").is_ok_and(|status| status.is_pending() && status.mode.as_deref() == Some("code")) {
             return self.complete_sign_in(side, account, attempt, address);
         }
         let result = self.done(&sign_in_client(Request::post("kuvo/sign-in/return?check=1", json!({ "url": address, "integration": account, "attempt": attempt, "agents": !side.agents_query().is_empty() }))));

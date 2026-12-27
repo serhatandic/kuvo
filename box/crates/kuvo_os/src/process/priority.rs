@@ -3,7 +3,13 @@
 
 #[cfg(unix)]
 use std::io;
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 /// The nice value of agents and all they start.
 #[cfg(unix)]
@@ -133,16 +139,48 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::proces
     command
 }
 
+tokio::task_local! {
+    /// Whether a person waits for what this task does: one can start to while it's under way.
+    static SOMEONE_WAITS: Arc<AtomicBool>;
+}
+
+/// Does `work` as what a person asked for and waits for: what it starts through `background` keeps the
+/// ordinary priority, and `wait_for_background_memory` never holds it. It covers this task alone: work it
+/// hands to another task or thread takes `background()` along.
+pub async fn while_someone_waits<F: Future>(work: F) -> F::Output {
+    waited_for(Arc::new(AtomicBool::new(true)), work).await
+}
+
+/// The same, once `asked` is set: work Kuvo began by itself, that a person then asks for.
+pub async fn waited_for<F: Future>(asked: Arc<AtomicBool>, work: F) -> F::Output {
+    SOMEONE_WAITS.scope(asked, work).await
+}
+
+fn someone_waits() -> bool {
+    SOMEONE_WAITS.try_with(|asked| asked.load(Ordering::Relaxed)).unwrap_or(false)
+}
+
+/// The priority of a program started here for Kuvo's own work: low, unless a person waits for it.
+pub fn background() -> super::Priority {
+    if someone_waits() { super::Priority::Inherit } else { super::Priority::Background }
+}
+
 /// Wait before starting another agent or heavy command; never stop existing
 /// work. Call before starting the process's own handshake or execution timeout.
+/// What a person waits for is never held.
 pub async fn wait_for_background_memory() {
-    wait_while_critical(critical).await;
+    admitted(critical).await;
+}
+
+async fn admitted(critical: impl FnMut() -> bool) {
+    let mut critical = critical;
+    wait_while_critical(|| !someone_waits() && critical()).await;
 }
 
 /// A start being held for memory can be withdrawn without waiting for pressure
 /// to clear. Once admitted, the usual process owner handles its lifetime.
 pub async fn wait_for_background_memory_or_cancel(cancelled: impl Future<Output = ()>) -> bool {
-    wait_while_critical_or_cancel(critical, cancelled).await
+    wait_while_critical_or_cancel(|| !someone_waits() && critical(), cancelled).await
 }
 
 async fn wait_while_critical_or_cancel(
@@ -218,10 +256,6 @@ fn critical() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
 
     #[tokio::test(start_paused = true)]
     async fn background_start_waits_until_critical_pressure_clears() {
@@ -251,6 +285,31 @@ mod tests {
                 .unwrap()
                 .success()
         );
+    }
+
+    /// Memory stays critical: Kuvo's own work waits, what a person waits for starts at once.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_person_waits_for_is_neither_held_for_memory_nor_lowered() {
+        let held = tokio::time::timeout(Duration::from_secs(3600), admitted(|| true)).await;
+        assert!(held.is_err(), "work nobody waits for started under critical pressure");
+        assert_eq!(background(), super::super::Priority::Background);
+
+        let at = tokio::time::Instant::now();
+        let asked = while_someone_waits(async {
+            admitted(|| true).await;
+            background()
+        });
+        assert_eq!(asked.await, super::super::Priority::Inherit);
+        assert_eq!(tokio::time::Instant::now(), at);
+        assert_eq!(background(), super::super::Priority::Background, "only while it's waited for");
+
+        // Begun by Kuvo itself, then asked for.
+        let asked = Arc::new(AtomicBool::new(false));
+        let held = tokio::spawn(waited_for(asked.clone(), admitted(|| true)));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!held.is_finished());
+        asked.store(true, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(5), held).await.expect("it goes on once asked for").unwrap();
     }
 
     #[tokio::test(start_paused = true)]

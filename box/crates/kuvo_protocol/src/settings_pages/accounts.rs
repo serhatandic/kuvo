@@ -163,8 +163,10 @@ pub fn shown_metadata(metadata: &Value) -> Value {
     let install = &metadata["programInstall"];
     if let Some(state) = install["state"].as_str() {
         let mut kept = json!({ "state": state });
-        if let Some(message) = install["message"].as_str() {
-            kept["message"] = message.into();
+        for key in ["message", "step", "reason", "details"] {
+            if let Some(text) = install[key].as_str() {
+                kept[key] = text.into();
+            }
         }
         shown.insert("programInstall".into(), kept);
     }

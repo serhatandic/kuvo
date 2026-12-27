@@ -10,7 +10,7 @@ pub(super) fn definition(home: &Path) -> Option<Definition> {
     let executable = if kuvo_os::rental::rented(home) && managed.is_file() {
         managed
     } else {
-        which("opencode")?
+        on_this_computer()?
     };
     Some(Definition {
         name: "OpenCode".into(),
@@ -23,6 +23,16 @@ pub(super) fn definition(home: &Path) -> Option<Definition> {
         }),
         early: None,
     })
+}
+
+/// On your PATH, else where its maker's installer puts it. That one adds its folder only to the settings
+/// of a shell it knows, and those needn't be the ones a login reads (bash on a Mac).
+fn on_this_computer() -> Option<PathBuf> {
+    use kuvo_os::platform::{Account, Platform};
+    let env = crate::login_path::environment();
+    let home = Account::current().and_then(|account| account.home_folder(Platform::current(), &env));
+    let folders: Vec<_> = home.ok().map(|home| home.join(".opencode/bin")).into_iter().collect();
+    whole::find("opencode", &env, &folders).map(|found| found.path().to_owned())
 }
 
 pub(super) fn is_computer(definition: &Definition) -> bool {
@@ -221,15 +231,15 @@ pub(super) fn upgrade_from_v1(
     updater
 }
 
-pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::CancellationToken) -> InstallResult {
+pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::CancellationToken, told: &super::Told<'_>) -> InstallResult {
     if kuvo_os::rental::rented(home) {
-        let result = rental::install(home, false).await;
+        let Some(result) = cancel.run_until_cancelled(rental::install(home, false)).await else { return InstallResult::default() };
         return InstallResult {
             installed: result.message.is_none(),
             version: result.version,
             message: result.message,
             ran_installer: result.updated,
-            cancelled: false,
+            ..InstallResult::default()
         };
     }
     let mut result = install(
@@ -238,6 +248,7 @@ pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::C
         &home.join("tmp"),
         home,
         cancel,
+        told,
         || definition(home).map(|found| found.executable),
     )
     .await;
@@ -253,11 +264,11 @@ pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::C
     };
     let stamp = file_stamp(&found.executable);
     let value = maintenance(&found, super::Newest::Read, &home.join("run/agents/program-cache")).await;
-    result.version = value.installed;
+    result.version = value.installed.or(result.version);
     result.message = value.compatibility;
     if result.version.is_none() {
-        result.installed = false;
-        return result;
+        whole::unsettle(home, &found.executable);
+        return InstallResult::failed("OpenCode", Why::Damaged, Installer::here(crate::accounts::AgentKind::OpenCode).expect("OpenCode has an installer"), "");
     }
     if result.message.is_none() {
         let root = home.to_owned();
@@ -302,14 +313,15 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
         let version = npm_latest(&package, true, None).await.unwrap_or_else(|last| last).ok_or_else(|| io::Error::other("OpenCode's newest release couldn't be checked."))?;
         files::private_folder(&home.join("tmp"))?;
         let scratch = tempfile::tempdir_in(home.join("tmp"))?;
-        let downloaded = releases::download(scratch.path(), &package, &version).await?;
+        let downloaded = releases::download(scratch.path(), &home.join("tmp"), &package, &version).await?;
         std::fs::create_dir_all(&bin)?;
         // Do not overwrite a program outside the PATH discovery.
-        if !path.is_file() {
+        let half = path.is_file() && !whole::counts("opencode", &path, &env);
+        if half || !path.is_file() {
             let mut output = tempfile::NamedTempFile::new_in(&bin)?;
             io::copy(&mut std::fs::File::open(downloaded)?, output.as_file_mut())?;
             output.as_file().sync_all()?;
-            output.persist_noclobber(&path).map_err(|error| error.error)?;
+            if half { output.persist(&path) } else { output.persist_noclobber(&path) }.map_err(|error| error.error)?;
         }
         if !env_value(Platform::current(), &env, "PATH").is_some_and(|paths| std::env::split_paths(paths).any(|dir| dir == bin)) {
             // Never change the real user's registry while running with an isolated home.
@@ -328,15 +340,9 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
     match result {
         // The caller reads the version as part of the compatibility check.
         Ok(_) => InstallResult { installed: true, ..InstallResult::default() },
-        Err(error) => InstallResult {
-            installed: false,
-            version: None,
-            message: Some(match error.get_ref().and_then(|e| e.downcast_ref::<reqwest::Error>()) {
-                Some(e) if e.is_timeout() => "The OpenCode download stalled. Check your connection and try again.".into(),
-                Some(_) => Installer::WindowsOpenCode.failure("OpenCode"),
-                None => error.to_string(),
-            }),
-            ..InstallResult::default()
+        Err(error) => match Why::of(&error) {
+            Some(why) => InstallResult::failed("OpenCode", why, Installer::WindowsOpenCode, &error.to_string()),
+            None => InstallResult { message: Some(error.to_string()), ..InstallResult::default() },
         },
     }
 }

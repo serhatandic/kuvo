@@ -75,6 +75,35 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 `curl -fsSL https://antigravity.google/cli/install.sh | bash` (`~/.local/bin/agy`), updated with
 `agy update`.
 
+**An install or sign-in someone asked for always ends**, done or with why (`why.rs`), and never by
+a time limit:
+- **What counts is movement** (`moving.rs`, `ChildGroup::work`). The box adds up what the
+  installer's whole process group wrote to files and its processor time. 90 seconds with under 4 KB
+  written and under 0.2 s of processor time is standing still, and so is half an hour of processor
+  time alone. What it prints doesn't count, and time the computer slept doesn't either.
+- **One more try by itself:** an install that stood still or lost the connection runs once more, after
+  the installs beside it. They share the connection, and Codex's installer gives up after 5 minutes.
+  A maker's installer starts from nothing. What Kuvo loads itself (Grok Build's runtime and SDK,
+  OpenCode on Windows and rented computers) goes on from what's there (`download.rs`).
+- **The box starting over in the middle:** `run/agents/installs/<agent>.json` names the installer. The
+  next box stops it and installs again, once.
+- **Half a program is no program** (`program_updates/whole.rs`). Antigravity's installer copies straight
+  to where `agy` goes, so a full disk, Cancel or a restart can leave half of it. After an installer ran,
+  however it ended, the program counts only once it says its version. A file that doesn't is kept by its
+  stamp in `run/agents/installs/halves.json` until it changes, and whatever looks for the program
+  passes over it: the row says it isn't installed, and Install runs the installer. One that somebody
+  else's installer left counts as half only where the system can't start it, tried twice. A slow
+  program, or one that fails for a reason of its own, stays. The system also kills a whole program when
+  memory runs out, so the same file is asked for its version again as the box starts, when someone
+  reads the accounts (once in 30 seconds at most, while there is such a file) and before a session
+  opens the agent. It counts again once it says it.
+- **A sign-in** (`sign_in/starting.rs`) is there from the moment it's asked for. Its start answers
+  within 5 seconds, and at once while something loads; its page comes with a later status. An agent
+  that gives no page in 90 seconds, not counting what it loads, is stopped. A new start takes over from one
+  still under way.
+- **Priority:** what a person waits for runs at normal priority and doesn't wait for memory to
+  free up. What Kuvo does by itself does both (`while_someone_waits`).
+
 - **Private home:** every account, the first too, has its own GEMINI_HOME in Kuvo's folder. `agy`
   1.5 keeps one keyring sign-in for every home unless it believes it runs over SSH, so Kuvo starts
   it with `SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0`: it then keeps the sign-in in a file of that home.

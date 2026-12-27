@@ -264,7 +264,7 @@ async fn a_late_sign_in_code_belongs_only_to_the_account_that_started_it() {
         instructions: String::new(),
         mode: Mode::Auto,
         accepts_code: false,
-        user_code: None,
+        user_code: None, message: None,
     };
     let attempt = Arc::new(Fixture(Mutex::new(Status::Pending { page: page.clone() })));
     let method = kuvo_agents::sign_in::Method {
@@ -873,7 +873,7 @@ async fn adding_the_same_sign_in_refuses_it_without_changing_the_first_account()
                     file: self.0.clone(),
                     status: std::sync::Mutex::new(Status::Pending { page: Page {
                         url: "https://example.invalid/sign-in".into(), instructions: "Fixture".into(),
-                        mode: Mode::Code, accepts_code: true, user_code: None,
+                        mode: Mode::Code, accepts_code: true, user_code: None, message: None,
                     }}),
                     terminal: tokio::sync::Notify::new(),
                     cancellation: self.2.clone(),
@@ -933,9 +933,6 @@ async fn adding_the_same_sign_in_refuses_it_without_changing_the_first_account()
     let attempt = agents.start_sign_in(&duplicate.provider(), Request {
         method: "chatgpt".into(), remote: false, browser_return: false,
     }).await.unwrap();
-    assert!(agents.start_sign_in(&duplicate.provider(), Request {
-        method: "chatgpt".into(), remote: false, browser_return: false,
-    }).await.is_err(), "one provisional slot cannot start a second sign-in");
     agents.submit_code(&duplicate.provider(), &attempt.id, "workspace-two".into()).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -950,7 +947,7 @@ async fn adding_the_same_sign_in_refuses_it_without_changing_the_first_account()
     assert_eq!(std::fs::read(home.root().join("agents/accounts.json")).unwrap(), saved, "the duplicate's account record was never written");
     for _ in 0..2 {
         assert_eq!(agents.sign_in_status(&duplicate.provider(), &attempt.id).await.unwrap(),
-            Status::Failed { message: "That account is already added on this computer.".into() });
+            Status::Failed { message: "That account is already added on this computer.".into(), reason: None });
     }
     assert_eq!(std::fs::read_to_string(index.home(&different).unwrap().join("who")).unwrap(), "workspace-two");
     // Closing an already-refused browser sheet can clean up twice.

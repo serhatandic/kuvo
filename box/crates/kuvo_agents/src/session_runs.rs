@@ -3353,6 +3353,7 @@ impl Service {
             entry.agent.close_thread(session).await?;
             context.state.clear();
         }
+        self.agents.look_again(Some(parsed.kind)).await;
         entry.agent.open_thread(context).await
     }
 

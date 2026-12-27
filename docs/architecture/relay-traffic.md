@@ -163,6 +163,14 @@ An app open here or there changes none of this, nor does an agent at work that n
 - Following a conversation's queue adds eight bytes (`?stops=1`) once when the app can return a
   command offer. Only a message waiting for commands gets a stop value. The wait ID adds 33
   bytes including the separator to each such action, independent of the transcript length.
+- **A sign-in on another computer is told when there's news.** The app's ask is held for up to 20 seconds
+  and answered once the sign-in says something else (`kuvo/sign-in/status?wait=20`); before, the app asked each
+  second. A Grok Build sign-in with 20 seconds of download and 60 on its page: 34 messages from that
+  computer instead of 162, 5 reads instead of 50 (December 26). Where the app's
+  own computer waits for the page's return (Codex), how that goes is news it has already: it says so
+  at once itself, and the ask is held all the same. A Codex sign-in with 60 seconds on its page: 32
+  messages instead of 174, 4 reads instead of 55 (December 27). A download's progress is never sent,
+  only that there is one.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.

@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -28,7 +30,12 @@ const PASTE: &str = "Finish signing in in your browser. If the last page can’t
 
 pub(super) struct Returns {
     folder: PathBuf,
+    /// What each client following a sign-in heard last, the newest at the end.
+    heard: Mutex<VecDeque<(String, Value)>>,
 }
+
+/// How many sign-ins' last answers are kept.
+const HEARD: usize = 32;
 
 /// A sign-in a client elsewhere started, and the return its page named once it said.
 #[derive(Clone, Deserialize, Serialize)]
@@ -59,7 +66,7 @@ use kuvo_store::now_ms_u64 as now;
 
 impl Returns {
     pub(super) fn new(run: &Path) -> Self {
-        Self { folder: run.join("sign-in-returns") }
+        Self { folder: run.join("sign-in-returns"), heard: Mutex::default() }
     }
 
     fn file(&self, agents: bool, integration: &str, attempt: &str) -> PathBuf {
@@ -76,6 +83,24 @@ impl Returns {
         let Ok(bytes) = serde_json::to_vec(pending) else { return };
         if kuvo_store::files::create_private_dirs(&self.folder).is_ok() {
             let _ = kuvo_store::files::write_atomic(file, &bytes);
+        }
+    }
+
+    /// What `owner` heard last of `attempt`, so what changed since is answered at once.
+    pub(super) fn heard(&self, owner: Option<&str>, attempt: &str) -> Option<Value> {
+        let key = format!("{attempt} {}", owner.unwrap_or_default());
+        self.heard.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find(|(of, _)| *of == key).map(|(_, said)| said.clone())
+    }
+
+    pub(super) fn hears(&self, owner: Option<&str>, attempt: &str, said: &Value) {
+        let key = format!("{attempt} {}", owner.unwrap_or_default());
+        let mut heard = self.heard.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        heard.retain(|(of, _)| *of != key);
+        if said["status"] == "pending" {
+            heard.push_back((key, said.clone()));
+            if heard.len() > HEARD {
+                heard.pop_front();
+            }
         }
     }
 

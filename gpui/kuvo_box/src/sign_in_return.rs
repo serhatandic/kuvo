@@ -76,6 +76,11 @@ impl BoxClient {
         self.sign_in_returns.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|key, _| !key.starts_with(prefix) || active(key));
     }
 
+    /// How this computer's wait for a sign-in page's return stands. Nothing where it isn't waited for.
+    pub(crate) fn sign_in_return(&self, key: &str) -> Option<BrowserReturn> {
+        self.sign_in_returns.0.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(Armed::state)
+    }
+
     pub(crate) fn close_sign_in_return(&self, key: &str) {
         if let Some(armed) = self.sign_in_returns.0.lock().unwrap_or_else(|e| e.into_inner()).get(key) { armed.close(); }
     }
