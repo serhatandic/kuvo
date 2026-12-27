@@ -545,9 +545,8 @@ impl TextField {
         &self.placeholder
     }
 
-    /// Words offered to be written, drawn in the placeholder's place while the field is empty: all of
-    /// them, wrapped as they would be once written, so taking them moves nothing. They aren't the
-    /// field's text until its owner writes them.
+    /// Preview up to two rows in place of the placeholder while the field is empty.
+    /// The whole offer stays available to write into the field.
     pub fn set_offer(&mut self, words: Option<SharedString>, cx: &mut Context<Self>) {
         if self.offer != words {
             self.offer = words;

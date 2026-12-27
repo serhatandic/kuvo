@@ -59,8 +59,8 @@ const PAGES: usize = 20;
 const BEFORE: usize = 4;
 /// How long after it was said something still gets one: opening an old conversation asks no model.
 const FRESH: u64 = 24 * 3_600_000;
-/// The most a suggestion may be (it's asked to be 120): a longer answer isn't one message.
-const LONGEST: usize = 200;
+/// About a line and a half at the usual width. Drop longer answers whole.
+const LONGEST: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
@@ -788,9 +788,10 @@ or names a next step, ask for that step. If something failed or is unfinished, a
 it done.
 - Be specific to what was just said: name the thing. Never something that fits any conversation, \
 like \"continue\", \"looks good\" or \"what's next?\".
-- Write in the person's own language and manner, as their messages show it: their length, their \
-tone, their capitals.
-- One line, at most 120 characters. No quotes, no label, no explanation, no thanks.
+- Use the person's language, tone and capitalization.
+- Write one short line, at most 70 characters. A few words usually do. For example, if the login \
+test failed, \"rerun the login test\". If they offered a preview, \"show me the preview\".
+- No quotes, no label, no explanation, no thanks.
 - Never make up facts, names, numbers, or a preference only the person could know.
 - If nothing clearly follows, or they would just stop here, write exactly NONE. That is a good \
 answer: a wrong guess is worse than none.
@@ -922,7 +923,9 @@ mod tests {
         ] {
             assert_eq!(clean(answer, Some("Fix the login test")).as_deref(), offered, "{answer:?}");
         }
-        assert_eq!(clean(&"long ".repeat(60), None), None);
+        let limit = "é".repeat(120);
+        assert_eq!(clean(&limit, None).as_ref(), Some(&limit));
+        assert_eq!(clean(&format!("{limit}?"), None), None);
     }
 
     #[test]
