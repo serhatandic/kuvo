@@ -3427,6 +3427,9 @@ impl Render for ConversationView {
         }
         let find = self.find_bar(cx);
         let view = cx.entity();
+        // A suggestion can grow into one line of space below the list. The gap inside
+        // the last row belongs to Copy and Quote, even when they're hidden.
+        let suggestion_room = TypeSize::Body.line_height();
         let body: AnyElement = if !self.read || self.cached && self.entries.is_empty() && self.away.is_none() {
             match &self.problem {
                 Some(Problem::Gone(why)) => kuvo_ui::Empty::new("conversation-gone", why.clone()).quiet().into_any_element(),
@@ -3693,9 +3696,8 @@ impl Render for ConversationView {
                 }
             });
             let left = self.working_room.left(window, cx);
-            // (A little more than the gap between messages, so the last one's Copy and Quote, drawn in
-            // that gap, stay clear of the composer.)
-            let list = list.track_text(&self.selection).bottom_space(left + space::S2);
+            // Leave the buttons clear of the composer even after a suggestion wraps.
+            let list = list.track_text(&self.selection).bottom_space(left + suggestion_room + space::S1);
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let list = if find.is_some() { list.top_space(find::inset()) } else { list };
@@ -3713,14 +3715,9 @@ impl Render for ConversationView {
         // (Words in the list's place sit centred above the composer.)
         let dock = self.dock(banner, gone, window, cx);
         let chat = if self.read && !self.entries.is_empty() {
-            // (A long suggestion makes the box taller by itself, while the answer is being read:
-            // the answer stays where it is, the box taking the gap under it. Not with the pointer
-            // on the answer, whose Copy is in that gap.)
             let field = self.composer.read(cx).field().clone();
-            let holds = self.hovered_row.is_none();
             self.list.docked_holding(body, dock, move |window, cx| {
-                let room = field.update(cx, |field, _| field.offer_room(window));
-                if holds { room.min(entries::ACTIONS) } else { px(0.) }
+                field.update(cx, |field, _| field.offer_room(window)).min(suggestion_room)
             }).into_any_element()
         } else {
             div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
