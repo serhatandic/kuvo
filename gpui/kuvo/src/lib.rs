@@ -88,6 +88,7 @@ pub mod this_app;
 pub mod this_kuvo;
 pub mod time;
 pub mod title_bar;
+mod trip;
 pub mod tool_step;
 #[cfg(windows)]
 pub mod uninstall;

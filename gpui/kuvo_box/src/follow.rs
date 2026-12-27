@@ -611,6 +611,7 @@ impl ShownLately {
         copy.away = None;
         copy.wake = None;
         copy.project = None;
+        copy.landing = None;
         kept.push(copy);
     }
 
@@ -730,6 +731,7 @@ fn away_copy(session: &str, page: Page) -> Conversation {
     conversation.away = page.away.clone();
     conversation.wake = page.wake.clone();
     conversation.project = page.project.clone();
+    conversation.landing = page.landing.clone();
     conversation.catch_up(page.data, None, &[], Some(false));
     conversation
 }
@@ -751,6 +753,7 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
     let page = client.conversation_page(session, &location, place, READ)?;
     let mut conversation = Conversation::new(session, place);
     conversation.project = page.project.clone();
+    conversation.landing = page.landing.clone();
     if page.away.is_some() {
         conversation.cached = true;
         conversation.away = page.away.clone();
@@ -841,6 +844,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             now.conversation.cached = true;
             now.conversation.wake = page.wake.clone();
             now.conversation.project = page.project.clone();
+            now.conversation.landing = page.landing.clone();
             if now.live {
                 now.conversation.away = page.away;
             } else {
@@ -853,7 +857,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         }
         page => page,
     };
-    let project = page.as_ref().ok().and_then(|page| page.project.clone());
+    let (project, landing) = page.as_ref().ok().map(|page| (page.project.clone(), page.landing.clone())).unwrap_or_default();
     let read = page.map(|page| {
         let earlier = page.earlier(READ);
         (page.data, earlier)
@@ -893,6 +897,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             now.conversation.away = None;
             now.conversation.wake = None;
             now.conversation.project = project;
+            now.conversation.landing = landing;
             now.live = true;
             let Shown { conversation, parts, .. } = &mut *now;
             conversation.take_parts(parts);

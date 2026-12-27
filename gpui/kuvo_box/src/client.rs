@@ -955,8 +955,8 @@ mod conversation_page_tests {
         assert!(opened.read.unwrap().rows.contains("Correct final text."));
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[0].starts_with("kuvo/sessions/ses_1/open?limit=100&since=&heard="));
-        assert_eq!(requests[1], "kuvo/sessions/ses_1/open?limit=100&since=");
+        assert!(requests[0].starts_with("kuvo/sessions/ses_1/open?limit=100&since=&takes=1&heard="));
+        assert_eq!(requests[1], "kuvo/sessions/ses_1/open?limit=100&since=&takes=1");
     }
 }
 

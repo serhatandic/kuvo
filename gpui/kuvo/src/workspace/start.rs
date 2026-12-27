@@ -348,17 +348,32 @@ impl Workspace {
         self.show_composer(shown.as_ref(), cx);
     }
 
+    /// Runs on in a conversation: a project's session or a chat of yours can go to another
+    /// computer. (A bot's goes with its bot; what another session started goes with that one.)
+    pub(super) fn goes(&self, session: &str) -> Option<crate::composer::Goes> {
+        let facts = self.listing.facts(session)?;
+        let own = facts.parent.is_none() && facts.side_of.is_none();
+        (own && (facts.kind.is_project() || facts.kind.is_chat())).then(|| crate::composer::Goes {
+            moves: self.moves.clone(),
+            source: self.listing.computer_of(session).map(crate::moves::RemoteSource::session),
+            project: facts.kind.is_project(),
+        })
+    }
+
     /// A session's composer reads its settings from the owner and sends through this box.
     pub(super) fn composer_on(&mut self, session: &str, client: BoxClient, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
         let named = self.computer_named(session, computer.as_deref(), cx);
         let delivery = kuvo_box::queue::DeliveryBox::new(self.client.clone(), computer.clone());
         // Its folder, where its project's own settings may add models to what's offered.
         let folder = self.listing.facts(session).map(|facts| facts.directory.clone());
+        let (goes, runs_on, now) = (self.goes(session), self.runs_on.clone(), self.now());
         if let Some((composer, _)) = self.composers.get(session) {
             let composer = composer.clone();
             composer.update(cx, |composer, cx| {
                 composer.set_session_client(client, delivery);
                 composer.set_session_on(computer, named, cx);
+                composer.set_goes(goes, cx);
+                composer.set_runs_on(runs_on, now, cx);
                 if self.live && !composer.set_folder(folder, cx) {
                     composer.read_models(cx);
                 }
@@ -375,6 +390,8 @@ impl Workspace {
             composer.set_shown(false, cx);
             composer.set_computer(asked, cx);
             composer.set_session_on(computer, named, cx);
+            composer.set_goes(goes, cx);
+            composer.set_runs_on(runs_on, now, cx);
         });
         self.composers.insert(session.to_owned(), (composer.clone(), subscription));
         composer
@@ -499,6 +516,11 @@ impl Workspace {
 
     /// Marks `shown` as the composer on screen, and every other as not.
     pub(super) fn show_composer(&mut self, shown: Option<&Entity<Composer>>, cx: &mut Context<Self>) {
+        let open = shown.and_then(|composer| match composer.read(cx).target() {
+            Target::Session { id, .. } => Some(kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id.clone())),
+            _ => None,
+        });
+        self.moves.update(cx, |moves, cx| moves.set_open(open, cx));
         let all: Vec<Entity<Composer>> = self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect();
         for composer in all {
             let on = self.content_visible && shown == Some(&composer);
@@ -734,7 +756,9 @@ impl Workspace {
     pub(super) fn take_runs_on(&mut self, rows: Vec<kuvo_box::models::RunsOnComputer>, cx: &mut Context<Self>) {
         self.runs_on = rows.clone();
         let now = self.now();
-        self.landing.update(cx, |composer, cx| composer.set_runs_on(rows.clone(), now, cx));
+        for composer in self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect::<Vec<_>>() {
+            composer.update(cx, |composer, cx| composer.set_runs_on(rows.clone(), now, cx));
+        }
         if let Some(view) = self.area_view(Area::Bots).cloned() {
             view.update(cx, |view, cx| view.set_runs_on(rows, now, cx));
         }
@@ -831,7 +855,14 @@ impl Workspace {
             // Its model's Sign In (or Install, Add Key): your accounts, on every computer.
             ComposerEvent::Accounts => self.show_setting(crate::settings::ACCOUNTS, window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
-            ComposerEvent::Submitted | ComposerEvent::StopRequested | ComposerEvent::Outgoing => {}
+            // (Written on: that it arrived has been read.)
+            ComposerEvent::Submitted => {
+                if let Some(session) = self.opened().map(str::to_owned) {
+                    let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, session);
+                    self.moves.update(cx, |moves, cx| moves.read_arrival(&target, cx));
+                }
+            }
+            ComposerEvent::StopRequested | ComposerEvent::Outgoing => {}
         }
     }
 

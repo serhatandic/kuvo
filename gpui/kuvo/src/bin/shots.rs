@@ -53,6 +53,9 @@ mod whats_new;
 mod bot_chat;
 #[path = "shots/live_line.rs"]
 mod live_line;
+/// A project's session taken to another computer and home again, at each step (`trip-*`).
+#[path = "shots/trips.rs"]
+mod trips;
 #[path = "shots/group_rows.rs"]
 mod group_rows;
 
@@ -10159,6 +10162,7 @@ fn main() -> anyhow::Result<()> {
     group_rows::shots(&mut cx, &only, &out)?;
     readme::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
+    trips::shots(&mut cx, &only, &out)?;
     bot_chat::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;

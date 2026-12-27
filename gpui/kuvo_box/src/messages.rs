@@ -696,6 +696,9 @@ pub struct Page {
     /// Its project being put on the computer it runs on, as its nearest box says it (`projects.place`).
     #[serde(default)]
     pub project: Option<crate::project_place::Project>,
+    /// Its project's files coming home, and what came (`moves.projects`).
+    #[serde(default)]
+    pub landing: Option<crate::project_place::Landing>,
     /// Where the words asked for are, on a page that answers only that.
     #[serde(default)]
     pub found: Option<Found>,
@@ -765,11 +768,12 @@ impl Page {
 /// A box that opens a conversation in one answer (`kuvo/sessions/<id>/open`).
 pub const OPEN: &str = "sessions.open";
 
-/// The route that opens `session` in one answer, its page `limit` messages long.
+/// The route that opens `session` in one answer, its page `limit` messages long. (`takes`: this
+/// app brings a project's session home, so its box says that instead of Bring Changes.)
 pub(crate) fn open_route(session: &str, limit: usize, had: Option<&kuvo_wire::page::Page>) -> String {
     // (Which page it has, so only what changed since is sent; a box from before sends it whole.)
     let since = had.map_or("", |had| &had.name);
-    format!("kuvo/sessions/{}/open?limit={limit}&since={since}", paths::segment(session))
+    format!("kuvo/sessions/{}/open?limit={limit}&since={since}&takes=1", paths::segment(session))
 }
 
 /// A conversation opened in one answer (`kuvo/sessions/<id>/open`): where it is, its newest page
@@ -881,6 +885,8 @@ pub struct Conversation {
     pub wake: Option<RentalWake>,
     /// Its project being put on the computer it runs on (none: it wasn't put there).
     pub project: Option<crate::project_place::Project>,
+    /// What came home with it, or is on its way into its folder (none: nothing did).
+    pub landing: Option<crate::project_place::Landing>,
     /// Whether an earlier page has been read (the way back is then its own, not the newest's).
     paged: bool,
     /// How many times the box's accounts, models, or settings (or this
@@ -978,6 +984,7 @@ impl Conversation {
             away: None,
             wake: None,
             project: None,
+            landing: None,
             cached: false,
             paged: false,
             models_changed: 0,

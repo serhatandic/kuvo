@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
 - Long names now fit inside buttons. Point at a shortened browser tab title to see it in full. Tabs without a preview show the address and the site’s saved icon when available.
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.

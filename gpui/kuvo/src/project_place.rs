@@ -6,7 +6,7 @@
 
 use gpui::{AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, div};
 use kuvo_box::BoxClient;
-use kuvo_box::project_place::{Action, Project, Shown};
+use kuvo_box::project_place::{Action, Landing, Project, Shown};
 use kuvo_ui::small::{Checkbox, spinner};
 use kuvo_ui::theme::space;
 use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconSize, Notice, Said, Tone};
@@ -25,13 +25,17 @@ pub struct ProjectPlace {
     ticked: Option<bool>,
     /// What was asked couldn't be: said until the next ask.
     refused: Option<String>,
+    /// Its files that came home, as its computer last said.
+    landing: Option<Landing>,
+    /// What's asked of that landing, until its computer has answered.
+    acting: Option<(String, Task<()>)>,
 }
 
 impl EventEmitter<AddKey> for ProjectPlace {}
 
 impl ProjectPlace {
     pub fn new(nearest: BoxClient, live: bool) -> ProjectPlace {
-        ProjectPlace { nearest, live, project: None, asking: None, ticked: None, refused: None }
+        ProjectPlace { nearest, live, project: None, asking: None, ticked: None, refused: None, landing: None, acting: None }
     }
 
     /// What its box says now (none: it wasn't put anywhere).
@@ -44,6 +48,49 @@ impl ProjectPlace {
             self.ticked = None;
         }
         self.project = project;
+        cx.notify();
+    }
+
+    pub fn set_landing(&mut self, landing: Option<Landing>, cx: &mut Context<Self>) {
+        if self.landing != landing {
+            self.landing = landing;
+            cx.notify();
+        }
+    }
+
+    pub fn landing(&self) -> Option<&Landing> {
+        self.landing.as_ref()
+    }
+
+    /// Which of the landing's actions is under way.
+    pub(crate) fn acting(&self) -> Option<&str> {
+        self.acting.as_ref().map(|(action, _)| action.as_str())
+    }
+
+    /// Asks `client`, the computer it landed on, to undo the landing, put it back or try it again.
+    pub(crate) fn act_on_landing(&mut self, action: &str, client: BoxClient, cx: &mut Context<Self>) {
+        let Some(landing) = self.landing.as_ref().map(|landing| landing.id.clone()).filter(|_| self.acting.is_none()) else { return };
+        self.refused = None;
+        let asked = action.to_owned();
+        let ask = move || client.landing_action(&landing, &asked);
+        if !self.live {
+            let answer = ask();
+            self.landing_answered(answer, cx);
+            return;
+        }
+        self.acting = Some((action.to_owned(), cx.spawn(async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { ask() }).await;
+            this.update(cx, |this, cx| this.landing_answered(answer, cx)).ok();
+        })));
+        cx.notify();
+    }
+
+    fn landing_answered(&mut self, answer: kuvo_box::Result<Landing>, cx: &mut Context<Self>) {
+        self.acting = None;
+        match answer {
+            Ok(landing) => self.landing = Some(landing),
+            Err(error) => self.refused = Some(error.to_string()),
+        }
         cx.notify();
     }
 
@@ -100,8 +147,7 @@ pub fn new(nearest: BoxClient, live: bool, cx: &mut App) -> Entity<ProjectPlace>
 pub fn said(place: &Entity<ProjectPlace>, cx: &App) -> (Vec<Said>, Vec<AnyElement>) {
     let shown = place.read(cx);
     let (mut lines, mut cards) = (Vec::new(), Vec::new());
-    let Some(project) = shown.project.as_ref() else { return (lines, cards) };
-    for (id, said) in project.said() {
+    for (id, said) in shown.project.iter().flat_map(|project| project.said()) {
         // (Under way as its box says it: a small spinner in its icon's place.)
         let under_way = said.tone == "working";
         let busy = shown.asking.as_ref().is_some_and(|(asking, _)| *asking == id);
@@ -110,10 +156,14 @@ pub fn said(place: &Entity<ProjectPlace>, cx: &App) -> (Vec<Said>, Vec<AnyElemen
             cards.push(env_card(place, said, shown.ticked.unwrap_or(false), busy, cx));
             continue;
         }
-        let action = said.action.as_ref().map(|action| button(place, id, action, busy));
+        // (An older computer still offers its changes as a branch here. A session comes home with
+        // them now, once that computer has updated.)
+        let old = said.action.as_ref().is_some_and(|action| action.id == "bring_back") && shown.nearest.advertises(kuvo_box::moves::PROJECTS);
+        let words = if old { SharedString::from(format!("{}. They can come home once Kuvo is updated there: it updates by itself.", said.words.trim_end_matches('.'))) } else { said.words.clone().into() };
+        let action = said.action.as_ref().filter(|_| !old).map(|action| button(place, id, action, busy));
         let leading = under_way.then(|| spinner(SharedString::from(format!("{id}-spinner")), IconSize::Nav, cx.theme().colors.text_muted));
         if said.card {
-            let mut notice = Notice::said(id, tone, said.words.clone()).callout();
+            let mut notice = Notice::said(id, tone, words).callout();
             if let Some(leading) = leading {
                 notice = notice.leading(leading);
             }
@@ -122,7 +172,7 @@ pub fn said(place: &Entity<ProjectPlace>, cx: &App) -> (Vec<Said>, Vec<AnyElemen
             }
             cards.push(div().pb(space::S2).child(notice).into_any_element());
         } else {
-            let mut line = Said::new(id, tone, said.words.clone());
+            let mut line = Said::new(id, tone, words);
             if let Some(leading) = leading {
                 line = line.leading(leading);
             }

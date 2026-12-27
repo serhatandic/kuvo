@@ -250,6 +250,8 @@ pub struct ConversationView {
     waking: Entity<crate::waking::Waking>,
     /// Its project being put on the computer it runs on, as its box says it.
     project_place: Entity<crate::project_place::ProjectPlace>,
+    /// Its trips to another computer and home, said over its message box (none: it takes none).
+    moves: Option<(Entity<crate::moves::MovesView>, Subscription)>,
     /// Your rented computers, by key, as your computers' list says them: one whose plan ended
     /// says so over its conversations.
     rentals: Vec<(String, kuvo_box::plans::Rental)>,
@@ -485,6 +487,7 @@ impl ConversationView {
             wake: None,
             waking: crate::waking::new(nearest.clone(), cx),
             project_place: crate::project_place::new(nearest.clone(), live, cx),
+            moves: None,
             rentals: Vec::new(),
             resubscribe: None,
             taking_action: false,
@@ -2172,6 +2175,11 @@ impl ConversationView {
         self.take(ConversationUpdate::Conversation(read), cx);
     }
 
+    pub(crate) fn set_moves(&mut self, moves: Entity<crate::moves::MovesView>, cx: &mut Context<Self>) {
+        let drawn = cx.observe(&moves, |_, _, cx| cx.notify());
+        self.moves = Some((moves, drawn));
+    }
+
     /// Shows what `updates` say from now on, as a follow of it would (for tests).
     #[cfg(feature = "stand-in")]
     pub fn follow_from(&mut self, updates: async_channel::Receiver<ConversationUpdate>, cx: &mut Context<Self>) {
@@ -2195,7 +2203,11 @@ impl ConversationView {
                 let (computer, wake) = (self.away.as_ref().map(|away| away.computer.id.clone()), self.wake.clone());
                 self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
                 let project = conversation.project.clone();
-                self.project_place.update(cx, |place, cx| place.set(project, cx));
+                let landing = conversation.landing.clone();
+                self.project_place.update(cx, |place, cx| {
+                    place.set(project, cx);
+                    place.set_landing(landing, cx);
+                });
                 self.show_away_line(cx);
                 // A page that couldn't be read is said until Try Again, or until there's another
                 // way back (another page came), so a run streaming meanwhile doesn't ask again.
@@ -3901,7 +3913,13 @@ impl ConversationView {
         notices.extend(project_lines);
         let retry = (self.problem.is_none() && self.away.is_some() || interrupted && (self.problem.is_none() || self.connection_lost)).then(|| self.retry_button(cx));
         notices.extend(self.composer.read(cx).notices_with_retry(retry, !self.entries.is_empty()));
-        let mut over: Vec<AnyElement> = project_cards;
+        let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, self.session.clone());
+        let trip = self.moves.as_ref().filter(|_| !gone).and_then(|(moves, _)| {
+            let shown = crate::trip::Shown { moves, place: &self.project_place, target: &target, client: &self.client, show_changes: self.show_changes.clone() };
+            notices.extend(shown.line(cx));
+            shown.card(cx)
+        });
+        let mut over: Vec<AnyElement> = trip.into_iter().chain(project_cards).collect();
         let composer = if gone {
             // (No composer: the notices alone, on the row's line.)
             crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()

@@ -333,6 +333,8 @@ pub struct Workspace {
     read_told: Option<(Option<String>, String, f64)>,
     lists: Lists,
     open: Open,
+    /// The open session's conversation on the computer it went to, until it's been read there.
+    moved_session: Option<(Entity<ConversationView>, Subscription)>,
     landing: Entity<Composer>,
     /// Each conversation's composer, kept with its draft (and any send on its way) while you're
     /// in another.
@@ -795,6 +797,7 @@ impl Workspace {
             read_told: None,
             lists: Lists::Loading,
             open: Open::Landing,
+            moved_session: None,
             landing,
             composers: HashMap::new(),
             landing_place: None,

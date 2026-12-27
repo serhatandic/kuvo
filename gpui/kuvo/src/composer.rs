@@ -78,6 +78,16 @@ pub fn bind_keys(cx: &mut App) {
     suggested::bind_keys(cx);
 }
 
+/// How a conversation's Runs on takes it to another computer: the moves it asks, and the computer
+/// it's on where it isn't this window's own.
+#[derive(Clone)]
+pub(crate) struct Goes {
+    pub moves: Entity<crate::moves::MovesView>,
+    pub source: Option<crate::moves::RemoteSource>,
+    /// It's in a project: only where its computer can take the files along.
+    pub project: bool,
+}
+
 /// Where what's written goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -311,6 +321,8 @@ pub struct Composer {
     /// Runs on, as the nearest box says it (one computer alone: no chip), and when that was.
     runs_on: Vec<RunsOnComputer>,
     runs_on_now: f64,
+    /// How a conversation goes to another computer from here (none: it can't, a bot's say).
+    goes: Option<Goes>,
     /// The computer picked in Runs on, by its key (none: this one).
     on: Option<String>,
     runs_on_menu: PopoverMenuHandle,
@@ -720,6 +732,7 @@ impl Composer {
             away_line: None,
             runs_on: Vec::new(),
             runs_on_now: 0.0,
+            goes: None,
             on: None,
             runs_on_menu: PopoverMenuHandle::default(),
             target,
@@ -1041,8 +1054,68 @@ impl Composer {
 
     /// Opens Runs on's menu (for the shots, which press nothing).
     pub fn open_runs_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = self.runs_on_menu(cx)(cx);
+        let menu = match self.session_runs_on_menu() {
+            Some(build) => build(window, cx),
+            None => self.runs_on_menu(cx)(cx),
+        };
         self.runs_on_menu.open(menu, window, cx);
+    }
+
+    pub(crate) fn set_goes(&mut self, goes: Option<Goes>, cx: &mut Context<Self>) {
+        let same = match (&self.goes, &goes) {
+            (Some(was), Some(now)) => was.source == now.source && was.project == now.project,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.goes = goes;
+            cx.notify();
+        }
+    }
+
+    /// The computer a conversation is on, as Runs on says it.
+    fn session_runs_on(&self) -> String {
+        match (self.session_on.as_deref(), &self.session_on_name) {
+            (Some(key), _) if self.runs_on.iter().any(|row| row.computer.id == key) => self.runs_on_name(Some(key)),
+            (Some(_), Some(name)) => name.clone(),
+            _ => self.runs_on_name(None),
+        }
+    }
+
+    /// Where the session in this conversation can go: Runs on's menu under it (none in a new one).
+    fn session_runs_on_menu(&self) -> Option<impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static> {
+        let Target::Session { id, .. } = &self.target else { return None };
+        let goes = self.goes.clone()?;
+        let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id.clone());
+        let computer = self.session_runs_on();
+        let here = self.runs_on.iter().find(|row| row.here && self.home.here()).map(|row| row.computer.id.clone());
+        Some(move |window: &mut Window, cx: &mut App| {
+            crate::moves::MovesView::runs_on_menu(&goes.moves, target.clone(), goes.source.clone(), computer.clone(), here.clone(), window, cx)
+        })
+    }
+
+    /// The same control in a conversation: where it runs, and where else it can go. Its computer
+    /// can't take a project's files along yet: it only says where it runs.
+    fn session_runs_on_chip(&self) -> Option<AnyElement> {
+        let goes = self.goes.clone()?;
+        if self.runs_on.len() < 2 && self.session_on.is_none() {
+            return None;
+        }
+        let computer = self.session_runs_on();
+        let chip = Button::new("runs-on-chip", computer.clone()).ghost().size(ButtonSize::Small).icon(IconName::Computer);
+        let selected = div().debug_selector(|| "runs-on-chip".into());
+        if goes.project && !self.client.advertises(kuvo_box::moves::PROJECTS) {
+            return Some(selected.child(chip.said().tooltip(format!("Runs on {computer}"))).into_any_element());
+        }
+        let trigger = selected.child(chip.disabled(self.client.gate().is_held()).tooltip("Runs on: the computer the session works on"));
+        let build = self.session_runs_on_menu()?;
+        Some(
+            PopoverMenu::new("runs-on-menu", trigger, build)
+            .with_handle(self.runs_on_menu.clone())
+            .above()
+            .centered()
+            .into_any_element(),
+        )
     }
 
     /// "This Mac ⌄": where a new conversation runs, beside its model, and the menu of your
@@ -3629,7 +3702,7 @@ impl Composer {
             return row_saying(left, notices, right, status_slot(self.context, cx)).into_any_element();
         }
         left.push(div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held() || (self.sending && self.target == Target::NewBot)).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element());
-        left.extend(self.runs_on_chip(cx));
+        left.extend(self.runs_on_chip(cx).or_else(|| self.session_runs_on_chip()));
         left.extend(self.worktree_chip(cx));
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
         let context = self.context;
