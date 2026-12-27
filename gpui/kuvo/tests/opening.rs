@@ -12,6 +12,7 @@ use gpui::{
     AppContext as _, Bounds, Entity, Focusable as _, IntoElement, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, div, point, px, size,
 };
 use kuvo::area::Area;
+use kuvo::first_jobs::FirstJobs;
 use kuvo::opening::accounts::{Now, Row};
 use kuvo::opening::{Here, Opening, Screen, Step};
 use kuvo::settings::sign_in::POLL;
@@ -1210,6 +1211,46 @@ fn what_is_on_its_way_goes_on_in_the_app(cx: &mut TestAppContext) {
     run_for(cx, 0.6);
     assert!(over(&workspace, cx).is_none() && !shown(cx, "column-coming"));
     assert_eq!(installs(&stand_in, "DELETE", "codex-cli"), 1);
+}
+
+/// An agent on its way does the first jobs once it's there: they're asked for again as his box says
+/// who comes, with the plans still open too.
+#[gpui::test]
+fn the_first_jobs_go_to_the_agent_on_its_way(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    stand_in.with_chief(false);
+    stand_in.set_first_run(|run| run.jobs = Some(3));
+    stand_in.hold_agent_installs();
+    let (workspace, cx) = app(cx, &stand_in);
+    press(cx, "escape");
+    run_for(cx, 1.6);
+    let opening = over(&workspace, cx).unwrap();
+    let who = |jobs: &Entity<FirstJobs>, cx: &mut VisualTestContext| {
+        jobs.read_with(cx, |jobs, _| (jobs.line().to_string().rsplit_once(". ").unwrap().1.to_owned(), jobs.jobs().iter().map(|job| job.agent.clone()).collect::<Vec<_>>()))
+    };
+    let jobs = opening.read_with(cx, |opening, _| opening.jobs().cloned()).unwrap();
+    let nobody = ("Pick one, and I’ll ask which agent should do it.".to_owned(), vec![None; 3]);
+    let codex = ("These only read, nothing is changed.".to_owned(), vec![Some("codex-cli".to_owned()); 3]);
+    assert_eq!(who(&jobs, cx), nobody);
+    // Its box says who comes a moment after it's pressed.
+    let comes = |name: Option<&str>, cx: &mut VisualTestContext| {
+        stand_in.set_chief(|chief| chief.comes = name.map(str::to_owned));
+        workspace.update(cx, |workspace, cx| workspace.read_bots_at_once(cx));
+        cx.run_until_parked();
+    };
+    click(cx, "opening-plan-agent-codex-cli");
+    comes(Some("Codex"), cx);
+    assert_eq!(who(&jobs, cx), codex);
+    press(cx, "enter");
+    run_for(cx, 2.2);
+    assert!(over(&workspace, cx).is_none() && shown(cx, "first-jobs"));
+    assert_eq!(who(&jobs, cx), codex);
+    // Given up again.
+    click(cx, "column-coming");
+    run_for(cx, 0.6);
+    click(cx, "opening-plan-agent-codex-cli-cancel");
+    comes(None, cx);
+    assert_eq!(who(&jobs, cx), nobody);
 }
 
 /// What's said over the app covers it: the page under it follows nothing until its way on is pressed.

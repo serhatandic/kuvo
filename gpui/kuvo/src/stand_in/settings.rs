@@ -489,6 +489,11 @@ impl Settings {
         (status == 200).then(|| said["accounts"].as_array().cloned())?
     }
 
+    /// Those of its coding agents being installed now.
+    pub fn agents_coming(&self) -> Vec<String> {
+        self.agents.iter().filter(|agent| agent["metadata"]["programInstall"]["state"] == "installing").filter_map(|agent| Some(agent["id"].as_str()?.to_owned())).collect()
+    }
+
     /// Every sign-in there is works: none has ended.
     pub fn all_well(&mut self) {
         for agent in &mut self.agents {

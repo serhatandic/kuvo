@@ -1,6 +1,6 @@
 //! What there is to do first on the stand-in's computer (`kuvo/first-jobs`), as a box words it: up to
-//! three jobs in projects of its own, each for an agent that's signed in there, then other ways to
-//! begin. All made up.
+//! three jobs in projects of its own, each for an agent that's signed in there or on its way, then
+//! other ways to begin. All made up.
 
 use serde_json::{Value, json};
 
@@ -13,10 +13,11 @@ const DAY: f64 = 24. * HOUR;
 const FIRST_ASKED: [&str; 5] = ["codex-cli", "claude-code", "cursor", "antigravity", "opencode-agent"];
 
 /// The answer with the first `found` of its three jobs. `agents`: its coding agents' accounts, as it
-/// lists them (each with its `name`).
-pub fn answer(found: usize, agents: &[Value], now: f64) -> Value {
+/// lists them (each with its `name`); `coming`: those of them being installed.
+pub fn answer(found: usize, agents: &[Value], coming: &[String], now: f64) -> Value {
     let ready = |id: &str| agents.iter().find(|agent| agent["id"] == id && agent["state"] == "signedIn");
-    let picked = |last: &str| ready(last).or_else(|| FIRST_ASKED.iter().find_map(|id| ready(id)));
+    let comes = |id: &str| agents.iter().find(|agent| agent["id"] == id && coming.iter().any(|each| each == id));
+    let picked = |last: &str| ready(last).or_else(|| FIRST_ASKED.iter().find_map(|id| ready(id))).or_else(|| FIRST_ASKED.iter().find_map(|id| comes(id)));
     let ago = |ms: f64| (now - ms) as u64;
     let job = |kind: &str, last: &str, project: &str, title: &str, fact: &str, message: &dyn Fn(&str, Option<&str>) -> String| {
         let agent = picked(last);

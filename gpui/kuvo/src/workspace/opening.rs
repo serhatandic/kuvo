@@ -390,7 +390,8 @@ impl Workspace {
         self.tell_opening(cx);
         let who = self.primary_bot(cx).map(|primary| (primary.guide.sign_in.is_some(), primary.guide.comes.map(|comes| comes.name)));
         let changed = self.chief_has.replace(who.clone()).is_some_and(|before| before != who);
-        if let Some(jobs) = self.first_jobs().filter(|_| changed && self.opening.is_none()).cloned() {
+        let jobs = self.first_jobs().cloned().or_else(|| self.opening()?.read(cx).jobs().cloned());
+        if let Some(jobs) = jobs.filter(|_| changed) {
             jobs.update(cx, |jobs, cx| jobs.look_for(cx));
         }
         self.follow_first_jobs(cx);

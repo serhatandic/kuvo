@@ -5049,11 +5049,11 @@ impl StandIn {
             {
                 return answer(status, value);
             }
-            // What to do first, for the agents signed in now.
+            // What to do first, for the agents signed in now and those on their way.
             if !state.older && (method, route) == ("GET", "kuvo/first-jobs") {
                 let Some(found) = state.first_run.jobs else { return answer(503, json!({ "message": "Kuvo on this computer isn’t answering." })) };
                 let agents = state.settings.coding_agents().unwrap_or_default();
-                return answer(200, first_jobs::answer(found, &agents, made));
+                return answer(200, first_jobs::answer(found, &agents, &state.settings.agents_coming(), made));
             }
             // (A folder its git lists is git's to answer, with its files; the home's are these.)
             let gits = route == "kuvo/folders" && query(path, "path").map(decoded).is_some_and(|folder| state.git.as_ref().is_some_and(|git| git.folders.contains_key(&folder)));
