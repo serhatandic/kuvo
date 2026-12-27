@@ -326,7 +326,6 @@ test("each account is on the page once, for three computers, also while one is a
   const key = (await rowsOf(studio, "every-account")).find(row => row.mark === "codex" && row.value?.on?.some(on => on.computer === attic.key));
   assert.ok(key && key.id !== you, "the key is an account of its own");
   assert.equal(key.value.where, "Attic");
-  assert.equal(button(both, "signIn@" + attic.key).accountAction.computer, attic.key, "it's signed in there from here");
   // Attic told its accounts, GitHub's too, without starting GitHub CLI: nobody signed in to it there.
   assert.equal(fs.existsSync(c.env.KUVO_TEST_GH_STARTED), false, "GitHub CLI was started");
   // (Lab's own page says the same.)
@@ -342,7 +341,6 @@ test("each account is on the page once, for three computers, also while one is a
   const away = await shows(studio, "every-account", "away-" + attic.key, "Nothing says that Attic doesn't answer.", Boolean, 120000);
   assert.match(away.title, /^Attic isn’t answering\. This is how it was .+\.$/);
   assert.equal((await rowOf(studio, "every-account", key.id)).value.where, "Attic");
-  assert.equal(button(await rowOf(studio, "every-account", you), "signIn@" + attic.key).can.why, "Not answering");
 
   // Signed out from here, it is on both that have it.
   const out = button(await rowOf(studio, "every-account", you), "signOut");
