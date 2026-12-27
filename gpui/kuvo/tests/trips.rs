@@ -435,6 +435,25 @@ fn undo_takes_what_came_home_out_again_and_put_back_puts_it_back(cx: &mut TestAp
     assert!(!shown(cx, "landing-landed") && shown(cx, "landing-undo") && !shown(cx, "landing-review"));
 }
 
+/// What was made there and couldn't come is named as it lands, only where there's any, and not of
+/// what was taken out again.
+#[gpui::test]
+fn what_was_left_there_is_named_once_it_is_home(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(alone()));
+    stand_in.set_landing(SESSION, Some(landed()));
+    let (workspace, cx) = open(cx, &stand_in);
+    assert!(shown(cx, "landing-landed") && !shown(cx, "landing-stays"));
+    let mut left = landed();
+    left["from"] = json!("devbox");
+    left["stays"] = json!({ "files": ["assets/latest", "vendor/theme"], "count": 2 });
+    stand_in.set_landing(SESSION, Some(left));
+    read_again(&workspace, cx);
+    let (card, line) = (bounds(cx, "landing-landed").unwrap(), bounds(cx, "landing-stays").expect("what stayed there"));
+    assert!(line.bottom() <= card.bottom() && line.right() <= card.right(), "inside the card");
+    click(cx, "landing-undo");
+    assert!(shown(cx, "landing-undone") && !shown(cx, "landing-stays"));
+}
+
 /// Both changed the same lines: the agent combines them, with nothing to press; where it can't, why
 /// and Try Again.
 #[gpui::test]
