@@ -484,7 +484,11 @@ impl Cloud {
             ("POST", change) if change.starts_with("subscriptions/") && change.ends_with("/change") => {
                 let id = change.trim_start_matches("subscriptions/").trim_end_matches("/change").to_owned();
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
-                // (A bigger one with no room for it, refused as the service does.)
+                // (For several, all named, and a bigger one only with room for it: as the service.)
+                let named = |sandbox: &Sandbox| body["sandboxes"].as_array().is_some_and(|ids| ids.contains(&json!(sandbox.id)));
+                if self.billed(&id).filter(|sandbox| sandbox.goes_on()).count() > 1 && !self.billed(&id).filter(|sandbox| sandbox.goes_on()).all(named) {
+                    return Some(((409, json!({ "reason": "several_sandboxes", "message": "Several sandboxes are billed together, so their plan changes together. Update Kuvo to change it. The plan stays as it is, and you weren’t charged." })), false));
+                }
                 if self.sold_out == Some(plan.as_str()) && self.changes.is_none() && self.billed(&id).any(|sandbox| sandbox.plan != plan) {
                     return Some(((409, json!({ "reason": "sold_out", "message": "There isn’t room for a bigger plan right now. The plan stays as it is, and you weren’t charged." })), false));
                 }

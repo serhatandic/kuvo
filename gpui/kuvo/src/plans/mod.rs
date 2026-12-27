@@ -32,6 +32,8 @@ pub struct Account {
     /// Why who's signed in couldn't be read, in the box's words, while it's never been read.
     pub problem: Option<String>,
     holder_away: Option<HolderAway>,
+    /// It's being read again right now.
+    pub asking: bool,
     reading: Option<Task<()>>,
 }
 
@@ -55,7 +57,7 @@ type Read = (kuvo_box::Result<Availability>, kuvo_box::Result<Me>, Option<kuvo_b
 
 impl Account {
     pub fn new(client: BoxClient, live: bool) -> Account {
-        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, billing: Reading::NotYet, problem: None, holder_away: None, reading: None }
+        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, billing: Reading::NotYet, problem: None, holder_away: None, asking: false, reading: None }
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -89,6 +91,7 @@ impl Account {
             let said = read();
             return self.take(said, cx);
         }
+        self.asking = true;
         cx.notify();
         self.reading = Some(cx.spawn(async move |this, cx| {
             let said = cx.background_executor().spawn(async move { read() }).await;
@@ -97,6 +100,7 @@ impl Account {
     }
 
     fn take(&mut self, (availability, me, subscriptions, licence): Read, cx: &mut Context<Self>) {
+        self.asking = false;
         self.availability = reading(availability, &self.availability);
         // (A transient failure keeps what was said; a sign-out is an answer, not a failure.)
         self.holder_away = me.as_ref().err().and_then(HolderAway::offered);

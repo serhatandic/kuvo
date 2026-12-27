@@ -432,9 +432,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
 
     // Two checkouts were open and both got paid: this one is ended and refunded, once Creem says that the
     // other goes on (refunds.ts).
-    if (product.kind === "licence" && isPaidUp && !known?.paid && deps.db.get(
-      "SELECT 1 FROM subscriptions WHERE account_id = ?1 AND kind = 'licence' AND id <> ?2 AND status = 'active' AND id NOT IN (SELECT subscription_id FROM doubled_licences)",
-      checkout.account_id, sub.id)) deps.db.run("INSERT OR IGNORE INTO doubled_licences (subscription_id, created_at) VALUES (?1, ?2)", sub.id, now);
+    if (product.kind === "licence" && isPaidUp && !known?.paid && runningLicences(deps, sub.id).some((one) => one.id !== sub.id)) deps.db.run("INSERT OR IGNORE INTO doubled_licences (subscription_id, created_at) VALUES (?1, ?2)", sub.id, now);
 
     // Undoing a cancellation in the portal is a choice for this subscription. Remember it
     // even when a later webhook or renewal reports both subscriptions as active again.
@@ -711,17 +709,25 @@ async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: () => Pro
 }
 
 /**
- * Of a licence that came in while its account had one (`id`, `since`) and that other, the one to undo: the
- * one paid for last, by Creem's payments (words of them may come in any order), or the one its buyer has set to
- * cancel meanwhile. Null: the other is over, so none was paid for twice. Throws while it can't be told.
+ * The licences paid for that run in the account of licence `id`: itself and any other not being undone.
+ * One set to cancel (`ending`) runs to the end of what's paid. (Turned on again once and cancelled since,
+ * it's like one that renews: that wasn't about the second.)
  */
-export async function licenceToUndo(deps: Deps, id: string, since: number): Promise<string | null> {
-  const running = () => deps.db.all<{ id: string; ending: number }>(
+function runningLicences(deps: Deps, id: string): { id: string; ending: number }[] {
+  return deps.db.all(
     `SELECT o.id, o.status = 'scheduled_cancel' AND o.licence_reactivated = 0 AS ending FROM subscriptions s
      JOIN subscriptions o ON o.account_id = s.account_id AND o.kind = 'licence' AND o.grant_id IS NULL AND (o.status = 'active' OR (o.status = 'scheduled_cancel' AND o.period_end > ?2))
      WHERE s.id = ?1 AND (o.id = ?1 OR o.id NOT IN (SELECT subscription_id FROM doubled_licences)) ORDER BY o.created_at, o.rowid`, id, deps.clock.now());
+}
+
+/**
+ * Of a licence that came in while its account had one (`id`, `since`) and that other, the one to undo: the
+ * one paid for last, by Creem's payments (words of them may come in any order), or the one its buyer has set to
+ * cancel. Null: the other is over, so none was paid for twice. Throws while it can't be told.
+ */
+export async function licenceToUndo(deps: Deps, id: string, since: number): Promise<string | null> {
   const paidAt = new Map<string, number>();
-  for (const one of new Set([id, ...running().map((row) => row.id)])) {
+  for (const one of new Set([id, ...runningLicences(deps, id).map((row) => row.id)])) {
     let customer = "";
     await readBack(deps, one, async () => {
       const sub = await deps.creem.subscription(one);
@@ -732,7 +738,7 @@ export async function licenceToUndo(deps: Deps, id: string, since: number): Prom
       .map((payment) => payment.createdAt ?? payment.periodStart).filter((at) => at !== null);
     if (times.length) paidAt.set(one, Math.min(...times));
   }
-  const left = running();
+  const left = runningLicences(deps, id);
   const [it, other] = [left.find((one) => one.id === id), left.find((one) => one.id !== id)];
   if (!other) return null;
   if (!it) return id;
@@ -1146,9 +1152,10 @@ export async function endCancelledSandboxes(deps: Deps): Promise<void> {
  * same period runs at once and Creem charges the prorated difference; anything else (smaller, or
  * monthly↔yearly) starts at the next renewal and costs nothing now, so there's never a partial refund. A
  * bigger plan, now or at the renewal, takes the room it adds before anything is charged, and is refused
- * where there's none or sales are paused; a smaller one or another billing period never is.
+ * where there's none or sales are paused; a smaller one or another billing period never is. Where it's for
+ * several, all of them have to be `named`: an app that names none may have shown its buyer only one.
  */
-export async function changeSubscription(deps: Deps, who: Signedin, id: string, plan: PlanId | null, billing: Billing): Promise<SubscriptionView> {
+export async function changeSubscription(deps: Deps, who: Signedin, id: string, plan: PlanId | null, billing: Billing, named: string[] = []): Promise<SubscriptionView> {
   const { kind } = ownSubscription(deps, who, id);
   if (isGranted(deps, id)) throw new ApiError("granted_plan");
   const target: Product = kind === "sandbox" ? { kind: "sandbox", plan: plan ?? invalid(), billing } : { kind: "licence", billing };
@@ -1164,10 +1171,12 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
       throw new ApiError("same_plan");
     }
     // Every sandbox it bills runs the same plan; the first stands for them.
-    const billed = deps.db.all<{ plan: PlanId; billing: Billing; provider: string | null }>(
-      `SELECT s.plan, s.billing, COALESCE(r.provider, h.provider) AS provider FROM sandboxes s
+    const billed = deps.db.all<{ id: string; state: string; plan: PlanId; billing: Billing; provider: string | null }>(
+      `SELECT s.id, s.state, s.plan, s.billing, COALESCE(r.provider, h.provider) AS provider FROM sandboxes s
        JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id WHERE s.subscription_id = ?1 AND s.ends_at IS NULL ORDER BY s.created_at, s.rowid`, id);
     const sandbox = billed[0];
+    const live = billed.filter((s) => s.state === "live");
+    if (live.length > 1 && !live.every((s) => named.includes(s.id))) throw new ApiError("several_sandboxes");
     // A machine whose provider can't change its size keeps its plan; the billing period can still change.
     if (target.kind === "sandbox" && sandbox && target.plan !== sandbox.plan &&
         billed.some((s) => s.provider !== null && deps.providers.get(s.provider)?.capabilities.resize === false)) throw new ApiError("plan_change_unsupported");

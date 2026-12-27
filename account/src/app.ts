@@ -155,6 +155,11 @@ function email(value: unknown): string {
   return normalized;
 }
 
+function sandboxIds(value: unknown): string[] {
+  if (value === undefined) return [];
+  return Array.isArray(value) && value.length <= 100 ? value.map((id) => text(id, 100)) : invalid();
+}
+
 function plan(value: unknown): PlanId {
   return parsePlanId(value) ?? invalid();
 }
@@ -414,7 +419,7 @@ export async function createService(deps: Deps): Promise<Service> {
     const input = await c.body();
     const who = c.signedIn();
     const wanted = input.plan === undefined ? null : plan(input.plan);
-    return json(await changeSubscription(deps, who, c.param("id"), wanted, billing(input.billing)));
+    return json(await changeSubscription(deps, who, c.param("id"), wanted, billing(input.billing), sandboxIds(input.sandboxes)));
   });
 
   route("POST", "/v1/billing/portal", async (c) => json({ url: await portalLink(deps, c.signedIn()) }));

@@ -1663,6 +1663,7 @@ const SCREENS: &[Screen] = &[
     buy_screen("p1-several-change-narrow", true, p1_several_change),
     buy_screen("p1-change-billing", false, p1_change_billing),
     buy_screen("p1-change-billing-narrow", true, p1_change_billing),
+    buy_screen("p1-change-unread", false, p1_change_billing),
     // Add a Computer while computers from Kuvo are sold, and while they aren't.
     Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
     Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
@@ -8237,6 +8238,7 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.starts_with("p1-change-billing") {
                     cloud = Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z")], Licence::Included);
                 }
+                cloud.refuse_billing |= screen.slug == "p1-change-unread";
                 if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
                     cloud = Cloud::signed_in(Vec::new(), Licence::None);
                     cloud.reservation = Some(match spot {
