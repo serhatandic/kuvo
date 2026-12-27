@@ -163,7 +163,7 @@ pub enum SendWith {
     /// Return sends, ⇧Return adds a line (⌘Return sends for after the run).
     #[default]
     Return,
-    /// ⌘Return sends, Return adds a line.
+    /// ⌘Return sends, Return adds a line and ⇧⌘Return queues.
     CommandReturn,
 }
 
@@ -176,6 +176,14 @@ impl SendWith {
             SendWith::Return => "Enter",
             SendWith::CommandReturn if cfg!(target_os = "macos") => "⌘Return",
             SendWith::CommandReturn => "Ctrl+Enter",
+        }
+    }
+
+    pub fn queue_title(self) -> &'static str {
+        match self {
+            Self::Return => Self::CommandReturn.title(),
+            Self::CommandReturn if cfg!(target_os = "macos") => "⇧⌘Return",
+            Self::CommandReturn => "Ctrl+Shift+Enter",
         }
     }
 }

@@ -1,8 +1,6 @@
-//! Writing to a conversation while its agent works, as 0.7 offered it (#776), against the stand-in
-//! box (nothing real is reached): Return steers the message into the run under way, ⌘Return queues
-//! it for after the run, the menu beside Send offers both and Send Now; each queued message can be
-//! steered in, sent now, edited or removed, and a queue a Stop holds resumed. All through the box's
-//! routes, so every client shows the same queue. Keys and clicks go through the window.
+//! Sending while a conversation runs. The chosen send key steers, and the queue shortcut
+//! waits for the run to end. Messages already waiting have their own actions. Keys and
+//! clicks go through the window and delivery through the stand-in's routes.
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::composer::Composer;
@@ -92,13 +90,17 @@ fn with_send_with_cmd_return_return_adds_a_line_and_cmd_return_sends(cx: &mut Te
     cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in, "ses_signup"), vec![("First line\nsecond line".into(), "steer".into())]);
+    cx.simulate_input("After this run");
+    cx.simulate_keystrokes("secondary-shift-enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in, "ses_signup").last(), Some(&("After this run".into(), "queue".into())));
     // Back to Return.
     cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(kuvo::yours::SendWith::Return), cx));
     cx.run_until_parked();
     cx.simulate_input("Again");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(sent(&stand_in, "ses_signup").len(), 2);
+    assert_eq!(sent(&stand_in, "ses_signup").last(), Some(&("Again".into(), "steer".into())));
 }
 
 #[gpui::test]
@@ -151,11 +153,6 @@ fn an_agent_that_takes_nothing_while_it_works_is_queued_for(cx: &mut TestAppCont
     for (words, keys) in [("Run the tests", "enter"), ("Then commit", "secondary-enter"), ("And push", "enter")] {
         cx.simulate_input(words);
         cx.run_until_parked();
-        // The same two ways, whether or not something waits already.
-        click(cx, "send-choices");
-        assert!(bounds(cx, "menu-item-Send").is_none(), "{words}");
-        assert!(bounds(cx, "menu-item-Queue for After This Run").is_some() && bounds(cx, "menu-item-Send Now").is_some(), "{words}");
-        cx.simulate_keystrokes("escape");
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert_eq!(offered(cx).last(), Some(&(Some("now".into()), false)), "{words}, on its way");
@@ -189,22 +186,38 @@ fn with_nothing_running_or_waiting_cmd_return_goes_at_once(cx: &mut TestAppConte
     // Asked for after the run; its box, with nothing to wait for, sends it at once.
     assert_eq!(sent(&stand_in, "ses_recipes"), vec![("Something with lentils?".into(), "queue".into())]);
     assert!(stand_in.queue_of("ses_recipes").is_empty(), "nothing to wait for: it didn't");
-    assert!(bounds(cx, "send-choices").is_none(), "no other way to send while nothing runs");
 }
 
 #[gpui::test]
-fn the_menu_beside_send_queues_or_sends_now(cx: &mut TestAppContext) {
+fn send_takes_stops_place_and_the_field_reaches_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     open_session(&workspace, "ses_signup", cx);
-    assert!(bounds(cx, "send-choices").is_none(), "only once something's written");
-    cx.simulate_input("Stop and use the new copy instead");
+    let stop = bounds(cx, "stop").unwrap();
+    cx.simulate_input("Check the login");
     cx.run_until_parked();
-    click(cx, "send-choices");
-    assert!(bounds(cx, "menu-item-Queue for After This Run").is_some());
-    click(cx, "menu-item-Send Now");
-    // Send Now: one send its box takes as that (for the next step, the step under way stopped for it).
-    assert_eq!(sent(&stand_in, "ses_signup"), vec![("Stop and use the new copy instead".into(), "now".into())]);
+    let send = bounds(cx, "send").unwrap();
+    assert_eq!(send, stop);
+    assert_eq!(send.left() - bounds(cx, "composer-field").unwrap().right(), kuvo_ui::theme::space::S1);
+    let (plain, command, shifted) = if cfg!(target_os = "macos") {
+        ("Return", "⌘Return", "⇧⌘Return")
+    } else {
+        ("Enter", "Ctrl+Enter", "Ctrl+Shift+Enter")
+    };
+    for (setting, key, queue) in [(kuvo::yours::SendWith::Return, plain, command), (kuvo::yours::SendWith::CommandReturn, command, shifted)] {
+        cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(setting), cx));
+        cx.run_until_parked();
+        cx.simulate_mouse_move(send.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let tip = format!("tooltip-Send at the agent’s next step ({key}). Queue for after this run ({queue}).");
+        assert!(bounds(cx, &tip).is_some(), "{tip}");
+        cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+        cx.run_until_parked();
+    }
+    click(cx, "send");
+    assert_eq!(sent(&stand_in, "ses_signup"), vec![("Check the login".into(), "steer".into())]);
 }
 
 #[gpui::test]

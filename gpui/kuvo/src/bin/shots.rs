@@ -468,7 +468,6 @@ fn quotes_sent(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     composer.update(cx, |composer, cx| composer.send(cx));
 }
 
-/// The menu beside Send open, as a click opens it.
 const MSGFIX_SENT: &str = "Check the error copy against the tone guide too";
 const MSGFIX_QUEUED: &str = "Then do the same for the password field: keep it, and say what's wrong with it";
 
@@ -502,16 +501,6 @@ fn msgfix_already_went(workspace: &mut Workspace, _: &mut Window, cx: &mut Conte
     let field = composer.read(cx).field().clone();
     field.update(cx, |field, cx| field.set_text("Then do the same for the password field, and the username", cx));
     composer.update(cx, |composer, cx| composer.save_edit(cx));
-}
-
-fn send_menu_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let composer = workspace.conversation().expect("the conversation").read(cx).composer().clone();
-    composer.update(cx, |composer, cx| composer.open_send_menu(window, cx));
-}
-
-fn send_menu_highlighted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let composer = workspace.conversation().expect("the conversation").read(cx).composer().clone();
-    composer.update(cx, |composer, cx| composer.open_send_menu_highlighted(window, cx));
 }
 
 /// The model picker open from the composer's chip (#775): on the model's provider, a search typed,
@@ -861,8 +850,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "conversation-subagent-no-messages", width: 1280., height: 820., session: Some("ses_sub"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // #951: a long project's list, "Show more" tapped once: 16 shown, with Show 20 more and Show fewer.
     Screen { slug: "sidebar-show-more", width: 1280., height: 1400., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(show_more_once) },
-    // While the agent works (#776): a message written, the way beside Send, and the queue with one
-    // steered in, one queued and another agent's letter; then the menu beside Send open.
+    // While the agent works, with a draft and messages waiting.
     Screen { slug: "send-while-working", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Replying to two parts of a conversation, each with its answer (0.7's `QuoteList`).
     // The composer owns the page's foot: nothing of the conversation shows in the gap under it (#996).
@@ -903,14 +891,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "msgfix-already-went", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(msgfix_already_went) },
     // Yours not yet off this computer, its conversation's computer away: the box's line under each.
     Screen { slug: "not-sent-yet", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
     // The same with an agent that takes nothing partway through its turn: its words, on an empty box too.
     Screen { slug: "send-while-working-finishes", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    // (With nothing waiting, then behind what waits.)
-    Screen { slug: "send-while-working-finishes-alone-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
-    Screen { slug: "send-while-working-finishes-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
-    // (#5354) A menu with a highlighted row carrying faint detail and shortcut text.
-    Screen { slug: "contrast-menu-highlighted", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_highlighted) },
+    // A highlighted menu row with a shortcut.
+    Screen { slug: "contrast-menu-highlighted", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
     Screen { slug: "tool-groups", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2822,6 +2806,7 @@ fn bot_move_result(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
+        "contrast-menu-highlighted" => &["new-menu", "key:down"],
         "column-more" => &["column-more"],
         "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
@@ -7792,7 +7777,7 @@ fn main() -> anyhow::Result<()> {
                 ];
                 // (Nothing goes for the next step where there is none.)
                 if screen.slug.contains("finishes") { waits.remove(0); }
-                stand_in.set_queue("ses_signup", if screen.slug.contains("alone") { vec![] } else { waits });
+                stand_in.set_queue("ses_signup", waits);
             },
             _ if screen.slug.starts_with("project-place-") => {
                 use serde_json::json;
