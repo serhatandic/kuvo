@@ -2918,6 +2918,7 @@ impl SettingsView {
 
     /// The agent `account`'s sign-in on the window's computer, as Accounts opens it (for the
     /// pictures).
+    #[cfg(feature = "stand-in")]
     pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
         let Reading::Ready(page) = &self.accounts else { return };
         if let Some(act) = described::sign_in_sheet(page, account) {

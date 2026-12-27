@@ -7120,7 +7120,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1529 + project_starts::SCREENS.len());
+    assert_eq!(screens(&[]).count(), SCREENS.len() + project_starts::SCREENS.len());
     for screen in SCREENS.iter().chain(project_starts::SCREENS) {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
