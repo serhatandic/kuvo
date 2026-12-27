@@ -14,6 +14,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you leave a conversation, its side panel stops downloading updates. A covered window also pauses updates to the model picker, Library, Marketplace, Settings, Insights and Bring Your Bots Over.
 
 - Kuvo’s updates arrive on slow connections too: the download has an hour instead of five minutes. An update can also be much larger than before, up to 1 GB, so a later version never gets too big for the one you have.
+- A bot made on 0.7 goes on without asking after the update, as it always ran, and so do its scheduled checks. Before, it asked first until you chose a mode for it, and its checks waited for you. If you turned Full Access off on that computer, it asks.
 - Kuvo uses less data between computers. Hidden conversations pause until you return, and Activity updates elapsed times on your screen without downloading the list again.
 
 - After a restore, the Work Queue also keeps the last link, queue, description, due date, label or assignee you set on a computer still on beta 104, however much changed in the item since. What it doesn’t keep is in the item’s comments, also when the later choice was to clear it.

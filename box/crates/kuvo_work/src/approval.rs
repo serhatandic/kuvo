@@ -34,6 +34,8 @@ pub struct Kept {
     pub held: Option<Unavailable>,
     /// A conversation a client made that waits for the box to keep its approval.
     pub pending: bool,
+    /// One from before there were approvals here: it goes on as it ran (`Mode::is_as_before`).
+    pub as_before: bool,
 }
 
 /// This computer's approvals: what you confirmed and how sessions start, and its
@@ -192,12 +194,7 @@ impl Approvals {
     /// A conversation's approval, as it goes by it (`session_rules::mode`), for who shows it or
     /// keeps its rules made. (A bot's own is the bots' to keep, in its turn.)
     pub fn of(&self, session: &Value, bot: bool, here: &Here) -> Kept {
-        let mut mode = session_rules::mode(session, here);
-        // COMPAT(2027-03-11): (A bot's from before there were approvals starts with this computer's default.)
-        // Goes when supported upgrades and restores no longer bring conversations of 0.7.
-        if bot && mode.applied.is_none() && session["metadata"]["kuvo"]["approval"].is_null() && mode.set == Approval::FullAccess {
-            (mode.set, mode.now) = (here.start(), here.start());
-        }
+        let mode = session_rules::mode(session, here);
         Kept {
             approval: mode.set,
             stored: mode.applied.is_some(),
@@ -205,6 +202,7 @@ impl Approvals {
             effective: mode.now,
             held: (mode.now < mode.set).then(|| self.effective(mode.set).1).flatten(),
             pending: mode.pending && !bot,
+            as_before: mode.is_as_before(),
         }
     }
 
