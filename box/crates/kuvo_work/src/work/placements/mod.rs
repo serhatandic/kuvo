@@ -13,6 +13,7 @@ pub mod pack;
 pub mod project_shown;
 pub mod routes;
 pub mod source;
+pub mod trip;
 
 use std::{
     collections::HashMap,
