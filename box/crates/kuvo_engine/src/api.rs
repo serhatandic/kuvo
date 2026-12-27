@@ -282,24 +282,27 @@ impl Engine {
     }
 
     /// The engine's JSON answer, started for it where it isn't running: a sign-in to one of its
-    /// providers. A refusal keeps its status and words.
+    /// providers. A refusal keeps its status and words. Nothing is sent once `stop` says so.
     pub async fn call_started(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
         wait: Duration,
+        stop: &tokio_util::sync::CancellationToken,
     ) -> Result<Value, Refusal> {
+        let stopped = || Refusal::new(StatusCode::CONFLICT, "This was given up.");
         tokio::time::timeout(wait, async {
             let _mutation = if method != Method::GET && path.starts_with("api/integration/") {
                 Some(self.turn("provider-credentials").await)
             } else {
                 None
             };
-            let lease = self.start_for_accounts().await?;
+            let lease = stop.run_until_cancelled(self.start_for_accounts()).await.ok_or_else(stopped)??;
             let key = method == Method::POST && path.starts_with("api/integration/") && path.ends_with("/connect/key");
             let mut until = None;
             loop {
+                if stop.is_cancelled() { return Err(stopped()); }
                 let answer = self.call_raw(&lease, method.clone(), path, body, wait).await;
                 // The sign-in sheet may have been open long enough for OpenCode to stop.
                 // Retry only a definite not-found, never an ambiguous credential write.

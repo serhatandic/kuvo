@@ -39,8 +39,14 @@ impl Side<'_> {
     /// Its sign-in routes' answer (`api/integration/…`), within `wait`. A refusal keeps its status
     /// and words.
     pub(super) async fn call(&self, method: Method, path: &str, body: Option<&Value>, wait: Duration) -> Result<Value, Refusal> {
+        self.call_until(method, path, body, wait, &CancellationToken::new()).await
+    }
+
+    /// The same, OpenCode asked nothing more once `stop` says so. (The agents' own routes follow their
+    /// cancels themselves.)
+    pub(super) async fn call_until(&self, method: Method, path: &str, body: Option<&Value>, wait: Duration, stop: &CancellationToken) -> Result<Value, Refusal> {
         match self {
-            Self::OpenCode(engine) => engine.call_started(method, path, body, wait).await,
+            Self::OpenCode(engine) => engine.call_started(method, path, body, wait, stop).await,
             Self::Agents { dispatcher, asked } => {
                 let request = DispatchRequest {
                     method,

@@ -1,13 +1,15 @@
 //! Accounts on all your computers, against the stand-in box: each account once, what's wrong with
 //! it named with its computer and put right there, and signing in somewhere without leaving.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::SettingsView;
+use kuvo::settings::sign_in::SignIn;
 use kuvo::stand_in::settings::every_account::{How, Own};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::accounts::{Method, Side};
 use kuvo_ui::{Appearance, Theme};
 
 const NOW: f64 = 1_794_650_000_000.0;
@@ -213,6 +215,48 @@ fn every_coding_agent_is_told_alike(cx: &mut TestAppContext) {
     for service in ["claude", "codex", "antigravity", "cursor"] {
         assert!(shown(cx, &format!("row-account-{service}-sam@example.com-plan-trouble-0-button")), "{service}: {}", words(&workspace, cx));
     }
+}
+
+/// A key takes a while where its agent's program is loaded first: Cancel gives it up on its computer
+/// too, by the name it was sent with.
+#[gpui::test]
+fn cancel_gives_up_a_key_being_added(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let mac = StandIn::at(Replies::Never, NOW);
+    let asked = |action: &str| -> Vec<String> {
+        let actions = mac.seen_at("POST", "kuvo/sign-in/action").into_iter().filter_map(|seen| seen.body);
+        actions.filter(|body| body["action"] == action).map(|body| body["attempt"].as_str().expect("its name").to_owned()).collect()
+    };
+    let client = BoxClient::new(mac.clone());
+    let sheet = cx.new(|cx| SignIn::new(client, true, Side::Agents, "cursor", "Grok Build", cx));
+    let key: Method = serde_json::from_value(serde_json::json!({ "id": "key", "type": "key", "label": "Use an API key" })).unwrap();
+    let paste = |cx: &mut TestAppContext| sheet.update(cx, |sheet, cx| {
+        sheet.pick(key.clone(), cx);
+        sheet.key_field().clone().update(cx, |field, cx| field.set_text("made-up", cx));
+        sheet.submit_key(cx);
+    });
+    // (Under way: nothing has answered yet, as nothing ran.)
+    paste(cx);
+    sheet.update(cx, |sheet, cx| sheet.close(cx));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while asked("cancel").is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(asked("cancel").len(), 1, "Cancel never reached its computer");
+    assert!(asked("cancel")[0].starts_with("key_"));
+
+    // The next one goes by another name, and once it's added there's nothing to cancel.
+    paste(cx);
+    cx.run_until_parked();
+    let added = asked("addKey");
+    assert!(added.len() == 1 && added[0] != asked("cancel")[0], "{added:?}");
+    sheet.update(cx, |sheet, cx| sheet.close(cx));
+    cx.run_until_parked();
+    assert_eq!(asked("cancel").len(), 1);
 }
 
 /// One computer: nothing names it, and what's installed there says what to do first.

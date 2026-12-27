@@ -77,6 +77,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If an agent doesn’t open its sign-in page, Kuvo says so after a minute and a half, also when you sign in on another computer.
 - Cancel and Try Again work at any moment of an install or a sign-in, also after Kuvo was restarted in the middle. An install that was under way then goes on by itself.
 - OpenCode is found right after its install also where its installer doesn’t add it to your terminal’s settings, as with bash on a Mac. Before, Kuvo called that a failed install.
+- Cancel also gives up a key you pasted for Grok Build, Codex or one of OpenCode’s providers while Kuvo still gets what the agent needs or checks the key. Before, the key could be saved after you cancelled.
+- An OpenCode install that goes on after Kuvo was restarted no longer says it failed when it worked.
 - If an install is cut off halfway, by a full disk, Cancel or a restart, Kuvo no longer takes the half program for an installed one. It offers Install again, and that installs it.
 - Installing, updating or signing in to an agent yourself is no longer slowed down or held up while the computer is busy.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.

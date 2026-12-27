@@ -712,15 +712,16 @@ impl BoxClient {
         result
     }
 
-    /// Gives a sign-in up.
+    /// Gives a sign-in up, or a key being added (`attempt`: the name it was given).
     pub fn cancel_sign_in(&self, side: Side, account: &str, attempt: &str) -> Result<()> {
         self.stop_sign_in_return(&account_return_key(side, account, attempt));
         self.sign_in_action(side, account, "cancel", json!({ "attempt": attempt }))
     }
 
     /// Signs in with a key, and what its form asked. The key goes to the engine and nowhere else.
-    pub fn add_key(&self, side: Side, account: &str, key: &str, answer: Option<&Map<String, Value>>) -> Result<()> {
-        let mut body = json!({ "key": key });
+    /// `attempt` (`ids::added_key`) names it, to give it up by.
+    pub fn add_key(&self, side: Side, account: &str, key: &str, answer: Option<&Map<String, Value>>, attempt: &str) -> Result<()> {
+        let mut body = json!({ "key": key, "attempt": attempt });
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }

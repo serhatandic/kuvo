@@ -231,6 +231,23 @@ describe("Codex's account and models", () => {
     });
   });
 
+  test("an OpenAI API key given up while Codex starts never reaches it", { timeout: 60000 }, async () => {
+    await withCodex({ signedIn: false }, async (codex) => {
+      const act = body => request(codex.listener, "POST", `kuvo/sign-in/action?integration=${provider}&agents=1`, body, headers, 20000);
+      const waits = path.join(codex.root, "codex-never-initializes");
+      write(waits, "");
+      const adding = act({ action: "addKey", key: "sk-fixture", attempt: "key_1" });
+      await until(() => launches(codex) > 0, "Codex never started.");
+      const cancelled = await act({ action: "cancel", attempt: "key_1" });
+      assert.equal(cancelled.status, 200, cancelled.text);
+      assert.ok((await adding).status >= 400);
+      fs.unlinkSync(waits);
+      const next = await act({ action: "addKey", key: "sk-next", attempt: "key_2" });
+      assert.equal(next.status, 200, next.text);
+      assert.deepEqual(codex.sent("account/login/start").map((message) => message.params.apiKey), ["sk-next"]);
+    });
+  });
+
   // A sign-in that doesn't go is never said as a computer that can't be reached (503): what it
   // can't be asked says which agent, and its program failing is the sign-in's failure.
   test("sign-in refusals name the agent, and a program that fails isn't an unreachable computer", { timeout: 60000 }, async () => {

@@ -912,11 +912,11 @@ async fn adding_the_same_sign_in_refuses_it_without_changing_the_first_account()
 
     let different = agents.add(AgentKind::Codex, Some("Shared display name".into())).await.unwrap();
     assert!(index.all().await.unwrap().iter().all(|row| row.provider() != different.provider()), "the slot isn't persisted before sign-in");
-    agents.sign_in_with_key(&different.provider(), "workspace-two".into()).await.unwrap();
+    agents.sign_in_with_key(&different.provider(), "workspace-two".into(), None).await.unwrap();
     assert!(index.all().await.unwrap().iter().any(|row| row.provider() == different.provider()));
     let saved = std::fs::read(home.root().join("agents/accounts.json")).unwrap();
     let duplicate = agents.add(AgentKind::Codex, Some("Another display name".into())).await.unwrap();
-    let refused = agents.sign_in_with_key(&duplicate.provider(), "workspace-one".into()).await.unwrap_err();
+    let refused = agents.sign_in_with_key(&duplicate.provider(), "workspace-one".into(), None).await.unwrap_err();
     assert_eq!(refused.to_string(), "That account is already added on this computer.");
     assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1, "the duplicate's native key must not be written");
     assert_eq!(std::fs::read(home.root().join("agents/accounts.json")).unwrap(), saved);

@@ -774,7 +774,8 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
 });
 
 // Fault the save after the real adapter requested a native agent but before the first prompt.
-// Unix directory modes keep the native record readable but prevent publishing its replacement.
+// Unix directory modes keep the native record (in the session's own database) readable but prevent
+// writing it.
 test("Cursor does not send a prompt when its native conversation ID cannot be saved", {
   timeout: 60000,
   skip: process.platform === "win32" || process.getuid?.() === 0
@@ -802,7 +803,13 @@ test("Cursor does not send a prompt when its native conversation ID cannot be sa
     const ended = await feed.next(e => /^session\.execution\.(failed|interrupted|succeeded)$/.test(e.type), "the refused turn");
     assert.deepEqual(cur.sent(), [], "Cursor ran a prompt without a saved conversation ID");
     assert.equal(ended.type, "session.execution.failed");
-    assert.match(ended.data.error.message, /agent\.json/);
+    assert.match(ended.data.error.message, /readonly database/, "It ended for another reason than the save.");
+    // It can be kept again: the next message starts one, and goes out once.
+    fs.chmodSync(folder, 0o700);
+    await cur.prompt(id, "And now it is.");
+    const next = await feed.next(e => /^session\.execution\.(failed|interrupted|succeeded)$/.test(e.type), "the next turn");
+    assert.equal(next.type, "session.execution.succeeded", JSON.stringify(next.data));
+    assert.equal(cur.sent().length, 1);
   } finally {
     feed.close();
   }

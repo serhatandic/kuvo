@@ -208,6 +208,32 @@ case "$1" in --version) echo 2.6.7 ;; serve) echo "--hostname --port" ;; api) ec
   assert.notEqual((await row("opencode-agent")).state, "notInstalled");
 });
 
+test("an install that goes on after a restart finds what its installer wrote, only in the home folder too", {
+  skip: process.platform === "win32", timeout: 90000,
+}, async t => {
+  const waits = name => `while [ ! -f "$HOME/${name}-ends" ]; do sleep 0.05; done`;
+  const { box, said, runs, install, standing, row, restart } = await installers(t, () => ({ claude: waits("claude"), opencode: "" }));
+  const bin = path.join(box.root, ".opencode/bin");
+  write(said("opencode-program"), `#!/bin/sh
+case "$1" in --version) echo 2.6.7 ;; serve) echo "--hostname --port" ;; api) echo "GET an operation" ;; esac
+`);
+  write(said("opencode-installer"), `${waits("opencode")}; mkdir -p "${bin}"; cp "$HOME/opencode-program" "${bin}/opencode"; chmod 700 "${bin}/opencode"; exit 0\n`);
+  const agents = { claude: "claude-code", opencode: "opencode-agent" };
+  for (const id of Object.values(agents)) install(id).catch(() => {});
+  for (const name of Object.keys(agents)) await until(() => runs(name).length === 1, `${name}'s installer never ran.`);
+  await restart();
+  for (const [name, id] of Object.entries(agents)) {
+    await until(() => runs(name).length === 2, `${name} never went on.`);
+    const joined = install(id, "?join=1");
+    write(said(`${name}-ends`), "");
+    const done = await joined;
+    assert.deepEqual([done.installed, done.message], [true, undefined], JSON.stringify(done));
+    assert.equal(await standing(id), undefined);
+    assert.notEqual((await row(id)).state, "notInstalled", `${id} is there at once.`);
+  }
+  assert.equal(fs.existsSync(path.join(box.home, "run/agents/installs/halves.json")), false);
+});
+
 test("half a program an install left is not installed: offered again, and said why, after a failure, a cancel and a restart", {
   skip: process.platform === "win32", timeout: 90000,
 }, async t => {

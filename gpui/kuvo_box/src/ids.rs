@@ -23,6 +23,11 @@ pub fn feedback() -> String {
     format!("feedback_{}", ascending())
 }
 
+/// A key being added, for its box to know which one a cancel is for.
+pub fn added_key() -> String {
+    format!("key_{}", ascending())
+}
+
 pub fn browser_tab() -> String {
     format!("tab_{}", ascending())
 }
