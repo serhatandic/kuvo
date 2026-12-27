@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  ADMIN_EMAIL,
   admin,
   buy,
   call,
@@ -14,7 +15,7 @@ import {
   hold,
   HOUR,
   mail,
-  matches,
+  matches, MINUTE,
   minuteJob,
   overview,
   paid,
@@ -463,6 +464,22 @@ describe("the lifecycle of a sandbox's plan", () => {
     await deliver(creem().renew(disputed.subscriptionId));
     matches(await sandboxOf(token, disputed.subscriptionId), { state: "ended" });
     matches(await overview(), { chargebacks: 1 });
+  });
+
+  it("a disputed subscription Creem couldn't end at once is ended within the hour", async () => {
+    await setCapacity(2);
+    const { subscriptionId } = await buy(await signIn("later@example.com"), "starter");
+    creem().ignoreImmediateCancel = true;
+    await deliver(creem().dispute(subscriptionId));
+    assert.equal(creem().sub(subscriptionId).status, "active");
+    const told = () => mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("can't be cancelled")).length;
+    assert.equal(told(), 0);
+    for (let n = 0; n < 2; n++) { clock.advance(HOUR + MINUTE); await minuteJob(); }
+    assert.equal(told(), 1);
+    creem().ignoreImmediateCancel = false;
+    clock.advance(HOUR + MINUTE);
+    await minuteJob();
+    assert.equal(creem().sub(subscriptionId).status, "canceled");
   });
 
   it("portal links come from Creem for the account's customer", async () => {

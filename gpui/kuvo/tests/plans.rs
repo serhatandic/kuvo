@@ -1710,6 +1710,47 @@ fn a_bigger_plan_is_offered_by_the_room_it_adds(cx: &mut TestAppContext) {
     }
 }
 
+/// Its own size billed the other way is a change too, said with when it starts and is charged. What a
+/// change waiting for the renewal comes to isn't offered again, and what it has now is the way back.
+#[gpui::test]
+fn only_the_billing_of_a_plan_can_be_changed(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rented = |pending: (Option<&'static str>, Option<&'static str>)| {
+        let sandbox = Sandbox::new("ci-runner", "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z").changing(pending.0, pending.1);
+        Cloud { sold_out: Some("pro"), ..Cloud::signed_in(vec![sandbox], Licence::Included) }
+    };
+    stand_in.cloud(rented((None, None)));
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans:sub_ci-runner", cx);
+    assert!(shown(cx, "plans-current-pro") && !shown(cx, "plans-sold-out"));
+    let starts = "plans-summary-With yearly billing, the change starts when it renews on 14 January 2027. You’re charged then, not now.";
+    assert!(!shown(cx, starts));
+    click(cx, "plans-yearly");
+    assert!(shown(cx, starts) && shown(cx, "plans-switch-pro-Switch to Yearly") && !shown(cx, "plans-current-pro") && !shown(cx, "plans-sold-out"));
+    click(cx, "plans-switch-pro");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.changed, now.rebilled), (vec![("sub_ci-runner".to_owned(), "pro".to_owned())], vec!["yearly".to_owned()]));
+
+    // Waiting for the renewal: a smaller size, or the other billing.
+    let read = |cx: &mut VisualTestContext, cloud| {
+        stand_in.cloud(cloud);
+        show(&workspace, "plans:sub_ci-runner", cx);
+        show(&workspace, "plans:sub_ci-runner", cx);
+    };
+    read(cx, rented((Some("starter"), None)));
+    assert!(shown(cx, "plans-current-starter") && shown(cx, "plans-switch-pro-Keep Medium") && shown(cx, "plans-switch-max"));
+    read(cx, rented((None, Some("yearly"))));
+    assert!(shown(cx, "plans-switch-pro-Keep Medium"));
+    click(cx, "plans-yearly");
+    assert!(shown(cx, "plans-current-pro"));
+
+    // Billed yearly since the account was read last: its own plan isn't offered back as a change.
+    let yearly = Sandbox::new("ci-runner", "pro", "yearly", "ready", "2027-12-14T00:00:00.000Z");
+    stand_in.cloud(Cloud::signed_in(vec![yearly], Licence::Included));
+    show(&workspace, "plans:sub_ci-runner", cx);
+    assert!(shown(cx, "plans-current-pro") && !shown(cx, "plans-switch-pro"));
+}
+
 /// The waitlist keeps one size, the last asked for: only that one says so, and the other can be
 /// asked for again.
 #[gpui::test]

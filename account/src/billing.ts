@@ -27,16 +27,16 @@ import { notifyWaitlist } from "./waitlist.ts";
 
 type Kind = Product["kind"];
 
-/** What follows a change, done once its transaction has committed. */
+/**
+ * What follows a change, done once its transaction has committed. A crash in between loses it, so only
+ * what a later round finds out by itself is one: mail is written down in the transaction (post).
+ */
 type Effect =
-  | { kind: "payment_failed"; accountId: string; plan: PlanId | null }
-  | { kind: "plan_ended"; accountId: string; plan: PlanId | null }
+  | { kind: "payment_link"; accountId: string; plan: PlanId | null; key: string }
   | { kind: "stop_licence_renewal"; subscriptionId: string }
   | { kind: "room_freed" }
-  | { kind: "late_sale"; subscriptionId: string; made: boolean }
-  | { kind: "unmatched_sale"; subscriptionId: string; cancel: boolean; first: boolean }
-  | { kind: "underbilled"; subscriptionId: string; billed: number; running: number; first: boolean }
-  | { kind: "dispute"; subscriptionId: string };
+  | { kind: "end_unmatched"; subscriptionId: string }
+  | { kind: "end_disputed"; subscriptionId: string; again?: boolean };
 
 // ---------------------------------------------------------------------------------------------
 // Checkouts
@@ -352,7 +352,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         const closed = !salesOpen(deps, "rentals", checkout.account_id);
         if (closed && (hold?.offered_in == null || hold.offered_in !== promisedMode(deps))) {
           if (newlyPaid) {
-            effects.push({ kind: "late_sale", subscriptionId: sub.id, made: false });
+            alertLateSale(deps, sub.id, false);
           }
           return;
         }
@@ -360,7 +360,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
         // (None: what it was to bring back is gone, which the owner hears of below.)
-        if (closed && sandboxes.length) effects.push({ kind: "late_sale", subscriptionId: sub.id, made: true });
+        if (closed && sandboxes.length) alertLateSale(deps, sub.id, true);
       }
       // A sold hold can lose its sandbox to a later subscription, or be paid
       // too late to restore its disk. A renewal after erasure has the same problem.
@@ -370,16 +370,27 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         const renewing = renewingSandboxes(deps, sub.id).length;
         const billed = sub.units ?? known?.units ?? hold.quantity;
         const first = newlyPaid || hold.state !== "sold";
-        if (renewing > billed) effects.push({ kind: "underbilled", subscriptionId: sub.id, billed, running: renewing, first });
+        if (renewing > billed) {
+          raiseAlert(deps, "refund_failed", "A subscription bills fewer sandboxes than it has",
+            `Subscription ${sub.id} bills ${billed}, and ${renewing} sandboxes run on it. They all keep running. Set its quantity to ${renewing} in Creem before it renews.`,
+            first ? 0 : HOUR);
+        }
         if (renewing >= billed) return;
-        if (first || !live) effects.push({ kind: "unmatched_sale", subscriptionId: sub.id, cancel: !live, first });
+        if (!first && live) return;
+        // No rental owns these charges. Earlier periods may have run under a
+        // different hold, so a whole-payment refund needs the owner's review.
+        raiseAlert(deps, "refund_failed", "A subscription no longer covers all its sandboxes",
+          `Check subscription ${sub.id} in Creem and refund any payments for service the buyer did not receive. ` +
+          (live ? "Other sandboxes still use this plan. Adjust its quantity before renewal."
+            : "No sandbox remains on this plan. Kuvo is requesting immediate cancellation. Check that it ends."), first ? 0 : HOUR);
+        if (!live) effects.push({ kind: "end_unmatched", subscriptionId: sub.id });
       };
       if (!sandboxes.length) {
         checkCoverage();
         return;
       }
       let freed = false;
-      let ended = false;
+      let ended: string | null = null;
       for (const sandbox of sandboxes) {
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE id = ?1 AND subscription_id IS NULL", sandbox.id, sub.id);
         // One cancelled by itself keeps its plan to its own end, and isn't part of what the others renew.
@@ -399,7 +410,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         } else if (!goesOn && sandbox.state === "live") {
           endSandbox(deps, sandbox.id, "plan_ended");
           freed = true;
-          ended = true;
+          ended ??= sandbox.id;
         }
         if (goesOn && sub.periodEnd !== null && sub.periodEnd > now) {
           deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at>?",
@@ -414,9 +425,9 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       }
       // Said once for the subscription, however many sandboxes it bills.
       if (freed) effects.push({ kind: "room_freed" });
-      if (ended) effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan });
+      if (ended !== null) tellSandboxEnded(deps, checkout.account_id, ended, plan!);
     } else if (wasRunning && !isRunning && !licenceStatus(deps, checkout.account_id).active) {
-      effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan: null });
+      post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, checkout.account_id).email, null), { tells: { of: "licence_ended", account: checkout.account_id } });
     }
 
     // Two checkouts were open and both got paid: this one is ended and refunded, once Creem says that the
@@ -450,7 +461,12 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
     }
 
     if (sub.status === "past_due" && known?.status !== "past_due") {
-      effects.push({ kind: "payment_failed", accountId: checkout.account_id, plan });
+      // Its link to the card is asked of Creem after; it waits for that a moment, and goes without it if it doesn't come.
+      const account = accountRow(deps, checkout.account_id);
+      const key = randomId("payment-failed");
+      const link = account.creem_customer_id !== null;
+      post(deps, key, paymentFailedMail(account.email, plan, null), { tells: { of: "payment_failed", subscription: sub.id }, after: link ? LINK_WAIT : 0 });
+      if (link) effects.push({ kind: "payment_link", accountId: checkout.account_id, plan, key });
     }
   });
   return effects;
@@ -493,6 +509,21 @@ function applyPlan(deps: Deps, sandbox: SandboxRow, product: Product, sub: Creem
   return sandbox.plan;
 }
 
+/** How long a mail about a failed payment waits for its link: longer than asking Creem for it takes. */
+const LINK_WAIT = MINUTE;
+
+function alertLateSale(deps: Deps, subscriptionId: string, made: boolean): void {
+  raiseAlert(deps, "refund_failed", "A sandbox payment arrived while paid rentals were off",
+    made
+      ? `Subscription ${subscriptionId} is active. Its checkout was opened while paid rentals were on, so its sandbox is made. If it can't run now, cancel the subscription and refund the payment in Creem.`
+      : `Subscription ${subscriptionId} is active. Kuvo will check it again when paid rentals reopen. If sales will stay closed, cancel the subscription and refund the payment in Creem.`, 0);
+}
+
+/** With rentals on, the rental's expiry clock owns its mails (also where Creem's event is missed). */
+function tellSandboxEnded(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): void {
+  if (!deps.providers.enabled()) post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, accountId).email, plan), { tells: { of: "sandbox_ended", sandbox: sandboxId } });
+}
+
 async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
   for (const effect of effects) {
     try {
@@ -500,49 +531,29 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
         case "stop_licence_renewal":
           await stopLicenceRenewal(deps, effect.subscriptionId);
           break;
-        case "unmatched_sale":
-          // No rental owns these charges. Earlier periods may have run under a
-          // different hold, so a whole-payment refund needs the owner's review.
-          await raiseAlert(deps, "refund_failed", "A subscription no longer covers all its sandboxes",
-            `Check subscription ${effect.subscriptionId} in Creem and refund any payments for service the buyer did not receive. ` +
-            (effect.cancel ? "No sandbox remains on this plan. Kuvo is requesting immediate cancellation. Check that it ends."
-              : "Other sandboxes still use this plan. Adjust its quantity before renewal."), effect.first ? 0 : HOUR);
-          if (effect.cancel) {
-            await endSubscriptionNow(deps, effect.subscriptionId).catch(() =>
-              console.error(`Cancellation of unmatched subscription ${effect.subscriptionId} unconfirmed. Will recheck.`));
-          }
-          break;
-        case "underbilled":
-          await raiseAlert(deps, "refund_failed", "A subscription bills fewer sandboxes than it has",
-            `Subscription ${effect.subscriptionId} bills ${effect.billed}, and ${effect.running} sandboxes run on it. They all keep running. Set its quantity to ${effect.running} in Creem before it renews.`,
-            effect.first ? 0 : HOUR);
-          break;
-        case "late_sale":
-          await raiseAlert(deps, "refund_failed", "A sandbox payment arrived while paid rentals were off",
-            effect.made
-              ? `Subscription ${effect.subscriptionId} is active. Its checkout was opened while paid rentals were on, so its sandbox is made. If it can't run now, cancel the subscription and refund the payment in Creem.`
-              : `Subscription ${effect.subscriptionId} is active. Kuvo will check it again when paid rentals reopen. If sales will stay closed, cancel the subscription and refund the payment in Creem.`, 0);
+        case "end_unmatched":
+          await endSubscriptionNow(deps, effect.subscriptionId).catch(() =>
+            console.error(`Cancellation of unmatched subscription ${effect.subscriptionId} unconfirmed. Will recheck.`));
           break;
         case "room_freed":
           notifyWaitlist(deps);
           break;
-        case "payment_failed": {
+        case "payment_link": {
           const account = accountRow(deps, effect.accountId);
-          const link = account.creem_customer_id ? await deps.creem.portalLink(account.creem_customer_id).catch(() => null) : null;
-          post(deps, randomId("payment-failed"), paymentFailedMail(account.email, effect.plan, link));
+          const link = await deps.creem.portalLink(account.creem_customer_id!).catch(() => null);
+          // (Not once it was asked to go out: Resend knows it by its key, with the words it had.)
+          deps.db.run("UPDATE outbox SET mail = ?2, next_at = ?3 WHERE key = ?1 AND tries = 0", effect.key, JSON.stringify(paymentFailedMail(account.email, effect.plan, link)), deps.clock.now());
           break;
         }
-        case "plan_ended":
-          // With rentals on, the rental's expiry clock owns its export notices (including a missed
-          // Creem event). The licence and the service without rentals are unchanged.
-          if (!deps.providers.enabled() || effect.plan === null) post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, effect.accountId).email, effect.plan));
-          break;
-        case "dispute":
+        case "end_disputed":
           // Stop the billing too: a blocked account isn't charged again.
-          await readBack(deps, effect.subscriptionId, () => deps.creem.cancel(effect.subscriptionId, "immediate")).catch((error) =>
-            console.error(`cancelling disputed subscription ${effect.subscriptionId} failed`, error),
-          );
-          await afterDispute(deps);
+          await endSubscriptionNow(deps, effect.subscriptionId).catch((error) => {
+            console.error(`cancelling disputed subscription ${effect.subscriptionId} failed; it's tried again within the hour`, error);
+            if (effect.again) {
+              raiseAlert(deps, "refund_failed", "A disputed subscription can't be cancelled",
+                `Subscription ${effect.subscriptionId} was charged back and still runs at Creem, so it may charge its buyer again. Cancel it in Creem. Kuvo goes on trying every hour.`, DAY, [`disputed:${effect.subscriptionId}`]);
+            }
+          });
           break;
       }
     } catch (error) {
@@ -579,7 +590,8 @@ function applyDispute(deps: Deps, disputeId: string, subscriptionId: string): Ef
       now,
     );
     deps.db.run("UPDATE accounts SET blocked_at = ?2, blocked_reason = 'chargeback' WHERE id = ?1 AND blocked_at IS NULL", sub.account_id, now);
-    const effects: Effect[] = [{ kind: "dispute", subscriptionId }];
+    afterDispute(deps);
+    const effects: Effect[] = [{ kind: "end_disputed", subscriptionId }];
     let freed = false;
     for (const sandbox of deps.db.all<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", subscriptionId)) {
       if (!endSandbox(deps, sandbox.id, "chargeback")) {
@@ -698,13 +710,40 @@ async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: () => Pro
   }
 }
 
-/** Whether a licence of this one's account, other than those paid for twice, goes on: as Creem has it now. */
-export async function anotherLicenceGoesOn(deps: Deps, subscriptionId: string): Promise<boolean> {
-  const others = () => deps.db.all<{ id: string }>(
-    `SELECT o.id FROM subscriptions s JOIN subscriptions o ON o.account_id = s.account_id AND o.kind = 'licence' AND o.grant_id IS NULL AND o.status = 'active'
-     WHERE s.id = ?1 AND o.id NOT IN (SELECT subscription_id FROM doubled_licences) ORDER BY o.created_at, o.rowid`, subscriptionId);
-  for (const { id } of others()) await readBack(deps, id, () => deps.creem.subscription(id));
-  return others().length > 0;
+/**
+ * Of a licence that came in while its account had one (`id`, `since`) and that other, the one to undo: the
+ * one paid for last, by Creem's payments (words of them may come in any order), or the one its buyer has set to
+ * cancel meanwhile. Null: the other is over, so none was paid for twice. Throws while it can't be told.
+ */
+export async function licenceToUndo(deps: Deps, id: string, since: number): Promise<string | null> {
+  const running = () => deps.db.all<{ id: string; ending: number }>(
+    `SELECT o.id, o.status = 'scheduled_cancel' AND o.licence_reactivated = 0 AS ending FROM subscriptions s
+     JOIN subscriptions o ON o.account_id = s.account_id AND o.kind = 'licence' AND o.grant_id IS NULL AND (o.status = 'active' OR (o.status = 'scheduled_cancel' AND o.period_end > ?2))
+     WHERE s.id = ?1 AND (o.id = ?1 OR o.id NOT IN (SELECT subscription_id FROM doubled_licences)) ORDER BY o.created_at, o.rowid`, id, deps.clock.now());
+  const paidAt = new Map<string, number>();
+  for (const one of new Set([id, ...running().map((row) => row.id)])) {
+    let customer = "";
+    await readBack(deps, one, async () => {
+      const sub = await deps.creem.subscription(one);
+      customer = sub.customerId;
+      return sub;
+    });
+    const times = (await deps.creem.payments(customer)).filter((payment) => payment.subscriptionId === one && payment.amountPaid > 0)
+      .map((payment) => payment.createdAt ?? payment.periodStart).filter((at) => at !== null);
+    if (times.length) paidAt.set(one, Math.min(...times));
+  }
+  const left = running();
+  const [it, other] = [left.find((one) => one.id === id), left.find((one) => one.id !== id)];
+  if (!other) return null;
+  if (!it) return id;
+  if (it.ending !== other.ending) return it.ending ? id : other.id;
+  const [mine, theirs] = [paidAt.get(id), paidAt.get(other.id)];
+  if (mine !== undefined && theirs !== undefined) return mine < theirs ? other.id : id;
+  if (deps.clock.now() - since >= DAY) {
+    raiseAlert(deps, "refund_failed", "An account has two work licences, and it isn't known which to refund",
+      `Subscriptions ${other.id} and ${id} both run, and Creem hasn't listed a payment for each of them for a day. Look at both in Creem. If both were paid for, cancel the later one and refund it. Neither was changed.`, DAY, [`licences:${id}`]);
+  }
+  throw new Error("Creem doesn't list both payments yet");
 }
 
 /**
@@ -754,6 +793,8 @@ interface Change {
   extra_units: number;
   sandbox_id: string | null;
   units_to: number | null;
+  /** Until when that sandbox runs then: what was paid for when its owner asked. */
+  ends_at: number | null;
 }
 
 /** How long after an answer was lost Creem may still be at it. */
@@ -766,9 +807,9 @@ function changeOf(deps: Deps, subscriptionId: string): Change | undefined {
 function noteChange(deps: Deps, change: Change): void {
   const now = deps.clock.now();
   deps.db.run(
-    `INSERT INTO subscription_changes (subscription_id, product_from, product_via, product_to, extra_units, sandbox_id, units_to, created_at, retry_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)`,
-    change.subscription_id, change.product_from, change.product_via, change.product_to, change.extra_units, change.sandbox_id, change.units_to, now,
+    `INSERT INTO subscription_changes (subscription_id, product_from, product_via, product_to, extra_units, sandbox_id, units_to, ends_at, created_at, retry_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)`,
+    change.subscription_id, change.product_from, change.product_via, change.product_to, change.extra_units, change.sandbox_id, change.units_to, change.ends_at, now,
   );
 }
 
@@ -776,11 +817,14 @@ function happened(change: Change, sub: CreemSubscription): boolean {
   return change.product_to !== null ? sub.productId === change.product_to : sub.units === change.units_to;
 }
 
-/** It's known how a change ended: a sandbox cancelled by itself now runs to the end of what's paid, and nothing is held for it. */
+/**
+ * It's known how a change ended: a sandbox cancelled by itself now runs to the end it was promised, and
+ * nothing is held for it. (Found out later, the subscription may be in a period the others alone renewed.)
+ */
 function endChange(deps: Deps, change: Change, sub: CreemSubscription): void {
   if (change.sandbox_id !== null && happened(change, sub)) {
     deps.db.run("UPDATE sandboxes SET ends_at = ?2, pending_plan = NULL, pending_billing = NULL, pending_from = NULL, units = ?3 WHERE id = ?1 AND state = 'live'",
-      change.sandbox_id, sub.periodEnd ?? deps.clock.now(), PLANS[deps.db.get<{ plan: PlanId }>("SELECT plan FROM sandboxes WHERE id = ?1", change.sandbox_id)!.plan].units);
+      change.sandbox_id, change.ends_at ?? sub.periodEnd ?? deps.clock.now(), PLANS[deps.db.get<{ plan: PlanId }>("SELECT plan FROM sandboxes WHERE id = ?1", change.sandbox_id)!.plan].units);
   }
   deps.db.run("DELETE FROM subscription_changes WHERE subscription_id = ?1", change.subscription_id);
 }
@@ -831,8 +875,13 @@ async function makeChange(deps: Deps, change: Change, apply: Apply, ask: () => P
   // (Creem took it: that stands, also where its answer leaves out how many it bills now.)
   const now = change.units_to === null ? answer : { ...answer, units: change.units_to };
   deps.db.transaction(() => {
+    // Renewed between the last look and this answer: that period was charged with this sandbox in it.
+    if (change.ends_at !== null && now.periodEnd !== null && now.periodEnd > change.ends_at) {
+      deps.db.run("UPDATE subscription_changes SET ends_at = ?2 WHERE subscription_id = ?1", id, now.periodEnd);
+    }
     apply(now);
-    endChange(deps, change, now);
+    const left = changeOf(deps, id);
+    if (left) endChange(deps, left, now);
   });
 }
 
@@ -846,7 +895,7 @@ async function settleChanges(deps: Deps, limit: number): Promise<void> {
       deps.db.run("UPDATE subscription_changes SET retry_at = ?2 WHERE subscription_id = ?1", id, now + LOST_WAIT);
       console.error(`how a change of subscription ${id} ended couldn't be read`, error);
       if (deps.db.get("SELECT 1 FROM subscription_changes WHERE subscription_id = ?1 AND created_at <= ?2", id, now - HOUR)) {
-        await raiseAlert(deps, "refund_failed", "A plan change couldn't be put right",
+        raiseAlert(deps, "refund_failed", "A plan change couldn't be put right",
           `Subscription ${id}: a change of its plan was cut off, and Creem hasn't let Kuvo finish it or put it back for over an hour. Its buyer can't change its plan meanwhile. Check in Creem that it bills the plan its sandboxes show; Kuvo keeps trying.`, DAY, [id]);
       }
     }
@@ -1071,7 +1120,7 @@ export async function cancelSandbox(deps: Deps, who: Signedin, id: string, sandb
     const { itemId, periodEnd } = await callCreem(deps, who, () => deps.creem.subscription(id));
     // (Its renewal is being charged, for all of them: what's paid for, and so until when it runs, isn't known.)
     if (itemId === null || periodEnd === null || periodEnd <= deps.clock.now()) throw new ApiError("payments_unavailable");
-    const change: Change = { subscription_id: id, product_from: row.product_id, product_via: null, product_to: null, extra_units: 0, sandbox_id: sandboxId, units_to: units };
+    const change: Change = { subscription_id: id, product_from: row.product_id, product_via: null, product_to: null, extra_units: 0, sandbox_id: sandboxId, units_to: units, ends_at: periodEnd };
     noteChange(deps, change);
     await makeChange(deps, change, apply, () => callCreem(deps, who, () => deps.creem.setUnits(id, itemId, units)));
   });
@@ -1080,15 +1129,16 @@ export async function cancelSandbox(deps: Deps, who: Signedin, id: string, sandb
 
 /** Every minute: a sandbox cancelled by itself ends when what was paid for it does. */
 export async function endCancelledSandboxes(deps: Deps): Promise<void> {
-  const effects: Effect[] = [];
-  deps.db.transaction(() => {
-    for (const row of deps.db.all<{ id: string; account_id: string; plan: PlanId }>(
-      "SELECT id, account_id, plan FROM sandboxes WHERE state = 'live' AND ends_at <= ?1", deps.clock.now())) {
+  const ended = deps.db.transaction(() => {
+    const rows = deps.db.all<{ id: string; account_id: string; plan: PlanId }>(
+      "SELECT id, account_id, plan FROM sandboxes WHERE state = 'live' AND ends_at <= ?1", deps.clock.now());
+    for (const row of rows) {
       endSandbox(deps, row.id, "plan_ended");
-      effects.push({ kind: "plan_ended", accountId: row.account_id, plan: row.plan });
+      tellSandboxEnded(deps, row.account_id, row.id, row.plan);
     }
+    return rows.length;
   });
-  if (effects.length) await runEffects(deps, [{ kind: "room_freed" }, ...effects]);
+  if (ended) await runEffects(deps, [{ kind: "room_freed" }]);
 }
 
 /**
@@ -1128,7 +1178,7 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
       const { extra, refusal } = target.kind === "sandbox" ? upgradeRoom(deps, who.accountId, id, target.plan) : { extra: 0, refusal: null as ErrorCode | null };
       if (refusal) throw new ApiError(refusal);
       const change: Change = { subscription_id: id, product_from: row.product_id, product_via: running === row.product_id ? null : running, product_to: targetId,
-        extra_units: extra, sandbox_id: null, units_to: null };
+        extra_units: extra, sandbox_id: null, units_to: null, ends_at: null };
       noteChange(deps, change);
       return change;
     });
@@ -1237,6 +1287,11 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
     "SELECT subscription_id FROM pending_licence_cancellations ORDER BY rowid LIMIT ?", limit,
   );
   await runEffects(deps, pending.map(row => ({ kind: "stop_licence_renewal", subscriptionId: row.subscription_id })));
+  // (A disputed one that couldn't be ended when its dispute came.)
+  const disputed = deps.db.all<{ id: string }>(
+    `SELECT id FROM subscriptions WHERE status <> 'canceled' AND checked_at < ?1 AND id IN (SELECT subscription_id FROM disputes) LIMIT ?2`, now - HOUR, limit);
+  for (const { id } of disputed) deps.db.run("UPDATE subscriptions SET checked_at = ?2 WHERE id = ?1", id, now);
+  await runEffects(deps, disputed.map(({ id }) => ({ kind: "end_disputed", subscriptionId: id, again: true })));
   const due = deps.db.all<{ id: string }>(
     `SELECT s.id FROM subscriptions s
      WHERE s.grant_id IS NULL AND s.status <> 'canceled' AND (

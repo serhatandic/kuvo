@@ -566,7 +566,7 @@ export class Rentals {
         if (row.erase_hold_mailed === 0) {
           const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
           if (account) this.deps.db.transaction(() => {
-            post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD));
+            post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD), { tells: { of: "rental_ended", sandbox: id, ended, held: true } });
             this.update(id, "erase_hold_mailed=1");
           });
         }
@@ -580,7 +580,7 @@ export class Rentals {
         // (Worth having only while there's something left to export.)
         if (account) this.deps.db.transaction(() => {
           post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
-            { within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
+            { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
           this.update(id, "reminder_day=?", day);
         });
         row = this.row(id);
