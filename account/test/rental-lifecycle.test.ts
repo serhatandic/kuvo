@@ -246,7 +246,7 @@ it("an immediate upgrade resizes the same disk on the first wake after an extern
   assert.deepEqual([up.plan, up.pendingPlan], ["pro", null]);
   assert.equal(r.machine.type, "small");
   assert.deepEqual(wakes(), []);
-  assert.equal(creem().upgrades()[0].behavior, "proration-charge-immediately");
+  assert.equal(creem().upgrades()[0]!.behavior, "proration-charge-immediately");
   await sleepOutside();
   await wake();
   assert.deepEqual(wakes(), ["default"]);
