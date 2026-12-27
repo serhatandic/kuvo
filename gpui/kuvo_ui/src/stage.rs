@@ -218,7 +218,7 @@ mod tests {
             let of = |words: &str, room: f32| f32::from(even_width(words, size, px(room), cx));
             // As wide as they are they need one line: there's nothing to do.
             assert_eq!(of(words, 2_000.), 2_000.);
-            let whole = (1..2_000).map(|room| room as f32).find(|room| of(words, *room) == *room && of(words, *room + 1.) == *room + 1. && of(words, *room + 40.) == *room + 40.).unwrap();
+            let whole = (1..2_000).rev().map(|room| room as f32).find(|room| of(words, *room) < *room).unwrap() + 1.;
             // A little less, and there are two: about half of it each, not all but a word and that word.
             let two = of(words, whole - 6.);
             assert!(two > whole * 0.45 && two < whole * 0.65, "{two} of {whole}");
