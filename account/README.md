@@ -192,7 +192,8 @@ Installed boxes read these answers and drop fields they don't know, so add field
   is asked: after a lost answer or a restart the subscription is read back, and what Creem has decides
   whether it's done, whether the plan waiting before it is put back, and whether its units are let go.
   One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
-  (`sandboxes.ends_at`); if Creem bills fewer than still run, the owner is alerted. A subscription
+  (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
+  renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
   cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job reads back
   any subscription whose period ended an hour ago without word. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
@@ -203,11 +204,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   and checks again after an hour if needed. The owner reviews the charge and refunds any
   unused payment manually. If other sandboxes remain, the owner reviews the quantity too.
 - **One licence each** (`src/billing.ts`, `src/refunds.ts`): a licence checkout still open is given out
-  again instead of a second one. If two are paid all the same, Creem is asked whether the first still
-  goes on; if so, the later one is cancelled within a minute and refunded in full (`doubled_licences`), and its
-  buyer is told by mail; it follows the rules for refunds below. If the first is over, the later one is kept.
+  again instead of a second one. If two are paid all the same, Creem is asked whether both go on and when each
+  was paid (word of them comes in any order): the one paid last is cancelled within minutes and refunded in full
+  (`doubled_licences`), or the one its buyer has set to cancel by then, and its buyer is told by mail once it has ended; it follows the rules for refunds below.
+  If only one goes on, it's kept.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
-  (it never comes back) and cancels its billing.
+  (it never comes back) and cancels its billing, tried again every hour until Creem confirms it, with an alert each day it doesn't.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
   there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes two
   refunds itself: a paid sandbox that can't be made (below, `src/refunds.ts`) and a second work licence.
@@ -285,7 +287,8 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
   tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
   slow Resend holds up neither payments nor sandboxes and a crash loses none. Resend's idempotency key
-  keeps one asked again from arriving twice.
+  keeps one asked again from arriving twice. What a mail says is looked at again just before it goes
+  (`about`): nobody who renewed or paid while it waited is told that their sandbox or licence stopped.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
   join's answer token says whose answers they are, so they need no second human check; only a join

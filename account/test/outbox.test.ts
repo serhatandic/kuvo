@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { mainComputerHeldMail, ResendMailer } from "../src/mail.ts";
 import { FakeResend } from "./fake-resend.ts";
-import { buy, call, clock, creem, DAY, db, deliver, deps, hold, HOUR, mail, MINUTE, minuteJob, overview, post, restart, sendPost, setCapacity, signIn, useService } from "./http.ts";
+import { buy, call, clock, creem, DAY, db, deliver, deps, hold, HOUR, mail, MINUTE, minuteJob, overview, pay, post, registerMachine, restart, sendPost, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -103,6 +103,83 @@ it("a mail about a plan is tried again for days, then given up", async () => {
   clock.advance(DAY);
   await sendPost();
   assert.equal(waiting(), 0);
+});
+
+it("the service stops right after a failed payment is written down: its buyer still hears of it, once, with the link if Creem gives one", async () => {
+  await setCapacity(2);
+  const failed = () => mail.sent.filter((m) => m.subject.startsWith("Payment failed"));
+  const linked = await buy(await signIn("linked@example.com"), "starter");
+  await deliver(creem().setStatus(linked.subscriptionId, "past_due"));
+  await sendPost();
+  assert.match(failed()[0]!.text, /creem\.io\/portal/);
+  // Creem is being asked for the link when it stops.
+  const { subscriptionId } = await buy(await signIn("stopped@example.com"), "starter");
+  let reached!: () => void;
+  const asked = new Promise<void>((resolve) => { reached = resolve; });
+  deps().creem.portalLink = () => { reached(); return new Promise(() => {}); };
+  const event = creem().setStatus(subscriptionId, "past_due");
+  void deliver(event).catch(() => {});
+  await asked;
+  await restart();
+  assert.equal((await deliver(event)).status, 200);
+  clock.advance(2 * MINUTE);
+  await minuteJob();
+  await sendPost();
+  assert.deepEqual(failed().map((m) => m.to), ["linked@example.com", "stopped@example.com"]);
+});
+
+it("a mail that waited isn't sent once it's no longer so: paid again, or back on a plan", async () => {
+  await setCapacity(3);
+  const { subscriptionId: paid } = await buy(await signIn("paid@example.com"), "starter");
+  const licence = await signIn("licence@example.com");
+  const bought = await call("POST", "/v1/licence/checkout", { token: licence, body: { billing: "monthly" } });
+  const old = await pay(bought.json.checkoutUrl);
+  post.held = true;
+  await deliver(creem().setStatus(paid, "past_due"));
+  await deliver(creem().setStatus(old, "canceled"));
+  assert.equal(waiting(), 2);
+  await deliver(creem().setStatus(paid, "active"));
+  await pay((await call("POST", "/v1/licence/checkout", { token: licence, body: { billing: "yearly" } })).json.checkoutUrl);
+  mail.sent = [];
+  post.held = false;
+  clock.advance(2 * MINUTE);
+  await sendPost();
+  assert.deepEqual([mail.sent.map((m) => m.subject), waiting()], [[], 0]);
+});
+
+it("a payment that failed, went through and failed again while mail waited is told of once", async () => {
+  await setCapacity(2);
+  const { subscriptionId } = await buy(await signIn("again@example.com"), "starter");
+  post.held = true;
+  for (const status of ["past_due", "active", "past_due"] as const) await deliver(creem().setStatus(subscriptionId, status));
+  mail.sent = [];
+  post.held = false;
+  clock.advance(2 * MINUTE);
+  await sendPost();
+  assert.deepEqual(mail.sent.map((m) => m.to), ["again@example.com"]);
+});
+
+it("the mail that a sandbox stopped isn't sent once its plan was renewed, and is while it's stopped", async () => {
+  await setCapacity(3);
+  const ends = async (email: string) => {
+    const token = await signIn(email);
+    const { subscriptionId, sandboxId } = await buy(token, "starter");
+    await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "set_abcdefghijklmnopqrstuv" } });
+    await minuteJob();
+    await registerMachine(sandboxId);
+    return subscriptionId;
+  };
+  const [renews, stays] = [await ends("renews@example.com"), await ends("stays@example.com")];
+  post.held = true;
+  clock.at = creem().sub(stays).periodEnd + MINUTE;
+  await minuteJob();
+  await minuteJob();
+  assert.equal(waiting(), 2);
+  await deliver(creem().renew(renews));
+  mail.sent = [];
+  post.held = false;
+  await sendPost();
+  assert.deepEqual([mail.sent.map((m) => m.to), waiting()], [["stays@example.com"], 0]);
 });
 
 it("the mail about an ended sandbox that's still the main computer sends nobody to a Mac", () => {

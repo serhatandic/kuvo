@@ -91,7 +91,7 @@ export async function pauseProvider(deps: Deps, provider: string, kind: Exclude<
   const text = [`New sandboxes are no longer sold at ${provider} (${kind}): ${reason}`.replace(/\.?$/, "."),
     cause ? "It ends by itself once its cause has passed." : `Only you end it: fix the cause, then end ${provider}'s pause on the overview.`,
     "Sandboxes already sold keep running."].join("\n\n");
-  await raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? (opened ? HOUR : DAY) : 0, cause ? [`${provider}:${kind}:${cause}`] : []);
+  raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? (opened ? HOUR : DAY) : 0, cause ? [`${provider}:${kind}:${cause}`] : []);
   return opened;
 }
 
@@ -216,7 +216,7 @@ async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[])
   const felt = scope.find((alarm) => !alarm.checksOnly);
   const mailed = felt !== undefined || selling || deps.db.get(
     "SELECT 1 FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE s.state = 'live' AND h.provider = ?", provider) !== undefined;
-  await raiseAlert(deps, "provider_scope", (felt ?? scope[0]!).summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause}`), mailed);
+  raiseAlert(deps, "provider_scope", (felt ?? scope[0]!).summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause}`), mailed);
   return true;
 }
 

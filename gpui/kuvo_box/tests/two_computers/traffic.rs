@@ -9,7 +9,7 @@ use std::sync::{
 
 /// Count topic data separately from the line heartbeat, device probes and
 /// other traffic sharing the paired connection. Leave every byte in place.
-struct CountLine(Arc<dyn Transport>, Arc<AtomicU64>);
+struct CountLine(Arc<dyn Transport>, Arc<AtomicU64>, Option<std::sync::mpsc::Sender<Closer>>);
 struct Bytes {
     inner: Box<dyn std::io::BufRead + Send>,
     pending: Vec<u8>,
@@ -37,7 +37,18 @@ impl Transport for CountLine {
         self.0.send(request)
     }
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
-        let mut stream = self.0.open(request, hold)?;
+        let mut opening = request.clone();
+        if self.2.is_some() {
+            // Simulate an expired line. The same box still holds the page,
+            // but can't resume by replaying frames on the old line.
+            if let Some(at) = opening.path.find("&line=") {
+                opening.path.truncate(at);
+            }
+        }
+        let mut stream = self.0.open(&opening, hold)?;
+        if let Some(opened) = &self.2 {
+            let _ = opened.send(stream.closer.clone());
+        }
         stream.reader = Box::new(std::io::BufReader::new(Bytes {
             inner: stream.reader,
             pending: Vec::new(),
@@ -110,7 +121,9 @@ fn changing_one_title_in_a_bots_activity_sends_only_that_change_to_another_compu
                 .ok()
                 .filter(|page| page.finished.len() == count)
         });
-        let b = two.b_from_a();
+        let bytes = Arc::new(AtomicU64::default());
+        let (opened, lines) = std::sync::mpsc::channel();
+        let b = BoxClient::new(CountLine(two.b_from_a().transport(), bytes.clone(), Some(opened)));
         let feed = b.follow_session_background(&session);
         let read = |title: &str| {
             until("the app to show the work and the title", WITHIN, || {
@@ -139,6 +152,17 @@ fn changing_one_title_in_a_bots_activity_sends_only_that_change_to_another_compu
         assert_eq!(after.finished, expected.finished);
         eprintln!("Activity, one title in {count} rows: {sent} B");
         bills.push(sent);
+        bytes.store(0, Ordering::Relaxed);
+        lines.recv_timeout(WITHIN).unwrap().close();
+        let _new_line = lines.recv_timeout(WITHIN).expect("a new line");
+        let resumed = until("the revision with no changes", WITHIN, || {
+            let n = bytes.load(Ordering::Relaxed);
+            (n > 0).then_some(n)
+        });
+        eprintln!("Unchanged Activity on a new line, {count} rows: {resumed} B");
+        assert!(resumed < 500, "an unchanged page was sent");
+        on_b.rename_session(&id, "After the line dropped").unwrap();
+        read("After the line dropped");
     }
     assert!(
         bills[1] < 2500 && bills[1] < bills[0] + 1000,
@@ -176,7 +200,7 @@ fn a_minute_of_activity_with_four_agents_working_uses_only_the_heartbeat() {
             .then_some(())
     });
     let topic = Arc::new(AtomicU64::new(0));
-    let b = BoxClient::new(CountLine(two.b_from_a().transport(), topic.clone()));
+    let b = BoxClient::new(CountLine(two.b_from_a().transport(), topic.clone(), None));
     let feed = b.follow_session_background(&session);
     let next = || {
         until("the sixty rows", WITHIN, || {
@@ -235,4 +259,164 @@ fn a_minute_of_activity_with_four_agents_working_uses_only_the_heartbeat() {
     eprintln!("Activity on return, one title changed: {sent} B");
     assert!(sent < 4500);
     two.agents("B", "agents.go", json!(["finish"]));
+}
+
+fn prose(seed: usize, words: usize) -> String {
+    let mut at = seed as u64 * 7919 + 17;
+    (0..words).map(|_| {
+        at = at.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        format!("{:x} ", at >> 44)
+    }).collect::<String>()
+}
+
+fn tool(n: usize, finished: bool) -> serde_json::Value {
+    let call = format!("call_{n}");
+    if finished {
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": prose(9000 + n, 1300)}}]}})
+    } else {
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": call, "kind": "execute", "title": format!("run {n}"), "status": "in_progress", "rawInput": {"command": format!("run {n}")}}})
+    }
+}
+
+/// One word and then a command after a long passage. Starting the command must not send
+/// all the words that A has already drawn. Hold it there until A actually shows it running.
+#[test]
+fn starting_a_step_after_a_long_answer_only_sends_the_new_step() {
+    let two = TwoComputers::start();
+    let (app, on_b) = (two.app(), two.on_b());
+    let mut bills = Vec::new();
+    for count in [12, 120] {
+        let id = format!("ses_command{count}steps");
+        let mut history = Vec::new();
+        for n in 0..3 * count {
+            history.push(json!({"type": "user", "text": format!("Check part {n}.")}));
+            history.push(json!({"type": "assistant", "content": [
+                {"type": "text", "text": prose(n, 400)},
+                {"type": "tool", "id": format!("old_{n}"), "name": "bash", "state": {
+                    "status": "completed", "input": {"command": format!("part {n}")},
+                    "content": [{"type": "text", "text": prose(1000 + n, 1300)}]
+                }},
+            ]}));
+        }
+        two.agents("B", "agents.seed", json!([id, {"messages": history}]));
+        let mut script = Vec::new();
+        for n in 0..count {
+            script.extend([words(&prose(5000 + n, 400)), tool(n, false), tool(n, true)]);
+        }
+        let text = prose(50000, count * 30);
+        let step = format!("call_{count}");
+        let gate = |name: &str| json!({"until": format!("{id}-{name}")});
+        let go = |name: &str| two.agents("B", "agents.go", json!([format!("{id}-{name}")]));
+        script.extend([gate("passage"), words(&text), gate("word"), words("tail "), gate("step"), tool(count, false), gate("result"), tool(count, true), gate("end"), words("Done.")]);
+        two.agents("B", "agents.script", json!([id, script]));
+        until("the session on B", WITHIN, || app.where_is(&id).ok());
+        let has = |messages: &[Message], find: &dyn Fn(&Content) -> bool| messages.iter().any(|message| {
+            matches!(message, Message::Assistant(row) if row.content.iter().any(find))
+        });
+        let follow = app.follow_conversation(&id, FollowTiming::default());
+        let shown = |what: &str, find: &dyn Fn(&Content) -> bool| until(what, Duration::from_secs(120), || {
+            let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+            (!c.cached && has(&c.messages, find)).then_some(c)
+        });
+        shown("the history on A", &|part| matches!(part, Content::Tool { id, .. } if id.starts_with("old_")));
+        let start = two.carried("B");
+        on_b.send_draft(&id, &Draft::new(BoxClient::new_id(), &id), None).unwrap();
+        let previous = format!("call_{}", count - 1);
+        shown("the preceding commands on A", &|part| matches!(part, Content::Tool { id, state, .. } if id == &previous && state["status"] == "completed"));
+        eprintln!("prefix with {count} commands: {} B", two.carried("B") - start);
+        go("passage");
+        shown("the passage on A", &|part| matches!(part, Content::Text(s) if s == &text));
+        go("word");
+        let whole = format!("{text}tail ");
+        shown("the last word on A", &|part| matches!(part, Content::Text(s) if s == &whole));
+        let before = two.carried("B");
+        go("step");
+        let command = |status: &str| shown(status, &|part| matches!(part, Content::Tool { id, state, .. } if id == &step && state["status"] == status));
+        let running = command("running");
+        let sent = two.carried("B") - before;
+        assert!(has(&running.messages, &|part| matches!(part, Content::Text(s) if s == &whole)));
+        eprintln!("command after {count} steps and {} bytes of text: {sent} B", whole.len());
+        bills.push(sent);
+        let before = two.carried("B");
+        go("result");
+        let completed = command("completed");
+        let result = prose(9000 + count, 1300);
+        assert!(has(&completed.messages, &|part| matches!(part, Content::Tool { id, state, .. }
+            if id == &step && state["content"][0]["text"] == result)));
+        let cost = two.carried("B") - before;
+        eprintln!("result after {count} steps, {} new bytes: {cost} B", result.len());
+        assert!(cost < result.len() as u64 + 3000, "one result cost {cost} bytes");
+
+        let before = two.carried("B");
+        go("end");
+        until("the turn's final page", WITHIN, || {
+            let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+            (!c.running && matches!(c.messages.last(), Some(Message::Idle { .. }))).then_some(())
+        });
+        eprintln!("end of the turn with {count} commands: {} B", two.carried("B") - before);
+    }
+    assert!(bills[1] < 10_000 && bills[1] < bills[0] + 5_000, "starting one command sent {bills:?} bytes");
+}
+
+/// A running tool's state includes its output so far. The same five bytes added to it
+/// should cost about the same at either length, on both paths a transcript can take.
+#[test]
+fn a_running_commands_next_word_costs_only_what_it_added() {
+    let two = TwoComputers::start();
+    let (app, direct, on_b) = (two.app(), two.b_from_a(), two.on_b());
+    let mut bills = Vec::new();
+    for (path, client) in [("nearest", &app), ("direct", &direct)] {
+        for n in [500, 5000] {
+            let id = format!("ses_output{path}{n}words");
+            two.agents("B", "agents.seed", json!([id, {}]));
+            let start = prose(27, n);
+            let end = format!("{start}more ");
+            let output = |state: &str, text: &str| json!({"update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "call_0", "status": state,
+                "content": [{"type": "content", "content": {"type": "text", "text": text}}]
+            }});
+            let gate = |name: &str| json!({"until": format!("{id}-{name}")});
+            let go = |name: &str| two.agents("B", "agents.go", json!([format!("{id}-{name}")]));
+            two.agents("B", "agents.script", json!([id, [
+                tool(0, false), gate("output"), output("in_progress", &start),
+                gate("more"), output("in_progress", &end), gate("done"), output("completed", &end), gate("finish")
+            ]]));
+            until("B's session", WITHIN, || client.where_is(&id).ok());
+            let follow = client.follow_conversation(&id, FollowTiming::default());
+            let shown = |what: &str, status: &str, text: Option<&str>| until(what, WITHIN, || {
+                let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+                c.messages.iter().find_map(|message| {
+                    let Message::Assistant(row) = message else { return None };
+                    row.content.iter().find(|part| matches!(part, Content::Tool { id, state, .. }
+                        if id == "call_0" && state["status"] == status && text.is_none_or(|text| state["metadata"]["output"] == text))).cloned()
+                })
+            });
+            until("the session open on A", WITHIN, || match follow.updates().try_recv().ok()? {
+                ConversationUpdate::Conversation(c) if !c.cached => Some(()),
+                _ => None,
+            });
+            on_b.send_draft(&id, &Draft::new(BoxClient::new_id(), &id), None).unwrap();
+            let started = shown("command started", "running", None);
+            let page = || on_b.messages(&id, kuvo_box::messages::Where::Agents, 5).unwrap();
+            let includes = |tool| page().iter().any(|message| matches!(message, Message::Assistant(step) if step.content.contains(&tool)));
+            assert!(includes(started), "the command starts with its page's label");
+            go("output");
+            shown("the first output", "running", Some(&start));
+            let before = two.carried("B");
+            go("more");
+            shown("the new output", "running", Some(&end));
+            let sent = two.carried("B") - before;
+            eprintln!("output via {path}, five bytes after {} B: {sent} B", start.len());
+            bills.push(sent);
+            let before = two.carried("B");
+            go("done");
+            let done = shown("command finished", "completed", None);
+            let sent = two.carried("B") - before;
+            eprintln!("completion via {path} after {} B: {sent} B", end.len());
+            bills.push(sent);
+            assert!(includes(done), "the completed command agrees with the owner's page");
+            go("finish");
+        }
+    }
+    assert!(bills.iter().all(|&sent| sent < 2500), "next word and completion sent {bills:?} bytes");
 }

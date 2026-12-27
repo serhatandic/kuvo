@@ -610,8 +610,15 @@ fn set_topics(
     timing: LineTiming,
     mut serial: u64,
 ) -> u64 {
-    line.topics
-        .retain(|name, topic| watch.get(name) == Some(&topic.route));
+    line.topics.retain(|name, topic| {
+        let Some(next) = watch.get(name) else { return false };
+        // A resumed line already replays every missed frame. Updating the
+        // reader's starting revision must not also start a second stream.
+        next == &topic.route || (topic.page.is_some()
+            && next.split_once("&since=").is_some_and(|(route, _)| {
+                topic.route.split('&').next() == Some(route)
+            }))
+    });
     for (name, route) in watch {
         if line.topics.contains_key(&name) {
             continue;

@@ -3,7 +3,7 @@
 // refunded for a lower number, the next renewal bills it.)
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { admin, ADMIN_EMAIL, boat, call, clock, creem, DAY, db, deliver, freshIp, HOUR, mail, matches, MINUTE, minuteJob, overview, pay, registerMachine, setCapacity, signIn, useService } from "./http.ts";
+import { admin, ADMIN_EMAIL, boat, call, clock, creem, DAY, db, deliver, deps, freshIp, HOUR, mail, matches, MINUTE, minuteJob, overview, pay, registerMachine, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -166,6 +166,35 @@ it("a restart between Creem's yes and writing it down: the one cancelled still e
   creem().sub(id).units = 1;
   await minuteJob();
   assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => s.endsAt), [null, new Date(periodEnd).toISOString()]);
+});
+
+it("the answer is lost just before the renewal and found out after it: it ends when it was promised to, not a period later", async () => {
+  const { token, id, ids, periodEnd } = await batch("promised@example.com", 2);
+  clock.at = periodEnd - MINUTE;
+  creem().changeAnswers = ["lost"];
+  const client = deps().creem;
+  const read = client.subscription.bind(client);
+  let reads = 0;
+  client.subscription = async (...args) => { if (++reads > 1) throw new Error("no answer"); return read(...args); };
+  assert.equal((await cancel(token, id, ids[0]!)).status, 503);
+  client.subscription = read;
+  clock.at = periodEnd + 2 * MINUTE;
+  creem().renew(id);
+  await minuteJob();
+  await minuteJob();
+  const [sub] = await subscriptions(token);
+  assert.deepEqual(sub.sandboxes.map((s: any) => [s.state, s.endsAt]), [["ended", new Date(periodEnd).toISOString()], ["starting", null]]);
+});
+
+it("all of them renewed while it was being asked: it runs through the period it was paid for", async () => {
+  const { token, id, ids, periodEnd } = await batch("between@example.com", 2);
+  const client = deps().creem;
+  const real = client.setUnits.bind(client);
+  client.setUnits = async (...args) => { creem().renew(id); return real(...args); };
+  const answer = await cancel(token, id, ids[0]!);
+  client.setUnits = real;
+  assert.ok(creem().sub(id).periodEnd > periodEnd);
+  assert.equal(answer.json.sandboxes[0].endsAt, new Date(creem().sub(id).periodEnd).toISOString());
 });
 
 it("granted sandboxes are cancelled one by one the same way", async () => {

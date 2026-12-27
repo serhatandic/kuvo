@@ -234,10 +234,10 @@ function subscriptionFooter(name: string): string {
 /** Two licence checkouts were open and both got paid: the second is undone. */
 export function licencePaidTwiceMail(to: string): Mail {
   const name = LICENCE.name.toLowerCase();
-  const body = `You already had a ${name} when your last payment came in, so we ended the second one and are refunding that payment in full. ` +
-    `Your bank may take a few days to show it. Your first ${name} goes on as before, and there's nothing for you to do.`;
-  return cardMail({ to, subject: `You paid for your ${name} twice: the second payment is being refunded`, text: `${body}\n` }, {
-    kind: "licence-paid-twice", heading: "We're refunding your second payment", body, footer: subscriptionFooter(`Kuvo ${name}`),
+  const body = `You paid for two ${name}s, and you only need one. We ended one of them and are refunding what you paid for it in full. ` +
+    `Your bank may take a few days to show it. Your other ${name} stays as it is, and there's nothing for you to do.`;
+  return cardMail({ to, subject: `You paid for your ${name} twice: one payment is being refunded`, text: `${body}\n` }, {
+    kind: "licence-paid-twice", heading: "We're refunding one of your payments", body, footer: subscriptionFooter(`Kuvo ${name}`),
   });
 }
 

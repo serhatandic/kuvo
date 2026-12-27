@@ -174,7 +174,11 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
         }
     }
     let body = serde_json::from_slice::<Value>(&request.body).ok();
-    let Some(way) = lease.way(&request.method, &request.path, &request.headers, body.as_ref()).await else {
+    // The subscription belongs to Kuvo. The engine still supplies its ordinary feed.
+    let scope = (path == "api/event").then(|| kuvo_protocol::events::Scope::requested(&request.path))
+        .filter(|scope| !matches!(scope, kuvo_protocol::events::Scope::All));
+    let upstream = if scope.is_some() { path } else { &request.path };
+    let Some(way) = lease.way(&request.method, upstream, &request.headers, body.as_ref()).await else {
         return Refusal::new(StatusCode::CONFLICT, crate::opening::REFUSED).reply();
     };
     let mut outgoing = lease.request(request.method.clone(), &way.path);
@@ -321,6 +325,14 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                 for line in complete.split_inclusive(|byte| *byte == b'\n') {
                     if native.is_some() && !native_event_allowed(&engine.home, native.as_ref().map(|state| &state.sessions), line) {
                         continue;
+                    }
+                    if let Some(scope) = &scope && let Some(data) = line.strip_prefix(b"data:") {
+                        let Ok(event) = serde_json::from_slice::<Value>(data) else { continue };
+                        let event = event.get("payload").unwrap_or(&event);
+                        let body = event.get("data").or_else(|| event.get("properties")).unwrap_or(&Value::Null);
+                        if !scope.wants(event["type"].as_str().unwrap_or_default(), body) {
+                            continue;
+                        }
                     }
                     if let Some(event) = crate::conversation::compaction_event(line) {
                         output.extend_from_slice(&event);

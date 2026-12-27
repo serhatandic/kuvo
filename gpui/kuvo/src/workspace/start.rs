@@ -261,12 +261,36 @@ impl Workspace {
         }
     }
 
+    pub(super) fn workspace_visible(&self, cx: &App) -> bool {
+        self.front && self.window_visible
+            && cx.try_global::<crate::at_computer::Screen>().is_none_or(|screen| screen.visible)
+    }
+
     /// The workspace, its page and its window all have to be visible. A
     /// hidden window may never render again, so visibility observers call this too.
     pub(super) fn update_content_visibility(&mut self, cx: &mut Context<Self>) {
-        let visible = self.front && self.window_visible
-            && cx.try_global::<crate::at_computer::Screen>().is_none_or(|screen| screen.visible)
-            && !self.client.gate().is_held() && self.first_run().is_none();
+        let visible = self.workspace_visible(cx);
+        if visible {
+            self.hide_pages = None;
+            if std::mem::take(&mut self.pages_paused) {
+                self.page_feeds(cx);
+            }
+        } else if self.live && self.hide_pages.is_none() && !self.pages_paused {
+            let wait = cx.background_executor().timer(crate::conversation::HIDE_AFTER);
+            self.hide_pages = Some(cx.spawn(async move |this, cx| {
+                wait.await;
+                this.update(cx, |this, cx| {
+                    this.pages_paused = true;
+                    this.page_feeds(cx);
+                }).ok();
+            }));
+        }
+        let visible = visible && !self.client.gate().is_held() && self.sidebar_available();
+        // The panel can stay open in Sessions while Settings is in front. In
+        // a narrow window the sheet covers the conversation and Activity.
+        let panel = visible && self.panel_shown();
+        self.panel.update(cx, |view, cx| view.set_visible(panel, cx));
+        let visible = visible && (!panel || self.layout.docks);
         if let Some(view) = self.conversation() {
             let on = visible && self.area == Area::Sessions && self.sessions_page().is_none();
             view.update(cx, |view, cx| view.set_visible(on, cx));
@@ -278,10 +302,36 @@ impl Workspace {
         if self.content_visible != visible {
             self.content_visible = visible;
             self.show_composer_on_screen(cx);
-            self.panel.update(cx, |panel, cx| panel.set_visible(visible, cx));
             if let Some((_, card)) = &self.activity {
                 card.update(cx, |card, cx| card.set_shown(visible, cx));
             }
+        }
+    }
+
+    /// A covered window need not draw another frame. The timer and the next
+    /// visible frame use the same conditions as moving to a different area.
+    pub(super) fn page_feeds(&mut self, cx: &mut Context<Self>) {
+        let on = !self.pages_paused && self.sidebar_available();
+        let import = on && self.import_page_shown(cx).is_some() && !self.client.gate().is_held();
+        if self.import_on_screen != import {
+            self.import_on_screen = import;
+            if let Some((page, ..)) = &self.bot_import {
+                page.update(cx, |page, cx| {
+                    if import {
+                        page.shown(cx);
+                    } else {
+                        page.hidden();
+                    }
+                });
+            }
+        }
+        let library = on && self.area == Area::Library && self.client.drawn_gate().has("library");
+        self.library.update(cx, |view, cx| view.shown(library, cx));
+        let insights = on && self.area == Area::Insights && self.client.drawn_gate().has("usage.insights");
+        self.insights.update(cx, |view, cx| view.shown(insights, cx));
+        self.marketplace.update(cx, |view, cx| view.set_covered(self.pages_paused, cx));
+        if let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
+            settings.update(cx, |view, cx| view.set_covered(self.pages_paused, cx));
         }
     }
 

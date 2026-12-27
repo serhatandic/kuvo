@@ -140,6 +140,8 @@ pub struct Cloud {
     pub cancelled: Vec<String>,
     pub cancelled_alone: Vec<String>,
     pub changed: Vec<(String, String)>,
+    /// How each of those was to be billed (`monthly`, `yearly`).
+    pub rebilled: Vec<String>,
     pub waitlisted: Vec<String>,
     /// The code sent, and the emails it went to; each send's key (`idempotencyKey`).
     pub sent: Vec<String>,
@@ -483,10 +485,11 @@ impl Cloud {
                 let id = change.trim_start_matches("subscriptions/").trim_end_matches("/change").to_owned();
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
                 // (A bigger one with no room for it, refused as the service does.)
-                if self.sold_out == Some(plan.as_str()) && self.changes.is_none() {
+                if self.sold_out == Some(plan.as_str()) && self.changes.is_none() && self.billed(&id).any(|sandbox| sandbox.plan != plan) {
                     return Some(((409, json!({ "reason": "sold_out", "message": "There isn’t room for a bigger plan right now. The plan stays as it is, and you weren’t charged." })), false));
                 }
                 self.changed.push((id.clone(), plan));
+                self.rebilled.push(body["billing"].as_str().unwrap_or_default().to_owned());
                 let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
                 ((200, subscription), true)
             }

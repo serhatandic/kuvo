@@ -59,7 +59,9 @@ impl Workspace {
 
     fn show_current_panel(&mut self, cx: &mut Context<Self>) {
         let saved = self.panels.get(self.panel_key.as_deref().unwrap_or_default());
+        let visible = self.workspace_visible(cx) && self.panel_shown();
         self.panel.update(cx, |panel, cx| {
+            panel.set_visible(visible, cx);
             if self.panel_open && let Some(tab) = saved.and_then(|saved| saved.tab.as_ref()) {
                 panel.restore_selection(tab, cx);
             }

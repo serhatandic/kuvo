@@ -468,6 +468,19 @@ impl Line {
             let streams = self.transport.streams();
             let (path, resumed, version) = {
                 let mut state = self.state();
+                // An Activity page can advance many times between openings. A new
+                // line can continue from the last revision the reader applied.
+                for topic in state.topics.values_mut() {
+                    if let Some(feed) = &topic.activity {
+                        let feed = feed.lock().unwrap();
+                        let request = feed.request();
+                        // Until a repair actually arrives, keep its distinct
+                        // route so the box can't reuse the broken subscription.
+                        if request != feed.route || !topic.route.contains("&reset=") {
+                            topic.route = request;
+                        }
+                    }
+                }
                 let watch = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Self::topics(&state).to_string());
                 let mut path = format!("kuvo/line?watch={watch}");
                 if !streams {
