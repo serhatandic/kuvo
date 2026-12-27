@@ -21,7 +21,7 @@ use kuvo_agents::{
         TurnKind, TurnResult, TurnSink,
     },
 };
-use kuvo_store::{files, home::Home};
+use kuvo_store::home::Home;
 use serde_json::json;
 
 #[path = "agent_turn.rs"]
@@ -382,5 +382,6 @@ fn write_checkpoint(home: &Home, name: &str, controller: &Controller) -> io::Res
         "generation": controller.welcome.generation,
         "resident": std::process::id(),
     });
-    files::write_atomic(&home.run().join(name), &serde_json::to_vec(&result)?)
+    // (The test's own, so not by Kuvo's writer, which refuses what Kuvo doesn't keep.)
+    fs::write(home.run().join(name), serde_json::to_vec(&result)?)
 }
