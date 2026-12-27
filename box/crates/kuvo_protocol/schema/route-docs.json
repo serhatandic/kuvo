@@ -1030,7 +1030,7 @@
     },
     "GET kuvo/accounts/catalog": {
       "area": "misc",
-      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
+      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. ahead=1 lists OpenCode's providers also where it isn't installed yet, as a release knows them, each signed out. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
     },
     "POST kuvo/sign-in/action": {
       "area": "misc",

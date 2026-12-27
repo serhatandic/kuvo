@@ -418,6 +418,14 @@ impl SignIn {
         } else {
             self.sides(asked, dispatcher, agents_only).await
         };
+        // (Nobody's listed where OpenCode isn't installed: who will be, once it is.)
+        if query(&asked.path, "ahead").as_deref() == Some("1")
+            && !agents_only
+            && let Ok(listed) = &mut engine
+            && listed.iter().all(|account| account["id"] == account_facts::WORK_QUEUE)
+        {
+            listed.splice(..0, super::ahead::providers());
+        }
         // Those last confirmed, while they're read again: shown as that, with nothing to do to them.
         let mut reading = None;
         let refreshing = known.is_some();

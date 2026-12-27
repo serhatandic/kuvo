@@ -580,7 +580,8 @@ fn account_return_key(side: Side, account: &str, attempt: &str) -> String {
 }
 
 impl BoxClient {
-    /// Every account on this box: the coding agents' (where their bridge runs) and the engine's.
+    /// Every account on this box: the coding agents' (where their bridge runs) and the engine's,
+    /// also those it'll have once OpenCode is installed.
     pub fn sign_in_accounts(&self) -> Result<Accounts> {
         self.accounts_scope(false)
     }
@@ -591,7 +592,7 @@ impl BoxClient {
     }
 
     fn accounts_scope(&self, agents_only: bool) -> Result<Accounts> {
-        let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog" };
+        let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog?ahead=1" };
         Ok(Accounts::from(self.get::<Catalog>(route)?))
     }
 

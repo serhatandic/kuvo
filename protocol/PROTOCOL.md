@@ -2230,8 +2230,10 @@ What a client must know that the routes don't say.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
-  leaves them out with its own message. The coding agents' accounts remain independent. A
-  client that can listen on its own computer's IPv4 loopback may request `browserReturn` on a box
+  leaves them out with its own message. Where OpenCode isn't installed there are none; with
+  `ahead=1` (the first minutes) they're the ones a release knows of, each signed out: install
+  `opencode-agent` for the one that's picked, then start its sign-in, whose ways are read then.
+  The coding agents' accounts remain independent. A client that can listen on its own computer's IPv4 loopback may request `browserReturn` on a box
   advertising `sign-in.forward`. For a pending attempt with `returnToBox`, it listens only on that
   port, accepts only the authorization page's callback and state, and sends the whole return to
   that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five

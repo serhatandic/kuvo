@@ -3,6 +3,7 @@
 //! sign-ins that come back from another computer's browser, and whether first run is ready.
 
 mod account_facts;
+mod ahead;
 mod first_run_agents;
 mod provider_reads;
 mod providers;

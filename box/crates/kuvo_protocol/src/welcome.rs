@@ -95,12 +95,14 @@ pub fn plans<'a>(accounts: &[Account<'a>]) -> Plans<'a> {
     for (at, account) in accounts.iter().enumerate() {
         match (account.agent, account.id) {
             _ if TILES.iter().any(|(agent, id, ..)| (*agent, *id) == (account.agent, account.id)) => {}
-            (true, OPENCODE) | (false, "github-work-queue" | "claude-agent") => {}
-            // (An older catalog can list a second way to an agent's own plan.)
+            (true, OPENCODE) | (false, "github-work-queue") => {}
+            // (A second way to a plan that its own agent runs.)
+            (false, "claude-agent" | "google-ai-plan") => {}
             (false, "openai" | "anthropic") if account.plan => {}
-            // (Grok Build runs Grok's plans. A SuperGrok from before those has its own way here.)
-            (false, "xai") => plans.others.push(at),
-            _ if account.agent || account.plan => plans.tiles.push(Tile { at, name: account.name, runs: if account.agent { account.name } else { "OpenCode" } }),
+            (true, _) => plans.tiles.push(Tile { at, name: account.name, runs: account.name }),
+            // (Signed in to on a page isn't a plan yet: LiteLLM, or a SuperGrok from before Grok
+            // Build ran them.)
+            _ if account.plan => plans.others.push(at),
             _ => match Keyed::of(account) {
                 Some(one) => keyed.push((at, account.id, one)),
                 None => plans.others.push(at),
@@ -333,7 +335,9 @@ mod tests {
             provider("anthropic", "Anthropic", true),
             provider("xai", "xAI", true),
             provider("github-work-queue", "GitHub", true),
-            provider("newplan", "New Plan", true),
+            provider("google-ai-plan", "Google AI Ultra plan", true),
+            provider("litellm", "LiteLLM", true),
+            agent("newagent"),
             agent("antigravity"),
             agent("opencode-agent"),
             agent("claude-code"),
@@ -349,11 +353,12 @@ mod tests {
             ("GitHub Copilot", "OpenCode", "github-copilot"),
             ("OpenCode Zen", "OpenCode", "opencode"),
             ("Poe", "OpenCode", "poe"),
-            ("New Plan", "OpenCode", "newplan"),
+            ("newagent", "newagent", "newagent"),
         ]);
         assert_eq!(["claude-code@work", "github-copilot", "openrouter"].map(agent_of), [Some("Claude Code"), Some("GitHub Copilot"), None]);
-        // An older SuperGrok's own way in is there, but no second Grok beside Grok Build's.
-        assert_eq!(plans.others.iter().map(|at| accounts[*at].id).collect::<Vec<_>>(), ["xai"]);
+        // An older SuperGrok's own way in is there, but no second Grok beside Grok Build's; nor is a
+        // provider with a page to sign in on a plan by that.
+        assert_eq!(plans.others.iter().map(|at| accounts[*at].id).collect::<Vec<_>>(), ["litellm", "xai"]);
         assert!(plans.makers.is_empty());
     }
 
