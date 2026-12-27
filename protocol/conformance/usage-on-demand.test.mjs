@@ -14,27 +14,34 @@ const isolated = folder => ({ CODEX_HOME: path.join(folder, "codex"), CLAUDE_CON
 const summary = "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC";
 
 /** A call of `tokens` in OpenCode on `box`. */
-function used(box, tokens) {
+function used(box, tokens, calls = 1) {
   const folder = path.join(box.home, "data", "opencode"), now = Date.now() - 1000;
   mkdirSync(folder, { recursive: true });
   const db = new DatabaseSync(path.join(folder, "opencode.db"));
   try {
     db.exec("CREATE TABLE IF NOT EXISTS session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER,time_updated INTEGER,data TEXT); CREATE TABLE IF NOT EXISTS session_v2(id TEXT PRIMARY KEY,title TEXT,parent_id TEXT,metadata TEXT)");
     db.prepare("INSERT OR IGNORE INTO session_v2 VALUES (?,?,?,?)").run("ses_used", "Work", null, "{}");
-    db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run(`call-${now}-${tokens}`, "ses_used", "assistant", now, now,
-      JSON.stringify({ time: { completed: now }, model: { providerID: "opencode-go", id: "claude-opus-4-6" }, tokens: { input: tokens, output: 0, cache: { read: 0, write: 0 } }, cost: 0.01 }));
+    const put = db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)");
+    db.exec("BEGIN");
+    for (let n = 0; n < calls; n++) {
+      const at = now - n;
+      put.run(`call-${at}-${tokens}`, "ses_used", "assistant", at, at,
+        JSON.stringify({ time: { completed: at }, model: { providerID: "opencode-go", id: "claude-opus-4-6" }, tokens: { input: tokens, output: 0, cache: { read: 0, write: 0 } }, cost: 0.01 }));
+    }
+    db.exec("COMMIT");
   } finally { db.close(); }
 }
 
 /** Two computers in one setup, each counting its own; `said` has what went about usage. */
-async function pair(t) {
+async function pair(t, calls = 1) {
   const { computer, leases } = await bench(t);
   const boxes = { studio: await computer("Studio", undefined, isolated), lab: await computer("Lab", undefined, isolated) };
-  const said = [], runs = {}, ask = {};
+  const said = [], frames = [], runs = {}, ask = {};
   const start = async name => {
     const run = runs[name] = boxes[name].start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
     createInterface({ input: run.child.stderr }).on("line", line => {
       const kind = line.match(/^relay-frame (seat\.\S+)/)?.[1];
+      if (kind === "seat.insights") frames.push({ name, bytes: Number(line.split(" ").at(-1)) });
       if (kind === "seat.insights" || kind === "seat.usage") said.push(`${name} ${kind}`);
     });
     ask[name] = boxes[name].connect(await run.ready());
@@ -47,8 +54,21 @@ async function pair(t) {
   await until(() => leases.leaseFor(setup.setup), "the main never claimed its lease");
   const joined = await boxes.lab.join(code.json.code);
   assert.equal(joined.code, 0, joined.log);
-  used(boxes.lab, 40);
+  used(boxes.lab, 40, calls);
+  // Bring the reader online only once the whole backlog is available.
+  if (calls > 1) await runs.studio.stop();
   await start("lab");
+  if (calls > 1) {
+    await until(() => {
+      let db;
+      try {
+        db = new DatabaseSync(path.join(boxes.lab.home, "agents/usage/insights-2.sqlite"), { readOnly: true });
+        return db.prepare("SELECT COUNT(*) AS n FROM event WHERE session='ses_used'").get().n === calls;
+      } catch { return false; } finally { db?.close(); }
+    }, "Lab didn't count its calls", 30000, 250);
+    frames.length = 0;
+    await start("studio");
+  }
   await until(async () => (await ask.studio("GET", "kuvo/computers", undefined, { "x-kuvo-from": "app" })).json.computers.find(row => row.name === "Lab")?.reach === "connected", "Lab never came", 30000);
   const look = async name => {
     const answer = await ask[name]("GET", summary);
@@ -60,12 +80,12 @@ async function pair(t) {
     return until(async () => { last = await look(name); return last.totals.tokens === tokens && !last.asOf && !last.updatingComputers && last; },
       () => `${name} has ${JSON.stringify([last.totals.tokens, last.updatingComputers, last.behindComputers])}, not ${tokens}\n${runs[name].log().slice(-1500)}`, within, 250);
   };
-  return { boxes, runs, ask, start, said, look, settled };
+  return { boxes, runs, ask, start, said, frames, look, settled };
 }
 
 test("usage goes to another computer when it's looked at there, and says so until it's all there", { timeout: 320000 }, async t => {
   const { boxes, runs, start, said, look, settled } = await pair(t);
-  // (Each has the other's once, whoever looks: a computer that's lost takes at most a day with it.)
+  // Read both ways, then leave both screens.
   await settled("studio", 140);
   await settled("lab", 140);
 
@@ -106,4 +126,44 @@ test("usage goes to another computer when it's looked at there, and says so unti
   await until(async () => { off = await look("studio"); return off.computerNotes; }, "never said Lab is off", 60_000, 1000);
   assert.ok(off.behindComputers[0].at > 0 && off.behindComputers[0].away, JSON.stringify(off.behindComputers));
   assert.equal(off.totals.tokens, 150);
+});
+
+test("an idle minute with thirty pages of Insights waiting costs nothing", { timeout: 220000 }, async t => {
+  // At 100 records a page, 3,001 records would keep a reader pulling
+  // every two seconds for the whole minute, ending with one partial page.
+  const calls = 3001;
+  const { frames, look, settled } = await pair(t, calls);
+  const count = () => {
+    const sent = frames.splice(0);
+    return ["studio", "lab"].map(name => {
+      const own = sent.filter(frame => frame.name === name);
+      return [own.length, own.reduce((sum, frame) => sum + frame.bytes, 0)];
+    });
+  };
+  await delay(60_000);
+  const idle = count();
+  t.diagnostic(`closed, 60s, Studio and Lab [frames, bytes] ${JSON.stringify(idle)}`);
+  assert.deepEqual(idle, [[0, 0], [0, 0]]);
+
+  // Open on Studio, then close midway through catch-up. No timer or
+  // incoming page should request the rest after the screen goes away.
+  await look("studio");
+  await until(() => frames.some(frame => frame.name === "lab"), "no first page");
+  await delay(4_000); // Two opportunities for the previous continuation timer.
+  assert.deepEqual(frames.map(frame => frame.name).sort(), ["lab", "studio"]);
+
+  // Reopen. Each full page advances the cursor. The last one needs
+  // neither another pull nor an empty page.
+  await settled("studio", 100 + calls * 40, 120000);
+  const open = count();
+  t.diagnostic(`open, Studio and Lab [frames, bytes] ${JSON.stringify(open)}`);
+  const pages = Math.ceil(calls / 100);
+  assert.deepEqual(open.map(([n]) => n), [pages, pages]);
+  assert.ok(open[0][1] <= pages * 256); // One cursor, its epoch and the encrypted envelope.
+  // The calls share the same session, title and counts. Allow a 512-byte
+  // packed page header and 16 bytes per changing call id and timestamp.
+  assert.ok(open[1][1] <= pages * 512 + calls * 16);
+  // Wait through the former 15-second refresh. No fresh screen request.
+  await delay(16_000);
+  assert.deepEqual(count(), [[0, 0], [0, 0]]);
 });

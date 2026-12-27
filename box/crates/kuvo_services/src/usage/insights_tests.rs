@@ -1439,10 +1439,10 @@ fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
                 page = parts.take("worker", &mail);
             }
             let received = serde_json::from_value(page.unwrap()).unwrap();
-            let Some(next) = main.take_page("worker", received).unwrap() else {
-                break;
-            };
-            cursor = next;
+            let more = matches!(&received, Mail::Page { more: true, .. });
+            let next = main.take_page("worker", received).unwrap();
+            if !more { break; }
+            cursor = next.expect("a continuation advances the cursor");
         }
         (bytes, rows, frames)
     };
@@ -1452,6 +1452,11 @@ fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
         200
     };
     append(history);
+    let last = worker.peer_page("main", crate::usage::insight_mail::Cursor {
+        after: history - 100, epoch: None,
+    }, false).unwrap().unwrap();
+    assert!(matches!(last, Mail::Page { more: false, records, .. } if records.len() == 100),
+        "a full last page needs no extra pull");
     assert_eq!(sync(&worker, &main).1, history as usize);
     for service in [&worker, &main] {
         let mut scope = service.scope();
@@ -1490,7 +1495,7 @@ fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
     let reconnected = rejoin("worker", &worker);
     let resumed = rejoin("main", &main);
     let catch_up = sync(&reconnected, &resumed);
-    assert_eq!((catch_up.1, catch_up.2), (25, 2));
+    assert_eq!((catch_up.1, catch_up.2), (25, 1));
     for _ in 0..4 {
         let idle = sync(&reconnected, &resumed);
         assert_eq!((idle.1, idle.2), (0, 1));
@@ -1504,7 +1509,7 @@ fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
             .unwrap(),
         history + 185
     );
-    assert_eq!(records, 60);
+    assert_eq!((records, frames), (60, 60));
     assert!(bytes < 90_000);
 }
 

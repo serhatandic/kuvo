@@ -667,3 +667,25 @@ Separate requests in the same fixture measure the following exposures.
   engine responses depend on data outside the message count. The fixture
   has no large repository or attachments. Their declarations catch large
   answers without truncating an older reader's data.
+
+## Insights with the screen closed
+
+`usage-on-demand.test.mjs` starts two real residents on a private relay with
+3,001 counted calls on Lab before Studio comes online. Neither screen asks for
+Insights. On the beta 105 code, Studio sent 31 `seat.insights` frames (6,806
+bytes) and Lab sent 30 (27,202 bytes) in the first minute. The payload here
+compresses particularly well because the synthetic calls are much alike.
+The old once-a-day catch-up also ran for a missing first copy. Each advancing
+page immediately asked for the next, paced to one 100-record page per two
+seconds per reader. Several readers can therefore generate about 90 to 120
+pulls a minute together. The aggregate log can't assign those to one laptop.
+
+With screen-driven reads both computers sent zero frames and zero bytes for
+that minute. Opening the screen on Studio transferred the 3,001 calls in 31
+pages, one request per page (6,790 bytes out and 28,115 back). The test
+also closes the screen after the first
+page and checks that the cursor stops until it opens again. A one-row lookahead
+lets even a full final page finish without a request for an empty answer.
+The index test exercises that boundary with exactly 200 records and the
+same saved cursor after reconnecting. With 12,000 prior records, 60 new
+calls sent 60 records in 60 frames (54,060 bytes with the unpacked codec).

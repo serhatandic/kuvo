@@ -32,6 +32,9 @@ struct Sent {
     awaiting_pull: bool,
     pending: Option<Cursor>,
     next_page: i64,
+    // The last page we received still has a continuation. Only the next
+    // screen read may request it, even if we already have the cursor.
+    more: bool,
     // A legacy receiver ignores check. Give it one offer from the
     // last cursor it acknowledged if it doesn't request a page.
     resume: Option<i64>,
@@ -164,24 +167,21 @@ async fn page(
     let Some(Some(mail)) = blocking(move || service.peer_page(&id, cursor, remember)).await else {
         return;
     };
-    // The receiver asks again for every advancing page, including the
-    // last, and stops at an empty reply. A lost page recovers on its
-    // ordinary pull or reconnect, independently of new activity here.
+    // A lost page recovers from the reader's committed cursor. A later
+    // pull acknowledges progress even if the screen closed in between.
     let advancing = matches!(&mail, Mail::Page { after, next, reset, .. } if *reset || next > after);
     // A full history can span thousands of pages. Pace only multi-page
     // catch-up, leaving the event loop free to drain other relay mail.
     if matches!(&mail, Mail::Page { more: true, .. }) {
-        sent.next_page = at.saturating_add(2_000);
+        sent.next_page = at.saturating_add(NEXT_PAGE);
     }
     sent.awaiting_pull = send_insight(relay, host, mail, sent.packed, at).await && advancing;
 }
 
-/// How often a computer is asked for its usage while somebody looks at it.
+// The Insights screen reads every two seconds while updating and every
+// twenty seconds once caught up. Neither interval schedules a pull here.
+const NEXT_PAGE: i64 = 2_000;
 const LOOK_AGAIN: i64 = 15_000;
-/// How old what it sent gets before it's asked with nobody looking: what it used until then stays
-/// here if it's lost.
-const KEPT_FOR: i64 = 24 * 60 * 60_000;
-const ASK_AGAIN: i64 = 10 * 60_000;
 
 /// How soon after it was read a change reads this computer's usage again (ms). The TypeScript box
 /// tells it after each round, five minutes apart.
@@ -320,6 +320,7 @@ pub async fn follow(
     let mut next_push = 0;
     let mut repair = Repair::default();
     let mut force = false;
+    let mut looking = false;
     loop {
         let view = directory.view();
         let now = limits::now() as i64;
@@ -450,30 +451,22 @@ pub async fn follow(
                 wake(next_push);
             }
             for (id, host) in &hosts {
+                // A read, never a timer, reconnect or incoming page, starts
+                // a pull. Take the next page only while the screen keeps
+                // asking. The committed cursor survives closing and restart.
+                let sent = told.entry(id.clone()).or_default();
+                let interval = if sent.more { NEXT_PAGE } else { LOOK_AGAIN };
+                let due = pulled.get(id).is_none_or(|at| now.saturating_sub(*at) >= interval);
+                if (force || looking && due) && !view.away(&host.key) {
+                    pulled.insert(id.clone(), now);
+                    // Don't ask twice at the same cursor if this page is
+                    // slow. Only an advancing answer enables the fast pace.
+                    sent.more = false;
+                    if ask(&service, &relay, id, host.clone(), force, looked.at_history(now), now).await {
+                        service.asked(id, limits::now() as i64);
+                    }
+                }
                 if on_demand.contains(id) {
-                    let (seen, hours) = (looked.at(now), looked.at_history(now));
-                    // (How old it is isn't read yet as this computer starts.)
-                    let unread = service.peer_ages_due();
-                    if unread {
-                        wake(now.saturating_add(5_000));
-                    }
-                    let old = !unread && service.whole_at(id).is_none_or(|at| !(0..KEPT_FOR).contains(&now.saturating_sub(at)));
-                    let every = if seen || hours { LOOK_AGAIN } else { ASK_AGAIN };
-                    let next = pulled.get(id).map_or(0, |at| at.saturating_add(every));
-                    if (force || seen || hours || old) && !view.away(&host.key) {
-                        if force || next <= now {
-                            pulled.insert(id.clone(), now);
-                            if ask(&service, &relay, id, host.clone(), force, hours, now).await {
-                                service.asked(id, limits::now() as i64);
-                            }
-                            wake(now.saturating_add(every));
-                        } else {
-                            wake(next);
-                        }
-                    } else if let Some(at) = service.whole_at(id) {
-                        wake(at.saturating_add(KEPT_FOR).max(now.saturating_add(ASK_AGAIN)));
-                    }
-                    let sent = told.entry(id.clone()).or_default();
                     if sent.pending.is_some() && now < sent.next_page {
                         wake(sent.next_page);
                     } else if let Some(cursor) = sent.pending.take() {
@@ -487,30 +480,11 @@ pub async fn follow(
                     }
                     continue;
                 }
-                // Cursor retry on a connection/roster change, while an initial
-                // index is pending, or at the ordinary ten-minute heartbeat.
-                let delay = if last_scope.connected.contains(id) {
-                    300_000
-                } else {
-                    600_000
-                };
-                if force
-                    || pulled
-                        .get(id)
-                        .is_none_or(|at| now.saturating_sub(*at) >= delay)
-                {
-                    if ask(&service, &relay, id, host.clone(), force, false, now).await {
-                        pulled.insert(id.clone(), now);
-                        wake(now.saturating_add(delay));
-                    } else {
-                        wake(now.saturating_add(60_000));
-                    }
-                } else if let Some(at) = pulled.get(id) {
-                    wake(at.saturating_add(delay));
-                }
                 // An absent computer cannot advance its cursor. Replaying the
                 // same page on every local change only fills the relay.
-                let sent = told.entry(id.clone()).or_default();
+                if sent.pending.is_none() && view.confirmed_announcement(id).is_none() {
+                    continue;
+                }
                 if let Some(at) = sent.resume.filter(|at| *at > now) {
                     wake(at);
                     continue;
@@ -532,6 +506,7 @@ pub async fn follow(
             }
         }
         force = false;
+        looking = false;
         tokio::select! {
             changed=directory.changed()=>{if changed.is_err(){break;}},
             changed=rosters.changed()=>{if changed.is_err(){break;}},
@@ -551,7 +526,7 @@ pub async fn follow(
                 if told.values().any(|sent|now<sent.counts_until){built=None;}
             },
             changed=limit_updates.changed()=>{if changed.is_err(){break;}},
-            changed=looks.changed()=>{if changed.is_err(){break;}},
+            changed=looks.changed()=>{if changed.is_err(){break;} looking=true;},
             request=manual.recv()=>{if request.is_ok(){force=true;dirty=true;built=None;tell_pages=true;}},
             _=super::usage_peers::at_deadline(Timer::UsageHistoryDeadline, deadline.and_then(|at|u64::try_from(at).ok()))=>{},
             event=inbox.recv()=>match event{
@@ -628,11 +603,12 @@ pub async fn follow(
                                         }
                                     }
                                 }
-                                mail@Mail::Page{..}=>{
+                                mail@Mail::Page{more,..}=>{
                                     let worker=service.clone();let id_copy=id.clone();
-                                    if let Some(Some(cursor))=blocking(move||worker.take_page(&id_copy,mail)).await{
-                                        send_insight(&relay,host,Mail::Pull{cursor,refresh:false},false,now).await;
-                                        pulled.insert(id,now);
+                                    // The last nonempty page already confirms freshness.
+                                    // An extra pull would only get an empty answer.
+                                    if let Some(Some(_)) = blocking(move || worker.take_page(&id_copy, mail)).await {
+                                        told.entry(id).or_default().more = more;
                                     }
                                 }
                             }

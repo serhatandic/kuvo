@@ -2527,7 +2527,11 @@ What a client must know that the routes don't say.
   missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
   known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
   `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
-  asks the others, every 15 seconds while it's looked at, and otherwise each is asked once a day.
+  can ask the others for what changed since the saved cursor. Only another read or an explicit
+  refresh starts a new pull. Ordinary reads are coalesced for 15 seconds, or two seconds
+  while a page has `more: true`. A final page already confirms receipt of all records
+  through its cursor. The next screen read can use that cursor without an extra empty-page
+  exchange. Older readers may still request a final confirmation.
   `updatingComputers` (`id`, `name`, `at`) are those whose latest is on its way: ask again shortly,
   and show the numbers as being updated. After 30 seconds without an answer they're in `behindComputers`. For 30 seconds after this computer starts,
   connects or loses its connection nobody is said to be behind but for its version. `insights/overview`, `sessions` and `detail` have both too. A `pull`

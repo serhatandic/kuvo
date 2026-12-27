@@ -543,7 +543,7 @@ impl Service {
         let seen = scope.eligible();
         {
             let mut query = tx.prepare(&format!(
-                "SELECT seq,received,{} FROM event WHERE seq>? ORDER BY seq LIMIT 100",
+                "SELECT seq,received,{} FROM event WHERE seq>? ORDER BY seq LIMIT 101",
                 body_columns("event")
             ))?;
             let mut rows = query.query([start])?;
@@ -551,6 +551,12 @@ impl Service {
             let mut bytes = 0usize;
             let mut limited = false;
             while let Some(row) = rows.next()? {
+                // The one-row lookahead avoids asking for an empty page
+                // when the final record fills the hundredth slot.
+                if decoded == 100 {
+                    limited = true;
+                    break;
+                }
                 let at_seq: u64 = row.get(0)?;
                 let body = body_of(row, 2)?;
                 let Ok(mut record) = serde_json::from_str::<Record>(&body) else {
@@ -579,7 +585,7 @@ impl Service {
                 next = at_seq;
                 decoded += 1;
             }
-            more = limited || decoded == 100;
+            more = limited;
         }
         let scanned = self.counted(&tx)?.filter(|_| self.ready());
         let issues = self
@@ -716,9 +722,8 @@ impl Service {
         if changed {
             self.changed_summary();
         }
-        // Acknowledge even the final nonempty page by asking at its new cursor.
-        // An empty final reply stops the exchange. Later live pages can be pushed
-        // from the acknowledged cursor without waiting for the next heartbeat.
+        // Return progress independently of whether the reader needs more.
+        // The next request starts from this committed cursor.
         Ok((reset || next > after).then_some(Cursor {
             after: next,
             epoch: Some(epoch),
