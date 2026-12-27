@@ -2193,19 +2193,25 @@ fn bot_activity(
 async fn has_signed_in_agent(
     engine: &Engine,
     accounts: Option<&kuvo_agents::resident::ResidentAgents>,
-) -> bool {
+) -> Option<bool> {
+    let mut known = false;
     if let Some(accounts) = accounts {
         let roster = accounts.roster();
         let statuses = futures_util::future::join_all(roster.all().iter()
             .filter(|entry| entry.account.kind.in_accounts())
             .map(|entry| entry.status(false))).await;
+        known = !statuses.is_empty() && statuses.iter().all(|result| result.as_ref().is_ok_and(|status| !status.unchecked));
         if statuses.into_iter().any(|status| status.is_ok_and(|status| {
             status.installed && status.signed_in && !status.unchecked && !status.ended
         })) {
-            return true;
+            return Some(true);
         }
     }
-    engine.has_signed_in_provider().await
+    match engine.checked_provider_sign_in().await {
+        Some(true) => Some(true),
+        Some(false) if known => Some(false),
+        _ => None,
+    }
 }
 
 /// What the setup is told of this computer's sign-ins: whether a coding agent has one, and its
@@ -2238,7 +2244,7 @@ async fn follow_agent_sign_ins(
     let (due, mut again) = tokio::sync::watch::channel(());
     let read = async {
         loop {
-            let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+            let any = has_signed_in_agent(&engine, accounts.as_ref()).await;
             engine.sign_ins_read();
             let read = told.told(dispatcher.clone()).await.map(Arc::new);
             signed_in.send_if_modified(|prior| {

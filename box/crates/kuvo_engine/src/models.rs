@@ -860,10 +860,9 @@ impl Engine {
 
     /// A confirmed sign-in from OpenCode's saved provider catalog. Never starts the
     /// engine or reads app integrations as though they were model providers.
-    pub async fn has_signed_in_provider(&self) -> bool {
+    pub async fn checked_provider_sign_in(&self) -> Option<bool> {
         let home = self.home.clone();
-        tokio::task::spawn_blocking(move || kept::has_provider_sign_in(&home))
-            .await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || kept::checked_provider_sign_in(&home)).await.ok()?
     }
 
     /// What a lead may start sessions on here (list_models): the engine's only while it runs.

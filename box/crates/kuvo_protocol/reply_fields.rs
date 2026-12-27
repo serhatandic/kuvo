@@ -177,6 +177,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         if route.route == "POST kuvo/sessions" {
             add(answer, &[], "needs", NEEDS)?;
         }
+        if route.route == "GET kuvo/accounts/catalog" {
+            add(answer, &[], "usedElsewhere", r#"{"list":{"object":{"id":"string","side":{"oneOf":[{"literal":"agents"},{"literal":"engine"}]}}}}"#)?;
+        }
         if route.route == "GET kuvo/models/offered" {
             let names = r#"{"list":{"object":{"providerID":"string","id":"string","name":"string","side":"string","efforts":{"list":"string"},"aliases":{"list":"string"}}}}"#;
             let model = r#"{"object":{"providerID":"string","id":"string","variant?":"string"}}"#;

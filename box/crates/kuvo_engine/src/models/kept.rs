@@ -395,31 +395,36 @@ pub(crate) fn native_credentials_changed(home: &Path) -> bool {
 
 /// Actual active model-provider credentials, even when the saved model catalog
 /// was reconstructed from disk and its synthesized connection arrays are empty.
-pub(super) fn has_provider_sign_in(home: &Path) -> bool {
+pub(super) fn checked_provider_sign_in(home: &Path) -> Option<bool> {
+    let signed: BTreeSet<_> = current_credentials(home)?.into_iter()
+        .map(|(id, _)| id).filter(|id| !super::is_search_integration(id)).collect();
+    if signed.is_empty() {
+        return Some(false);
+    }
+    // Use a kept catalog only to tell providers from app integrations. Only
+    // the current credential rows can say whether a provider is signed in.
     let saved = std::fs::read(file(home)).ok()
         .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok());
-    if let Some(connection) = open(&database(home)) {
-        let signed = signed_in(&connection);
-        if signed.is_empty() {
-            return false;
-        }
-        let model_provider = |id: &str| !super::is_search_integration(id);
-        if saved.as_ref().is_some_and(|kept| kept.raw.models.iter().any(|row| {
-            row["providerID"].as_str().is_some_and(|id| model_provider(id) && signed.contains(id))
-        })) {
-            return true;
-        }
-        return catalog(&connection).is_some_and(|catalog| signed.iter().any(|id| {
-            model_provider(id) && catalog.contains_key(id)
-        }));
+    if saved.is_some_and(|kept| kept.raw.models.iter().any(|row| {
+        row["providerID"].as_str().is_some_and(|id| signed.contains(id))
+    })) {
+        return Some(true);
     }
-    // A prior live API answer is also evidence where its database can't be read.
-    saved.is_some_and(|kept| kept.source == Source::Engine && kept.raw.accounts.iter().any(|account| {
-        account["id"].as_str().is_some_and(|id| !super::is_search_integration(id) &&
-            kept.raw.models.iter().any(|model| model["providerID"] == id)) &&
-        account["metadata"]["source"] != "mcp" &&
-        account["connections"].as_array().is_some_and(|connections| !connections.is_empty())
-    }))
+    let known = catalog(&open(&database(home))?)?;
+    Some(signed.iter().any(|id| known.contains_key(id)))
+}
+
+#[cfg(test)]
+#[test]
+fn an_empty_computer_and_an_unreadable_sign_in_have_different_answers() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(checked_provider_sign_in(home.path()), Some(false));
+    let db = database(home.path());
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let writer = rusqlite::Connection::open(db).unwrap();
+    assert_eq!(checked_provider_sign_in(home.path()), None);
+    writer.execute_batch("CREATE TABLE credential(id TEXT PRIMARY KEY, integration_id TEXT, active INTEGER);").unwrap();
+    assert_eq!(checked_provider_sign_in(home.path()), Some(false));
 }
 
 /// A model OpenCode offers without asking anything more of it: one that chats with tools, not

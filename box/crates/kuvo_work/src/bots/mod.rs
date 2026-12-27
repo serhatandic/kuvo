@@ -460,6 +460,11 @@ impl Bots {
         (said, turns)
     }
 
+    pub(crate) fn other_accounts(&self) -> Option<Vec<Value>> {
+        let peers = &self.inner.peers;
+        kuvo_peers::lists::accounts::elsewhere(&peers.view().accounts(peers.now()))
+    }
+
     /// What this computer tells your other computers its bots are doing (`bots` in its lists), with
     /// each one's look and job for what it tells them its agents are; and when the first may change
     /// state with nothing else changing (ms).

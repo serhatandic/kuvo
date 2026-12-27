@@ -45,6 +45,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - A busy main computer remembers which Work Queue edits it refused until the requests expire or Kuvo restarts. A late copy of a request gets the same answer.
 
+- A new computer shows the accounts you use elsewhere. Its page can tell you when an agent needs a sign-in even while OpenCode is idle.
 - New bots and sessions can wait for their first sign-in. The model picker shows models you use on other computers and only starts on a free model you chose.
 - Messages wait in the conversation when its agent needs a sign-in. Signing in once sends them in order, even after a restart. Stop keeps them paused.
 

@@ -1039,6 +1039,8 @@ every client, and with no client connected.
   chosen explicitly. POST `kuvo/bots` (201) and `kuvo/sessions` (200) can return `needs` beside
   the created conversation. With `waits: true` a person can start before choosing any model and
   send messages for the first account signed in here.
+- `GET kuvo/accounts/catalog?used=1` may include `usedElsewhere`, up to six account IDs and
+  their sides, most computers first. Empty means none, omitted means still unknown.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

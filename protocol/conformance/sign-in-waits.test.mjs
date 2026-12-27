@@ -258,6 +258,12 @@ test("only the picker asking for sign-ins gets the other computer's names, and a
   assert.equal(picker.models.some(row => row.providerID === provider), false);
   assert.equal(picker.startsOn.needs.account.id, provider);
   assert.equal(picker.nobody, undefined);
+  const accounts = await until(async () => {
+    const answer = await read(lab, "accounts/catalog?layout=rows&used=1");
+    return answer.usedElsewhere?.some(row => row.id === provider && row.side === "agents") && answer;
+  }, logs, 30000);
+  assert.ok(accounts.usedElsewhere.length <= 6);
+  assert.equal((await read(lab, "accounts/catalog")).usedElsewhere, undefined);
   const model = picker.startsOn.model;
   assert.equal(model.providerID, provider);
   const made = await read(lab, "sessions", { model, waits:true, folder:lab.home });

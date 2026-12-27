@@ -520,6 +520,15 @@ impl SignIn {
         if let Err(why) = agents {
             answer["agentsDown"] = why;
         }
+        if query(&asked.path, "used").as_deref() == Some("1") && answer["agentsDown"].is_null()
+            && let Some(mut plans) = self.bots.as_ref().and_then(crate::bots::Bots::other_accounts)
+        {
+            plans.retain(|plan| !["agents", "engine"].into_iter().any(|side| {
+                answer[side].as_array().into_iter().flatten().any(|row| row["id"] == plan["id"]
+                    && matches!(row["state"].as_str(), Some("signedIn" | "unchecked")))
+            }));
+            answer["usedElsewhere"] = plans.into();
+        }
         answer
     }
 
