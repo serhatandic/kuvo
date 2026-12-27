@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Export Data recovers hard links even after the original was removed. It lists individual files it skipped and refuses ambiguous versions or a mismatched file list.
+
 - Kuvo checks the final write and file size before keeping a local sandbox export.
 
 - A temporary “not found” answer no longer makes a sandbox disappear during export.

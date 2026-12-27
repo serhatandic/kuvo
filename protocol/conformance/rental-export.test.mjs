@@ -87,7 +87,15 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     if (large) files["__system__/home/kuvo/large.bin"] = item(2, large.length);
     if (damage === "orphan") files["__system__/home/kuvo/current"] = item(6, 7);
     if (damage === "missing") files["__system__/home/kuvo/missing"] = item(1, 4);
-    inventory = zstdCompressSync(Buffer.from(JSON.stringify({files})));
+    if (damage === "odd") {
+      files["__system__/home/kuvo/pipe"] = { ...item(6, 0), kind: "fifo" };
+      files["__system__/home/kuvo/kept"] = item(3, 7);
+      files["__system__/home/kuvo/earlier"] = item(3, 10);
+      files["__system__/home/kuvo/outside"] = { ...item(6, 0), kind: "symlink" };
+      files["__system__/home/kuvo/bad-size"] = item(6, 1);
+    }
+    inventory = zstdCompressSync(Buffer.from(JSON.stringify({files,
+      generation: damage === "old-list" ? 5 : 6, snapshotId: damage === "wrong-id" ? "snapshot-4" : "snapshot-6"})));
     if (damage === "inventory") inventory = inventory.subarray(0,-1);
     const keys = Array.from({ length: 7 }, () => randomBytes(32));
     storageBytes = [];
@@ -106,7 +114,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         files["__system__/home/kuvo/current"] = Buffer.alloc(0);
         files["__system__/home/kuvo/new"] = Buffer.alloc(0);
       }
-      const archive = gunzipSync(tar(files));
+      let archive = gunzipSync(tar(files));
       if (i === 6) {
         // Set the file mode, symlink and newly created empty directory.
         const file = archive.subarray(0, 512), link = archive.subarray(-2048, -1536), dir = archive.subarray(-1536, -1024);
@@ -117,6 +125,25 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
           header.fill(32, 148, 156);
           header.write([...header].reduce((a,b) => a+b, 0).toString(8).padStart(6,"0") + "\0 ", 148);
         }
+      }
+      const add = (name, value, link) => {
+        const more = gunzipSync(tar({ ["__system__/home/kuvo/" + name]: Buffer.from(value) }));
+        if (link) {
+          more.write(link,156);
+          more.fill(32,148,156);
+          more.write([...more.subarray(0,512)].reduce((a,b)=>a+b,0).toString(8).padStart(6,"0")+"\0 ",148);
+        }
+        archive = Buffer.concat([archive.subarray(0,-1024),more]);
+      };
+      if (damage === "duplicate" && i === 6) add("src/file.txt","revision X");
+      if (damage === "odd" && i === 3) {
+        add("kept","","1__system__/home/kuvo/gone.txt");
+        add("earlier","","1__system__/home/kuvo/src/file.txt");
+      }
+      if (damage === "odd" && i === 6) {
+        add("pipe","","6");
+        add("outside","","2../../etc/passwd");
+        add("bad-size","content");
       }
       const layer = zstdCompressSync(archive);
       const half = i === 2 && large ? layer.length - 64 : Math.floor(layer.length / 2);
@@ -191,7 +218,32 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
   assert.ok(contents(big.bytes).get("large.bin")?.equals(large));
   assert.equal((await ask("POST", route + "/saved", { bytes: big.bytes.length }, app)).json.state, "saved");
   large = undefined;
-  for (const damage of ["kind", "orphan", "short", "length", "tag", "swap", "key", "magic", "source", "missing", "inventory"]) {
+  for (const damage of ["duplicate","old-list","wrong-id"]) await t.test(damage, async () => {
+    seed(damage);
+    const reply = await ask("GET", route + "/file", undefined, app);
+    assert.equal(reply.status,503);
+  });
+  for (const damage of ["odd","kind","orphan"]) await t.test(damage, async () => {
+    seed(damage);
+    const reply = await ask("GET", route + "/file", undefined, app);
+    assert.equal(reply.status,200);
+    const files = contents(reply.bytes);
+    assert.equal(files.get("src/file.txt")?.toString(),"revision 6");
+    const report = files.get("Kuvo skipped files.txt")?.toString();
+    if (damage === "odd") {
+      assert.equal(files.get("kept")?.toString(),"deleted");
+      assert.equal(files.get("earlier")?.toString(),"revision 3");
+      assert.ok(!files.has("gone.txt"));
+      for (const name of ["pipe","outside","bad-size"]) {
+        assert.ok(!files.has(name));
+        assert.ok(report?.includes(name));
+      }
+    } else assert.ok(report?.includes("current"));
+    const saved = await ask("POST", route + "/saved", {bytes:reply.bytes.length},app);
+    assert.match(saved.json.words,damage === "odd" ? /3 files skipped/ : /1 file skipped/);
+    assert.doesNotMatch(saved.json.words,/verified/);
+  });
+  for (const damage of ["short", "length", "tag", "swap", "key", "magic", "source", "missing", "inventory"]) {
     seed(damage);
     assert.equal((await ask("POST", route, {}, app)).status, 503, damage);
     assert.deepEqual(fs.readdirSync(path.join(owner.home,"exports")), []);

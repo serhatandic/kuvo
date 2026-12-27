@@ -277,6 +277,7 @@ struct Job {
     total: u64,
     /// When every byte was sent, the archive's end last, after each chunk checked out.
     sent: Option<Instant>,
+    omissions: Option<(usize, String)>,
     path: Option<String>,
     cancel: CancellationToken,
 }
@@ -364,7 +365,7 @@ impl Exports {
             return None;
         }
         let run = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        jobs.insert(rental.to_owned(), Job { run, state: State::Exporting, done: 0, total: 0, sent: None, path: None, cancel: CancellationToken::new() });
+        jobs.insert(rental.to_owned(), Job { run, state: State::Exporting, done: 0, total: 0, sent: None, omissions: None, path: None, cancel: CancellationToken::new() });
         drop(jobs);
         (self.told)();
         Some(Reserved { ending: Ending { exports: self.clone(), rental: rental.to_owned(), run, streaming: false } })
@@ -400,6 +401,8 @@ impl Exports {
         };
         fits(rebuilt.size)?;
         layers::room(home, rebuilt.size)?;
+        self.lock().get_mut(&ending.rental).filter(|j| j.run == ending.run)
+            .ok_or_else(invalid)?.omissions = rebuilt.omissions.clone();
         let total = rebuilt.size;
         Ok(Archive { source: Source::Rebuilt(rebuilt), total, mtime: 0 })
     }
@@ -541,7 +544,12 @@ fn shown(job: &Job) -> Shown {
     let (state, words, short) = match job.state {
         State::Exporting => (ShownState::Exporting, format!("Exporting… {}", sizes(job.done, job.total)), format!("Exporting… {percent}%")),
         State::Verifying => (ShownState::Verifying, "Verifying…".into(), "Verifying…".into()),
-        State::Saved => (ShownState::Saved, format!("✓ Saved ({}, verified)", size(job.total)), "Exported".into()),
+        State::Saved => if let Some((count, report)) = &job.omissions {
+            let short = format!("{count} {} skipped", if *count == 1 { "file" } else { "files" });
+            (ShownState::Saved, format!("Saved with {short}. See “{report}” in the archive."), short)
+        } else {
+            (ShownState::Saved, format!("✓ Saved ({}, verified)", size(job.total)), "Exported".into())
+        },
         State::Failed => (ShownState::Failed, "Download failed".into(), "Export failed".into()),
     };
     Shown {

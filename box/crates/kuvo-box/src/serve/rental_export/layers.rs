@@ -12,7 +12,7 @@ use serde::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
@@ -198,6 +198,17 @@ impl Download {
             Err(error) if retryable(&error) => self.inventory(home).await.inspect_err(failed)?,
             result => result?,
         };
+        let expected = self.manifest.inventory.as_ref().ok_or_else(invalid)?;
+        if inventory
+            .generation
+            .is_some_and(|n| n != self.manifest.entries.len() - 1)
+            || inventory
+                .snapshot_id
+                .is_some_and(|id| id != expected.snapshot_id)
+        {
+            eprintln!("Sandbox export inventory belongs to another snapshot");
+            return Err(invalid());
+        }
         let mut needed = 1024u64;
         let sources: std::collections::BTreeSet<_> = self
             .manifest
@@ -250,6 +261,8 @@ impl Download {
                 tempfile::tempfile_in(home)?,
             )),
             wanted: inventory.files,
+            seen: BTreeSet::new(),
+            skipped: BTreeSet::new(),
         };
         let mut done = 0;
         for i in 0..self.manifest.entries.len() {
@@ -282,7 +295,10 @@ impl Download {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Inventory {
+    generation: Option<usize>,
+    snapshot_id: Option<String>,
     #[serde(deserialize_with = "home_files")]
     files: BTreeMap<PathBuf, Item>,
 }
@@ -292,6 +308,7 @@ struct Inventory {
 struct Item {
     snapshot_id: String,
     kind: Kind,
+    target: Option<String>,
     size: Option<u64>,
 }
 
@@ -305,6 +322,8 @@ enum Kind {
     #[serde(alias = "link")]
     Symlink,
     Hardlink,
+    #[serde(other)]
+    Other,
 }
 
 /// Parse the final inventory one row at a time. The provider's own home,
@@ -358,18 +377,45 @@ fn relative(name: &Path) -> io::Result<Option<PathBuf>> {
 struct Index {
     archive: tar::Builder<io::BufWriter<File>>,
     wanted: BTreeMap<PathBuf, Item>,
+    seen: BTreeSet<PathBuf>,
+    skipped: BTreeSet<PathBuf>,
+}
+
+// Preserve relative links within the exported tree. An absolute path on the
+// guest is not an absolute path on the buyer's computer.
+fn inside(path: &Path, target: &Path) -> bool {
+    if target.as_os_str().is_empty() || target.to_string_lossy().contains(['\\', ':']) {
+        return false;
+    }
+    let mut depth = path.components().count() - 1;
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => (),
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn header(entry: &tar::Header, size: u64) -> io::Result<tar::Header> {
+    let mut out = tar::Header::new_gnu();
+    out.set_mode(entry.mode()? & 0o777);
+    out.set_mtime(entry.mtime()?);
+    out.set_size(size);
+    out.set_entry_type(entry.entry_type());
+    Ok(out)
 }
 
 impl Index {
     /// Only the precise version named by the final inventory may survive.
-    /// Deletions and the old names of renamed files have no inventory row.
-    fn add(&mut self, input: File, source: &str, cancel: &CancellationToken) -> io::Result<()> {
-        let mut decoder = zstd::stream::read::Decoder::new(input)?;
+    /// Keep its row to detect ambiguous duplicates even after writing it.
+    fn add(&mut self, mut input: File, source: &str, cancel: &CancellationToken) -> io::Result<()> {
+        let mut decoder = zstd::stream::read::Decoder::new(&input)?;
         decoder.window_log_max(27)?;
         let mut archive = tar::Archive::new(decoder.take(LIMIT + 1));
-        // A hard link is only restorable when its target is also a retained
-        // regular file of this exact generation and has already been written.
-        let mut written = BTreeMap::new();
+        let mut links = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
         for entry in archive.entries()? {
             if cancel.is_cancelled() {
                 return Err(invalid());
@@ -381,49 +427,38 @@ impl Index {
             let Some(item) = self.wanted.get(&path).filter(|i| i.snapshot_id == source) else {
                 continue;
             };
-            let kind = entry.header().entry_type();
-            let size = entry.size();
-            let mut header = tar::Header::new_gnu();
-            header.set_mode(entry.header().mode()? & 0o777);
-            header.set_mtime(entry.header().mtime()?);
-            header.set_size(size);
-            header.set_entry_type(kind);
-            if kind.is_symlink() || kind.is_hard_link() {
-                let target = entry.link_name()?.ok_or_else(invalid)?;
-                if size != 0 || target.as_os_str().is_empty() {
-                    return Err(invalid());
-                }
-                let link = if kind.is_hard_link() {
-                    let link = relative(&target)?.ok_or_else(invalid)?;
-                    if !matches!(item.kind, Kind::Hardlink | Kind::File)
-                        || written
-                            .get(&link)
-                            .is_none_or(|size| item.size.is_some_and(|n| n != *size))
-                    {
-                        return Err(invalid());
-                    }
-                    link
-                } else {
-                    if item.kind != Kind::Symlink {
-                        return Err(invalid());
-                    }
-                    target.into_owned()
-                };
-                self.archive.append_link(&mut header, &path, link)?;
-            } else if kind.is_file() || kind.is_dir() {
-                if kind.is_file() {
-                    if item.kind != Kind::File || item.size != Some(size) {
-                        return Err(invalid());
-                    }
-                    written.insert(path.clone(), size);
-                } else if item.kind != Kind::Directory || size != 0 {
-                    return Err(invalid());
-                }
-                self.archive.append_data(&mut header, &path, &mut entry)?;
-            } else {
+            if !self.seen.insert(path.clone()) {
                 return Err(invalid());
             }
-            self.wanted.remove(&path);
+            let kind = entry.header().entry_type();
+            let size = entry.size();
+            let mut out = header(entry.header(), size)?;
+            if kind.is_hard_link()
+                && size == 0
+                && matches!(item.kind, Kind::Hardlink | Kind::File)
+                && let Some(link) = entry
+                    .link_name()?
+                    .and_then(|name| relative(&name).ok().flatten())
+            {
+                links.entry(link).or_default().push(path);
+            } else if kind.is_symlink()
+                && size == 0
+                && item.kind == Kind::Symlink
+                && let Some(link) = entry.link_name()?
+                && inside(&path, &link)
+                && item
+                    .target
+                    .as_deref()
+                    .is_none_or(|t| Path::new(t) == link.as_ref())
+            {
+                self.archive.append_link(&mut out, path, link)?;
+            } else if (kind.is_file() && item.kind == Kind::File && item.size == Some(size))
+                || (kind.is_dir() && item.kind == Kind::Directory && size == 0)
+            {
+                self.archive.append_data(&mut out, path, &mut entry)?;
+            } else {
+                self.skipped.insert(path);
+            }
         }
         let mut tail = archive.into_inner();
         let mut buf = vec![0; BUFFER];
@@ -439,14 +474,97 @@ impl Index {
         if tail.limit() == 0 {
             return Err(invalid());
         }
+        drop(tail);
+
+        // A hard link's bytes belong to THIS layer, even if its original name
+        // was deleted or reused. Replay only layers with links, without keeping
+        // their contents in memory or restoring deleted names.
+        if links.is_empty() {
+            return Ok(());
+        }
+        input.rewind()?;
+        let mut decoder = zstd::stream::read::Decoder::new(input)?;
+        decoder.window_log_max(27)?;
+        let mut archive = tar::Archive::new(decoder.take(LIMIT + 1));
+        for entry in archive.entries()? {
+            if cancel.is_cancelled() {
+                return Err(invalid());
+            }
+            let mut entry = entry?;
+            let Some(path) = relative(&entry.path()?)? else {
+                continue;
+            };
+            let Some(names) = links.get_mut(&path) else {
+                continue;
+            };
+            if names.is_empty() {
+                return Err(invalid());
+            }
+            let mut restored: Option<PathBuf> = None;
+            for name in names.drain(..) {
+                let size = entry.size();
+                if !entry.header().entry_type().is_file()
+                    || self.wanted[&name].size.is_some_and(|n| n != size)
+                {
+                    self.skipped.insert(name);
+                } else if let Some(first) = &restored {
+                    let mut out = header(entry.header(), 0)?;
+                    out.set_entry_type(tar::EntryType::Link);
+                    self.archive.append_link(&mut out, name, first)?;
+                } else {
+                    let mut out = header(entry.header(), size)?;
+                    self.archive.append_data(&mut out, &name, &mut entry)?;
+                    restored = Some(name);
+                }
+            }
+        }
+        self.skipped.extend(links.into_values().flatten());
         Ok(())
     }
 
-    fn finish(self) -> io::Result<Rebuilt> {
-        if !self.wanted.is_empty() {
-            eprintln!("Sandbox export could not find every final file in its listed layer");
-            return Err(invalid());
+    fn finish(mut self) -> io::Result<Rebuilt> {
+        for (name, item) in &self.wanted {
+            if item.kind == Kind::Other {
+                self.skipped.insert(name.clone());
+            } else if !self.seen.contains(name) {
+                eprintln!("Sandbox export could not find every final file in its listed layer");
+                return Err(invalid());
+            }
         }
+        let omissions = if self.skipped.is_empty() {
+            None
+        } else {
+            let taken: BTreeSet<_> = self
+                .wanted
+                .keys()
+                .filter_map(|p| p.iter().next())
+                .map(|n| n.to_ascii_lowercase())
+                .collect();
+            let mut name = "Kuvo skipped files.txt".to_string();
+            let mut i = 1;
+            while taken.contains(std::ffi::OsStr::new(&name.to_ascii_lowercase())) {
+                i += 1;
+                name = format!("Kuvo skipped files ({i}).txt");
+            }
+            // Escape newlines so one name cannot masquerade as several.
+            let count = self.skipped.len();
+            let mut report = format!(
+                "Kuvo skipped {count} {} in this export.\n",
+                if count == 1 { "file" } else { "files" }
+            );
+            for path in self.skipped {
+                report.push_str(
+                    &serde_json::to_string(&path.to_string_lossy()).map_err(|_| invalid())?,
+                );
+                report.push('\n');
+            }
+            let mut out = tar::Header::new_gnu();
+            out.set_mode(0o600);
+            out.set_size(report.len() as u64);
+            self.archive
+                .append_data(&mut out, &name, report.as_bytes())?;
+            Some((count, name))
+        };
         let mut writer = self.archive.into_inner()?;
         writer.flush()?;
         let mut file = writer.into_inner().map_err(|_| invalid())?;
@@ -455,11 +573,16 @@ impl Index {
             return Err(invalid());
         }
         file.rewind()?;
-        Ok(Rebuilt { size, file })
+        Ok(Rebuilt {
+            size,
+            file,
+            omissions,
+        })
     }
 }
 
 pub(super) struct Rebuilt {
+    pub(super) omissions: Option<(usize, String)>,
     pub(super) size: u64,
     file: File,
 }
