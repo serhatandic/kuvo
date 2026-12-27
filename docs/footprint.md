@@ -1,25 +1,98 @@
 # What Kuvo leaves on people's computers
 
-CLAUDE.md's strict rule, "Footprint contained", points here for the details.
+Keep Kuvo's data in its own folders. [What Kuvo keeps](architecture/kept-files.md) lists
+the files, their limits and when they go. This page covers the places a change can miss,
+especially outside `~/.kuvo-code`. Check the home folder and temporary directory after
+install, update, removal and an interrupted run.
 
-Kuvo must never spread files across the user's Mac or their machines. Everything it needs is packaged, kept in its own folders, organized inside them, and gone when those folders are deleted.
+## On every computer
 
-- **On the Mac**, only Kuvo's own places: `~/.kuvo-code` (active box and desktop data), `~/Library/Application Support/run.kuvo.code` (read only, for the move from 0.7), `~/Library/Caches/run.kuvo.code`, `~/Library/Logs/Kuvo Code`, its `WebKit` and `HTTPStorages` folders, its preferences and its keychain items. Temporary files go in the app's temporary folder and are deleted once used. Earlier versions kept SSH connection sockets in `~/.kuvo-ssh-ctl`. The box keeps its SSH agent sockets under `run`, with `~/.kuvo-ssh` as a short path on macOS. If the complete socket name still exceeds the macOS limit, the box uses an owner-only directory under `/private/tmp/kuvo-ssh-<uid>`. The update of a released 0.7.2 or beta.1 computer over SSH holds a reservation in `~/.kuvo-code-adding` there while it changes the account. Trusted host keys go in `~/.kuvo-code/ssh/known_hosts`. The box's installer (`kuvo-install`), run from the release an app carries, writes only in `~/.kuvo-code/updates/install` (the release unpacked), which goes once a box is made from it; beside a box that's already there, only the unpacked release stays. Every box keeps the newest signed release it holds, whole, in `~/.kuvo-code/updates/release`, to hand to your other computers and to repair its own files from, and the one it runs apart in `updates/running` once a newer one is held there, or where it had none (fetched from the release feed or another of your computers; gone once it runs another; a repair writes each file it puts back beside it as `<file>.repair-<pid>`, renamed in place at once; each look noted in `run/repair.json`; it removes `bin/.own`, what an older Kuvo kept apart, once its files are found sound); one being pulled from another of your computers is gathered in `updates/incoming`, which goes once it's offered, refused, or the link starts again. The desktop app keeps its own files (the list of your computers, your settings on that device in `settings.json`, with whether the first Quit's note was seen, a log of its connections to your other computers in `link.log` (with the one before it, `link.log.1`, a megabyte at most); on Linux its device key too) in `~/.kuvo-code/desktop`, never in `~/Library/Application Support/run.kuvo.code`, which is Kuvo Code 0.7's folder: the move from 0.7 only reads it. The keeper’s runtime files and locks live inside the box. The login agent runs in the account’s launchd domain and Linux startup uses the account’s crontab. Kuvo leaves shell profiles, `/usr/local` and other apps’ folders alone.
-- **The desktop app on Windows and Linux** keeps to `~/.kuvo-code/desktop` too: on Linux `app.sock` and `app.lock` there make a second launch hand its links to the app already open; on Windows that's a named pipe, which leaves nothing behind, and the files it opens for you from another computer are kept in `shown-files` there (on Linux in `~/.cache/run.kuvo.code`). Its `kuvo-code://` links are registered for the account alone: on Linux by the desktop entry its installer writes (`run.kuvo.code.desktop`, with `x-scheme-handler/kuvo-code`); on Windows under `HKEY_CURRENT_USER\Software\Classes\kuvo-code`, by `KuvoSetup.exe` (`kuvo --register-links`) and by an installed app as it opens where nothing opens them or what did is gone (never for a test's home); `kuvo --unregister-links` takes it out, leaving another copy's.
-- **The app itself on a Mac** is where the person put it (`/Applications/Kuvo.app`, mostly), or where `https://kuvo.run/install.sh` put it, whose `~/.kuvo-code-install` is gone when it's done. Remove Kuvo moves it to the Trash as its last step. Where the person deletes the app instead, Kuvo there stops by itself and no longer starts at login, with everything in `~/.kuvo-code` kept; a Mac that was set up without the app goes on. Its updates are kept in `~/.kuvo-code/app` (the version being made ready, the one to go back to, the notes between the app and its updater), and each new version is swapped in where the app is. Where only an administrator may change the app, the administrator's step keeps the two versions it swaps in `.kuvo-update` beside the app until it's decided, then removes it; a power cut in that window leaves it there until the next update. Where this account can replace another account’s app in Applications but can’t write inside it, the updater exchanges it with a hidden sibling named `.kuvo-<device>-<inode>-<owner>`. The other account’s old bundle stays there after success, including after uninstall. On rollback Kuvo tries to move its own failed candidate back into its version folder. Interruption or a denied move can leave that candidate beside the app too. While Kuvo is started again after a removal, removed or stopped there, an empty `~/.kuvo-code-changing` beside its folder says so, and goes at the end.
-- **The app itself on Windows** is in `%LOCALAPPDATA%\Programs\Kuvo`, put there by `KuvoSetup.exe` for one account (`https://kuvo.run/install.ps1` downloads that setup into `kuvo-install-…` in the account's temporary folder and deletes it when the setup ends; one whose window was closed goes at the next run, a day later), with its Start menu entry, its entry in Installed apps, its links and its device key in Credential Manager (`run.kuvo.code.desktop:…`): [Kuvo's app on Windows](architecture/windows-app.md). Once it has shown a notification, Windows also has `HKCU\Software\Classes\AppUserModelId\run.kuvo.code`. Removing Kuvo, from Installed apps, in the app or from another computer, takes all of it away on either choice; a removal works from a copy of the box's program in `~/.kuvo-code-removal-receipts`, which deletes itself.
-- **The app itself on Linux** is in `~/.local/share/kuvo`, put there by `https://kuvo.run/install.sh` for one account, with its menu entry and its links (`run.kuvo.code.desktop`), its picture (`run.kuvo.code.png`), the `kuvo` command (`~/.local/bin/kuvo`, unless another program has that name) and its device key in the keyring: [Kuvo's app on Linux](architecture/linux-app.md). The installer's `~/.kuvo-code-install` and `~/.local/share/run.kuvo.code.changing` are gone when it's done. Removing Kuvo, with the installer, in the app or from another computer, takes all of it away on either choice.
-- **On a remote machine**, everything goes in `~/.kuvo-code`: OpenCode's XDG data, the coding agents' runtime files, browser, helpers, run state and trash. Never install system packages or ask for `sudo`, never write dotfiles or caches in the user's home, `/tmp` leftovers, crontabs or services. The exceptions are the owned startup entries: the existing `@reboot` line in the user's crontab, tagged `# kuvo-code`, plus rescue's tagged reboot and five-minute lines; on a Mac the login and rescue LaunchAgents (`run.kuvo.code.machine.plist` and `run.kuvo.code.rescue.plist`) and, for as long as it takes to start the keeper outside cron, the launchd job `run.kuvo.code.keeper` (its file is in `run`), and on Windows the per-user sign-in and rescue tasks. The rescue executable stays in `~/.kuvo-code/rescue`. These entries are installed only for the account's real installation, never a test's; **Unlink** removes setup access and retains local work. **Unlink + wipe** revokes access, then removes Kuvo and its startup entries after any required backup and transfers verify. **Remove Kuvo from <computer>…** (`kuvo_setup::leaving`) takes all of it away from the computer itself: Keep Data removes the startup entries and the sign-ins Kuvo keeps for itself (in its folder, and on a Mac the Keychain items of the Claude Code accounts it added and Kuvo Helper's integration keys) and keeps `~/.kuvo-code`; All Data also erases `~/.kuvo-code`, the Mac's app folders above, `~/.kuvo-ssh`, `~/.kuvo-ssh-ctl`, `/private/tmp/kuvo-ssh-<uid>`, `~/.kuvo-code-adding` and its lock, `~/.kuvo-code-wipe.lock`, the wipe receipts once the erase is confirmed, and Kuvo Helper's and the vault's Keychain or keyring keys. It moves the folder into `~/.kuvo-code-removal-receipts` in one step, and from there nothing stops it: sign-ins, keys and the vault go first, what can't be deleted is named and stays there, and the next removal, install or start of a Kuvo there finishes what was left. On Windows either choice also takes the app away, with the key it keeps in Credential Manager. Installing Kuvo again after Keep Data goes on with the data that was kept. Neither touches what works without Kuvo: project folders, the coding agents' programs (even one Kuvo's Install put there) and their own sign-ins always stay, and no agent is signed out. A rented sandbox is never removed: it's cancelled from its page in Computers, with its export. See [Uninstall](../box/help/docs/get-started.md#uninstall). Bring dependencies along instead (the browser brings its own libraries and fonts). On a Mac, Chrome gets `CFFIXED_USER_HOME` as well; macOS still records its last run in the real `~/Library/Preferences/com.google.chrome.for.testing.plist`, which nothing we set stops, so **Uninstall from <machine>…** takes that key out. Anything Kuvo starts there runs with its folders pointed inside `~/.kuvo-code` (the engine's `XDG_*` folders; the browser gets a home of its own in `~/.kuvo-code/browser/home`) and starts from a folder inside it, so nothing relative lands elsewhere. Check after a change: list what's new in the machine's home folder and `/tmp`.
-- **Except the coding agents' own programs** (Claude Code, Codex, Antigravity's `agy`), on the Mac and on machines. Kuvo uses the ones on the computer's PATH (a machine's login shell's), and **Install** and **Update** run their makers' official installers and updaters (`curl -fsSL https://claude.ai/install.sh | bash`, `https://chatgpt.com/codex/install.sh`, `https://antigravity.google/cli/install.sh`; `claude update`, `codex update`, `agy update`, or the Homebrew or npm that owns an install), with the machine's own folders, so they put them where they always do (`~/.local/bin`, `~/.local/share/claude`, `~/.codex`; `agy` in `~/.local/bin` with its download staged in `~/.cache/antigravity`). Install and Update put them only where their makers' installers do, and only when you click Install or Update (Kuvo's own copies, below, are in its folders). Once there, they're yours: they work without Kuvo, so nothing of Kuvo's removes them: if it is usable standalone, it stays. **Remove** (an agent's ••• menu in Accounts) takes an agent out of Kuvo only: it leaves Accounts and the model picker, its conversations stay to read, accounts you added to it wait hidden until it's added back, and only Kuvo's own copies of it (leased versions in `~/.kuvo-code/run/agents/programs`, its packages in `~/.kuvo-code/agents/runtime`) go; its program stays wherever it was installed from, and it isn't signed out. Their sign-ins are theirs too, and Kuvo never signs them out: the first account is the agent's own sign-in in its own folder (`~/.claude`, `~/.codex`), on a Mac and a machine alike, shared with Terminal; accounts you add are in `~/.kuvo-code/agents/<agent>/accounts`. Antigravity's sign-ins stay in Kuvo's folders (`~/.kuvo-code/agents/antigravity/profile`, its own GEMINI_HOME, never `~/.gemini`). Google's earlier Antigravity agent (1.3.0), which Kuvo once downloaded there, is removed as a box updates. The SDK Grok Build runs on (`@cursor/sdk`) still comes with Kuvo, in its folders. Kuvo ran Grok's own command line until December 2026: that program and its `~/.grok` stay as they are, and what Kuvo kept for accounts added to it stays in `~/.kuvo-code/agents/grok`.
-- **Except git's own watcher, where your settings turn it on.** On a Mac, the box's git keeps `core.fsmonitor = true` as your settings give it (never a program they name), so git starts its own `git fsmonitor--daemon` for each repository or worktree it reads, as your terminal's git would, and it runs on after Kuvo quits until git stops it. Nothing of Kuvo's is left: the daemon and its socket in the repository's `.git` are git's, and only where you asked for them.
-- **Except a project being put on this computer from another.** Its first clone or copy is made in a hidden `.kuvo-placing-<id>` folder beside the project's folder (on the same disk, so it moves in whole), and the folder goes once the project is in place, fails or is stopped. For background deletion Kuvo first moves it into a temporary `.kuvo-removing-<random>/tree` beside it. An interruption can leave the staging folder until the next attempt or leave the temporary deletion folder behind.
-- **Backup deposits and wipe receipts**. Encrypted deposits an earlier version left on another computer are in its
-  `~/.kuvo-backups` directory. Relay archives live under its `relay` subdirectory. Ordinary
-  unlink and Kuvo data wipe preserve these separate archives. The installer keeps the last
-  wipe receipt beside the erased Box or App Support root and clears it after reinstall. What an
-  unlink + wipe of a computer without the app can't delete is moved there too (`erase-removal-…`), for the next install or removal to delete.
-- **Updates and removal.** The [keeper](architecture/updates-unstoppable.md) stages
-  signed releases on each computer. It needs a feed connection. See [What Kuvo keeps](architecture/kept-files.md)
-  for file lifetimes. Check the home directory and temporary folder after a change, and
-  check the [guide](../box/help/docs/get-started.md#uninstall) and [privacy text](../box/help/docs/privacy.md).
-- **Tests and demo copies too**: they use folders of their own (`KUVO_DEMO_MACHINE_ROOT`, `~/.kuvo-code-test`), keep test files inside them, and clean up what they leave on a machine or the Mac when done. A home folder of a test's own doesn't keep a script from `crontab` or `launchctl`, which are the account's: stand-ins come first on its PATH, and a run that changes the real ones fails.
+The box keeps its state, agents' runtimes, browser, helpers, trash and updates under
+`~/.kuvo-code`. Give child processes their own working directory and home there, including
+the engine's XDG folders and Chrome's profile, temporary folder and home. Bring the
+browser's libraries and fonts along. Leave system packages, shell profiles and
+`/usr/local` alone.
+
+- The [keeper](architecture/updates-unstoppable.md) stages signed releases locally. Allow
+  for the release in use, a newer one and a transfer or repair in progress. A release
+  here can also repair or update another computer. Never treat it as a disposable download.
+- Startup belongs to the account. Check the keeper **and** the [rescue jobs](architecture/updates-unstoppable.md#rescue-launch-jobs)
+  when removing Kuvo. These use launchd on a Mac, tagged crontab entries on Linux and
+  scheduled tasks on Windows. Leave unrelated entries intact.
+- SSH host keys go in `ssh/known_hosts`. An SSH upgrade can reserve the account with
+  `~/.kuvo-code-adding` and its lock. On Unix the Vault's agent sockets use
+  `run/ssh-agents`. When the Mac socket path is too long, `kuvo_store::vault_ssh`
+  uses a folder per installation under `/private/tmp/kuvo-ssh-<uid>`. Include that
+  directory and the old `~/.kuvo-ssh` and `~/.kuvo-ssh-ctl` in removal checks.
+
+## Desktop files
+
+The app keeps its settings and computer list in `~/.kuvo-code/desktop`. The connection
+log, `link.log`, rotates to `link.log.1` (`gpui/kuvo_box/src/link/log.rs`). Check
+`gpui/kuvo/src/keeper.rs` for device identities and `open_shown.rs` for copies of files
+opened from another computer.
+
+| System | What to check outside the box |
+| --- | --- |
+| Mac | The app where the person installed it, usually `/Applications/Kuvo.app`, its Keychain items, preferences, WebKit and HTTP storage, caches and old logs. See `Places::mac_folders` in `kuvo_setup/src/leaving.rs`. The move from 0.7 reads `~/Library/Application Support/run.kuvo.code`. The app keeps new work in Kuvo's current folders. |
+| [Windows](architecture/windows-app.md) | The per-user install under `%LOCALAPPDATA%\Programs\Kuvo`, Start menu, Installed apps, notification and link registrations and the Credential Manager entry. A named pipe handles a second launch. Copies of opened files stay in `desktop/shown-files`. |
+| [Linux](architecture/linux-app.md) | The install in `~/.local/share/kuvo`, desktop entry, icon, links and `~/.local/bin/kuvo` if Kuvo owns it. Opened files use `run.kuvo.code/shown-files` in the user's cache. The launch socket and lock stay in `desktop`. |
+
+On Linux, the device key can be in the keyring or in `desktop/identity`. A machine
+that used the keyring has an `identity-keyring` marker. If the service is unavailable,
+don't replace an unreadable key with a new file. The [Vault](architecture/vault-08.md)
+has its own storage rules.
+
+On a Mac, macOS can record Chrome for Testing's last run in Preferences even with
+`CFFIXED_USER_HOME` set. Remove only the entry that names Kuvo's browser.
+Installation and removal coordinate through `~/.kuvo-code-changing`. Check for
+interrupted installer files under `~/.kuvo-code-install` and for a staged update
+beside the app. [Mac updates](architecture/updates-unstoppable.md#the-mac) explain
+`.kuvo-update` and why another account's old bundle can remain after uninstall.
+
+## What belongs to the person
+
+- **Agents.** Installing an agent can put its program in the user's own folders.
+  Updates can run automatically when enabled. [Agent accounts](architecture/agent-accounts.md)
+  covers the installer, account folders and update settings. Removing an agent in Kuvo
+  hides it in Accounts and the model picker. Its conversations stay readable. Leave its
+  standalone program and sign-in alone, even if Kuvo installed it. Kuvo's own staged
+  programs and packages live under `run/agents/programs` and `agents/runtime`.
+- **Projects.** Leave project folders and their branches alone. To place a project on a
+  computer, `kuvo_work::work::placements` stages it beside the destination in
+  `.kuvo-placing-<id>` so it can rename the whole folder on the same disk. Deletion of
+  staging data can leave a sibling `.kuvo-removing-<random>/tree` after an interruption.
+- **Git.** On a Mac, where the person's settings enable Git's built-in watcher,
+  `kuvo_services/src/git/safe.rs` lets Git use it. Git's daemon and socket can remain
+  after Kuvo quits. Never run a watcher program named by a repository.
+
+## Removal
+
+[Unlink](architecture/membership-lifecycle.md#removal-and-recovery) leaves local work.
+Wiping needs separate approval. For a rented sandbox, offer export and cancellation
+from its page in Computers.
+
+For **Remove Kuvo**, follow `kuvo_setup/src/leaving.rs`. Leave the setup first. A
+worker outside Kuvo's folder stops the keeper and removes startup entries. Both choices
+remove Kuvo's saved credentials for accounts it added, including external keyring
+entries, and remove the installed app. On a Mac the bundle goes to the Trash.
+Deleting the bundle by hand leaves the data in place.
+
+- **Keep Data** leaves `~/.kuvo-code` for a reinstall.
+- **All Data** moves the folder aside into `~/.kuvo-code-removal-receipts` and removes
+  the data, remaining Kuvo keys and owned files beside it. Verify any backup point an
+  earlier version recorded before moving the folder. On Windows leave the startup
+  entries in place until the move succeeds. An open file can prevent it.
+  Report what could not be removed. Keep the information needed to finish after
+  interruption. Check the wipe lock, receipts and any `erase-removal-…` folder before assuming cleanup finished.
+
+Encrypted deposits earlier versions left in `~/.kuvo-backups` and its `relay`
+subdirectory survive ordinary unlink and data wipe. Check the [uninstall instructions](../box/help/docs/get-started.md#uninstall)
+and [privacy text](../box/help/docs/privacy.md) after changing what stays.
+
+## Tests and demos
+
+Use a [separate home](testing.md#isolate-each-run) and an explicit demo root
+(`KUVO_DEMO_MACHINE_ROOT`) for a demo app. Changing HOME alone leaves the account's
+crontab and launchd accessible. Put stand-ins first on PATH and check that the real
+entries are unchanged. Remove only the test's files.
