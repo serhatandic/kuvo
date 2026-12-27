@@ -3042,6 +3042,28 @@ for (const reverse of [false, true]) {
   });
 }
 
+test("move places preserves the reason a conversation cannot leave on its own", { timeout: 45000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("places-reasons"), there = await computer("places-peer");
+  const { member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const directory = path.join(here.home, "chats"), project = path.join(here.env.HOME, "website");
+  for (const folder of [directory, project]) fs.mkdirSync(folder, { recursive: true });
+  here.agents.seed("ses_main", { directory });
+  here.agents.seed("ses_project", { directory: project });
+  here.agents.seed("ses_side", { directory, metadata: { kuvo: { sideOf: "ses_main" } } });
+  here.agents.seed("ses_child", { directory, parent: "ses_main" });
+  const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
+  await readyToMove(source, "ses_main", member);
+  for (const id of ["ses_project", "ses_side", "ses_child", "ses_unknown"]) {
+    const places = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
+    const begin = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+    assert.equal(places.status, id === "ses_unknown" ? 404 : 409, places.text);
+    assert.equal(places.status, begin.status, begin.text);
+    assert.deepEqual(places.json, begin.json);
+  }
+});
+
 test("move destinations show the other computer and wait for a running turn", { timeout: 45000 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("places-source"), there = await computer("places-target");

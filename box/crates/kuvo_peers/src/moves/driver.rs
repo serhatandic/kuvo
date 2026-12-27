@@ -3038,7 +3038,7 @@ pub(super) async fn chat(engine: &Engine, run: &Path, id: &str) -> Result<Value,
     let session = engine
         .letter_lookup(id)
         .await
-        .map_err(|_| gone())?
+        .map_err(|_| unavailable())?
         .ok_or_else(gone)?;
     check_chat(run, session)
 }
@@ -3055,10 +3055,10 @@ fn check_chat(run: &Path, session: Value) -> Result<Value, Refusal> {
             .pointer("/metadata/kuvo/chat")
             .and_then(Value::as_str)
             .is_some_and(|folder| same_path(Path::new(folder), &chats));
-    if !is_chat || session["parentID"].as_str().is_some() {
+    if session["parentID"].as_str().is_some() {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
-            "It isn’t a chat that moves on its own.",
+            "This session moves with the conversation that started it.",
         ));
     }
     if session
@@ -3069,6 +3069,12 @@ fn check_chat(run: &Path, session: Value) -> Result<Value, Refusal> {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "It’s a side chat: it moves with the conversation it’s beside.",
+        ));
+    }
+    if !is_chat {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "This session works in a project. It can’t move without its files.",
         ));
     }
     Ok(session)
@@ -3660,7 +3666,7 @@ async fn subject(
         (None, Kind::Bot) => engine
             .letter_lookup(&root)
             .await
-            .map_err(|_| gone())?
+            .map_err(|_| unavailable())?
             .ok_or_else(gone)?,
         (_, Kind::Group) => return Err(gone()),
     };

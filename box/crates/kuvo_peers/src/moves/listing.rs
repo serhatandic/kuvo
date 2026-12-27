@@ -440,7 +440,9 @@ pub(crate) fn register_start(
             let (Some(id), Some(kind)) = (id, kind) else {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what: ?kind=bot|chat&id=…"));
             };
-            let super::driver::Subject{root,name:what,lane,model,sides,in_project:project,folder_refusal}=mover.subject(&engine,&look.run,kind,&id).await.map_err(|_|Refusal::new(StatusCode::NOT_FOUND,"It isn’t on this computer any more."))?;
+            let super::driver::Subject {
+                root, name: what, lane, model, sides, in_project: project, folder_refusal,
+            } = mover.subject(&engine, &look.run, kind, &id).await?;
             let view = look.view();
             let source = plain_name(&view.roster.name);
             let moving = journals(&look.run).map_err(format_refusal)?.iter().any(|row| row.live() && row.covers(&id));

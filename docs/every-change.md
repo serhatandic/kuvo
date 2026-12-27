@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
+
 - A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
 - Kuvo remembers which project folders and Chats you folded in the sidebar on this computer, even after a restart.
 - A new session shows the chosen provider’s mark while it works. If the mark isn’t known yet, its space stays empty so a bot’s face never flashes there.
