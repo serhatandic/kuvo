@@ -25,8 +25,8 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,
-the second compressed pack was 293 bytes unchanged and 440 bytes for one
-edit. These are the payloads before the placement link frames. The test
+the second compressed pack was 293 bytes unchanged and 438 bytes for one
+edit. A new ignore rule and the resulting single omission took 468 bytes. These are the payloads before the placement link frames. The test
 keeps them below 1,024 and 2,048 bytes respectively. Neither the working
 tree nor the index sends all its names again.
 

@@ -1,7 +1,22 @@
 //! Plan the whole landing before changing home. A plan refers to immutable
 //! contents by digest. Its small state record advances separately, so recovery
 //! never depends on how far a loop through the files got.
+//! The caller serializes by project, recovers before starting a new
+//! attempt and invalidates superseded Undo. Keep unlanded work until it
+//! lands or is deleted, base contents up to 90 days while away, separate
+//! commits for 30 days and Undo for seven. Call retire before discarding
+//! any journal, including a superseded one. A failure means keep it.
 mod compare;
+mod proof;
+mod retire;
+use proof::{Attempt, Change, FileProof, Project};
+
+fn excluded(paths: &BTreeSet<String>, name: &str) -> bool {
+    Path::new(name)
+        .ancestors()
+        .any(|p| p.to_str().is_some_and(|s| paths.contains(s)))
+}
+
 mod repository;
 pub use repository::import;
 #[cfg(test)]
@@ -36,6 +51,8 @@ pub struct Report {
     pub files: usize,
     pub commits: usize,
     pub uncommitted: bool,
+    #[serde(default)]
+    pub kept_index: bool,
     pub conflicts: Vec<String>,
     pub combined: Vec<String>,
     pub beside: Vec<String>,
@@ -66,6 +83,9 @@ struct Repository {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Plan {
+    project: Project,
+    #[serde(skip)]
+    reserved: BTreeSet<String>,
     version: u8,
     action: Action,
     edits: BTreeMap<String, Edit>,
@@ -137,7 +157,7 @@ impl Landing {
     fn plan(&self, action: Action) -> io::Result<Plan> {
         let dir = self.dir(action);
         let mut plan: Plan = serde_json::from_reader(fs::File::open(dir.join("plan.json"))?)?;
-        if plan.version != 1
+        if plan.version != 2
             || action != plan.action
             || !plan
                 .edits
@@ -239,15 +259,20 @@ impl Landing {
             return Err(damaged());
         }
         if let Some(state) = self.state()? {
-            return if state.phase == Phase::Writing || state.phase == Phase::RollingBack {
-                Err(changed("The project"))
-            } else {
-                Ok(self.plan(state.action)?.report)
-            };
+            if state.phase == Phase::Done {
+                return Ok(self.plan(state.action)?.report);
+            }
+            if state.phase != Phase::Prepared || state.action != Action::Land {
+                return Err(changed("The project"));
+            }
+            let previous = self.plan(state.action)?;
+            previous.project.check(&self.folder)?;
+            files::remove_file_synced(&self.dir(action).join("resolved.json"))?;
         }
         files::create_private_dirs(&self.journal.join("contents"))?;
         let mut plan = Plan {
-            version: 1,
+            version: 2,
+            project: Project::read(&self.folder)?,
             action,
             ..Default::default()
         };
@@ -268,8 +293,22 @@ impl Landing {
                         protected.insert(name.clone());
                     }
                 }
+                let incoming = git.tree(&c.work)?;
+                let local = git.tree(&b.work)?;
+                let original = git.tree(&a.work)?;
+                for name in original.keys().chain(incoming.keys()) {
+                    if original.get(name) != incoming.get(name)
+                        && ([original.get(name), local.get(name), incoming.get(name)]
+                            .into_iter()
+                            .flatten()
+                            .any(|f| f.mode == "120000")
+                            || !self.eligible(name)?)
+                    {
+                        protected.insert(name.clone());
+                    }
+                }
                 plan.repo = Some(self.repository(&git, a, b, c, &protected, &mut plan.report)?);
-                (git.tree(&a.work)?, git.tree(&b.work)?, git.tree(&c.work)?)
+                (original, local, incoming)
             }
             (None, None, None) => (base.files.clone(), here.files.clone(), away.files.clone()),
             _ => return Err(changed("The project")),
@@ -278,13 +317,28 @@ impl Landing {
             .keys()
             .chain(incoming.keys())
             .collect::<BTreeSet<_>>();
-        Disk::here(&self.journal)?.check(names.iter().map(|s| s.as_str()))?;
+        for name in local
+            .keys()
+            .chain(incoming.keys())
+            .chain(before.keys())
+            .chain(protected.iter())
+        {
+            for part in Path::new(name).ancestors() {
+                if let Some(part) = part.to_str() {
+                    plan.reserved
+                        .insert(part.nfc().collect::<String>().to_lowercase());
+                }
+            }
+        }
         for name in names {
             let (a, b, c) = (before.get(name), local.get(name), incoming.get(name));
             if a == c || b == c {
                 continue;
             }
-            if protected.contains(name)
+            if a.zip(c)
+                .is_some_and(|(a, c)| a.mode != c.mode && a.digest == c.digest)
+                || excluded(&protected, name)
+                || !self.eligible(name)?
                 || [a, b, c].into_iter().flatten().any(|f| f.mode == "120000")
             {
                 plan.report.left.push(name.clone());
@@ -302,14 +356,20 @@ impl Landing {
         let Some(state) = self.state()? else {
             return Ok(None);
         };
-        Ok(Some((
-            state.action,
-            self.plan(state.action)?.report,
-            state.phase == Phase::Done,
-        )))
+        let mut report = self.plan(state.action)?.report;
+        if let Some(late) = files::read_json::<BTreeSet<String>>(&self.journal.join("saves.json"))?
+        {
+            report.left.extend(late);
+            report.left.sort();
+            report.left.dedup();
+        }
+        Ok(Some((state.action, report, state.phase == Phase::Done)))
     }
 
     pub fn action(&self, action: Action) -> io::Result<Report> {
+        self.action_with(action, &mut || Ok(()))
+    }
+    fn action_with(&self, action: Action, step: &mut Step<'_>) -> io::Result<Report> {
         self.recover()?;
         let state = self.state()?.ok_or_else(damaged)?;
         if state.phase == Phase::Prepared && state.action == action {
@@ -330,12 +390,23 @@ impl Landing {
         // Reverse only the edits the last press actually made. A skipped
         // overlap must not be reintroduced by a later Put Back.
         let last = self.plan(state.action)?;
+        last.project.check(&self.folder)?;
+        let reverse = last
+            .repo
+            .as_ref()
+            .map(|r| self.reverse_repo(r))
+            .transpose()?;
+        let proof = self.attempt(&last)?;
+        let late = self.saves()?;
         files::remove_tree_synced(&self.dir(action))?;
         let mut plan = Plan {
-            version: 1,
+            version: 2,
+            project: Project::read(&self.folder)?,
             action,
             ..Default::default()
         };
+        plan.report.left.extend(late);
+        plan.repo = reverse;
         let protected = if last.repo.is_some() {
             Git::at(&self.folder).protected()?
         } else {
@@ -343,6 +414,7 @@ impl Landing {
         };
         for (name, edit) in &last.edits {
             if protected.contains(name)
+                || !self.eligible(name)?
                 || fs::symlink_metadata(self.folder.join(name)).is_ok_and(|meta| !meta.is_file())
                 || live::behind_link(&self.folder, name)
             {
@@ -350,6 +422,33 @@ impl Landing {
                 continue;
             }
             let current = self.current(name)?;
+            let change = &proof.edits[name];
+            if current == edit.after {
+                if let Some(file) = &change.after
+                    && !file.identity.same(&self.folder.join(name))
+                {
+                    plan.report.left.push(name.clone());
+                    continue;
+                }
+                let mut inverse = Edit {
+                    before: edit.after.clone(),
+                    after: edit.before.clone(),
+                    bits: change.before.as_ref().map_or(edit.bits, |p| p.bits),
+                };
+                if let Some(old) = &change.after
+                    && let Ok(info) = fs::symlink_metadata(self.folder.join(name))
+                {
+                    let bits = kuvo_os::files::permission_bits(&info);
+                    if bits != old.bits {
+                        inverse.bits = bits;
+                    }
+                }
+                plan.edits.insert(name.clone(), inverse);
+                continue;
+            }
+            if let Some(file) = &current {
+                self.remember(name, file)?;
+            }
             self.compare(
                 &mut plan,
                 name,
@@ -363,12 +462,10 @@ impl Landing {
                 restored.bits = edit.bits;
             }
         }
-        if let Some(repo) = last.repo {
-            plan.repo = Some(self.reverse_repo(&repo)?);
-        }
+
         plan.report.files = plan.edits.len();
-        self.save(&plan, &mut || Ok(()))?;
-        self.finish()
+        self.save(&plan, step)?;
+        self.start_writing(step)
     }
 
     pub fn export_conflicts(&self, into: &Path) -> io::Result<()> {
@@ -400,7 +497,8 @@ impl Landing {
         let plan = self.plan(Action::Land)?;
         let mut answers = BTreeMap::new();
         for (name, row) in plan.conflicts {
-            if self.current(&name)? != row.home {
+            plan.project.check(&self.folder)?;
+            if !self.eligible(&name)? || self.current(&name)? != row.home {
                 return Err(changed(&name));
             }
             let path = format!("combined/{name}");
@@ -411,14 +509,23 @@ impl Landing {
             let mut text = String::new();
             use io::Read;
             file.read_to_string(&mut text)?;
-            if text.lines().any(|line| {
-                ["<<<<<<<", "=======", ">>>>>>>"]
-                    .iter()
-                    .any(|s| line.starts_with(s))
-            }) {
-                return Err(io::Error::other(format!(
-                    "{name} still has conflict marks."
-                )));
+            let marker = |s: &str| {
+                s.lines()
+                    .any(|line| line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> "))
+            };
+            if marker(&text) {
+                let mut already = false;
+                for file in [&row.base, &row.home, &row.away].into_iter().flatten() {
+                    if marker(utf8(&self.bytes(file)?)?) {
+                        already = true;
+                        break;
+                    }
+                }
+                if !already {
+                    return Err(io::Error::other(format!(
+                        "{name} still has conflict marks."
+                    )));
+                }
             }
             let mode = row
                 .home
@@ -426,7 +533,12 @@ impl Landing {
                 .or(row.away.as_ref())
                 .map(|file| file.mode.as_str())
                 .unwrap_or("100644");
-            answers.insert(name, self.keep(text.as_bytes(), mode)?);
+            let data = if plan.repo.is_some() {
+                Git::scratch(&self.folder, &self.cache)?.filtered(&name, text.as_bytes())?
+            } else {
+                text.into_bytes()
+            };
+            answers.insert(name, self.keep(&data, mode)?);
         }
         if answers.is_empty() {
             return Err(damaged());

@@ -35,6 +35,59 @@ fn endings(bytes: &[u8], local: Option<&[u8]>) -> Vec<u8> {
 }
 
 impl Landing {
+    /// Check the live index and ignore rules before opening a working
+    /// file. A private replacement can appear even after preparation.
+    pub(super) fn eligible(&self, name: &str) -> io::Result<bool> {
+        if !valid(name) || live::behind_link(&self.folder, name) {
+            return Ok(false);
+        }
+        let here = self.folder.join(name);
+        let missing = match fs::symlink_metadata(&here) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e),
+            Ok(m) if !m.is_file() => return Ok(false),
+            _ => false,
+        };
+        for p in Path::new(name)
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            if self.folder.join(p).join(".git").try_exists()? {
+                return Ok(false);
+            }
+        }
+        if !self.folder.join(".git").try_exists()? {
+            return Ok(!skip(name));
+        }
+        let git = Git::at(&self.folder);
+        let flags = git.run(&["--literal-pathspecs", "ls-files", "-v", "-z", "--", name])?;
+        if let Some(flag) = flags.first() {
+            return Ok(!git::hidden(*flag));
+        }
+        if missing {
+            return Ok(true);
+        }
+        if skip(name) {
+            return Ok(false);
+        }
+        Ok(git
+            .optional(&["check-ignore", "--quiet", "--", name])?
+            .is_none())
+    }
+    pub(super) fn remember(&self, name: &str, file: &File) -> io::Result<Vec<u8>> {
+        if !self.eligible(name)? {
+            return Err(changed(name));
+        }
+        let mut bytes = Vec::new();
+        use io::Read;
+        kuvo_os::files::open_plain(&self.folder.join(name))?.read_to_end(&mut bytes)?;
+        if hex::encode(Sha256::digest(&bytes)) != file.digest {
+            return Err(changed(name));
+        }
+        self.keep(&bytes, &file.mode)?;
+        Ok(bytes)
+    }
     pub(super) fn current(&self, name: &str) -> io::Result<Option<File>> {
         if !valid(name) || live::behind_link(&self.folder, name) {
             return Err(damaged());
@@ -44,20 +97,18 @@ impl Landing {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
             Ok(meta) if meta.is_file() => {
-                let mut bytes = Vec::new();
-                use io::Read;
-                kuvo_os::files::open_plain(&path)?.read_to_end(&mut bytes)?;
+                if !self.eligible(name)? {
+                    return Err(changed(name));
+                }
                 let mode = if pack::executable(&path) {
                     "100755"
                 } else {
                     "100644"
                 };
-                self.keep(&bytes, mode).map(Some)
-            }
-            Ok(meta) if meta.is_symlink() => {
-                let target = fs::read_link(path)?;
-                self.keep(target.to_str().ok_or_else(damaged)?.as_bytes(), "120000")
-                    .map(Some)
+                Ok(Some(File {
+                    digest: pack::digest_of(&path)?,
+                    mode: mode.into(),
+                }))
             }
             Ok(_) => Err(changed(name)),
         }
@@ -126,7 +177,10 @@ impl Landing {
         if actual.is_some() != b.is_some() {
             return Err(changed(name));
         }
-        let raw = actual.as_ref().map(|file| self.bytes(file)).transpose()?;
+        let raw = actual
+            .as_ref()
+            .map(|file| self.remember(name, file))
+            .transpose()?;
         if git {
             if let (Some(data), Some(expected)) = (&raw, b) {
                 if expected.mode == "120000" || actual.as_ref().is_some_and(|f| f.mode == "120000")
@@ -170,6 +224,9 @@ impl Landing {
             if let Some(bytes) = merged {
                 output = Some(bytes)
             } else if plan.action != Action::Land {
+                plan.report.left.push(name.into());
+                return Ok(());
+            } else if is_binary && incoming.is_none() {
                 plan.report.left.push(name.into());
                 return Ok(());
             } else if is_binary && incoming.is_some() {
@@ -266,7 +323,12 @@ impl Landing {
                 .with_file_name(format!("{stem} (from {place}){suffix}{ext}"))
                 .to_string_lossy()
                 .replace('\\', "/");
-            if !plan.edits.contains_key(&new) && self.current(&new)?.is_none() {
+            if !plan
+                .reserved
+                .contains(&new.nfc().collect::<String>().to_lowercase())
+                && !plan.edits.keys().any(|p| p.eq_ignore_ascii_case(&new))
+                && matches!(fs::symlink_metadata(self.folder.join(&new)),Err(e) if e.kind()==io::ErrorKind::NotFound)
+            {
                 return Ok(new);
             }
         }

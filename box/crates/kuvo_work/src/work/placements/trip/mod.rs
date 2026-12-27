@@ -206,6 +206,10 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
             let path = format!("{prefix}{name}");
             let kind = entry.file_type()?;
             if kind.is_dir() {
+                if entry.path().join(".git").try_exists()? {
+                    left.insert(path);
+                    continue;
+                }
                 dirs.push(format!("{path}/"));
                 continue;
             }
@@ -271,6 +275,34 @@ impl Snapshot {
             deletions: true,
             ..Default::default()
         };
+        if let Some(prior) = prior {
+            let omitted = |name: &str| {
+                Path::new(name)
+                    .ancestors()
+                    .filter_map(Path::to_str)
+                    .any(|p| self.left.contains(p))
+            };
+            let (old, now) = if let (Some(a), Some(b)) = (&prior.git, &self.git) {
+                let git = Git::scratch(folder, cache)?;
+                (git.tree(&a.work)?, git.tree(&b.work)?)
+            } else {
+                (prior.files.clone(), self.files.clone())
+            };
+            for name in old.keys() {
+                if now.get(name) == old.get(name) {
+                    continue;
+                }
+                // Only an observed absence is a deletion. A parent link
+                // or a new repository boundary is never followed here.
+                if omitted(name)
+                    || !now.contains_key(name)
+                        && (super::live::behind_link(folder, name)
+                            || !matches!(fs::symlink_metadata(folder.join(name)),Err(e) if e.kind()==io::ErrorKind::NotFound))
+                {
+                    manifest.omitted.insert(name.clone());
+                }
+            }
+        }
         if let Some(trees) = &self.git {
             let have = prior.and_then(|p| p.git.as_ref());
             let git = Git::scratch(folder, cache)?;

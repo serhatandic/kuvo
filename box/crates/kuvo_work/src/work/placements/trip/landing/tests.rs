@@ -130,7 +130,7 @@ fn undo_and_put_back_keep_later_changes_and_name_overlaps() {
 
 #[test]
 fn a_crash_at_each_write_recovers_all_files_or_no_files() {
-    for crash in 1..50 {
+    for crash in 1..70 {
         let root = tempdir().unwrap();
         let folder = root.path().join("home");
         let cache = root.path().join("cache");
@@ -169,6 +169,7 @@ fn a_crash_at_each_write_recovers_all_files_or_no_files() {
         if writes < crash {
             result.unwrap();
             assert_eq!(after, incoming);
+            eprintln!("plain landing stops: {writes}");
             assert!(writes >= 7);
             return;
         }
@@ -236,15 +237,8 @@ fn home_fast_forwards_or_keeps_its_own_commit_and_staging() {
         job.prepare(&base, &here, &incoming, Action::Land, "Mini")
             .unwrap();
         job.finish().unwrap();
-        assert_eq!(
-            git(&folder, &["rev-parse", "HEAD"]),
-            if diverged {
-                before.clone()
-            } else {
-                git(&away, &["rev-parse", "HEAD"])
-            }
-        );
-        assert_eq!(git(&folder, &["show", ":extra"]), "staged there");
+        assert_eq!(git(&folder, &["rev-parse", "HEAD"]), before.clone());
+        assert_eq!(git(&folder, &["ls-files", "extra"]), "");
         assert_eq!(git(&folder, &["show", ":delete"]), "home staged");
         assert_eq!(fs::read(folder.join("page")).unwrap(), b"ONE\ntwo\nTHREE\n");
         assert_eq!(fs::read(folder.join("extra")).unwrap(), b"working");
@@ -286,7 +280,7 @@ fn a_conflict_holds_clean_files_until_the_agent_has_combined_everything() {
     assert_eq!(fs::read(combine.join("home/conflict")).unwrap(), b"home");
     fs::write(
         combine.join("combined/conflict"),
-        "<<<<<<<\nold\n=======\nnew\n>>>>>>>\n",
+        "<<<<<<< home\nold\n=======\nnew\n>>>>>>> away\n",
     )
     .unwrap();
     assert!(job.combined(&combine).is_err());
@@ -354,7 +348,7 @@ fn plain_endings_follow_home_and_no_change_preserves_the_file() {
 
 #[test]
 fn a_crash_at_each_git_write_resumes_without_a_stale_index_lock() {
-    for crash in 1..30 {
+    for crash in 1..70 {
         let root = tempdir().unwrap();
         let folder = repo(root.path());
         let cache = root.path().join("cache");
@@ -399,6 +393,7 @@ fn a_crash_at_each_git_write_resumes_without_a_stale_index_lock() {
         if written < crash {
             result.unwrap();
             assert_eq!(after, next);
+            eprintln!("Git landing stops: {written}");
             assert!(written >= 10);
             return;
         }
@@ -564,7 +559,7 @@ fn git_endings_modes_and_links_survive_both_directions() {
 }
 
 #[test]
-fn staged_adds_changes_and_removals_are_compared_independently_of_working_files() {
+fn a_changed_staging_area_is_preserved_as_a_whole() {
     let root = tempdir().unwrap();
     let home = repo(root.path());
     let cache = root.path().join("cache");
@@ -597,7 +592,7 @@ fn staged_adds_changes_and_removals_are_compared_independently_of_working_files(
     job.finish().unwrap();
     let staged = Git::at(&home).tree(&git(&home, &["write-tree"])).unwrap();
     for (name, a, b, c) in &cases {
-        let expected = if a == b { *c } else { *b };
+        let expected = *b;
         let got = staged
             .get(name)
             .map(|file| git(&home, &["cat-file", "blob", &file.digest]));
@@ -632,3 +627,86 @@ fn renames_keep_both_versions_of_a_binary_and_undo_reverses_only_the_trip() {
     job.action(Action::Undo).unwrap();
     assert_eq!(capture(&home, &cache, &Disk::default()).unwrap(), local);
 }
+
+#[test]
+fn a_heading_or_existing_marker_in_an_example_can_be_combined() {
+    for example in [
+        "Heading\n========\n",
+        "<<<<<<< old example\n",
+        ">>>>>>> other example\n",
+    ] {
+        let root = tempdir().unwrap();
+        let folder = root.path().join("home");
+        fs::create_dir(&folder).unwrap();
+        let cache = root.path().join("cache");
+        let snap = |text: &str| {
+            put(&folder, "guide.md", Some(text.as_bytes()));
+            capture(&folder, &cache, &Disk::default()).unwrap()
+        };
+        let base = snap("old");
+        let away = snap("updated");
+        let home = snap(example);
+        let job = Landing::new(&folder, &cache, &root.path().join("journal"));
+        job.prepare(&base, &home, &away, Action::Land, "Mini")
+            .unwrap();
+        let combine = root.path().join("combine");
+        job.export_conflicts(&combine).unwrap();
+        let both = format!("{example}updated\n");
+        fs::write(combine.join("combined/guide.md"), &both).unwrap();
+        job.combined(&combine).unwrap();
+        job.finish().unwrap();
+        assert_eq!(fs::read_to_string(folder.join("guide.md")).unwrap(), both);
+    }
+}
+
+#[test]
+#[ignore = "requires a disposable second volume in KUVO_TEST_TRIP_VOLUME"]
+fn a_landing_and_undo_across_disks() {
+    let disk = PathBuf::from(std::env::var_os("KUVO_TEST_TRIP_VOLUME").unwrap());
+    for tracked in [false, true] {
+        let temp = tempdir().unwrap();
+        let work = tempfile::tempdir_in(&disk).unwrap();
+        let folder = if tracked {
+            repo(work.path())
+        } else {
+            let path = work.path().join("plain");
+            fs::create_dir(&path).unwrap();
+            path
+        };
+        assert_ne!(
+            kuvo_os::files::file_stamp(temp.path()).unwrap().device,
+            kuvo_os::files::file_stamp(&folder).unwrap().device
+        );
+        let cache = temp.path().join("cache");
+        let snap = |text: &str| {
+            put(&folder, "page", Some(text.as_bytes()));
+            if tracked {
+                git(&folder, &["add", "page"]);
+            }
+            capture(&folder, &cache, &Disk::default()).unwrap()
+        };
+        let away = snap("new");
+        let base = snap("old");
+        let journal = temp.path().join("landing");
+        let job = Landing::new(&folder, &cache, &journal);
+        job.prepare(&base, &base, &away, Action::Land, "Mini")
+            .unwrap();
+        job.finish().unwrap();
+        assert_eq!(capture(&folder, &cache, &Disk::default()).unwrap(), away);
+        let job = Landing::new(&folder, &cache, &journal);
+        job.action(Action::Undo).unwrap();
+        assert_eq!(capture(&folder, &cache, &Disk::default()).unwrap(), base);
+        job.action(Action::PutBack).unwrap();
+        assert_eq!(capture(&folder, &cache, &Disk::default()).unwrap(), away);
+        job.retire().unwrap();
+        assert_eq!(fs::read_dir(work.path()).unwrap().count(), 1);
+        if tracked {
+            assert!(!git(&folder, &["status", "--porcelain"]).contains("kuvo-"));
+            assert!(!folder.join(".git/index.lock").exists());
+        }
+    }
+}
+
+mod review;
+
+mod histories;

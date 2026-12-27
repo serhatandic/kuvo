@@ -141,6 +141,16 @@ fn a_second_pack_contains_only_the_difference() {
     assert_eq!(fs::read(next.join("page")).unwrap(), b"edited");
     assert_eq!(fs::read(away.join("page")).unwrap(), b"one\ntwo\nthree\n");
     assert_eq!(fs::read(next.join("file-2499")).unwrap(), b"data 2499\n");
+    fs::write(home.join(".gitignore"), "file-2499\n").unwrap();
+    let changed = capture(&home, &cache, &Disk::default()).unwrap();
+    let size = changed
+        .pack(&home, &cache, Some(&second), &diff)
+        .unwrap()
+        .size;
+    let returned = super::landing::import(&home, &cache, &second, &diff).unwrap();
+    assert!(returned.left.contains("file-2499"));
+    eprintln!("2500 files and 1001 commits: new ignore and one exclusion {size}");
+    assert!(size < 2048);
 }
 
 #[test]
@@ -504,4 +514,21 @@ fn a_staged_deletion_does_not_readd_an_untracked_private_replacement() {
     fs::write(home.join(".env"), "private").unwrap();
     let away = copied(&home);
     assert!(!away.join(".env").exists());
+}
+#[test]
+fn replacing_a_file_with_a_directory_never_expands_the_private_inventory() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    fs::remove_file(home.join("page")).unwrap();
+    fs::create_dir(home.join("page")).unwrap();
+    fs::write(home.join("page/public"), "take").unwrap();
+    fs::write(home.join("page/.env"), "private").unwrap();
+    let cache = root.path().join("objects");
+    let shot = capture(&home, &cache, &Disk::default()).unwrap();
+    let pack = root.path().join("pack");
+    shot.pack(&home, &cache, None, &pack).unwrap();
+    let away = root.path().join("away");
+    receive(&pack, &away, None).unwrap();
+    assert!(!away.join("page/.env").exists());
+    assert_eq!(fs::read(away.join("page/public")).unwrap(), b"take");
 }
