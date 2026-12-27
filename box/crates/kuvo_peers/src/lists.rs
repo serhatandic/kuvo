@@ -835,6 +835,34 @@ impl Origin {
 }
 
 impl View {
+    /// The model names already heard from the other computers. An account row
+    /// can be newer than its catalog (for example, just after signing out).
+    pub fn other_models(&self) -> kuvo_engine::OtherModels {
+        let mut nobody = self.local.agent_signed_in == Some(false);
+        let mut computers = Vec::new();
+        for member in self.roster.members_by_name() {
+            let Some(copy) = self.lists.get(&member.key) else { nobody = false; continue };
+            nobody &= copy.value.agent_signed_in == Some(false);
+            if copy.value.agent_signed_in == Some(false) { continue; }
+            let Some(told) = self.models.get(&member.key) else { continue };
+            let names = told.catalog.offered.models.iter().filter(|model| {
+                copy.value.accounts.as_ref().is_some_and(|accounts| accounts.rows.iter().any(|row| {
+                    row["id"] == model.provider_id && row["state"] == "signedIn"
+                }))
+            }).filter_map(|model| {
+                let mut name = serde_json::to_value(model).ok()?;
+                if name["side"] == "engine" {
+                    let provider = copy.value.accounts.as_ref()?.rows.iter().find(|row| row["id"] == model.provider_id)?;
+                    name["providerName"] = provider["name"].clone();
+                }
+                Some(name)
+            }).collect();
+            computers.push((copy.seen, names));
+        }
+        computers.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        kuvo_engine::OtherModels { nobody, computers: computers.into_iter().map(|(_, rows)| rows).collect() }
+    }
+
     pub fn list_origins(&self, now: Millis) -> impl Iterator<Item = (&Lists, Origin)> {
         self.roster.members.iter().filter_map(move |peer| {
             let copy = self.lists.get(&peer.key)?;

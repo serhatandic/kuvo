@@ -2,6 +2,7 @@
 
 mod cache;
 mod early;
+pub(crate) mod elsewhere;
 mod place;
 mod plan;
 mod sign_in_files;
@@ -461,14 +462,14 @@ impl Catalog {
         }
         let fallback = self.fallback.as_ref()?;
         if let Some(fallback) = fallback
-            && self.runnable(fallback).is_some()
+            && self.runnable(fallback).is_some_and(|listed| !listed.free())
         {
             return Some(Some(fallback.clone()));
         }
         Some(
             offered
                 .iter()
-                .find(|model| !model.retiring() && model.hidden != Some(true))
+                .find(|model| !model.free() && !model.retiring() && model.hidden != Some(true))
                 .map(|model| ModelRef {
                     variant: None,
                     ..model.identity.clone()
@@ -1072,6 +1073,7 @@ async fn offer(
     } else {
         None
     };
+    let preferred = [configured.clone(), chosen.as_ref().and_then(last_used)];
     let configured = configured.and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
     let last = wanted.is_none() && configured.is_none();
     let last = chosen.as_ref().filter(|_| last).and_then(last_used).and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
@@ -1124,6 +1126,9 @@ async fn offer(
                 json!({"label": "Choose a Model", "refusal": "Choose a model to send it."});
         }
         answer["starting"] = json!(starting);
+    }
+    if query("signIns").as_deref() == Some("1") {
+        engine.offer_sign_ins(&mut answer, &preferred).await;
     }
     if defaults || place.is_some() {
         answer["scoped"] = json!(true);
@@ -1531,7 +1536,18 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
     }
     let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
     let lease = engine.opencode(Demand::Passive).await;
-    Some(readiness(engine, lease.as_ref(), &session).await)
+    let answer = readiness(engine, lease.as_ref(), &session).await;
+    if answer.is_none() && lease.is_none()
+        && let Some(need) = engine.model_needs(&json!(model)).await
+    {
+        let name = need["account"]["name"].as_str()?;
+        return Some(Some(json!({
+            "model":model, "runs":false, "missing":need["first"], "account":need["account"],
+            "refusal":format!("{} needs a sign-in to {name}: sign in, or choose another model.", model.id),
+            "action":action("signIn", "Sign In", format!("Sign in to {name}")), "needs":need,
+        })));
+    }
+    Some(answer)
 }
 
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) {

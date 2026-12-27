@@ -85,6 +85,10 @@ impl Engine {
         }
     }
 
+    pub fn waiting_for_models(&self) -> Vec<String> {
+        self.awaits_model.lock().map(|held| held.keys().cloned().collect()).unwrap_or_default()
+    }
+
     pub fn waits_for_model(&self, session: &str) -> bool {
         self.model_awaited(session).is_some()
     }

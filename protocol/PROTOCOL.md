@@ -1033,6 +1033,12 @@ every client, and with no client connected.
   session returns 404. POST and GET `kuvo/free-model` take `for` in the body and query respectively.
   Supply a session ID to change it or `new` to get a model for creation. A `given` result has the
   model reference. Without a target the choice belongs to Chief as before.
+- `kuvo/models/offered?signIns=1` adds `toSignIn` (needs and model names grouped by account),
+  optionally `startsOn` (the model and its needs), and `nobody: true` only once all computers
+  report no sign-in. The existing `models` remains for models usable here. A free model must be
+  chosen explicitly. POST `kuvo/bots` (201) and `kuvo/sessions` (200) can return `needs` beside
+  the created conversation. With `waits: true` a person can start before choosing any model and
+  send messages for the first account signed in here.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

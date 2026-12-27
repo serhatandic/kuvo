@@ -695,6 +695,13 @@ Separate requests in the same fixture measure the following exposures.
   has no large repository or attachments. Their declarations catch large
   answers without truncating an older reader's data.
 
+### Sign-in choices
+
+Only a picker requesting `signIns=1` gets `toSignIn`. Two copies of a full 2,000-model catalog
+produce one 238,194-byte JSON array (the newest names only), measured after encoding the route
+reply in `only_the_newest_names_are_sent_once_for_a_full_catalog`. The containing key adds 12
+bytes. This uses the existing account and model lists. No new subscription or background traffic.
+
 ## Insights with the screen closed
 
 `usage-on-demand.test.mjs` starts two real residents on a private relay with

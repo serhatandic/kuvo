@@ -81,7 +81,7 @@ impl Need {
 }
 
 impl Engine {
-    /// No name, sign-in or credential is borrowed from another computer.
+    /// Only the provider's display name may come from another computer.
     pub(crate) async fn sign_in_reading(
         &self,
         model: &ModelRef,
@@ -145,8 +145,37 @@ impl Engine {
                 .await
                 .ok()??;
             let found = ids.into_iter().find(|(provider, _)| provider == id);
-            if found.is_none() && listed?.methods.is_empty() {
-                return None;
+            if found.is_none() {
+                if let Some(row) = listed {
+                    if row.methods.is_empty() {
+                        return None;
+                    }
+                } else {
+                    let name = self.provider_elsewhere(model)?;
+                    let agents = self.agent_models.as_ref()?.known_catalog().await.ok()?;
+                    if agents.opencode_removed() {
+                        return None;
+                    }
+                    let installed = agents
+                        .accounts
+                        .iter()
+                        .find(|row| row.kind == "opencode")?
+                        .installed;
+                    return Some(Reading::Missing(Need {
+                        account: Account {
+                            name: name.clone(),
+                            short_name: name,
+                            ..account
+                        },
+                        side: Side::Engine,
+                        first: if installed {
+                            First::SignIn
+                        } else {
+                            First::Install
+                        },
+                        why: Why::Never,
+                    }));
+                }
             }
             found.map(|(_, credential)| credential)
         };
@@ -176,7 +205,7 @@ impl Engine {
         self.needs_here(model, None).await
     }
 
-    pub(crate) async fn needs_here(&self, model: &Value, session: Option<&str>) -> Option<Value> {
+    pub async fn needs_here(&self, model: &Value, session: Option<&str>) -> Option<Value> {
         let model = serde_json::from_value(model.clone()).ok()?;
         let Reading::Missing(need) = self.sign_in_reading(&model, session).await? else {
             return None;

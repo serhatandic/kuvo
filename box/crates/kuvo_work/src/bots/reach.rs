@@ -2,7 +2,7 @@
 //! conversation is told, and telling it.
 
 use kuvo_engine::BotEngine;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// A model that runs here: its provider and id, its name and efforts, and other ids it's known by.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,15 +64,9 @@ pub fn model_named<'a>(model: &Value, models: &'a [Usable]) -> Option<&'a Usable
         .copied()
 }
 
-/// The model a new bot starts on here, with none named: by the box's rule, else (while that
-/// can't say) the first that runs; none for none.
+/// The same choice as for a conversation in the picker.
 pub async fn starting_model(engine: &BotEngine) -> Option<Value> {
-    if let Some(model) = engine.starting_model("").await {
-        return model;
-    }
-    let models = usable_models(engine).await;
-    let first = models.iter().find(|model| !model.retiring)?;
-    Some(json!({"id": first.id, "providerID": first.provider}))
+    engine.starting_model("").await.flatten()
 }
 
 /// What a conversation is told as a bot (its `kuvo.bot` entry): its words, `Some(None)` for none,

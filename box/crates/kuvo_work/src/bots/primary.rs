@@ -364,6 +364,24 @@ impl Bots {
     async fn give_primary_its_model(&self) -> Option<u64> {
         let mut lapses = None;
         let chief = self.chief_here().map(|chief| chief.id);
+        // These conversations, like Chief, can be made before the first sign-in.
+        // Only the ones still waiting need looking up on each account change.
+        let engine = self.inner.engine.work_engine();
+        for session in self.inner.engine.waiting_for_models() {
+            let Ok(header) = engine.session_here(&session).await else { continue };
+            let Some(header) = header else {
+                self.inner.engine.has_model(&session);
+                continue;
+            };
+            if header["metadata"]["kuvo"]["bot"].as_str().is_some_and(is_primary) { continue; }
+            if header["model"]["providerID"].is_string() {
+                self.let_go(&session);
+            } else if self.inner.peers.view().local.agent_signed_in == Some(true)
+                && let Some(model) = engine.welcome_model(&session, None).await
+                && !self.choose_for_wait(&session, &Value::Null, &model).await {
+                lapses = Some(kuvo_store::now_ms_u64() + 1000);
+            }
+        }
         for id in crate::wakes::folder::names(&self.inner.bots).iter().filter(|id| is_primary(id)) {
             let Some(bot) = BotHere::read(&self.inner.bots, id).filter(|bot| !bot.moving()) else { continue };
             let mut has = model_of(&bot).is_some();
@@ -642,7 +660,6 @@ fn model_of(bot: &BotHere) -> Option<Value> {
 pub fn without_model(home: &Path) -> Vec<String> {
     let bots = home.join("bots");
     crate::wakes::folder::names(&bots).iter()
-        .filter(|id| is_primary(id))
         .filter_map(|id| BotHere::read(&bots, id))
         .filter(|bot| model_of(bot).is_none())
         .map(|bot| bot.session)

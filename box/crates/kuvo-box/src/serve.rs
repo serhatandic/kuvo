@@ -419,6 +419,10 @@ pub async fn run(
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
         )))
+        .with_other_models({
+            let directory = peers.reader();
+            move || directory.view().other_models()
+        })
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
         .with_mention_names({
             let home = home.to_owned();
@@ -683,6 +687,15 @@ pub async fn run(
             events: Default::default(),
         }))
     };
+    // Restore the same hold before accepting any prompt or draining saved work.
+    for (header, _) in engine.work_engine().agent_sessions_where(|header, _| {
+        header.get("metadata").is_some_and(|meta| meta["kuvo"]["waitsForModel"] == true)
+            && header.get("model").is_none_or(|model| !model["providerID"].is_string())
+    }).await {
+        if let Some(session) = header["id"].as_str() {
+            engine.wait_for_model(session, None);
+        }
+    }
     // The native background-stop route uses the same attached agent-session source as bot work.
     agents::sessions::register(
         sessions,

@@ -234,7 +234,7 @@ test("the model picker offers models that run and chooses a supported starting m
   const defaults = await request(record, "GET", route + "?for=defaults");
   assert.equal(defaults.status, 200, defaults.text);
   assert.deepEqual(defaults.json.models, [offered[1]]);
-  assert.deepEqual(defaults.json.starting, ready);
+  assert.equal(defaults.json.starting, null);
   assert.equal(defaults.json.scoped, true);
   const scoped = await request(record, "GET", route + "?session=ses_picker");
   assert.deepEqual(scoped.json.models, offered);
@@ -1278,4 +1278,22 @@ test("a model speed edit refuses a malformed model preference file", async t=>{
   const reply=await request(record,"POST","kuvo/models/speed",{providerID:"codex-cli",speed:"priority"});
   assert.equal(reply.status,503,reply.text);
   assert.equal(fs.readFileSync(file,"utf8"),kept);
+});
+
+test("a computer without accounts never starts on its free model until it is picked", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("only-free");
+  const free = reference("opencode", "free");
+  here.engine.providers.push({ id: "opencode" });
+  here.engine.models.push({ ...free, name: "One Free" });
+  here.engine.integrations.push({ id: "opencode", name: "OpenCode", methods: [{ type: "key" }], connections: [] });
+  here.engine.defaultModel = free;
+  const record = await here.start().ready();
+  const route = "kuvo/models/offered";
+  const answer = await request(record, "GET", route);
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(answer.json.models[0].free, true);
+  assert.equal(answer.json.starting, null);
+  assert.ok(answer.json.startChoice);
+  assert.deepEqual((await request(record, "GET", route + "?provider=opencode&model=free")).json.starting, free);
 });
