@@ -79,7 +79,7 @@ impl Work {
             .map(|kept| {
                 let mut listed = kept.clone();
                 let listed_map = listed.as_object_mut().expect("an ask");
-                for private in ["given", "late", "lastAsked", "answering", "answered", "toldLate", "suggested", "group", "groupName"] {
+                for private in ["given", "why", "late", "lastAsked", "answering", "answered", "toldLate", "suggested", "group", "groupName"] {
                     listed_map.remove(private);
                 }
                 if is_reset(&kept) {

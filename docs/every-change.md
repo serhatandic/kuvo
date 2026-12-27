@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Bots and sessions can now say why they need a project, a limit reset, a job change, a sign-in or a problem report when they ask for approval.
 - A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
 - Kuvo remembers which project folders and Chats you folded in the sidebar on this computer, even after a restart.
 - A new session shows the chosen provider’s mark while it works. If the mark isn’t known yet, its space stays empty so a bot’s face never flashes there.

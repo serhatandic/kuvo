@@ -691,6 +691,8 @@ impl Work {
         }
         let mut given = args.clone();
         given.remove("session");
+        // Only the card here needs the reason, even when the bot lives elsewhere.
+        given.remove("why");
         given.insert("bot".into(), json!(found.id));
         given.insert("asks".into(), json!(true));
         // (Who changed it, for a person who's editing the same. An older computer ignores it.)
@@ -767,8 +769,7 @@ impl Work {
         });
         answer.wake.changed = (!steps.is_empty()).then(|| json!(steps));
         if done["asks"].is_object() {
-            let own = caller.bot.as_ref().is_some_and(|bot| bot.id == found.id);
-            match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], own).await {
+            match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], text(args, "why")).await {
                 Ok(words) => answer.text.push_str(&words),
                 Err(why) if steps.is_empty() => return refused(why),
                 Err(why) => answer.text.push_str(&format!("Its job wasn't changed: {why}")),
@@ -779,7 +780,7 @@ impl Work {
     }
 
     /// Another job in place of the one a bot has: asked on a card, and nothing waits for it.
-    async fn ask_job(&self, caller: &Caller, proposals: &kuvo_services::proposals::Proposals, id: &str, name: &str, asks: &Value, own: bool) -> Result<String, String> {
+    async fn ask_job(&self, caller: &Caller, proposals: &kuvo_services::proposals::Proposals, id: &str, name: &str, asks: &Value, why: Option<&str>) -> Result<String, String> {
         let Named { title, declined, declined_words } = job_kept(name);
         proposals.propose(asker(caller), Draft {
             kind: KIND,
@@ -788,10 +789,10 @@ impl Work {
             declined,
             declined_words,
             quiet: false,
-            reason: None,
+            reason: why.map(str::to_owned),
             payload: json!({ "do": "job", "bot": id, "was": asks["was"], "now": asks["now"] }),
         }).await?;
-        let whose = if own { "your".to_owned() } else { format!("{name}'s") };
+        let whose = if caller.bot.as_ref().is_some_and(|bot| bot.id == id) { "your".to_owned() } else { format!("{name}'s") };
         Ok(format!("This puts another job in place of {whose} whole job, so the user is asked on a card in this conversation, and nothing changed yet. If they only gave a task, do it now: a task needs no change of the job. To add something to the job, use add."))
     }
 

@@ -531,7 +531,7 @@ impl Work {
                 };
             }
         }
-        if self.ask_work(ask, clone, named.as_deref(), root.as_deref()).await.is_err() {
+        if self.ask_work(ask, args, clone, named.as_deref(), root.as_deref()).await.is_err() {
             return refused("Couldn't ask the user: this computer couldn't keep the ask.");
         }
         said(format!(
@@ -619,7 +619,7 @@ impl Work {
         if let Some(bot) = caller.works_for() {
             ask["bot"] = json!(bot.bot);
         }
-        if self.ask_work(ask, None, None, None).await.is_err() {
+        if self.ask_work(ask, args, None, None, None).await.is_err() {
             return refused("Couldn't ask the user for a reset: this computer couldn't keep the ask.");
         }
         said(format!(
@@ -653,10 +653,12 @@ impl Work {
     async fn ask_work(
         &self,
         mut ask: Value,
+        args: &Map<String, Value>,
         clone: Option<&str>,
         named: Option<&Path>,
         root: Option<&Path>,
     ) -> Result<(), (u16, String)> {
+        let why = args.get("why").and_then(Value::as_str).and_then(kuvo_engine::ask_reason);
         let project = ask["project"].as_str().unwrap_or_default().to_owned();
         let folder = named
             .map(Path::to_path_buf)
@@ -687,6 +689,7 @@ impl Work {
             let prefix = if is_reset(&ask) { reset_prefix() } else { "wak_" };
             ask["id"] = json!(format!("{prefix}{id}"));
             ask["late"] = json!(true);
+            if let Some(why) = why { ask["why"] = json!(why); }
             let base = named
                 .and_then(Path::file_name)
                 .map(|base| base.to_string_lossy().into_owned());
