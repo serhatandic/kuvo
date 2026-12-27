@@ -193,7 +193,7 @@ impl Owner {
         let Some(name) = crate::routes::given_name(&name) else {
             return Ok(refused(400, "Give it a name of up to 100 characters."));
         };
-        if let Some(taken) = crate::names::in_use(&self.link, &key, &name) {
+        if let Some(taken) = crate::names::in_use(&self.link, &key, &name, &Default::default()) {
             return Ok(refused(409, &taken));
         }
         let mut names = crate::names::chosen(&self.link);

@@ -28,13 +28,14 @@ fn given<'a>(names: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 }
 
 /// Two names people would read as one.
-fn alike(name: &str) -> String {
+pub(crate) fn alike(name: &str) -> String {
     short_name(name, MOST).to_lowercase()
 }
 
-/// What to say where `name` can't be given to `key`: another computer goes by it.
-pub(crate) fn in_use(link: &Link, key: &str, name: &str) -> Option<String> {
-    let names = chosen(link);
+/// What to say where `name` can't be given to `key`: another computer goes by it once `given` is too.
+pub(crate) fn in_use(link: &Link, key: &str, name: &str, given: &Map<String, Value>) -> Option<String> {
+    let mut names = chosen(link);
+    names.extend(given.clone());
     let other = link.member_list().ok()?.boxes.into_iter().find(|peer| peer.key != key && alike(&of(&names, peer)) == alike(name))?;
     Some(format!("Another of your computers is called {}. Choose another name.", of(&names, &other)))
 }
