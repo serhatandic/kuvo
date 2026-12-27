@@ -2532,6 +2532,17 @@ What a client must know that the routes don't say.
   `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
   can ask the others for what changed since the saved cursor. Ordinary reads are coalesced for
   15 seconds, or two seconds while a page has `more: true`. A manual refresh can ask at once.
+  The desktop screen can include `summary` on its pull, with the query key, period,
+  time zone, first midnight, filters, optional computer and the digest `known` if held.
+  Changing the query can ask at once. Only this opt-in permits an `action: "summary"`
+  answer. It echoes the key and gives a digest and readiness. Changed `groups` are
+  zlib-compressed JSON in base64, bounded by the peer mail limit and 8 MiB decoded.
+  They contain session and model sums, record titles, daily chart points and the
+  preceding period's comparison totals, computed at the origin. In that query the
+  groups replace all records of that computer. A complete record copy can replace
+  them at `through`, absent where they include older rollups unavailable as calls.
+  A short in-period delta can still arrive as a single record page. A sender that
+  ignores the option uses ordinary pages. Partial counts are labelled in `computerNotes`.
   The daily copy uses the same pull with just the receiver's committed cursor, at most one
   page a minute while there is more. A final page already confirms receipt of all records
   through its cursor. The next screen read can use that cursor without an extra empty-page

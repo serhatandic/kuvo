@@ -27,13 +27,13 @@ fn history_scope(scope: &Scope) -> Option<String> {
         ]))
     })
 }
-fn valid_sender(scope: &Scope, sender: &str) -> bool {
+pub(super) fn valid_sender(scope: &Scope, sender: &str) -> bool {
     scope.setup.is_some() && scope.peers.contains_key(sender)
 }
 
 /// For how long after somebody looked they're taken to still look: the app asks every 20 seconds.
 /// What a computer sent within that is shown as its latest.
-const LOOKING: i64 = 45_000;
+pub(super) const LOOKING: i64 = 45_000;
 /// One in reach that hasn't answered for this long isn't awaited any more.
 const ANSWERS: i64 = 30_000;
 /// The question itself can wait for the index here, which says nothing about the other computer.
@@ -152,6 +152,7 @@ impl Service {
         if *old == scope {
             return Ok(());
         }
+        self.peer_summaries.lock().expect("peer summaries").retain(&scope, old.setup == scope.setup);
         let roster = scope.setup.as_ref().map(|_| scope.peers.clone());
         let new: Vec<_> = scope.peers.keys().filter(|id| old.setup != scope.setup || !old.peers.contains_key(*id)).cloned().collect();
         let left: Vec<_> = old.peers.keys().filter(|id| old.setup == scope.setup && !scope.peers.contains_key(*id)).cloned().collect();
@@ -318,6 +319,9 @@ impl Service {
     /// Somebody looks at usage here: the computers that send theirs only when asked are asked, and
     /// awaited.
     pub(super) fn looked(&self, now: i64) {
+        self.looked_at(now, None);
+    }
+    pub(super) fn looked_at(&self, now: i64, summary: Option<summary::remote::Want>) {
         let scope = self.scope();
         {
             let whole = self.peer_whole.lock().expect("whole peer usage");
@@ -331,7 +335,7 @@ impl Service {
                 }
             }
         }
-        self.looks.send_modify(|looks| looks.insights = now);
+        self.looks.send_modify(|looks| { looks.insights = now; looks.summary = summary; });
     }
     /// This computer just started, connected or lost its connection.
     pub fn reach_changed(&self, now: i64) {
@@ -727,6 +731,7 @@ impl Service {
         }
         tx.commit()?;
         if whole {
+            self.peer_summaries.lock().expect("peer summaries").committed(sender, next);
             // (All of it is new: nothing kept from before is to be read or forgotten.)
             let mut due = self.whole_due.lock().expect("whole peer usage due");
             due.0.remove(sender);

@@ -682,7 +682,7 @@ seconds per reader. Several readers can therefore generate about 90 to 120
 pulls a minute together. The aggregate log can't assign those to one laptop.
 
 With the first daily check due in 24 hours, both computers sent zero frames and zero bytes for
-that minute. Opening the screen on Studio transferred the 3,001 calls in 31
+that minute. Reading the record view on Studio transferred the 3,001 calls in 31
 pages, one request per page (6,790 bytes out and 28,115 back). The test
 also closes the screen after the first page and checks that the cursor stops
 until it opens again. A one-row lookahead
@@ -699,3 +699,31 @@ the new call comes back (225 bytes out, 533 back). A day with no change costs
 one cursor and one empty answer (227 out, 248 back). Even uncompressed,
 that answer fits 250 bytes of JSON in this fixture
 plus 48 bytes for the seal, five for the frame and 17 for the address.
+
+## Opening Insights before the daily copy
+
+The two-resident test in `usage-on-demand.test.mjs` spreads 500,000 calls
+across a year, 200 per conversation. Studio has none of Lab's records.
+It asks through the desktop summary route on the two-second update cadence.
+Counts include requests and sealed replies, including split frames.
+
+| Days | Bytes both ways | First complete screen |
+| ---: | ---: | ---: |
+| 90 | 14,926 | 4.46 s |
+| 30 | 6,100 | 2.24 s |
+| 7 | 2,227 | 2.31 s |
+| 1 | 1,182 | 2.01 s |
+
+The test holds each selection below the 100,000-byte screen budget.
+Drilling into provider, model, computer and conversation took 843 to
+2,278 bytes each. After copying a hundred calls, the same 90 days cost
+633 bytes for a request and confirmation. The test allows two 512-byte
+envelopes for the cursor, key, digest, dates, readiness and framing.
+It checks the chart and each ranking against the independently counted
+total. A separate three-page copy checks the handover to complete records.
+
+A denser replay put the same 500,000 calls inside 28 days. On the old
+reader a minute on the 30-day screen moved 171,677 bytes in both directions.
+The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
+the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
+(885 out and 56,670 back). The next minute with the screen closed cost zero.

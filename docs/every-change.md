@@ -9,6 +9,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
+- On a new computer, Insights shows totals and rankings from your other computers without waiting for every call to copy. It says when figures are partial.
+
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.
 - While Kuvo updates, your computers keep their places and last known versions, pinned bots stay put and a conversation says once when its computer is switching.
 - On a Windows computer, a chat in a project no longer says "Couldn't check this project". Outputs of a project and Mark All as Read for a project work there too. Settings also finds an MCP server's program there when its command is a full path.
