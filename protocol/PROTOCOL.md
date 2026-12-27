@@ -546,12 +546,21 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
     took, and none after 30 days. Where both changed the same one, the main's stays, as it was made later. A
     label or subagent the main deleted since stays deleted, and instructions or a switch it changed and put
     back stay as they are.
-  - The main may have changed it while that was on its way. So a change of the instructions or the Work
-    Queue switch made earlier says `seen`, the `sequence` of the value it's for, and the main answers 409
-    where it has another by then. An older main ignores `seen`, and a change made now has none. The other
-    kinds say what they were made on already, but for a star, which is only on or off.
-  - Of one entry of a list, only what it is now is known. So one the main changed and put back, a star it
-    added and took off again, and a subagent it deleted for the second time become as they were changed alone.
+  - The main may have changed it while that was on its way. So a change made earlier says `seen`, the
+    `sequence` of the value it's for, and where the main has another by then it isn't taken: 409, or
+    `refresh` for an edit (`scopedOfflineEdit`, beside its `edit`). Labels say it as their `revision`, and
+    usage data as the setup value's own count; there an "off" is taken all the same. An older main ignores
+    `seen`, and a change made now has none. What wasn't taken is looked at again on the main's newer copy.
+    Stars go one at a time, each once the main's copy has the one before. So do the edits of a kind once
+    it took none of those that went together; names then go together again every other time, as two computers
+    may have changed theirs with each other.
+  - The list's rules hold for what's told too: no two labels, subagents or computers go by one name, and there
+    are 60 labels at most. What the main has stays, and the one that finds no place isn't taken. Nor is, for
+    a subagent, the deletion of the old name with it: only both together are a new name, and where that
+    can't be told from a deletion of its own, the subagent stays.
+  - Of one entry of a list, only what it is now is known once that copy is here. So one the main changed and
+    put back before, a star it added and took off again, and a subagent it deleted for the second time become
+    as they were changed alone.
   - What isn't taken is kept where it was made, the last 20 of them, in `run/settings-not-taken.json`.
   - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
     computer took over from it), nothing says what they were made from. For each kind that both changed,

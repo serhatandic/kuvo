@@ -156,15 +156,31 @@ async fn what_the_main_refuses_takes_nothing_else_along_and_what_is_kept_ends() 
         (&desk): {"was": was, "now": taken}, (&own): {"was": was, "now": taken},
     })));
     main.commit(next).await.unwrap();
-    for _ in 0..2 {
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::SetupNames).unwrap()[&own], json!(taken));
+    assert!(main.link.value(SharedKind::SetupNames).unwrap()[&desk].is_null());
+
+    // The name of a computer that was removed since goes with it, and holds up no other.
+    let mut next = main.link.clone();
+    next.extra.insert(FIELD.into(), kept(lease::wall(), json!({"removed": {"was": was, "now": "Spare"}, (&desk): {"was": was, "now": "Attic"}})));
+    main.commit(next).await.unwrap();
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::SetupNames).unwrap()[&desk], "Attic");
+    assert!(!aside(&main.files).iter().any(|row| row[1] == "removed"));
+
+    // A choice it doesn't know, as from a newer version, among one it does.
+    let choice = |value: Value| json!({"value": value, "by": own, "at": 1});
+    let mut next = main.link.clone();
+    next.extra.insert(FIELD.into(), json!({"setup": position.id, "since": lease::wall(), "kinds": {"setupChoices": {
+        "pin:bot_a": {"was": was, "now": choice(json!(5))}, "unknown": {"was": was, "now": choice(json!(1))},
+    }}}));
+    main.commit(next).await.unwrap();
+    for _ in 0..3 {
         main.changed_alone.next = None;
         main.tell_changed_alone().await.unwrap();
     }
-    assert_eq!(main.link.value(SharedKind::SetupNames).unwrap()[&own], json!(taken));
-    main.changed_alone.next = None;
-    main.tell_changed_alone().await.unwrap();
-    assert!(main.link.extra[FIELD]["kinds"]["setupNames"].get(&own).is_none(), "it's there");
-    assert!(main.link.value(SharedKind::SetupNames).unwrap()[&desk].is_null());
+    assert_eq!(main.link.value(SharedKind::SetupChoices).unwrap()["pin:bot_a"]["value"], 5);
+    assert_eq!(main.link.extra[FIELD]["kinds"]["setupChoices"].as_object().unwrap().keys().collect::<Vec<_>>(), ["unknown"]);
 
     let mut next = main.link.clone();
     next.extra.insert(FIELD.into(), kept(1, json!({(&desk): {"was": was, "now": "Late"}})));
@@ -376,4 +392,205 @@ async fn whatever_isnt_taken_is_kept_to_read_once_and_only_the_last_of_them() {
     note(&main.files, &with("Mine", "here"), &mut with("Theirs", "there"), &outcomes("there")).unwrap();
     assert_eq!(main.files.read::<Value>("run/settings-not-taken-earlier.json").unwrap(), Some(newer));
     assert_eq!(aside(&main.files), [json!(["setupInstructions", "text", "Mine"])]);
+}
+
+/// What's told was made on a list that looks the same once it arrives, though the same was added there and
+/// deleted again, or changed and put back: that's the later choice.
+#[tokio::test]
+async fn a_late_change_isnt_taken_where_the_value_only_looks_as_before() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = super::super::replication::marketplace_replication_tests::pair(root.path()).await;
+    let ((mut main, _), (mut member, _)) = (main.owner(None).unwrap(), member.owner(None).unwrap());
+    main.lease.hold(&main.link);
+    let from = member.own().unwrap().public.clone();
+    let writer = json!({"mode": "subagent", "prompt": "Write."});
+    let changes = |key: &str, value: &Value| Fields::from_iter([(key.to_owned(), value.clone())]);
+
+    let kind = SharedKind::SetupSubagents;
+    for (agents, retired) in [(json!({}), json!([])), (json!({"Writer": writer}), json!([])), (json!({}), json!(["writer"]))] {
+        main.save(kind, json!({"agents": agents, "retired": retired}), None, None).await.unwrap();
+        if main.link.shared[&kind].sequence == 1 {
+            member.link.shared = main.link.shared.clone();
+        }
+    }
+    let present = fields(&member.files, &member.link, kind).unwrap();
+    member.change_again(kind, &present, changes("Writer", &writer)).await.unwrap();
+    let act = member.pending_act().unwrap();
+    assert_eq!(main.answer_to(&from, &act).await["status"], 409, "{act}");
+    assert_eq!(main.link.value(kind).unwrap()["agents"], json!({}), "it stays deleted");
+    // On the list as it is now it's taken.
+    member.forwarding = Default::default();
+    member.link.shared = main.link.shared.clone();
+    member.change_again(kind, &present, changes("Writer", &writer)).await.unwrap();
+    assert_eq!(main.answer_to(&from, &member.pending_act().unwrap()).await["status"], 200);
+    assert_eq!(main.link.value(kind).unwrap()["agents"]["Writer"], writer);
+}
+
+/// The same for the edits of one setting: names, looks, notices, choices and what a usage page shows.
+#[tokio::test]
+async fn a_late_edit_isnt_taken_where_the_value_only_looks_as_before() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = super::super::replication::marketplace_replication_tests::pair(root.path()).await;
+    let ((mut main, _), (mut member, _)) = (main.owner(None).unwrap(), member.owner(None).unwrap());
+    main.lease.hold(&main.link);
+    let from = member.own().unwrap().public.clone();
+    let (kind, key) = (SharedKind::SetupNames, from.clone());
+    main.save(kind, json!({(&key): "Desk"}), None, None).await.unwrap();
+    member.link.shared = main.link.shared.clone();
+    for name in ["Later", "Desk"] {
+        main.save(kind, json!({(&key): name}), None, None).await.unwrap();
+    }
+    for taken in [false, true] {
+        let present = fields(&member.files, &member.link, kind).unwrap();
+        member.change_again(kind, &present, Fields::from_iter([(key.clone(), json!("Named alone"))])).await.unwrap();
+        let waiting = edits::rows(&member.files).unwrap().into_iter().filter_map(|row| row.queued_edit).last().unwrap();
+        main.receive_edit(&from, &json!(waiting)).await.unwrap();
+        assert_eq!(main.link.value(kind).unwrap()[&key], if taken { "Named alone" } else { "Desk" });
+        for mut row in edits::rows(&member.files).unwrap() {
+            row.finish(&member.files, json!({"operation": row.receipt["operation"], "status": "refresh"})).unwrap();
+        }
+        member.link.shared = main.link.shared.clone();
+    }
+}
+
+/// Starred there and taken off again, while stars from here are on their way.
+#[tokio::test]
+async fn a_late_star_isnt_taken_where_it_only_looks_as_before() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = super::super::replication::marketplace_replication_tests::pair(root.path()).await;
+    let ((mut main, _), (member, _)) = (main.owner(None).unwrap(), member.owner(None).unwrap());
+    main.lease.hold(&main.link);
+    let from = member.own().unwrap().public.clone();
+    let kind = SharedKind::SetupStarredModels;
+    let star = |id: &str| json!({"providerID": "openai", "id": id});
+    main.save(kind, json!({"starred": []}), None, None).await.unwrap();
+    let mut seen = main.link.shared[&kind].sequence;
+    let epoch = main.link.setup().unwrap().position.epoch;
+    // The third of them is the one that was changed twice.
+    for starred in [json!([star("three")]), json!([])] {
+        main.save(kind, json!({"starred": starred}), None, None).await.unwrap();
+    }
+    for (turn, taken) in [(0, 0), (1, 0), (2, 0), (1, 1)] {
+        // (Its newer copy is here by the last time.)
+        if taken == 1 {
+            seen = main.link.shared[&kind].sequence;
+        }
+        let untold = ["one", "two", "three"].map(|id| (star(id).to_string(), Change { was: fingerprint(&Value::Null), now: json!(true), from: None }));
+        for told in round(kind, untold.into(), false, false, turn) {
+            for model in told.keys() {
+                let change = json!({"model": serde_json::from_str::<Value>(model).unwrap(), "starred": true, "by": {"kind": "computer"}, "seen": seen});
+                main.receive_model_star(&from, &json!({"epoch": epoch, "request": "r".repeat(22), "change": change})).await.unwrap();
+            }
+        }
+        assert_eq!(model_stars::list(main.link.value(kind)).len(), taken, "{turn}");
+    }
+}
+
+#[test]
+fn each_kind_goes_as_its_rules_and_another_main_need() {
+    let of = |kind, here, apart, turn| round(kind, ["a", "b", "c"].map(|key| (key.to_owned(), Change { was: String::new(), now: json!(key), from: None })).into(), here, apart, turn)
+        .into_iter().map(|fields| fields.keys().cloned().collect::<String>()).collect::<Vec<_>>();
+    use SharedKind::*;
+    for kind in [QueueLabels, SetupSubagents, SetupInstructions] {
+        assert_eq!((of(kind, false, false, 0), of(kind, false, true, 1)), (vec!["abc".into()], vec!["abc".into()]), "{kind:?}");
+    }
+    assert_eq!(of(SetupChoices, false, false, 0), ["abc"]);
+    assert_eq!([1, 2, 3, 4, 5].map(|turn| of(SetupNames, false, true, turn).concat()), ["a", "abc", "b", "abc", "c"]);
+    assert_eq!(of(SetupChoices, true, true, 0), ["a", "b", "c"]);
+    // (One that's refused holds up no other.)
+    assert_eq!([0, 1, 2, 3].map(|turn| of(SetupChoices, false, true, turn).concat()), ["a", "b", "c", "a"]);
+    assert_eq!([0, 1, 2, 3].map(|turn| of(SetupStarredModels, false, false, turn).concat()), ["a", "b", "c", "a"]);
+}
+
+#[tokio::test]
+async fn what_is_told_keeps_the_rules_of_its_list() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _) = super::super::replication::marketplace_replication_tests::pair(root.path()).await;
+    let (mut main, _) = main.owner(None).unwrap();
+    main.lease.hold(&main.link);
+    let label = |id: &str, name: &str| json!({"id": id, "name": name, "color": "sky"});
+    let labels = |labels: &[Value]| json!({"labels": labels, "removed": []});
+    let writer = |prompt: &str| json!({"mode": "subagent", "prompt": prompt});
+    let support = label("lbl_support", "Support");
+    took_over(&mut main, json!({
+        "queueLabels": labels(&[support.clone(), label("lbl_a", "One"), label("lbl_b", "Two")]),
+        "setupSubagents": {"agents": {"Old": writer("Old.")}},
+    }), json!({
+        // (Two that changed names with each other are no double.)
+        "queueLabels": labels(&[label("lbl_support", "Review"), label("lbl_a", "Two"), label("lbl_b", "One")]),
+        // (One that was only written differently neither.)
+        "setupSubagents": {"agents": {"old": writer("Old."), "writer": writer("Mine.")}},
+    })).await;
+    let review = label("lbl_review", "review");
+    main.save(SharedKind::QueueLabels, labels(&[support.clone(), label("lbl_a", "One"), label("lbl_b", "Two"), review.clone()]), None, None).await.unwrap();
+    main.save(SharedKind::SetupSubagents, json!({"agents": {"Old": writer("Old."), "Writer": writer("Theirs.")}}), None, None).await.unwrap();
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::QueueLabels), Some(&labels(&[support, label("lbl_a", "Two"), label("lbl_b", "One"), review])));
+    assert_eq!(main.link.value(SharedKind::SetupSubagents).unwrap()["agents"], json!({"Writer": writer("Theirs."), "old": writer("Old.")}));
+    assert_eq!(aside(&main.files), [
+        json!(["queueLabels", "lbl_support", label("lbl_support", "Review")]),
+        json!(["setupSubagents", "writer", writer("Mine.")]),
+    ]);
+
+    // No more than there may be: what's there stays, and what finds no room is kept to read.
+    let many = |count: usize| (0..count).map(|n| label(&format!("lbl_n{n}"), &format!("N{n}"))).collect::<Vec<_>>();
+    let with = |count: usize, more: &[(&str, &str)]| labels(&many(count).into_iter().chain(more.iter().map(|(id, name)| label(id, name))).collect::<Vec<_>>());
+    took_over(&mut main, json!({"queueLabels": with(58, &[])}), json!({"queueLabels": with(58, &[("lbl_x", "X"), ("lbl_y", "Y")])})).await;
+    main.save(SharedKind::QueueLabels, with(59, &[]), None, None).await.unwrap();
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::QueueLabels), Some(&with(59, &[("lbl_x", "X")])));
+    assert_eq!(aside(&main.files).last(), Some(&json!(["queueLabels", "lbl_y", label("lbl_y", "Y")])));
+}
+
+/// A new name that finds no place leaves the old one where it is.
+#[tokio::test]
+async fn a_new_name_that_is_taken_never_costs_the_one_that_had_the_old_one() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _) = super::super::replication::marketplace_replication_tests::pair(root.path()).await;
+    let (mut main, _) = main.owner(None).unwrap();
+    main.lease.hold(&main.link);
+    let agent = |prompt: &str| json!({"mode": "subagent", "prompt": prompt});
+    let kind = SharedKind::SetupSubagents;
+    for theirs in ["Reviewer", "reviewer"] {
+        took_over(&mut main, json!({"setupSubagents": {"agents": {"Helper": agent("Help."), "Old": agent("Old.")}}}),
+            json!({"setupSubagents": {"agents": {"reviewer": agent("Help."), "New": agent("Old.")}}})).await;
+        main.save(kind, json!({"agents": {"Helper": agent("Help."), "Old": agent("Old."), (theirs): agent("Theirs.")}}), None, None).await.unwrap();
+        told(&mut main).await;
+        assert_eq!(main.link.value(kind).unwrap()["agents"], json!({"Helper": agent("Help."), "New": agent("Old."), (theirs): agent("Theirs.")}));
+        assert!(aside(&main.files).contains(&json!(["setupSubagents", "reviewer", agent("Help.")])));
+    }
+
+    // It had the name of one deleted here first, which the main changed.
+    took_over(&mut main, json!({"setupSubagents": {"agents": {"Helper": agent("Help."), "Reviewer": agent("Review.")}}}),
+        json!({"setupSubagents": {"agents": {"Reviewer": agent("Help.")}}})).await;
+    let theirs = json!({"Helper": agent("Help."), "Reviewer": agent("Theirs.")});
+    main.save(kind, json!({"agents": theirs}), None, None).await.unwrap();
+    told(&mut main).await;
+    assert_eq!(main.link.value(kind).unwrap()["agents"], theirs);
+
+    // Two labels had one name already: a new colour is no new name.
+    let label = |id: &str, color: &str| json!({"id": id, "name": "Review", "color": color});
+    let labels = |color: &str| json!({"labels": [label("lbl_a", color), label("lbl_b", "sky")], "removed": []});
+    took_over(&mut main, json!({"queueLabels": labels("sky")}), json!({"queueLabels": labels("mint")})).await;
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::QueueLabels), Some(&labels("mint")));
+}
+
+#[tokio::test]
+async fn two_computers_that_changed_names_with_each_other_both_have_the_new_one() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _) = super::super::replication::marketplace_replication_tests::pair(root.path()).await;
+    let (mut main, _) = main.owner(None).unwrap();
+    main.lease.hold(&main.link);
+    let keys: Vec<String> = main.roster().unwrap().boxes.into_iter().map(|peer| peer.key).collect();
+    let names = |one: &str, other: &str| json!({(&keys[0]): one, (&keys[1]): other});
+    took_over(&mut main, json!({"setupNames": names("Studio", "Spare")}), json!({"setupNames": names("Spare", "Studio")})).await;
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::SetupNames), Some(&names("Spare", "Studio")));
+    // One that another has by now stays as it was.
+    took_over(&mut main, json!({"setupNames": names("Studio", "Spare")}), json!({"setupNames": names("Desk", "Spare")})).await;
+    main.save(SharedKind::SetupNames, names("Studio", "desk"), None, None).await.unwrap();
+    told(&mut main).await;
+    assert_eq!(main.link.value(SharedKind::SetupNames), Some(&names("Studio", "desk")));
+    assert_eq!(aside(&main.files), [json!(["setupNames", keys[0], "Desk"])]);
 }
