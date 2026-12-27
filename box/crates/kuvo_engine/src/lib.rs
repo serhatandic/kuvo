@@ -1,5 +1,8 @@
 //! The resident's on-demand OpenCode and its API passthrough.
 
+#[macro_use]
+extern crate kuvo_log;
+
 mod active_tool;
 mod agent_models;
 mod agent_sessions;

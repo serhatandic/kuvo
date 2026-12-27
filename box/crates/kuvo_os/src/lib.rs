@@ -1,5 +1,8 @@
 //! Platform facts, process ownership, local IPC, and file watching.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod chrome;
 pub mod clock;
 pub mod disk_usage;

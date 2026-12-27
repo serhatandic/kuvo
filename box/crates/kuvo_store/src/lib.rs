@@ -1,5 +1,8 @@
 //! The box's home, on-disk encodings and durable storage primitives.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod age;
 pub mod agent_rules;
 pub mod asked;

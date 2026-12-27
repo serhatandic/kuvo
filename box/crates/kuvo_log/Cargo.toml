@@ -1,0 +1,12 @@
+[package]
+name = "kuvo_log"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Every crate of the box takes it in, so it needs nothing itself.
+[dependencies]

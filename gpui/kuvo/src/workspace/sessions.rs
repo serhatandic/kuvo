@@ -73,18 +73,15 @@ impl Workspace {
             self.open_bot_chat(&bot, session, None, window, cx);
             return;
         }
-        self.switch_area(Area::Sessions, window, cx);
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
-        self.record(Nav::Session(session.to_owned()), cx);
         if self.opened() == Some(session) && self.conversation().is_some_and(|view| view.read(cx).client().same_connection(&client)) {
-            // Already open (back to it from another area): the keyboard goes back to it.
-            if let Some(view) = self.conversation() {
-                window.focus(&view.focus_handle(cx), cx);
-            }
-            cx.notify();
+            // A link back to the open conversation resumes its composer just like choosing Sessions.
+            self.show_area(Area::Sessions, window, cx);
             return;
         }
+        self.switch_area(Area::Sessions, window, cx);
+        self.record(Nav::Session(session.to_owned()), cx);
         self.unsent.remove(session);
         let live = self.live;
         let composer = self.composer_on(session, client.clone(), computer.clone(), window, cx);

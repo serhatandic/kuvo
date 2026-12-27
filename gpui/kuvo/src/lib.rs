@@ -6,6 +6,9 @@
 //! `main.rs` opens it; `bin/shots.rs` renders its screens offscreen; `stand_in` (the `stand-in`
 //! feature) is a made-up box it runs against without touching a real one.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod activity_sections;
 pub mod app_menu;
 pub mod area;

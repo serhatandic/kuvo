@@ -248,7 +248,8 @@ fn a_conversation_behind_another_page_stops_its_feeds_and_catches_up_on_return(c
         "type": "user", "id": "msg_during", "time": {"created": NOW}, "text": "Please run the checks."
     }));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
-    until(cx, |cx| feeds().0 == 1 && view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_during")));
+    until(cx, |cx| feeds().0 == 1 && there.follows_suggestions(SESSION) == 1
+        && view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_during")));
     cx.deactivate_window();
     cx.executor().advance_clock(Duration::from_secs(4));
     assert_eq!(feeds().0, 1, "visible on a second display");
@@ -257,7 +258,34 @@ fn a_conversation_behind_another_page_stops_its_feeds_and_catches_up_on_return(c
     until(cx, |_| feeds() == (0, 0, 0) && there.follows_suggestions(SESSION) == 0);
     assert!(view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_during")));
     cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    until(cx, |_| feeds().0 == 1);
+    until(cx, |_| feeds().0 == 1 && there.follows_suggestions(SESSION) == 1);
+
+    // The connection still belongs to the same computer. A link should reuse its view.
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Library, window, cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    until(cx, |_| feeds() == (0, 0, 0) && there.follows_suggestions(SESSION) == 0);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session(SESSION, window, cx));
+    assert_eq!(workspace.read_with(cx, |w, _| w.conversation().cloned()), Some(view));
+    until(cx, |_| feeds().0 == 1 && there.follows_suggestions(SESSION) == 1);
+}
+
+#[gpui::test]
+fn a_link_to_the_open_session_resumes_its_composer(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_recipes";
+    let here = StandIn::at(Replies::Never, NOW);
+    let (workspace, composer, cx) = open(cx, here.clone(), SESSION, true);
+    until(cx, |_| here.follows_suggestions(SESSION) == 1);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Library, window, cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    until(cx, |_| here.follows_suggestions(SESSION) == 0);
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session(SESSION, window, cx));
+    assert_eq!(workspace.read_with(cx, |w, cx| w.conversation().unwrap().read(cx).composer().clone()), composer);
+    until(cx, |_| here.follows_suggestions(SESSION) == 1);
+    here.suggest(SESSION, Some(("msg_r1", SHORT)));
+    until(cx, |cx| offered(&composer, cx).as_deref() == Some(SHORT));
 }
 
 #[gpui::test]

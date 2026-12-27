@@ -179,6 +179,8 @@ Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KU
 
 `protocol/conformance/what-a-change-costs.test.mjs` holds what one change of each kind sends to the other computers and saves on the disks, with short lists and with long ones (about three minutes, a debug box). It's red when a file is written the same again, when a small change writes a large file whole, when longer lists make a change dearer, and past each kind's limit. A new kind of change gets its line in `limits`: `KUVO_CHANGE_COSTS=print` shows every number. `known` has what isn't right yet, and a fix takes its line out.
 
+`protocol/conformance/full-disk.test.mjs` fills the disk with everything the box and its keeper keep, their logs too. It mounts a small one in memory for each case, so it runs only on Linux where `sudo` asks nothing.
+
 The Vault's test of a full disk needs a small one: on Linux, `sudo mount -t tmpfs -o size=6m,mode=1777 tmpfs /tmp/smalldisk`, then `KUVO_TEST_SMALL_DISK=/tmp/smalldisk scripts/cargo-box.sh test -p kuvo_services --lib a_full_disk` (about a minute). It fills the disk to every point a change can stop at. Without the variable it does nothing.
 
 The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch`, `updates-trial` and `updates-install`. The Vault's list spans `vault-list`, `vault-list-imports`, `vault-list-takeover`, `vault-list-waits` and `vault-list-back`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area, and so does `vault-list` through the Windows runner.

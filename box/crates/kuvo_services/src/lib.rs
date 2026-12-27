@@ -1,5 +1,8 @@
 //! Usage, Library, artifacts, marketplace, settings, vault and project tools.
 
+#[macro_use]
+extern crate kuvo_log;
+
 pub mod account_names;
 pub mod artifacts;
 pub mod browser;

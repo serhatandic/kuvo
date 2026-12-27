@@ -57,6 +57,8 @@ pub struct FilesView {
     live: bool,
     place: Option<Place>,
     shown: bool,
+    /// A bot keeps its client even when its computer's connection arrives or changes.
+    generation: Option<u64>,
     folders: HashMap<String, Read>,
     open: HashSet<String>,
     /// The tree's rows, worked out as folders are read, opened or closed (not on each frame).
@@ -92,7 +94,7 @@ impl FilesView {
             }
             TextFieldEvent::Cancel => this.filter.update(cx, |field, cx| field.set_text("", cx)),
         });
-        FilesView { client, live, place: None, shown: false, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), _filter: watch }
+        FilesView { client, live, place: None, shown: false, generation: None, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), _filter: watch }
     }
 
     pub fn filter(&self) -> &Entity<TextField> {
@@ -178,14 +180,20 @@ impl FilesView {
         self.awaiting.clear();
     }
 
+    fn peer_generation(&self) -> Option<u64> {
+        (!self.client.here()).then(|| self.client.transport().known_generation())
+    }
+
     /// Reads the top folder, and each open one, again.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(place) = self.place.clone() else { return };
+        self.generation = self.peer_generation();
         let mut folders: Vec<String> = self.open.iter().cloned().collect();
         folders.sort();
         for folder in std::iter::once(place.directory).chain(folders) {
             self.read(folder, cx);
         }
+        if self.found.is_some() { self.find(cx); }
     }
 
     fn read(&mut self, folder: String, cx: &mut Context<Self>) {
@@ -193,8 +201,10 @@ impl FilesView {
         self.folders.entry(folder.clone()).or_insert(Read::Loading);
         self.rebuild();
         let client = self.client.clone();
+        let generation = self.generation;
         let asked = folder.clone();
         run(self, self.live, cx, move || client.folder(&asked), move |this, read, cx| {
+            if this.generation != generation { return; }
             let read = match read {
                 Ok(listed) => Read::Listed(listed),
                 Err(Ok(unreadable)) => Read::Unreadable(unreadable),
@@ -217,10 +227,11 @@ impl FilesView {
         };
         self.found = Some((query.clone(), Load::Loading));
         let client = self.client.clone();
+        let generation = self.generation;
         let asked = query.clone();
         run(self, self.live, cx, move || client.find_files(&place.directory, &asked), move |this, found, cx| {
             // (Only the answer to what's typed now.)
-            if this.found.as_ref().map(|(at, _)| at) != Some(&query) {
+            if this.generation != generation || this.found.as_ref().map(|(at, _)| at) != Some(&query) {
                 return;
             }
             this.found = Some((query, match found {
@@ -248,6 +259,7 @@ impl FilesView {
 
     /// Reads every folder that couldn't be read again (its computer is back: woken, #5065).
     pub fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        if !self.shown { return; }
         let unread: Vec<String> = self.folders.iter().filter(|(_, read)| matches!(read, Read::Failed(_) | Read::Unreadable(_))).map(|(folder, _)| folder.clone()).collect();
         for folder in unread {
             self.retry(&folder, cx);
@@ -480,6 +492,10 @@ impl Focusable for FilesView {
 
 impl Render for FilesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // This is a local check. Only a new connection needs a fresh listing.
+        if self.shown && self.generation != self.peer_generation() {
+            self.reload(cx);
+        }
         let top = self.place.as_ref().map(|place| place.directory.clone()).unwrap_or_default();
         let content = match (self.found.clone(), self.folders.get(&top)) {
             (Some((query, found)), _) => self.found_list(&query, &found, cx),

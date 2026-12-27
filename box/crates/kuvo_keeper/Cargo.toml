@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kuvo_log = { path = "../kuvo_log" }
 base64 = "0.22"
 ed25519-dalek = "3"
 flate2 = "1"

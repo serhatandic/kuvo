@@ -1,5 +1,8 @@
 //! Shared routing, the resumable line, and local resident transports.
 
+#[macro_use]
+extern crate kuvo_log;
+
 mod dispatch;
 mod line;
 mod local;

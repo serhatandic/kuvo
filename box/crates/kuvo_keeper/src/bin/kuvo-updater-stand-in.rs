@@ -3,6 +3,9 @@
 //! answers that it starts. Then it `crashes`, or is `blind`: a whole updater, but for the release feed. Never
 //! in a release.
 
+#[macro_use]
+extern crate kuvo_log;
+
 use std::process::ExitCode;
 
 use kuvo_keeper::Command;
