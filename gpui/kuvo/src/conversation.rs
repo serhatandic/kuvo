@@ -210,6 +210,13 @@ impl Flight {
     }
 }
 
+/// The row owns its read, including one still waiting on another computer.
+struct PictureRead {
+    row: String,
+    source: kuvo_box::pictures::Source,
+    _task: Task<()>,
+}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -374,7 +381,7 @@ pub struct ConversationView {
     pictures: HashMap<String, Read>,
     /// Where each picture was read from: one whose place changes (yours on its way, read from this
     /// Mac, then its box's copy) is read again from there.
-    read_from: HashMap<String, kuvo_box::pictures::Source>,
+    read_from: HashMap<String, PictureRead>,
     /// Each row's pictures, found as it changed (its revision, and which of its steps were open),
     /// not at each drawing: finding them copies what a message carries.
     row_pictures: HashMap<String, (u64, Vec<(String, usize)>, Vec<Picture>)>,
@@ -2592,6 +2599,19 @@ impl ConversationView {
             let row = kept.unwrap_or_else(|| (*revision, opened, Self::pictures_of(entry, &self.open, &self.sent_pictures)));
             found.insert(key, row);
         }
+        // A folded step still belongs to its row. Only discard its read when the row
+        // leaves the loaded pages. A picture can also move between rows as a turn ends.
+        if !self.row_pictures.is_empty() && !self.read_from.is_empty() {
+            for (row, (_, _, pictures)) in &found {
+                for picture in pictures {
+                    if let Some(read) = self.read_from.get_mut(&picture.id) && read.row != *row {
+                        read.row.clone_from(row);
+                    }
+                }
+            }
+            self.read_from.retain(|_, read| found.contains_key(&read.row));
+            self.pictures.retain(|id, _| self.read_from.contains_key(id));
+        }
         self.row_pictures = found;
     }
 
@@ -2626,37 +2646,37 @@ impl ConversationView {
             let previews = self.composer.read(cx).previews().read(cx);
             self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
         };
-        for picture in self.all_pictures() {
-            let key = picture.id.clone();
-            if small.contains(&key) {
+        let rows = self.entries.iter().filter_map(|entry| self.row_pictures.get_key_value(entry.key()));
+        for (row, picture) in rows.flat_map(|(row, (_, _, pictures))| pictures.iter().map(move |picture| (row, picture))) {
+            let key = &picture.id;
+            if small.contains(key) {
                 continue;
             }
-            let moved = self.read_from.get(&key).is_some_and(|was| !pictures::same_place(was, &picture.source));
-            if self.pictures.contains_key(&key) && !moved {
+            let moved = self.read_from.get(key).is_some_and(|was| !pictures::same_place(&was.source, &picture.source));
+            if self.pictures.contains_key(key) && !moved {
                 continue;
             }
-            // (One read from elsewhere before stays shown until it's read from where it is now.)
+            // One read from elsewhere stays shown until the new read succeeds. Replacing
+            // the task cancels the old read, so it cannot put an old picture back.
             if !moved {
                 self.pictures.insert(key.clone(), Read::Reading);
             }
-            self.read_from.insert(key.clone(), picture.source.clone());
             let (client, source) = (self.client.clone(), picture.source.clone());
-            let read_source = source.clone();
-            let task = cx.background_executor().spawn(async move { pictures::read(&client, &read_source) });
-            self.tasks.retain(|task| !task.is_ready());
-            self.tasks.push(cx.spawn(async move |this, cx| {
+            let task = cx.background_executor().spawn(async move { pictures::read(&client, &source) });
+            let id = key.clone();
+            let task = cx.spawn(async move |this, cx| {
                 let read = task.await;
                 this.update(cx, |this, cx| {
-                    // (Unless it has moved again since; and one shown stays, if where it is now can't give it.)
-                    let keeps = matches!(read, Read::Failed { .. } | Read::Missing) && matches!(this.pictures.get(&key), Some(Read::Shown { .. }));
-                    if !keeps && this.read_from.get(&key).is_some_and(|now| pictures::same_place(now, &source)) {
-                        this.pictures.insert(key.clone(), read);
-                        this.picture_changed(&key);
+                    let keeps = matches!(read, Read::Failed { .. } | Read::Missing) && matches!(this.pictures.get(&id), Some(Read::Shown { .. }));
+                    if !keeps {
+                        this.pictures.insert(id.clone(), read);
+                        this.picture_changed(&id);
                         cx.notify();
                     }
                 })
                 .ok();
-            }));
+            });
+            self.read_from.insert(key.clone(), PictureRead { row: row.clone(), source: picture.source.clone(), _task: task });
         }
     }
 
