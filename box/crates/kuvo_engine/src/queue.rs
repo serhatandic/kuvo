@@ -889,6 +889,7 @@ async fn with_items(
     // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
     // until someone lets it go. At a usage limit it still goes by itself.)
     let stays = queue.is_paused() && queue.limit_stop.is_none();
+    let model = engine.model_awaited(session);
     for id in queue.order(inbox) {
         let held = queue.held.iter().any(|held| held == id);
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
@@ -912,6 +913,9 @@ async fn with_items(
                 item["fromSession"] = json!(sender);
             }
             actions::item(&mut item, steers);
+            if let Some(line) = &model {
+                actions::for_a_model(&mut item, line.as_deref());
+            }
             item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
             let files = attached(engine, id, &message.text, &waiting.text, &by_address(&message.files), message.metadata.as_ref()).await;
             if let Some(kept) = listed(files) {
@@ -1412,8 +1416,8 @@ async fn advance_batch(
     {
         return Ok(true);
     }
-    // (Waiting for its project to be here: nothing goes, sent now or not.)
-    if engine.project_holds(session) {
+    // (Waiting for its project to be here, or for a model: nothing goes, sent now or not.)
+    if engine.holds(session) {
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
@@ -2203,7 +2207,7 @@ where
             // An expired offer leaves the message where it is. In particular
             // it never gives permission to interrupt a newer turn.
             let sending = disk::now();
-            if !engine.project_holds(&session)
+            if !engine.holds(&session)
                 && !saved_removal(&engine, &session, &id).await.map_err(save_failed)?.is_some_and(|r| !r.complete)
                 && lease.target().0.stop_and_send(&session, &id, offer).await.map_err(save_failed)?
             {

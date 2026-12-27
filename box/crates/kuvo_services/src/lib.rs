@@ -8,6 +8,7 @@ pub mod git_preferences;
 pub mod github_cli;
 mod config_receipts;
 pub mod files;
+pub mod first_jobs;
 pub mod git;
 pub mod integrations;
 pub mod library;

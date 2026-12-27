@@ -60,6 +60,37 @@ impl Engine {
         }
     }
 
+    /// `session` has no model yet and nothing here to run it on (Chief, until someone has signed in
+    /// to an agent): what's sent to it waits in its queue, drawn in its conversation as sent, with
+    /// `line` under it (what it waits for, where that's known).
+    pub fn wait_for_model(&self, session: &str, line: Option<String>) {
+        let Ok(mut held) = self.awaits_model.lock() else { return };
+        if held.insert(session.to_owned(), line.clone()) != Some(line) {
+            drop(held);
+            self.queues.notify();
+        }
+    }
+
+    /// `session` has one: what's sent to it goes, and what waited with [`Engine::release`]. Whether
+    /// it had none until now.
+    pub fn has_model(&self, session: &str) -> bool {
+        self.awaits_model.lock().is_ok_and(|mut held| held.remove(session).is_some())
+    }
+
+    pub fn waits_for_model(&self, session: &str) -> bool {
+        self.model_awaited(session).is_some()
+    }
+
+    /// What's said under what waits for `session`'s model; none where nothing does.
+    pub(crate) fn model_awaited(&self, session: &str) -> Option<Option<String>> {
+        self.awaits_model.lock().ok()?.get(session).cloned()
+    }
+
+    /// Whether what's sent to `session` waits: for its project, or for a model.
+    pub(crate) fn holds(&self, session: &str) -> bool {
+        self.project_holds(session) || self.waits_for_model(session)
+    }
+
     /// A session in a project put here with messages still waiting from when it held: a new one
     /// waits behind them, so they go in order.
     pub(crate) async fn project_backlog(&self, session: &str) -> bool {
@@ -72,11 +103,11 @@ impl Engine {
         self.project_places.get()?.session_project(session, local).await
     }
 
-    /// `session`'s project is here: what waited for it goes, in order. False where its coding
-    /// agent can't be reached yet (it's tried again).
+    /// `session`'s project is here, or its model: what waited for it goes, in order. False where
+    /// its coding agent can't be reached yet (it's tried again).
     /// A session that isn't here any more (deleted, or moved) has nothing to go: true.
-    pub async fn project_ready(&self, session: &str) -> io::Result<bool> {
-        if self.project_holds(session) { return Ok(false); }
+    pub async fn release(&self, session: &str) -> io::Result<bool> {
+        if self.holds(session) { return Ok(false); }
         let _turn = self.turn(session).await;
         if !self.queues.get(session).await?.has_waiting() { return Ok(true); }
         let Ok(_admitted) = crate::session_move::admit(self, session, None).await else { return Ok(false) };
@@ -87,10 +118,10 @@ impl Engine {
             Err(_) => return Ok(false),
         };
         // (A retry may have taken the placement again while this waited.)
-        if self.project_holds(session) { return Ok(false); }
+        if self.holds(session) { return Ok(false); }
         let saved = self.queues.get(session).await?;
         let entries = queue::inbox(self, place.target(), session).await.map_err(io::Error::other)?;
-        if self.project_holds(session) { return Ok(false); }
+        if self.holds(session) { return Ok(false); }
         queue::drain(self, place.target(), session, &saved, &entries).await?;
         Ok(true)
     }

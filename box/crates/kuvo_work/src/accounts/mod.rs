@@ -13,7 +13,7 @@ mod under_way;
 pub(crate) use account_facts::WORK_QUEUE;
 pub use sign_in::SignIn;
 pub use under_way::SigningIn;
-pub(crate) use sign_in::owner;
+pub(crate) use sign_in::{owner, said};
 
-/// What the sign-in routes answer: Settings › Accounts in one read.
-pub const FEATURES: &[&str] = &["accounts.catalog", "setup.ready", "sign-in.return", "sign-in.forward"];
+/// What the sign-in routes answer: Settings › Accounts in one read, and what to do first.
+pub const FEATURES: &[&str] = &["accounts.catalog", "setup.ready", "sign-in.return", "sign-in.forward", "first.jobs"];

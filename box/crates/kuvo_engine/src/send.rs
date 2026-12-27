@@ -463,7 +463,7 @@ async fn take(
                 Some(anchor) => Some((anchor.clone(), queue::inbox(engine, place.target(), session).await.unwrap_or_default())),
                 None => None,
             };
-            let force = engine.project_holds(session)
+            let force = engine.holds(session)
                 || engine.project_backlog(session).await
                 || !request.immediate && queue::limit::admit(engine, place.target(), session, request.prompt.delivery).await.map_err(disk_failure)?;
             admitted = engine

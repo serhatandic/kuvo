@@ -961,20 +961,6 @@ impl View {
             .any(|(lists, _)| signed_in(lists))
     }
 
-    /// The first normal session as it stands now on the accepted computers: whether one is running,
-    /// and whether one has finished a run (its reply there to read, or run and idle now).
-    pub fn first_session_now(&self, now: Millis) -> (bool, bool) {
-        let (mut running, mut finished) = (false, false);
-        for (lists, _) in self.all_origins(now, &self.local_lists) {
-            for row in lists.sessions.iter().filter(|row| matches!(row.facts.kind, Kind::Chat | Kind::Project)) {
-                let going = row.facts.running == Some(true);
-                running |= going;
-                finished |= row.facts.unread.is_some() || (row.has_run == Some(true) && !going);
-            }
-        }
-        (running, finished)
-    }
-
     /// Has a normal session run on an accepted computer? Older peers still provide the
     /// running/unread evidence. New peers report the fact even after the user reads the reply.
     pub fn first_session_run(&self, now: Millis) -> bool {

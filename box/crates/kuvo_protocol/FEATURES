@@ -124,12 +124,14 @@ file.preview
 file.text
 file.text.path
 files.find
+first.jobs
 folders
 folders.files
 folders.new
 folders.paths
 folders.suggested
 folders.tree
+free.model
 git
 git.backups
 git.branches

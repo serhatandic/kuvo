@@ -268,6 +268,55 @@ fn new_resident_reclaims_discovery_and_ipc_after_a_process_is_cut_off() {
     assert_eq!(info["serverGeneration"], current["generation"]);
 }
 
+/// In a project of yours where Kuvo had a conversation since its last commit, with no agent there to
+/// do anything yet.
+#[test]
+fn what_to_do_first_is_found_in_your_own_projects() {
+    use serde_json::json;
+    let (_scratch, home) = scratch();
+    let web = home.with_file_name("user").join("Projects").join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let git = |args: &[&str]| {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=Sam", "-c", "user.email=sam@example.com", "-c", "commit.gpgSign=false"])
+            .args(args)
+            .current_dir(&web)
+            .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_COMMITTER_DATE", "1768478400 +0000")])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "Begin"]);
+    std::fs::write(web.join("page.html"), "Hello\n").unwrap();
+    let session = home.join("agents/sessions/ses_web");
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("session.json"), serde_json::to_vec(&json!({
+        "formatVersion": 1, "id": "ses_web", "title": "A page", "location": {"directory": web},
+        "time": {"created": 1_771_156_800_000_u64, "updated": 1_771_156_800_000_u64}, "model": {"providerID": "codex-cli", "id": "test"}
+    })).unwrap()).unwrap();
+    std::fs::write(session.join("messages.json"), "[]").unwrap();
+    std::fs::create_dir_all(home.join("box")).unwrap();
+    std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&json!({"formatVersion": 1, "projects": [{"directory": web}]})).unwrap()).unwrap();
+    kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.clone()).unwrap()).unwrap();
+
+    let (_server, _) = start(&home, None);
+    let record = read_record(&home);
+    let port = record["port"].as_u64().unwrap().try_into().unwrap();
+    let password = record["password"].as_str().unwrap();
+    assert!(get(port, password, "kuvo/info")["features"].as_array().unwrap().iter().any(|feature| feature == "first.jobs"));
+    assert_eq!(get(port, password, "kuvo/sessions/list")["sessions"]["ses_web"]["kind"], "project");
+    let answer = get(port, password, "kuvo/first-jobs");
+    assert_eq!(answer["found"], 2, "{answer}");
+    let [changes, left, folder] = &answer["jobs"].as_array().unwrap()[..] else { panic!("{answer}") };
+    assert_eq!((&changes["kind"], &changes["on"], &changes["files"]), (&json!("changes"), &json!("web"), &json!([{ "name": "page.html", "added": 1 }])));
+    assert_eq!(changes["message"], "Go over my uncommitted changes in ~/Projects/web and tell me what’s missing. Don’t change anything yet.");
+    assert_eq!((&left["kind"], &left["commits"]), (&json!("left"), &json!([{ "words": "Begin", "at": 1_768_478_400_000_u64 }])));
+    // (The commit is from January.)
+    assert!(left["fact"].as_str().unwrap().starts_with("Nothing since February "), "{left}");
+    assert_eq!(folder["kind"], "folder");
+}
+
 // The resident reads/writes actual saved headers and transcripts; no coding agent is started.
 #[test]
 fn a_chat_moves_into_a_project_with_its_history_and_folder_bound_chats_do_not() {
