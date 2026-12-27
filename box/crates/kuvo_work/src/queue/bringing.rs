@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::{AtomicUsize, Ordering}},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -512,7 +512,25 @@ fn files_of(files: &[Wanted]) -> ItemFiles {
     ItemFiles { files: files.len(), items }
 }
 
-impl FilesOfItems for Bringing {
+/// For the setup, which this has: held both ways, neither would go as Kuvo stops.
+struct ForSetup(Weak<Inner>);
+
+impl FilesOfItems for ForSetup {
+    fn from_leaving(&self, computer: &str) -> Leaving {
+        // (Kuvo is stopping: nobody is taken out without an answer.)
+        self.0.upgrade().map_or(Leaving::Coming, |inner| Bringing(inner).from_leaving(computer))
+    }
+
+    fn elsewhere(&self) -> ItemFiles {
+        self.0.upgrade().map(|inner| Bringing(inner).elsewhere()).unwrap_or_default()
+    }
+}
+
+impl Bringing {
+    pub(super) fn for_setup(&self) -> Arc<dyn FilesOfItems> {
+        Arc::new(ForSetup(Arc::downgrade(&self.0)))
+    }
+
     fn from_leaving(&self, computer: &str) -> Leaving {
         let Some(key) = decode_exact::<32>(computer) else { return Leaving::Here };
         if let Some(leaving) = self.known().leaving.get(computer) {
