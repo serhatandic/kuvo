@@ -747,9 +747,12 @@ fn the_desktop_reads_and_resumes_a_real_residents_line() {
     let updates = waiting.updates().clone();
     let (send, update) = channel();
     std::thread::spawn(move || { let _ = send.send(updates.recv_blocking()); });
+    // This home has no session list yet. Unlike the missing topic above,
+    // the counts route is installed and says why it can't answer.
     assert!(matches!(
         update.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(),
-        kuvo_box::follow::Followed::Failed(Error::Refused(refusal)) if refusal.status == 404
+        kuvo_box::follow::Followed::Failed(Error::Refused(refusal))
+            if refusal.status == 503 && refusal.message == "The waiting counts aren’t ready yet."
     ));
     assert!(client.line().heard_within(Duration::from_secs(10)));
 }

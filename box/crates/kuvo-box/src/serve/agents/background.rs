@@ -784,7 +784,7 @@ mod tests {
         let write = |commands: Value| {
             std::fs::write(kept_in.join("engine.ses_a.json"), json!({ "commands": commands }).to_string()).unwrap();
         };
-        let listed = |settled: &mut Settled, now: u64, raw: bool| {
+        let listed = |settled: &mut Settled, now: u64| {
             let (commands, due) = settled.settle(read_session(kept_in, "ses_a").0, now);
             (commands.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), due)
         };
