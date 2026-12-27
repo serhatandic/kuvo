@@ -48,7 +48,7 @@ Choose **Open System Settings** on the card. On the Mac named there, switch on *
 
 **Screen Recording** lets agents see your screen. **Accessibility** lets them click and type in other apps. **Full Disk Access** lets them read and change protected files across the Mac.
 
-Choose **Not Now** to have the agents go on without that permission. You can change it later in **Settings › This Mac**.
+Choose **Not Now** to have the agents go on without that permission. You can change it later in **Settings**: pick the Mac, then **Overview**.
 
 To change sign-ins later, open **Settings › Accounts**. See [Agents](/docs/agents/).
 
