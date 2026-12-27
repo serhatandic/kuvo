@@ -56,7 +56,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When Send Now, a restart or an agent that quits cuts a turn in a group chat short, its leader gets the turn again, and nobody is asked the same twice. A leader that ends its turn without asking anyone gets one more. If that one ends the same way, the chat says so and waits for you.
 - When a restart, an update or an agent that quits cuts off work a group chat handed out, whoever has it goes on with it by itself, and what waits for it still comes. Before, the chat called it cancelled and the rest never started. What you stop yourself stays stopped.
 - When a restart cuts a member’s answer in a group chat short, the chat says its turn was cut off, no longer that it stopped.
-- When a computer is off for half an hour while it works on its part of a group chat, the leader hears of it once and can wait, do the part itself or give it to someone else. Once that computer is back, it goes on only if the part is still its own, so nothing is done twice. Before, everyone waited for up to a week.
+- When a computer is off for half an hour while it works on its part of a group chat, the leader hears of it once and can wait, do the part itself or give it to someone else. Once that computer is back, it goes on, or begins what still waited there, only if the part is still its own, so nothing is done twice. Before, everyone waited for up to a week.
 - A group chat’s member says since when its computer is offline.
 - A new member that can’t be started for a group chat says why on its row, instead of that it was deleted.
 - Ask a group chat’s leader in its own chat to go on, and it takes the discussion up where it stopped, with the answers there already.

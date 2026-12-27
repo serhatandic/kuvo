@@ -204,7 +204,8 @@ impl Admission {
 }
 
 impl SessionStore {
-    pub(crate) async fn waiting_since(&self, session: &str, id: &str) -> io::Result<Option<u64>> {
+    /// When a message that waits came.
+    pub async fn waiting_since(&self, session: &str, id: &str) -> io::Result<Option<u64>> {
         self.kept_lines.waiting_since(session, id).await
     }
 

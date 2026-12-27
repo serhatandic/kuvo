@@ -1285,7 +1285,9 @@ impl Service {
                 && (left_there(earlier) || earlier.turned_away(conversation.doing.turn())))
             .map(|earlier| earlier.id.clone()).collect();
         let own = input.is_kuvos_own();
-        let line: Vec<_> = line.into_iter().filter(|waiting| !replaced.contains(&waiting.id) && !(own && left_there(waiting))).collect();
+        // (Nothing waits behind a part that may not begin yet either.)
+        let line: Vec<_> = line.into_iter().filter(|waiting| !replaced.contains(&waiting.id) && !(own && left_there(waiting))
+            && self.may_begin(session, waiting)).collect();
         let after_stop = matches!(conversation.doing, Doing::Stopping(_));
         input.delivery = if into.is_some()
             || input.held
@@ -2982,6 +2984,7 @@ impl Service {
             && input.can_steer_now()
             && self.reaches(session, live, &input)
             && live.turn.accepts_steers()
+            && self.may_begin(session, &input)
         {
             let live = live.clone();
             self.steer_now(state, session, live, input, SteerMode::CurrentTurn);
@@ -3309,7 +3312,7 @@ impl Service {
                     && input.start_state.is_none()
                     && (!input.is_routine() || input.is_background_result())
             }) {
-                if !self.reaches(session, &live, &input) {
+                if !self.reaches(session, &live, &input) || !self.may_begin(session, &input) {
                     state.conversation(session).step_waiting = true;
                 } else if !state.conversation(session).handing.contains_key(&input.id) {
                     self.steer_now(state, session, live.clone(), input, SteerMode::CurrentTurn);
@@ -3529,6 +3532,7 @@ impl Service {
             conversation.recovery = Recovery::None;
             conversation.now_waits.clear();
             conversation.behind_asked = None;
+            conversation.part_waits = None;
             if conversation.asked.take().is_some() {
                 self.emit_idle(state, session);
             }
@@ -3645,6 +3649,41 @@ impl Service {
         true
     }
 
+    /// Whether `input` may begin: anything may but a part of a group chat's work that the box is
+    /// still to ask about (`PartGate`).
+    fn may_begin(&self, session: &str, input: &Input) -> bool {
+        let Some(kuvo) = input.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")).filter(|kuvo| kuvo["groupChatPart"].is_object()) else {
+            return true;
+        };
+        self.part_gate.get().is_some_and(|gate| gate(session, kuvo))
+    }
+
+    /// A part that couldn't begin may now.
+    pub(super) async fn look_again(&self, state: &mut State, session: Option<String>) {
+        if state.closing {
+            return;
+        }
+        let Some(session) = session else {
+            // (Each in order with what else its conversation does.)
+            let waiting: Vec<_> = state.conversations.iter().filter(|(_, conversation)| conversation.part_waits.is_some()).map(|(id, _)| id.clone()).collect();
+            state.passed_on.extend(waiting.into_iter().map(|session| Command::LookAgain { session: Some(session) }));
+            return;
+        };
+        let conversation = state.conversation(&session);
+        // (After a turn under way the line is looked at anyway.)
+        if !matches!(conversation.doing, Doing::Idle) {
+            return;
+        }
+        match conversation.part_waits.take() {
+            Some(super::PartWaits::Restart { at }) => Box::pin(self.after_restart_at(state, &session, at)).await,
+            Some(super::PartWaits::Turn(asked)) => {
+                conversation.go |= asked.go;
+                Box::pin(self.advance(state, &session, asked.ended)).await;
+            }
+            None => {}
+        }
+    }
+
     /// What starts next when nothing runs: after a turn that ended on its
     /// own, the next message in line, steered ones first; otherwise the first
     /// you steered, if you asked (`go`). After a Stop or an error, nothing
@@ -3724,6 +3763,16 @@ impl Service {
             && input.steer_receipt.is_none() && (!in_turn || input.delivery == Delivery::Steer)
             && input.routine_at().is_some_and(|at| at <= ready))
             .map(|(index, _)| index).next();
+        let parts: Vec<_> = line.iter().filter(|input| !self.may_begin(session, input)).map(|input| input.id.clone()).collect();
+        let handing = |id: &str| handing(id) || parts.iter().any(|part| part == id);
+        // Kept until its word comes, whatever is looked at meanwhile. (How a turn ended since counts.)
+        if parked.is_none() && !parts.is_empty() {
+            conversation.part_waits = Some(match conversation.part_waits.take() {
+                Some(super::PartWaits::Restart { at }) if ended.is_none() => super::PartWaits::Restart { at },
+                Some(super::PartWaits::Turn(asked)) if ended.is_none() => super::PartWaits::Turn(super::Asked { ended: asked.ended, go: go || asked.go }),
+                _ => super::PartWaits::Turn(super::Asked { ended, go }),
+            });
+        }
         let index = if parked.is_some() {
             if in_turn || line.iter().any(|input| input.steer_receipt.is_some()
                 || input.card_answer.is_some() || input.send_now)
@@ -3743,6 +3792,8 @@ impl Service {
             conversation.go = false;
         }
         let Some(index) = index else {
+            // (A part has its word already, and nobody could follow it as that came.)
+            let has_word = parked.is_none() && parts.is_empty() && conversation.part_waits.is_some();
             if let Some(at) = line.iter().filter(|input| !handing(&input.id))
                 .filter_map(Input::routine_at).filter(|at| *at > ready).min()
             {
@@ -3751,6 +3802,9 @@ impl Service {
                 // The adapter may still be deciding on the native grace, or may
                 // have exited meanwhile. Recheck without letting a letter stall.
                 self.arm_routine(state, session, kuvo_store::now_ms_u64().saturating_add(1000));
+            }
+            if has_word {
+                state.passed_on.push_back(Command::LookAgain { session: Some(session.to_owned()) });
             }
             return;
         };
@@ -3955,6 +4009,8 @@ impl Service {
         if routine_selected {
             state.conversation(session).routine_ready = 0;
         }
+        // (Also where it can't start: nothing is tried again for it.)
+        state.conversation(session).part_waits = None;
         self.start_from_line(state, session, input).await;
     }
 
@@ -4090,6 +4146,11 @@ impl Service {
     /// first one in a new conversation, or a queued one promoted by a
     /// handover. Both must go through the same ask and usage checks.
     pub(super) async fn after_restart(&self, state: &mut State, session: &str) {
+        self.after_restart_at(state, session, kuvo_store::now_ms_u64()).await;
+    }
+
+    /// `now`: when it was first looked at. What waited for a word since isn't older for that.
+    async fn after_restart_at(&self, state: &mut State, session: &str, now: u64) {
         let conversation = state.conversation(session);
         conversation.recovery = Recovery::None;
         if !matches!(conversation.doing, Doing::Idle) || conversation.asked.is_some() {
@@ -4110,8 +4171,12 @@ impl Service {
         {
             return self.retry_recovery(state, session);
         }
+        let parts: Vec<_> = line.iter().filter(|input| !self.may_begin(session, input)).map(|input| input.id.clone()).collect();
+        if !parts.is_empty() {
+            state.conversation(session).part_waits = Some(super::PartWaits::Restart { at: now });
+        }
         let Some(index) = next_in_line(&line, true, false, |id| {
-            held.iter().any(|item| item == id) || line.iter().any(|item| item.id == id && item.is_routine())
+            parts.iter().any(|part| part == id) || held.iter().any(|item| item == id) || line.iter().any(|item| item.id == id && item.is_routine())
         }) else {
             return;
         };
@@ -4136,7 +4201,6 @@ impl Service {
         };
         // Old releases could leave an unpaused line behind for months.
         // Compare both ways: an implausibly fast clock isn't consent either.
-        let now = kuvo_store::now_ms_u64();
         if !row_at.max(queued_at).is_some_and(|at| at > 0 && now.abs_diff(at) <= 86_400_000) {
             if let Some(hold) = &self.hold_old_line {
                 let steers = line.iter().filter(|item| item.delivery == Delivery::Steer || selected_to_start(item))
@@ -4359,7 +4423,7 @@ impl Service {
                 Box::pin(self.after_restart(state, &session)).await;
                 // Keep a handover marker until the decision is taken.
                 let conversation = state.conversation(&session);
-                if !kept || conversation.recovery != Recovery::None || conversation.asked.is_some() {
+                if !kept || conversation.recovery != Recovery::None || conversation.asked.is_some() || conversation.part_waits.is_some() {
                     continue;
                 }
             } else {

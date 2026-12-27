@@ -61,6 +61,11 @@ pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
 /// it waits for the box's answer (`AgentSessionSource::go_on`). It answers at once.
 pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// Whether a part of a group chat's work that waits (its conversation, `metadata.kuvo`) may begin
+/// now. False: it waits until the line is looked at again (`AgentSessionSource::look_again`), and
+/// the rest goes on. It answers at once.
+pub type PartGate = Arc<dyn Fn(&str, &Value) -> bool + Send + Sync>;
+
 /// A client's change to a conversation's header.
 #[derive(Debug, Default)]
 pub struct AgentSessionPatch {
@@ -684,6 +689,19 @@ pub trait AgentSessionSource: Send + Sync {
 
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
     fn use_line_gate(&self, _gate: LineGate) {}
+
+    /// Which parts of a group chat's work may begin (`PartGate`): none until it's attached.
+    fn use_part_gate(&self, _gate: PartGate) {}
+
+    /// A part that may not begin may now: the line of that conversation, or of all, goes on.
+    fn look_again<'a>(&'a self, _id: Option<&'a str>) -> AgentCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// When a message that waits in the conversation's line came, in ms, when known.
+    fn waiting_since<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Where each turn enters its folder before it starts, and is until it ends.
     fn use_folders(&self, _folders: kuvo_store::folders::Folders) {}

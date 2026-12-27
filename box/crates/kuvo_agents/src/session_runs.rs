@@ -210,6 +210,8 @@ enum Command {
     /// What waits goes on, once a change to the conversation's files ended or a turn failed to
     /// start: or what follows an end that waited for it. `idle`: said idle if nothing starts.
     GoOn { session: String, idle: bool },
+    /// A part that waits for the box's word may have it now, in that conversation or in any.
+    LookAgain { session: Option<String> },
     /// A turn started: what was steered meanwhile goes into it (`Service::started_delivery`).
     Started { session: String },
     /// A turn failed to start: its message is kept or left, and what waits goes on.
@@ -257,6 +259,7 @@ impl Command {
             | Self::GoOn { session, .. }
             | Self::Started { session }
             | Self::StartFailed { session } => Some((session, Needs::Free)),
+            Self::LookAgain { session } => Some((session.as_deref()?, Needs::Free)),
             Self::MoveProject { session, .. }
             | Self::Retire { session, .. }
             | Self::Release { session }
@@ -404,6 +407,8 @@ struct Conversation {
     /// The box looks at whether the line may go on (`LineGate`): nothing goes by itself until it
     /// answers. Over once a turn starts, or a Stop.
     asked: Option<Asked>,
+    /// What the line would have gone on with but for a part that may not begin yet (`PartGate`).
+    part_waits: Option<PartWaits>,
     /// The box's answer is being followed: the line doesn't ask again.
     cleared: bool,
     /// Messages being handed to the running turn, and whether each was
@@ -468,6 +473,11 @@ const STOP_GRACE: Duration = Duration::from_secs(8);
 /// waits for it.
 pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// Whether a part of a group chat's work that waits (its conversation, `metadata.kuvo`) may begin
+/// now. False: it stays where it is and the rest goes on, until the box has the line looked at
+/// again (`SessionRuns::look_again`) or takes it out. It answers at once, as this actor waits for it.
+pub type PartGate = Arc<dyn Fn(&str, &Value) -> bool + Send + Sync>;
+
 /// The queue owner persists an age hold for this session and its steers.
 pub type HoldOldLine = Arc<dyn Fn(String, Vec<String>) -> futures_util::future::BoxFuture<'static, io::Result<()>> + Send + Sync>;
 
@@ -475,6 +485,13 @@ pub type HoldOldLine = Arc<dyn Fn(String, Vec<String>) -> futures_util::future::
 struct Asked {
     ended: Option<bool>,
     go: bool,
+}
+
+/// What the line looks at again once a part may begin.
+enum PartWaits {
+    /// What may go after a restart, first looked at then.
+    Restart { at: u64 },
+    Turn(Asked),
 }
 
 #[derive(Clone)]
@@ -492,6 +509,7 @@ pub struct SessionRuns {
     said_before: u64,
     turn_ends: crate::sequence::NotedEnds,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
+    part_gate: Arc<std::sync::OnceLock<PartGate>>,
     folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
     person: Arc<std::sync::OnceLock<person::Person>>,
 }
@@ -644,6 +662,7 @@ impl SessionRuns {
         });
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
+        let part_gate = Arc::new(std::sync::OnceLock::new());
         let folders = Arc::new(std::sync::OnceLock::new());
         let person = Arc::new(std::sync::OnceLock::new());
         let service = Service {
@@ -651,6 +670,7 @@ impl SessionRuns {
             limits,
             hold_old_line,
             line_gate: line_gate.clone(),
+            part_gate: part_gate.clone(),
             folders: folders.clone(),
             person: person.clone(),
             idle_close: idle_close(),
@@ -686,6 +706,7 @@ impl SessionRuns {
             said_before,
             turn_ends,
             line_gate,
+            part_gate,
             folders,
             person,
         };
@@ -695,6 +716,19 @@ impl SessionRuns {
     /// The box's word on what a line may start by itself, attached once the box has its queues.
     pub fn use_line_gate(&self, gate: LineGate) {
         let _ = self.line_gate.set(gate);
+    }
+
+    /// The box's word on parts of a group chat's work. Until it's attached none begins: `look_again`
+    /// follows.
+    pub fn use_part_gate(&self, gate: PartGate) {
+        let _ = self.part_gate.set(gate);
+    }
+
+    /// A part that may not begin yet may now have a word: goes on with what waits in `session`, or
+    /// in every conversation.
+    pub async fn look_again(&self, session: Option<&str>) -> io::Result<()> {
+        let session = session.map(str::to_owned);
+        self.commands.send(Command::LookAgain { session }).await.map_err(|_| stopped())
     }
 
     /// Who works in which folder here: a turn enters its own before it starts, which brings back a
@@ -1797,6 +1831,7 @@ struct Service {
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
+    part_gate: Arc<std::sync::OnceLock<PartGate>>,
     folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
     person: Arc<std::sync::OnceLock<person::Person>>,
     agents: ResidentAgents,
@@ -2370,6 +2405,7 @@ impl Service {
                     }
                 }
             }
+            Command::LookAgain { session } => self.look_again(state, session).await,
             Command::Started { session } => self.started_delivery(state, &session).await,
             Command::StartFailed { session } => self.start_failed(state, &session).await,
             Command::RentalRevoke { reply } => {
@@ -2851,6 +2887,8 @@ impl Service {
         // (Its own end follows this turn.)
         state.after_ends.remove(&session);
         let conversation = state.conversation(&session);
+        // (From here on it's this turn's end that says what goes next, or that it couldn't start.)
+        conversation.part_waits = None;
         conversation.opencode |= Provider::of_model(&input.model.provider)
             .is_some_and(|provider| provider.kind == crate::accounts::AgentKind::OpenCode);
         if !matches!(input.kind, TurnKind::AgentStarted) {
