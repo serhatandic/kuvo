@@ -255,73 +255,57 @@ pub struct Guide {
     /// Chief's computer has no coding agent signed in: this, in its composer's place.
     #[serde(default, rename = "signIn", deserialize_with = "lenient")]
     pub sign_in: Option<GuideSignIn>,
-    /// What a new user might ask it first, while getting started.
-    #[serde(default, deserialize_with = "each_readable")]
-    pub starters: Vec<String>,
-    /// The getting-started checklist, until it's put away.
+    /// The model that needs no account, while nobody's signed in there.
     #[serde(default, deserialize_with = "lenient")]
-    pub checklist: Option<Checklist>,
+    pub free: Option<FreeModel>,
+    /// Chief has no model yet, and who'll answer is on its way.
+    #[serde(default, deserialize_with = "lenient")]
+    pub comes: Option<Comes>,
 }
 
-/// The sign-in in Chief's composer's place: its words, the agents offered, and the way to the rest.
+/// The sign-in in Chief's composer's place.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct GuideSignIn {
     pub words: String,
-    #[serde(default, deserialize_with = "each_readable")]
-    pub agents: Vec<GuideAgent>,
-    #[serde(default)]
-    pub more: Option<String>,
     /// The computer Chief lives on, by its key, where that isn't the box asked: its Accounts.
     #[serde(default)]
     pub computer: Option<String>,
 }
 
-/// A coding agent to sign in to, by its Settings › Accounts row.
+/// How it stands with a model that needs no account (`free.model`), in the box's words.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct GuideAgent {
-    pub account: String,
-    pub name: String,
+pub struct FreeModel {
+    pub state: FreeState,
+    /// What Chief says of it.
+    #[serde(default)]
+    pub words: Option<String>,
+    /// What's being done for it now.
+    #[serde(default)]
+    pub now: Option<String>,
+    /// The button that asks for it.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
-/// The getting-started checklist: its title, and its steps.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Checklist {
-    #[serde(default)]
-    pub title: String,
-    /// The steps the setup needs are done (the rest stay).
-    #[serde(default)]
-    pub ready: bool,
-    /// Every step is done.
-    #[serde(default)]
-    pub complete: bool,
-    #[serde(default, deserialize_with = "each_readable")]
-    pub items: Vec<ChecklistItem>,
-}
-
-/// One step: where it stands, whether the setup can do without it, and where it's done.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct ChecklistItem {
-    pub id: String,
-    pub title: String,
-    /// `toDo`, `underWay` or `done` (one a newer box says: to do).
-    #[serde(default)]
-    pub state: StepState,
-    #[serde(default)]
-    pub optional: bool,
-    /// Where it's done: `accounts`, `session`, `computer` or `bot` (one a newer box names: nowhere).
-    #[serde(default)]
-    pub opens: String,
-}
-
-/// Where a checklist step stands (one a newer box names: to do).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum StepState {
-    UnderWay,
-    Done,
-    #[default]
-    #[serde(other)]
-    ToDo,
+pub enum FreeState {
+    Offered,
+    Coming,
+    Failed,
+    /// Only ones that may learn from what's sent are free now: asked for with `learns`.
+    Learns,
+    /// None is free now.
+    None,
+    /// Chief is on one.
+    Given,
+}
+
+/// Who'll answer what's sent to Chief before he has a model.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Comes {
+    pub name: String,
+    pub words: String,
 }
 
 /// A line of `kuvo/bots/events` reads as the list does.
@@ -798,12 +782,6 @@ fn primary(answer: &Value) -> Option<Primary> {
     })
 }
 
-/// A list, each of it that can be read (one a newer box says differently left out).
-fn each_readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Vec<T>, D::Error> {
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(read_all(value.as_ref()))
-}
-
 fn read_all<T: serde::de::DeserializeOwned>(values: Option<&Value>) -> Vec<T> {
     values.and_then(Value::as_array).map(|values| values.iter().filter_map(|value| serde_json::from_value(value.clone()).ok()).collect()).unwrap_or_default()
 }
@@ -897,11 +875,16 @@ impl BoxClient {
         }
     }
 
-    /// Chief's getting-started checklist put away for good (`bots.primary.dismiss`). Asked of a
-    /// box Chief doesn't live on, it's held for its computer.
-    pub fn dismiss_onboarding(&self, bot: &str) -> Result<Outcome> {
-        let request = Request { method: "PATCH".into(), path: format!("kuvo/bots/{}", crate::paths::segment(bot)), headers: Vec::new(), body: Some(json!({ "onboardingDismissed": true })) };
-        self.bot_outcome(request)
+    /// Chief put on a model that needs no account as soon as there's one (`free.model`); his guide
+    /// says how it goes. `learns`: on one that may learn from what's sent, too.
+    pub fn want_free_model(&self, learns: bool) -> Result<()> {
+        self.done(&Request::post("kuvo/free-model", json!({ "learns": learns })))
+    }
+
+    /// Not wanted any more. `keep_install`: something else here waits for OpenCode's install, which
+    /// goes on.
+    pub fn drop_free_model(&self, keep_install: bool) -> Result<()> {
+        self.done(&Request::delete(format!("kuvo/free-model{}", if keep_install { "?install=keep" } else { "" })))
     }
 
     /// Deletes a bot, as Delete Bot… does. Asked of a box it doesn't live on, it's held too.
@@ -965,23 +948,20 @@ mod tests {
         let said = said(&json!({
             "bots": [], "primaryBot": "bot_chief", "primaryOnboardingDone": false,
             "primaryGuide": {
-                "signIn": { "words": "Sign in to a coding agent to start talking to Chief", "agents": [{ "account": "claude-code", "name": "Claude Code" }, { "name": "no account" }], "more": "More agents…" },
-                "starters": ["What can Kuvo do?"],
-                "checklist": { "title": "Get started with Kuvo", "items": [
-                    { "id": "agentSignedIn", "title": "Connect a coding agent", "state": "done", "optional": false, "opens": "accounts" },
-                    { "id": "firstSessionRun", "title": "Run your first session", "state": "underWay", "optional": false, "opens": "session" },
-                    { "id": "computerAdded", "title": "Add another computer", "state": "later", "optional": true, "opens": "computer" }
-                ] }
+                "signIn": { "words": "I need one agent to start.", "agents": [{ "account": "claude-code", "name": "Claude Code" }], "more": "More agents…" },
+                "free": { "state": "coming", "now": "Installing OpenCode, which runs them", "words": "Free models need no account." },
+                "comes": { "name": "a free model", "words": "Goes to a free model as soon as it’s ready" },
             }
         }));
         let primary = said.primary.expect("Chief");
         assert_eq!((primary.bot.as_str(), primary.onboarding_done), ("bot_chief", Some(false)));
-        let sign_in = primary.guide.sign_in.expect("its sign-in");
-        assert_eq!(sign_in.agents, vec![GuideAgent { account: "claude-code".into(), name: "Claude Code".into() }]);
-        let checklist = primary.guide.checklist.expect("its checklist");
-        let states: Vec<_> = checklist.items.iter().map(|item| item.state).collect();
-        assert_eq!(states, [StepState::Done, StepState::UnderWay, StepState::ToDo], "a state a newer box says reads as to do");
-        assert!(!checklist.ready && !checklist.complete);
+        assert_eq!(primary.guide.sign_in, Some(GuideSignIn { words: "I need one agent to start.".into(), computer: None }));
+        let free = primary.guide.free.expect("the free model");
+        assert_eq!((free.state, free.now.as_deref(), free.label), (FreeState::Coming, Some("Installing OpenCode, which runs them"), None));
+        assert_eq!(primary.guide.comes.expect("who comes").name, "a free model");
+        // (A state only a newer box has: nothing is offered.)
+        let newer = super::said(&json!({ "bots": [], "primaryBot": "bot_chief", "primaryGuide": { "signIn": { "words": "Hi" }, "free": { "state": "paused" } } })).primary.expect("Chief");
+        assert!(newer.guide.free.is_none() && newer.guide.sign_in.is_some());
         let older = super::said(&json!({ "bots": [], "primaryBot": "bot_chief" })).primary.expect("Chief");
         assert_eq!((older.onboarding_done, older.guide), (None, Guide::default()));
         assert!(super::said(&json!({ "bots": [] })).primary.is_none());

@@ -305,7 +305,19 @@ pub enum ProgramUpdate {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum ProgramInstall {
     Installing,
-    Failed { message: String },
+    Failed(NotInstalled),
+}
+
+/// Why a program's install came to nothing: a sentence with what to do next, what kind of trouble
+/// it was where the box knows (`welcome::stopped`), and what its installer printed, which only the
+/// box asked itself has.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct NotInstalled {
+    pub message: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub details: Option<String>,
 }
 
 /// An account as Accounts draws it: the engine's or the bridge's listing, and what the box says
@@ -467,9 +479,13 @@ pub struct Installed {
     pub installed: bool,
     #[serde(default)]
     pub version: Option<String>,
-    /// Why not, in the installer's words.
+    /// Why not, as [`NotInstalled`] has it.
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub details: Option<String>,
     /// It was given up, here or elsewhere.
     #[serde(default)]
     pub cancelled: bool,

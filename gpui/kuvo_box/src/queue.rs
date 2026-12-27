@@ -164,6 +164,12 @@ impl Item {
         })
     }
 
+    /// It waits for something its box says and goes by itself then (Chief's first model): nothing
+    /// sends it sooner, it's only changed or taken back.
+    pub fn goes_by_itself(&self) -> bool {
+        self.actions.as_ref().is_some_and(|offered| offered.idle.go.is_none() && !offered.idle.menu.is_empty())
+    }
+
     /// Waiting for the run to end (not for the agent's next step).
     pub fn is_queued(&self) -> bool {
         !matches!(self.delivery, ItemDelivery::Steer)
