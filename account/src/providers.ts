@@ -119,6 +119,8 @@ export interface SandboxProvider {
   release(machineId: string, reason: ReleaseReason, accepted?: () => void): Promise<void>;
   /** What should pause new rentals on it, checked every minute. */
   alarms(): Promise<ProviderAlarm[]>;
+  /** A suspended reserve leaves an existing balance pause open for when it applies again. */
+  ignoresBalancePause?(db: Db): boolean;
   /**
    * At start: the reads the service makes that its key may not (`scope` alarms naming what it
    * lacks), found by read-only calls alone. What only a create or a change could show isn't checked.
@@ -172,6 +174,10 @@ export class ProviderRegistry {
   all(): readonly SandboxProvider[] { return this.list; }
   get(id: ProviderId): SandboxProvider | undefined { return this.list.find((p) => p.id === id); }
 
+  pauseApplies(db: Db, pause: { provider: ProviderId; kind: ProviderPauseKind }): boolean {
+    return pause.kind !== "balance" || !this.get(pause.provider)?.ignoresBalancePause?.(db);
+  }
+
   /**
    * Where a new rental of `plan` goes: the first provider without an open pause that can take
    * it. `skipPauses` (an admin's grant) ignores provider pauses, as it does the sales pause.
@@ -179,7 +185,11 @@ export class ProviderRegistry {
    */
   place(db: Db, plan: PlanId, skipPauses = false): ProviderId | null | undefined {
     if (!this.enabled()) return undefined;
-    const paused = skipPauses ? new Set<string>() : pausedProviders(db);
+    const paused = new Set<ProviderId>();
+    if (!skipPauses) {
+      const open = db.all<{ provider: ProviderId; kind: ProviderPauseKind }>("SELECT DISTINCT provider, kind FROM provider_pauses WHERE ended_at IS NULL");
+      for (const pause of open) if (this.pauseApplies(db, pause)) paused.add(pause.provider);
+    }
     return this.list.find((p) => !paused.has(p.id) && p.available(plan))?.id ?? null;
   }
 }
@@ -187,9 +197,4 @@ export class ProviderRegistry {
 /** Makes the providers that are on, plus any `extra` (tests' stand-ins). */
 export function buildProviders(rentals: RentalsConfig | null, deps: ProviderDeps, extra: SandboxProvider[] = []): ProviderRegistry {
   return new ProviderRegistry([...(rentals?.providers ?? []).map((p) => p.adapter.create(p.config, deps)), ...extra]);
-}
-
-/** Providers with an open pause. */
-export function pausedProviders(db: Db): Set<ProviderId> {
-  return new Set(db.all<{ provider: string }>("SELECT DISTINCT provider FROM provider_pauses WHERE ended_at IS NULL").map((r) => r.provider));
 }

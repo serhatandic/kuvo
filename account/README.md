@@ -218,9 +218,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   a day: their checkouts reserve nothing, and all of them can still buy. Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
-  provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
-  pause only that provider, as does the admin's switch for it; sandboxes stop selling only when
-  every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  provider's alarms pause only that provider, as does the admin's switch for it. Sandboxes stop
+  selling only when every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  Boat checks for refused starts, starts near its limits and funds below a week of compute for
+  all live rentals. While `new_rentals` is `test`, it skips the reserve and ignores any open
+  balance pause. That pause applies again immediately when testing ends. Only the admin ends it.
   A run of failures pauses every provider (kind `failures`): paid sandboxes that couldn't be made
   for 2 different accounts within 24 hours (counted once failed for good, after their own tries,
   with a refund owed or made; never a grant, one still being made or slow, or one its buyer

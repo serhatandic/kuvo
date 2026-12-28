@@ -244,6 +244,24 @@ it("partial refund preserves time and full refund still allows export", async ()
   assert.equal(boat().machines.size, 0);
 });
 
+for (const mode of ["live", "off", null]) it(`the seven-day balance reserve applies with rentals ${mode ?? "unset"}`, async () => {
+  await setCapacity(4);
+  await buy(await signIn("reserve@example.com"), "starter");
+  if (mode === null) db().run("DELETE FROM owner_settings");
+  else db().run("UPDATE owner_settings SET new_rentals = ?", mode);
+  // A Small costs $3.024 a week. One included hour adds $0.036.
+  boat().limits.wallet.balanceDollars = 2.99;
+  boat().limits.planIncluded.vmHoursRemaining = 1;
+  await minuteJob();
+  assert.deepEqual((await overview()).providerPauses, []);
+  boat().limits.wallet.balanceDollars = 2.98;
+  await minuteJob();
+  const pauses = (await overview()).providerPauses;
+  assert.equal(pauses.length, 1);
+  assert.equal(pauses[0].kind, "balance");
+  assert.match(pauses[0].reason, /seven days/);
+});
+
 it("provider start limits pause sales but do not delete paid machines", async () => {
   await setCapacity(4);
   const token = await signIn("limit@example.com");
