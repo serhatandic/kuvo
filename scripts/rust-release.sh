@@ -11,6 +11,10 @@
 #       folder with its signed boxes.json and the pack it names, checked), in
 #       $OUT/<version>/{programs,bridge}, beside built-from (the commit and each file's sha256).
 #       On any mismatch nothing is staged. A version staged already is never replaced.
+#   scripts/rust-release.sh prebuild
+#       only the building, ahead of a release, in this checkout: nothing is staged, and no version or
+#       commit is needed. A release from the same checkout then compiles only what changed since: with
+#       the same source, whatever its commit is, nothing.
 #   scripts/rust-release.sh check <programs> <commit>
 #       the check alone, on a programs folder (rust-program-<target>/…).
 #   scripts/rust-release.sh check-stamp <programs> <commit>
@@ -247,6 +251,80 @@ clean_checkout() {
     [ -z "$(git status --porcelain --untracked-files=no)" ]
 }
 
+# What every build of the six needs in its environment, and Cargo's folder ($target_dir).
+prepare() {
+    # Cargo may start the shared sccache server, which keeps its initial TMPDIR for every
+    # later build on this Mac. Use the user's persistent system temporary folder, never
+    # $work (deleted on exit) or Kuvo's ephemeral agent TMPDIR.
+    cargo_tmp=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+    if [ -z "$cargo_tmp" ] || [ ! -d "$cargo_tmp" ]; then
+        cargo_tmp=/tmp
+    fi
+    export TMPDIR="$cargo_tmp"
+    PATH="$(printf '%s\n' "$HOME"/.kuvo-code/tools/*/bin | tr '\n' ':')$PATH"
+    export PATH
+    toolchain "$BUILD_HOME/tools/rust-release-wrappers"
+    target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+}
+
+# Builds the six in pairs, and runs $1 with each pair's targets once it's built, before the next.
+build_pairs() {
+    built_pair=$1
+    head=$(git rev-parse HEAD)
+    # Two fat LTO links can use about 10 GB on the 16 GB Mini. Keep one box slot
+    # and give queued sessions a turn between pairs, even on a priority release.
+    priority=${KUVO_HEAVY_PRIORITY:-normal}
+    # shellcheck disable=SC2086 # Each target triple is a separate argument.
+    set -- $TARGETS
+    while [ "$#" -gt 0 ]; do
+        since=$(date +%s)
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
+            KUVO_HEAVY_PRIORITY="$priority" KUVO_RELEASE_BUILD=1 CARGO_INCREMENTAL=0 \
+            ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter \
+                -p kuvo_keeper --bin kuvo-keeper --target "$1" --target "$2"
+        if [ "$(git rev-parse HEAD)" != "$head" ] || ! clean_checkout; then
+            die "the checkout changed while it built: nothing staged."
+        fi
+        for target in "$1" "$2"; do
+            for name in $(programs_of "$target"); do
+                python3 -I scripts/linked-programs.py "$since" . "$target_dir/$target/release/$name" || die "nothing staged."
+            done
+        done
+        "$built_pair" "$1" "$2"
+        shift 2
+        priority=normal
+    done
+}
+
+# Copies a pair into the private staging folder ($programs), and writes the release's stamp into it.
+stage_pair() {
+    for target in "$1" "$2"; do
+        mkdir -p "$programs/rust-program-$target"
+        built="$target_dir/$target/release"
+        case "$target" in
+            *-windows-*)
+                cp "$built/kuvo-box.exe" "$built/kuvo-keeper.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
+                cp "$LLVM_MINGW/${target%%-*}-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
+                ;;
+            *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
+        esac
+        # (The copies: Cargo's own stay as linked, for the next release of the same source.)
+        for name in $(programs_of "$target"); do
+            python3 -I scripts/stamp-programs.py "$commit" "$version" "$programs/rust-program-$target/$name"
+        done
+    done
+}
+
+prebuild() {
+    ./scripts/marketplace-pin.sh >/dev/null || die "nothing was built."
+    clean_checkout || die "this checkout has changes not committed: a release is built from one commit."
+    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the six programs are built on a Mac with Apple silicon."
+    mkdir -p "$BUILD_HOME"
+    prepare
+    build_pairs :
+    say "Built ahead in $target_dir, from $(git rev-parse HEAD). Nothing is staged."
+}
+
 release() {
     version=$1 bridge=$2
     printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "not a release's version: $version"
@@ -268,54 +346,11 @@ release() {
     work=$(cd "$work" && pwd -P)
     trap 'rm -rf "$work" "$dest.partial"' EXIT
     trap 'exit 130' INT TERM HUP
-    # Cargo may start the shared sccache server, which keeps its initial TMPDIR for every
-    # later build on this Mac. Use the user's persistent system temporary folder, never
-    # $work (deleted on exit) or Kuvo's ephemeral agent TMPDIR.
-    cargo_tmp=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
-    if [ -z "$cargo_tmp" ] || [ ! -d "$cargo_tmp" ]; then
-        cargo_tmp=/tmp
-    fi
-    export TMPDIR="$cargo_tmp"
-    PATH="$(printf '%s\n' "$HOME"/.kuvo-code/tools/*/bin | tr '\n' ':')$PATH"
-    export PATH
-    toolchain "$BUILD_HOME/tools/rust-release-wrappers"
+    prepare
     clean_checkout || die "building the generated files changed the checkout: commit them first."
 
-    # Two fat LTO links can use about 10 GB on the 16 GB Mini. Keep one box slot
-    # and give queued sessions a turn between pairs, even on a priority release.
-    # Copy each pair into the private staging folder before queuing the next.
-    target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
     programs="$work/programs"
-    priority=${KUVO_HEAVY_PRIORITY:-normal}
-    # shellcheck disable=SC2086 # Each target triple is a separate argument.
-    set -- $TARGETS
-    while [ "$#" -gt 0 ]; do
-        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
-            KUVO_HEAVY_PRIORITY="$priority" KUVO_RELEASE_BUILD=1 CARGO_INCREMENTAL=0 \
-            ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter \
-                -p kuvo_keeper --bin kuvo-keeper --target "$1" --target "$2"
-        if [ "$(git rev-parse HEAD)" != "$head" ] || ! clean_checkout; then
-            die "the checkout changed while it built: nothing staged."
-        fi
-
-        for target in "$1" "$2"; do
-            mkdir -p "$programs/rust-program-$target"
-            built="$target_dir/$target/release"
-            case "$target" in
-                *-windows-*)
-                    cp "$built/kuvo-box.exe" "$built/kuvo-keeper.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
-                    cp "$LLVM_MINGW/${target%%-*}-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
-                    ;;
-                *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
-            esac
-            # (The copies: Cargo's own stay as linked, for the next release of the same source.)
-            for name in $(programs_of "$target"); do
-                python3 -I scripts/stamp-programs.py "$commit" "$version" "$programs/rust-program-$target/$name"
-            done
-        done
-        shift 2
-        priority=normal
-    done
+    build_pairs stage_pair
     check "$programs" "$commit" || die "nothing staged: a program isn't what the release needs."
 
     selftest() { [ "$("$@" selftest)" = ok ] || die "$1 failed its self-test: nothing staged."; }
@@ -380,6 +415,7 @@ dry_run() {
 
 case "${1:-}" in
     fetch-tools) [ $# -eq 1 ] || die "fetch-tools takes no arguments."; fetch_tools ;;
+    prebuild) [ $# -eq 1 ] || die "prebuild takes no arguments."; prebuild ;;
     check) [ $# -eq 3 ] || die "check takes a programs folder and a commit."; check "$2" "$3" ;;
     check-stamp) [ $# -eq 3 ] || die "check-stamp takes a programs folder and a commit."; check_stamp "$2" "$3" ;;
     dry-run) [ $# -eq 2 ] || die "dry-run takes the bridge's folder."; dry_run "$2" ;;

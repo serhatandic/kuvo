@@ -128,9 +128,10 @@ class ReleaseBuild(unittest.TestCase):
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "box").mkdir(parents=True)
         self.marketplace_key = marketplace_fixture.pin_marketplace_key(self.repo, self.home)
-        for name in ("rust-release.sh", "marketplace-pin.sh", "marketplace-list.mjs", "cargo-box.sh", "cargo-worktree.sh", "compile-limit.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs"):
+        for name in ("rust-release.sh", "marketplace-pin.sh", "marketplace-list.mjs", "cargo-box.sh", "cargo-worktree.sh", "compile-limit.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs", "stamp-programs.py", "linked-programs.py"):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
-        git_env = {
+        (self.repo / "box/source.rs").write_text("fn main() {}\n")
+        self.git_env = git_env = {
             "HOME": str(self.home),
             "PATH": "/usr/bin:/bin",
             "GIT_AUTHOR_NAME": "Test",
@@ -263,7 +264,11 @@ if sleep_for > 0:
 if os.environ.get("TEST_CARGO_FAIL") == "1":
     sys.exit(1)
 
-commit12 = os.environ["GITHUB_SHA"][:12] + " {self.marketplace_key}"
+# Cargo finding nothing to do, rightly or not.
+if os.environ.get("TEST_CARGO_FRESH") == "1":
+    sys.exit(0)
+
+held = "kuvo-release-stamp-v1:::" + "-" * 48 + " {self.marketplace_key}"
 targets = []
 i = 0
 while i < len(args):
@@ -291,12 +296,15 @@ for target in targets:
     out_dir.mkdir(parents=True, exist_ok=True)
     if "windows" in target:
         for name in ("kuvo-box.exe", "kuvo-keeper.exe", "kuvo-starter.exe"):
-            (out_dir / name).write_text(f"stub {{commit12}}\\n")
+            (out_dir / name).write_text(f"stub {{held}}\\n")
     else:
         for name in ("kuvo-box", "kuvo-keeper"):
             p = out_dir / name
-            p.write_text(f"#!/bin/sh\\n# {{commit12}}\\n[ \\"${{1:-}}\\" = selftest ] && echo ok\\n")
+            p.write_text(f"#!/bin/sh\\n# {{held}}\\ncase \\"${{1:-}}\\" in selftest) echo ok ;; --build-stamp) sed -n 2p \\"$0\\" | cut -c27-38 ;; esac\\n")
             p.chmod(0o755)
+    for name in ("kuvo-box", "kuvo-keeper"):
+        built = out_dir / (name + (".exe" if "windows" in target else ""))
+        (out_dir / (name + ".d")).write_text(f"{{built}}: {self.repo}/box/source.rs {{out_dir}}/build/out/map.json\\n")
 PY
 """,
         )
@@ -372,6 +380,42 @@ PY
         run = self.run_release("0.9.0-beta.1", self.scratch / "cargo.json", {"RELEASE_COMMIT": started})
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue((self.out / "0.9.0-beta.1/built-from").read_text().startswith(f"commit {started}\n"))
+
+    def commit_again(self, message):
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-am", message], cwd=self.repo, env=self.git_env, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, env=self.git_env, text=True).strip()
+
+    def test_a_release_of_source_built_ahead_takes_it_with_its_own_commit_and_version(self):
+        log = self.scratch / "cargo.json"
+        ahead = subprocess.run(["sh", str(self.repo / "scripts/rust-release.sh"), "prebuild"],
+                               capture_output=True, text=True, env=self.release_env(log))
+        self.assertEqual(ahead.returncode, 0, ahead.stderr)
+        self.assertFalse(self.out.exists())
+        cargo = json.loads(log.read_text())["env"]
+        self.assertFalse({"GITHUB_SHA", "KUVO_APP_VERSION"} & cargo.keys(), "Cargo would build again for each")
+        built = self.target_dir / "x86_64-unknown-linux-musl/release/kuvo-box"
+        linked = built.read_bytes()
+
+        for version in ("0.9.0-beta.1", "0.9.0-beta.2"):
+            commit = self.commit_again(version)
+            run = self.run_release(version, log, {"TEST_CARGO_FRESH": "1"})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("was built from this source already", run.stdout)
+            staged = self.out / version / "programs/rust-program-x86_64-unknown-linux-musl/kuvo-box"
+            stamp = f"kuvo-release-stamp-v1:::{commit[:12]}{version}".encode()
+            self.assertIn(stamp.ljust(72, b"-") + b" ", staged.read_bytes())
+            self.assertEqual(built.read_bytes(), linked, "Cargo's own program was changed")
+
+    def test_a_program_cargo_wrongly_took_for_current_is_refused(self):
+        log = self.scratch / "cargo.json"
+        self.assertEqual(self.run_release("0.9.0-beta.1", log).returncode, 0)
+        source = self.repo / "box/source.rs"
+        source.write_text("fn main() { new() }\n")
+        self.commit_again("changed")
+        run = self.run_release("0.9.0-beta.2", log, {"TEST_CARGO_FRESH": "1"})
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("isn't known to be of this source", run.stderr)
+        self.assertFalse((self.out / "0.9.0-beta.2").exists())
 
     def test_retry_reuses_same_tool_paths_and_wrappers_work_with_spaces(self):
         log1 = self.scratch / "cargo-run1.json"
