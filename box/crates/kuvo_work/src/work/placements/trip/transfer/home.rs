@@ -54,6 +54,7 @@ struct Outcome {
     at: u64,
     state: &'static str,
     why: Option<String>,
+    can_separate: bool,
 }
 const WEEK: u64 = 7 * 86400;
 
@@ -126,7 +127,7 @@ fn outcome(at: &Path) -> io::Result<Outcome> {
         Resolution::Separate { ready: true, .. } => ("separate", None),
         Resolution::Separate { .. } => ("waits", Some("Finish putting the session in its new folder.".into())),
     };
-    Ok(Outcome { at: s.at, state, why })
+    Ok(Outcome { at: s.at, state, why, can_separate: s.phase == Phase::Prepared })
 }
 fn resolve(at: &Path, result: Resolution) -> io::Result<()> {
     let mut s = journal(at)?;
@@ -215,6 +216,30 @@ fn inputs(base: &Path, at: &Path) -> io::Result<PathBuf> {
         return Err(damaged());
     }
     Ok(file)
+}
+// The JSON seal protects the inventory. Check its private content at
+// admission and again on failure, never on a card read or a hold check.
+fn content(base: &Path, at: &Path) -> io::Result<()> {
+    let cache = base.join("base");
+    let incoming: Snapshot = read(&at.join("base.json"))?;
+    if let Some(trees) = incoming.git {
+        let git = Git::plain(&cache, &cache)?;
+        let mut args = vec!["rev-list", "--objects", "--no-object-names", "--missing=print"];
+        for id in trees.ids() {
+            git::check_oid(id)?;
+            args.push(id);
+        }
+        if git.run(&args)?.contains(&b'?') {
+            return Err(damaged());
+        }
+    } else {
+        for file in incoming.files.values() {
+            if !pack::valid_id(&file.digest) || !pack::verified(&cache.join(&file.digest), &file.digest)? {
+                return Err(damaged());
+            }
+        }
+    }
+    Ok(())
 }
 fn job(home: &Path, id: &str) -> io::Result<(PathBuf, PathBuf, Record, Landing)> {
     let at = root(home, id)?;
@@ -322,10 +347,12 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         Err(e) => return Err(e),
     };
     if matches!(action, "undo" | "putBack") {
-        if !done {
+        let undo_wait = action == "undo" && matches!(state.result, Resolution::Wait(_))
+            && state.phase != Phase::Prepared;
+        if !done && !undo_wait {
             return Err(damaged());
         }
-        if now().saturating_sub(state.at) >= WEEK {
+        if done && now().saturating_sub(state.at) >= WEEK {
             return Err(io::Error::other("Undo is available for seven days after the session comes home."));
         }
         let how = if action == "undo" { Action::Undo } else { Action::PutBack };
@@ -338,6 +365,9 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         }
         resolve(&at, Resolution::Accepted)?;
     } else if !done && matches!(action, "retry" | "arrive" | "resume") {
+        if state.phase == Phase::Prepared && let Err(e) = content(&base, &at) {
+            return interrupted(&at, e);
+        }
         if !same_folder(&kept.folder, &kept.identity).unwrap_or(false) || start::check(&base, &kept).is_err() {
             resolve(&at, Resolution::Wait(changed_home().to_string()))?;
             return shown(home, id);
@@ -358,7 +388,15 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
             }
             Ok(Resolution::Accepted)
         };
-        let result = finish().unwrap_or_else(|e| Resolution::Wait(e.to_string()));
+        let result = match finish() {
+            Ok(result) => result,
+            Err(e) => {
+                if let Err(missing) = content(&base, &at) {
+                    return interrupted(&at, missing);
+                }
+                Resolution::Wait(e.to_string())
+            }
+        };
         resolve(&at, result)?;
     }
     shown(home, id)
@@ -428,8 +466,12 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
         }
     }
     if state.state == "waits" {
-        obj["actions"] =
-            json!([{"id":"retry","label":"Try Again"},{"id":"separateFolder","label":"Use a Separate Folder"}]);
+        let alternative = if state.can_separate {
+            json!({"id":"separateFolder","label":"Use a Separate Folder"})
+        } else {
+            json!({"id":"undo","label":"Undo"})
+        };
+        obj["actions"] = json!([{"id":"retry","label":"Try Again"}, alternative]);
     } else if !action.is_empty() {
         obj["actions"] = json!([{"id":action,"label":label}]);
     }

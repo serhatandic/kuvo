@@ -225,7 +225,7 @@ impl ProjectTrips for Placements {
         id: &'a str,
         carry: &'a Path,
         family: &'a [String],
-    ) -> Answering<'a, io::Result<()>> {
+    ) -> Answering<'a, io::Result<Option<String>>> {
         Box::pin(async move {
             let at = root(&self.home, id)?;
             let mut row = match record(&at) {
@@ -250,11 +250,37 @@ impl ProjectTrips for Placements {
             for session in family {
                 self.show_trip(id, session)?;
             }
-            if row.is_some_and(|r| r.home) {
+            if let Some(row) = row.filter(|r| r.home) {
                 self.home_action(id, "arrive").await.or_else(|e| home::interrupted(&at, e))?;
+                if let Some(origin) = row.origin
+                    && let Ok(base) = root(&self.home, &origin.trip)
+                    && home::returned(&base, id).is_file()
+                {
+                    return Ok(Some(id.to_owned()));
+                }
             }
-            Ok(())
+            Ok(None)
         })
+    }
+    fn accepted(&self, peer: &str, id: &str) -> io::Result<()> {
+        let at = root(&self.home, id)?;
+        let row = record(&at)?;
+        let dest = row.folder.parent().ok_or_else(damaged)?;
+        if !row.source || !row.home || !row.ready || row.peer != peer
+            || dest.parent() != at.parent() || row.folder != dest.join("work")
+        {
+            return Err(damaged());
+        }
+        // A later session in this copy may have returned while this
+        // switch was waiting for its reply. Never rewind that return.
+        let _lock = try_file_lock(&dest.join(".transfer"))?;
+        let pinned: home::Point = read(&at.join("visitor"))?;
+        let current: home::Point = read(&dest.join("visitor"))?;
+        if current.id() == pinned.id() {
+            home::remember(&at, &home::returned(dest, id))?;
+            write(&dest.join("visitor"), &home::Point::Returned(id.to_owned()))?;
+        }
+        Ok(())
     }
     fn quiet(&self, session: &str) {
         self.quiet_landing(session);
@@ -947,7 +973,8 @@ mod tests {
         let at = root(h, "mov_example")?;
         let folder = at.join("work");
         fs::create_dir_all(&folder)?;
-        let t = sample_trip(&folder);
+        let mut t = sample_trip(&folder);
+        t.sessions.clear();
         write(&at.with_extension("json"), &sample_record(&t, &folder, false))?;
         let source = h.join("project");
         fs::create_dir(&source)?;
@@ -961,7 +988,7 @@ mod tests {
             origin: None,
             seed: None,
             stays: None,
-            id: t.id,
+            id: t.id.clone(),
             pack,
             last: true,
             sessions: vec![],
@@ -973,6 +1000,15 @@ mod tests {
         fs::remove_file(folder.join("other"))?;
         receive_copy(&at, &offer, &archive, None)?;
         assert_eq!(fs::read(folder.join("page"))?, b"start");
+        let stamp = home::identity(&folder)?;
+        fs::write(folder.join("local"), "mine")?;
+        // Stop between installing the folder and hearing back from tripStarted.
+        owner(h).settle(&t.peer, &t.id, false, None)?;
+        assert!(!at.join("aborted").exists());
+        assert!(record(&at)?.ready);
+        assert_eq!(receive_copy(&at, &offer, &archive, None)?, stamp);
+        assert_eq!(fs::read(folder.join("local"))?, b"mine");
+        assert!(at.join("base.json").exists());
         Ok(())
     }
 

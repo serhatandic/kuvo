@@ -402,6 +402,20 @@ impl View {
             .is_some_and(|entry| entry.supports(ACTIVITY_REVISIONS))
     }
 
+    /// A missing feature only identifies a legacy peer once both move
+    /// workers have started and the peer has spoken during this run.
+    pub fn project_trips(&self, key: &ComputerKey) -> Option<bool> {
+        let peer = self.confirmed_announcement(&encode(key))?;
+        peer.features.as_ref()?;
+        if !self.transfers || !self.agent_moves
+            || peer.supports(crate::moves::STARTING)
+            || peer.supports(crate::moves::AGENTS_STARTING)
+        {
+            return None;
+        }
+        Some(peer.supports(crate::moves::PROJECT_MOVES))
+    }
+
     pub fn advertises(&self, key: &ComputerKey, feature: &str) -> bool {
         self.announced
             .get(&encode(key))

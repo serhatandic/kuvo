@@ -19,7 +19,7 @@ impl Placements {
         }
         let key = decode_exact(from)?;
         let view = link(self).ok()?.reader().view();
-        if !view.advertises(&key, kuvo_peers::moves::PROJECT_MOVES) {
+        if view.project_trips(&key) == Some(false) {
             return None;
         }
         Some(
@@ -30,8 +30,34 @@ impl Placements {
                 .to_owned(),
         )
     }
+    // A first turn can already be queued against this directory. Keep
+    // its reservation while waiting for an unambiguous announcement.
+    pub(in crate::work::placements) async fn trip_ready(&self, p: &Placement) -> Option<bool> {
+        let key = decode_exact(&p.from)?;
+        let link = link(self).ok()?;
+        let mut reader = link.reader().watch();
+        let mut waiting = false;
+        loop {
+            if let Some(ready) = reader.view().project_trips(&key)
+                && link.reachable(&key)
+            {
+                if waiting {
+                    self.step(&p.id, |p| {
+                        p.state = State::Checking;
+                        p.waiting = None;
+                    })?;
+                }
+                return Some(ready);
+            }
+            if !waiting {
+                self.wait_away(&p.id);
+                waiting = true;
+            }
+            reader.changed().await.ok()?;
+        }
+    }
     pub(in crate::work::placements) fn visiting(&self, p: &Placement) -> bool {
-        p.directory
+        !p.legacy && p.directory
             .as_deref()
             .is_some_and(|s| Path::new(s).starts_with(self.home.join("run/trips")))
     }
@@ -117,6 +143,9 @@ impl Placements {
         let _start = try_file_lock(&at.join(".start"))?;
         if !at.join("aborted").try_exists()? || at.with_extension("json").try_exists()? {
             self.settle(&p.from, &id, false, None)?;
+        }
+        if !at.join("aborted").try_exists()? {
+            return Ok(());
         }
         self.close_source(&id, &p.from, true)
     }
