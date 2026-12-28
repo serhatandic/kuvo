@@ -442,7 +442,12 @@ async fn create_as(
                 ));
             }
         }
-        if path.starts_with(engine.home.join("bots")) {
+        // A bot's private folder moves with it. Sessions it starts stay on this computer.
+        if kuvo_os::files::folder_holds(&engine.home.join("bots"), &path) {
+            if supplied.is_some() || named.is_some() {
+                return Err(bad("That folder belongs to a bot. Choose a folder outside the bot’s workspace or use chat without a folder."));
+            }
+            // Only an inherited bot workspace defaults to a chat.
             chats.clone()
         } else {
             path
