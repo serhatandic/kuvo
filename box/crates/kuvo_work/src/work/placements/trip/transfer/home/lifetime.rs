@@ -108,14 +108,16 @@ impl Placements {
             let (_, kept) = original(&self.home, row.origin.as_ref().ok_or_else(damaged)?)?;
             let _lock = guard(&self.home, &kept)?;
             let state = outcome(&at)?;
-            if !matches!(state.state, "landed" | "undone" | "separate")
-                || now.saturating_sub(state.at) < WEEK
+            let marker = marker(&self.home, &kept);
+            let current = files::read(&marker)?.as_deref() == Some(id.as_bytes());
+            let replaced = !current && state.phase == Phase::Done && state.state == "waits";
+            if !(replaced || matches!(state.state, "landed" | "undone" | "separate"))
+                || now.saturating_sub(state.at.max(row.created)) < WEEK
             {
                 return Ok(false);
             }
             self.forget_pointers(id, row)?;
-            let marker = marker(&self.home, &kept);
-            if files::read(&marker)?.as_deref() == Some(id.as_bytes()) {
+            if current {
                 files::remove_file_synced(&marker)?;
             }
             return Ok(true);

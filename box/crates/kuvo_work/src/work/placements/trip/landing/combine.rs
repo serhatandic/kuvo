@@ -6,7 +6,7 @@ use std::io::Read;
 
 pub(in crate::work::placements::trip) struct Attempt {
     pub folder: PathBuf,
-    turn: String,
+    pub turn: String,
     filemode: bool,
     here: BTreeMap<String, (File, [u8; 32])>,
 }
@@ -21,7 +21,7 @@ fn input(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 // Read only named regular files. A link, pipe or missing result is
 // equivalent to declining that file. Never enumerate the agent's output.
-fn regular(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn open_regular(root: &Path, name: &str) -> io::Result<Option<fs::File>> {
     if !valid(name) {
         return Err(damaged());
     }
@@ -45,10 +45,26 @@ fn regular(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
         Err(e) => return Err(e),
         _ => {}
     }
-    let file = match dir.open_entry(leaf) {
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(None),
-        other => other?,
-    };
+    match dir.open_entry(leaf) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+            ) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
+fn regular(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    open_regular(root, name)?
+        .map(|file| contents(file, name))
+        .transpose()
+}
+
+fn contents(file: fs::File, name: &str) -> io::Result<Vec<u8>> {
     let meta = file.metadata()?;
     pack::Budget::Copy.check(meta.len())?;
     let mut bytes = Vec::new();
@@ -56,7 +72,7 @@ fn regular(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     if bytes.len() as u64 != meta.len() {
         return Err(changed(name));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 fn blob(git: &Git<'_>, name: &str, mode: &str, bytes: &[u8]) -> io::Result<File> {
@@ -73,40 +89,119 @@ fn blob(git: &Git<'_>, name: &str, mode: &str, bytes: &[u8]) -> io::Result<File>
     })
 }
 
-impl Landing {
-    // A tracked template may have become local settings since landing.
-    // Check the person's index both before sharing it and before checkout.
-    pub(super) fn hidden_inputs(&self, p: &Plan, git: &Git<'_>) -> io::Result<BTreeSet<String>> {
-        if p.plain {
-            return Ok(BTreeSet::new());
-        }
-        let mut hidden = git.protected()?;
-        let mut settings = p.report.conflicts.iter().filter(|n| skip(n)).peekable();
-        if settings.peek().is_some() {
-            let index = git.tree(&git.index_tree()?)?;
-            hidden.extend(settings.filter(|n| !index.contains_key(*n)).cloned());
-        }
-        Ok(hidden)
+impl Attempt {
+    pub(in crate::work::placements::trip) fn names(&self) -> Vec<&str> {
+        self.here.keys().map(String::as_str).collect()
     }
 
-    pub(in crate::work::placements::trip) fn attempt(&self, turn: &str) -> io::Result<Attempt> {
-        let p = self.plan(Action::Land)?;
-        let git = self.git(p.plain)?;
-        self.available(&p, &git)?;
-        let local = git.tree(&p.after.work)?;
-        let hidden = self.hidden_inputs(&p, &git)?;
-        let parent = self.journal.join("combine");
+    fn new(journal: &Path, turn: String, filemode: bool) -> io::Result<Self> {
+        let parent = journal.join("combine");
         files::create_private_dirs(&parent)?;
         if !plain_directory(&parent, &fs::symlink_metadata(&parent)?)
-            || !valid(turn)
+            || !valid(&turn)
             || turn.contains('/')
         {
             return Err(damaged());
         }
-        let folder = parent.join(turn);
+        let folder = parent.join(&turn);
         fs::create_dir(&folder)?;
         for side in ["before", "here", "away", "result"] {
             files::create_private_dirs(&folder.join(side))?;
+        }
+        Ok(Self {
+            folder,
+            turn,
+            filemode,
+            here: BTreeMap::new(),
+        })
+    }
+}
+
+impl Landing {
+    // Ask the real index, never the checkout's temporary one. Only ordinary
+    // tracked files and non-excluded untracked files can go to the agent.
+    pub(super) fn hidden_inputs(&self, p: &Plan, git: &Git<'_>) -> io::Result<BTreeSet<String>> {
+        if p.plain {
+            return Ok(BTreeSet::new());
+        }
+        let mut hidden: BTreeSet<_> = p.report.conflicts.iter().cloned().collect();
+        // An intent-to-add entry also has flag H. A private template needs
+        // actual staged contents, just as it does when packing a trip.
+        let staged = if hidden.iter().any(|name| skip(name)) {
+            git.tree(&git.index_tree()?)?
+        } else {
+            Map::new()
+        };
+        let files = Git::at(&self.folder).run(&[
+            "ls-files",
+            "-v",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])?;
+        for entry in utf8(&files)?.split_terminator('\0') {
+            let (flag, name) = entry.split_once(' ').ok_or_else(damaged)?;
+            if hidden.contains(name)
+                && matches!(flag, "H" | "?")
+                && (!skip(name) || flag == "H" && staged.contains_key(name))
+            {
+                hidden.remove(name);
+            }
+        }
+        Ok(hidden)
+    }
+
+    // A path that stopped being a project file stays out on later attempts
+    // too. The original away version remains alongside the Undo trees.
+    fn inputs(
+        &self,
+        p: &mut Plan,
+        git: &Git<'_>,
+        mut visit: impl FnMut(&str, &File, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let local = git.tree(&p.after.work)?;
+        let hidden = self.hidden_inputs(p, git)?;
+        let conflicts = std::mem::take(&mut p.report.conflicts);
+        let count = conflicts.len();
+        let mut result = Ok(());
+        for name in conflicts {
+            if let Some(original) = local.get(&name)
+                && !self.blocked(&name, &local, &hidden)?
+                && let Some(file) = open_regular(&self.folder, &name)?
+            {
+                // A conflicting edit can stop this turn, but still remember
+                // every moved or excluded path before allowing a retry.
+                if result.is_ok() {
+                    result = contents(file, &name).and_then(|bytes| visit(&name, original, &bytes));
+                }
+                p.report.conflicts.push(name);
+            } else {
+                p.report.left.push(name);
+            }
+        }
+        if p.report.conflicts.len() != count {
+            self.save(p)?;
+        }
+        result
+    }
+
+    pub(in crate::work::placements::trip) fn offer(
+        &self,
+        next: impl FnOnce() -> io::Result<String>,
+    ) -> io::Result<Option<Attempt>> {
+        let mut p = self.plan(Action::Land)?;
+        let git = self.git(p.plain)?;
+        self.available(&p, &git)?;
+        // Checking Git and copying many files can span a change to the
+        // exclusions. Only offer bytes seen before the final Git check.
+        let mut digests = BTreeMap::new();
+        self.inputs(&mut p, &git, |name, _, bytes| {
+            digests.insert(name.to_owned(), Sha256::digest(bytes));
+            Ok(())
+        })?;
+        if digests.is_empty() {
+            return Ok(None);
         }
         let filemode = cfg!(unix)
             && (p.plain
@@ -114,12 +209,12 @@ impl Landing {
                     .optional(&["config", "--bool", "core.filemode"])?
                     .as_deref()
                     != Some("false"));
-        let mut here = BTreeMap::new();
-        for name in &p.report.conflicts {
-            if self.blocked(name, &local, &hidden)? {
+        let mut attempt = Attempt::new(&self.journal, next()?, filemode)?;
+        self.inputs(&mut p, &git, |name, original, bytes| {
+            let digest = Sha256::digest(bytes);
+            if digests.get(name) != Some(&digest) {
                 return Err(changed(name));
             }
-            let original = local.get(name).ok_or_else(|| changed(name))?;
             let mode = if !filemode {
                 &original.mode
             } else if pack::executable(&self.folder.join(name)) {
@@ -127,25 +222,23 @@ impl Landing {
             } else {
                 "100644"
             };
-            let bytes = regular(&self.folder, name)?.ok_or_else(|| changed(name))?;
-            input(&folder.join("here").join(name), &bytes)?;
-            let saved = blob(&git, name, mode, &bytes)?;
-            here.insert(name.clone(), (saved, Sha256::digest(&bytes).into()));
+            input(&attempt.folder.join("here").join(name), bytes)?;
+            let saved = blob(&git, name, mode, bytes)?;
+            attempt.here.insert(name.to_owned(), (saved, digest.into()));
             // Two independent additions have an empty common input.
             for side in ["before", "away"] {
                 let bytes = regular(&self.journal, &format!("{side}/{name}"))?;
                 if side == "away" && bytes.is_none() {
                     return Err(damaged());
                 }
-                input(&folder.join(side).join(name), &bytes.unwrap_or_default())?;
+                input(
+                    &attempt.folder.join(side).join(name),
+                    &bytes.unwrap_or_default(),
+                )?;
             }
-        }
-        Ok(Attempt {
-            folder,
-            turn: turn.to_owned(),
-            filemode,
-            here,
-        })
+            Ok(())
+        })?;
+        Ok((!attempt.here.is_empty()).then_some(attempt))
     }
 
     pub(in crate::work::placements::trip) fn combined(
@@ -161,24 +254,38 @@ impl Landing {
         if state.action != Action::Land || state.phase != Phase::Done {
             return Err(damaged());
         }
-        let p = self.plan(Action::Land)?;
+        let mut p = self.plan(Action::Land)?;
         let git = self.git(p.plain)?;
         self.available(&p, &git)?;
         let turn = &attempt.turn;
         let mut before = BTreeMap::new();
         let mut result = BTreeMap::new();
-        for (name, (home, _)) in &attempt.here {
+        let plain = p.plain;
+        // Even an omitted file must still match unless it has left the project.
+        self.inputs(&mut p, &git, |name, _, bytes| {
+            let (home, digest) = attempt.here.get(name).ok_or_else(damaged)?;
+            if Sha256::digest(bytes)[..] != digest[..]
+                || attempt.filemode
+                    && pack::executable(&self.folder.join(name)) != (home.mode == "100755")
+            {
+                return Err(io::Error::other(format!(
+                    "{name} changed here. Try again with the latest version."
+                )));
+            }
             if let Some(mut data) =
                 regular(&self.journal, &format!("combine/{turn}/result/{name}"))?
             {
-                if p.plain {
-                    let original = git.run(&["cat-file", "blob", &home.digest])?;
-                    data = compare::endings(&data, Some(&original));
+                if plain {
+                    data = compare::endings(&data, Some(bytes));
                 }
                 let file = blob(&git, name, &home.mode, &data)?;
-                before.insert(name.clone(), Some(home.clone()));
-                result.insert(name.clone(), Some(file));
+                before.insert(name.to_owned(), Some(home.clone()));
+                result.insert(name.to_owned(), Some(file));
             }
+            Ok(())
+        })?;
+        if p.report.conflicts.is_empty() {
+            return Ok(());
         }
         if result.is_empty() {
             return Err(io::Error::other(
@@ -188,20 +295,6 @@ impl Landing {
         let tree = |files: &_| git.patch_tree(None, files, p.after.work.len());
         let pair = [tree(&before)?, tree(&result)?];
         self.checkout(&p, &git, true, false, Some(&pair))?;
-        // Check even omitted files, and raw bytes even when Git normalizes them.
-        let hidden = self.hidden_inputs(&p, &git)?;
-        for (name, (home, digest)) in &attempt.here {
-            if protected(&hidden, name)
-                || !regular(&self.folder, name)?
-                    .is_some_and(|b| Sha256::digest(&b)[..] == digest[..])
-                || attempt.filemode
-                    && pack::executable(&self.folder.join(name)) != (home.mode == "100755")
-            {
-                return Err(io::Error::other(format!(
-                    "{name} changed here. Try again with the latest version."
-                )));
-            }
-        }
         state.phase = Phase::Writing;
         state.result = Resolution::Pending;
         state.combination = Some(pair);

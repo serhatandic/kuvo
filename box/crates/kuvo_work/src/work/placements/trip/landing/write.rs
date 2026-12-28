@@ -27,7 +27,8 @@ impl Landing {
             Some([here, result]) => (here, result),
             None => (&p.before.work, &p.after.work),
         };
-        if a == b {
+        // Even a result identical to home must still be eligible at publication.
+        if a == b && combination.is_none() {
             return Ok(vec![]);
         }
         let old = git.tree(a)?;
@@ -35,7 +36,7 @@ impl Landing {
         let names = old
             .keys()
             .chain(new.keys())
-            .filter(|n| old.get(*n) != new.get(*n))
+            .filter(|n| combination.is_some() || old.get(*n) != new.get(*n))
             .collect::<BTreeSet<_>>();
         let hidden = if combination.is_some() {
             self.hidden_inputs(p, git)?
@@ -54,10 +55,14 @@ impl Landing {
         let mut skipped = vec![];
         for n in &names {
             let matches = |tree: &Map, diff: &BTreeSet<String>| -> io::Result<bool> {
-                Ok(!diff.contains(*n) && !self.blocked(n, tree, &hidden)?)
+                Ok(!diff.contains(*n)
+                    && !self.blocked(n, tree, &hidden)?
+                    && (combination.is_none() || combine::open_regular(&self.folder, n)?.is_some()))
             };
             if matches(&old, &before)? {
-                pending.insert((*n).clone(), new.get(*n).cloned());
+                if old.get(*n) != new.get(*n) {
+                    pending.insert((*n).clone(), new.get(*n).cloned());
+                }
             } else if !resume || !matches(&new, &after)? {
                 skipped.push((*n).clone());
             }

@@ -7,6 +7,12 @@ use crate::work::placements::trip::{
 };
 use tempfile::tempdir;
 
+impl Landing {
+    fn attempt(&self, turn: &str) -> io::Result<combine::Attempt> {
+        self.offer(|| Ok(turn.to_owned()))?.ok_or_else(damaged)
+    }
+}
+
 fn put(dir: &Path, name: &str, bytes: Option<&[u8]>) {
     let file = dir.join(name);
     if let Some(bytes) = bytes {
