@@ -256,16 +256,32 @@ fn bot_payloads(home: &Path, visit: &mut impl FnMut(&str)) -> io::Result<()> {
     use std::io::Read;
     #[derive(Clone, Copy)]
     enum At { Bots, Trash, Batch, Notes, Bot, Memory }
+    // Scan even long notes without loading them into memory. Carry a whole
+    // attachment reference across reads (a session name is at most 124
+    // bytes, including when its path is percent-encoded or JSON-escaped).
+    fn inspect(mut file: fs::File, visit: &mut impl FnMut(&str)) -> io::Result<()> {
+        let mut bytes = vec![0; 64 * 1024];
+        let mut held = 0;
+        loop {
+            let n = file.read(&mut bytes[held..])?;
+            if n == 0 { return Ok(()); }
+            let end = held + n;
+            if may_reference(&bytes[..end]) {
+                visit(&String::from_utf8_lossy(&bytes[..end]).replace("\\/", "/"));
+            }
+            held = end.min(4096);
+            bytes.copy_within(end - held..end, 0);
+        }
+    }
+
     // Keep handles for one path only, even with thousands of bots.
     fn scan(dir: PinnedDirectory, at: At, depth: usize, visit: &mut impl FnMut(&str)) -> io::Result<()> {
         if depth > 64 { return Err(io::ErrorKind::InvalidData.into()); }
         for (name, kind) in dir.entries()? {
-            let name = name.to_str().ok_or(io::ErrorKind::InvalidData)?;
-            if matches!(kind, EntryKind::Link | EntryKind::Other)
-                && (matches!(at, At::Memory | At::Notes) || matches!(at, At::Bot) && matches!(name, "MEMORY.md" | "memory"))
-            {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+            // Links and names that cannot be opened as bot notes are not
+            // memory. Never read a link's target outside the bot.
+            let Some(name) = name.to_str() else { continue };
+            if name.contains(':') { continue; }
             if kind == EntryKind::Directory {
                 let next = match at {
                     At::Trash if name == "notes" => At::Notes,
@@ -282,14 +298,7 @@ fn bot_payloads(home: &Path, visit: &mut impl FnMut(&str)) -> io::Result<()> {
                 At::Memory => true,
                 _ => false,
             } {
-                // A larger or unreadable note cannot establish that nothing names a file.
-                const LIMIT: u64 = 1024 * 1024;
-                let mut bytes = Vec::new();
-                dir.open_file(name)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > LIMIT { return Err(io::ErrorKind::FileTooLarge.into()); }
-                if may_reference(&bytes) {
-                    visit(&String::from_utf8_lossy(&bytes).replace("\\/", "/"));
-                }
+                inspect(dir.open_entry_allowing_links(name)?, visit)?;
             }
         }
         Ok(())

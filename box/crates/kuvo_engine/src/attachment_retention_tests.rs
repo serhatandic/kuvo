@@ -274,11 +274,22 @@ resident_test!(saved_files_named_only_by_bot_memory_stay_until_the_memory_goes, 
     assert_eq!(kept.each_ref().map(|path| path.exists()), [true; 5]);
     assert!(!orphan.exists());
     for path in sources { std::fs::remove_file(home.join(path)).unwrap(); }
-    // Until the whole inventory can be read, even an apparently unused file stays.
     let large = home.join("bots/bot_a/MEMORY.md");
-    std::fs::write(&large, vec![b'x'; 1024 * 1024 + 1]).unwrap();
-    assert!(here.engine().reconcile_attachments().await.is_err());
-    assert!(kept.iter().all(|path| path.exists()));
+    let mut bytes = vec![b' '; 64 * 1024 + 17 * 60 * 1024 - 3];
+    bytes.extend_from_slice(b"attachments/ses_first/copy/notes.txt");
+    std::fs::write(&large, bytes).unwrap();
+    let memory = home.join("bots/bot_b/memory");
+    std::fs::write(memory.join("picture.png"), vec![0u8; 1024 * 1024 + 1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        std::fs::write(memory.join(std::ffi::OsStr::from_bytes(b"odd\xff")), "").unwrap();
+        let outside = home.join("outside");
+        std::fs::write(&outside, "attachments/ses_second/copy/notes.txt").unwrap();
+        symlink(outside, memory.join("link.md")).unwrap();
+    }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(kept.each_ref().map(|path| path.exists()), [true, false, false, false, false]);
     std::fs::remove_file(large).unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert!(kept.iter().all(|path| !path.exists()));
