@@ -13,7 +13,7 @@ fn canonical(bytes: &[u8]) -> Vec<u8> {
         .filter_map(|(i, b)| (*b != b'\r' || bytes.get(i + 1) != Some(&b'\n')).then_some(*b))
         .collect()
 }
-fn endings(bytes: &[u8], local: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn endings(bytes: &[u8], local: Option<&[u8]>) -> Vec<u8> {
     if binary(bytes) {
         return bytes.to_vec();
     }
@@ -97,7 +97,13 @@ impl Landing {
             if a == c || b == c {
                 continue;
             }
-            if self.blocked(name, &local, left)? || unsupported(a, c) || unsupported(b, c) {
+            // With no home file there is no mode to reconcile. An
+            // executable arriving over a deletion keeps its own mode.
+            let restore = p.action == Action::Land && b.is_none();
+            if self.blocked(name, &local, left)?
+                || unsupported(a, if restore { None } else { c })
+                || unsupported(b, c)
+            {
                 p.report.left.push(name.clone());
                 continue;
             }
@@ -114,6 +120,16 @@ impl Landing {
                     }
                 } else {
                     edits.insert(name.clone(), c.cloned());
+                }
+                continue;
+            }
+            // Only forward landings prefer an edit over a deletion. In
+            // reverse an overlapping edit must still refuse the action.
+            if p.action == Action::Land && (b.is_none() || c.is_none()) {
+                if let Some(away) = c {
+                    edits.insert(name.clone(), Some(away.clone()));
+                } else {
+                    p.report.files += 1;
                 }
                 continue;
             }
@@ -151,7 +167,7 @@ impl Landing {
                     .join(", ")
             )));
         }
-        p.report.files = edits.len();
+        p.report.files += edits.len();
         p.after.work = git.patch_tree(Some(&p.before.work), &edits, p.before.work.len())?;
         Ok(())
     }

@@ -6102,7 +6102,7 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
-for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine stop", "delete", "onward Git"]) {
+for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
   test("a project comes home with Undo and Put Back in a " + mode, {timeout:165000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("trip-home"),there=await computer("trip-away");
@@ -6121,7 +6121,9 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       assert.equal(r.status,0,r.stderr);
       return r.stdout.trim();
     };
-    const tracked=mode==="worktree" || mode==="onward Git";
+    const picture=mode==="combine picture", some=mode==="combine some", stop=mode==="combine stop";
+    const two=picture || some || stop || mode==="conflict";
+    const tracked=mode==="worktree" || mode==="onward Git" || picture;
     const text="one\ntwo\nthree\nfour\nfive\n";
     if(tracked){
       const repo=path.join(here.env.HOME,"repository");
@@ -6131,6 +6133,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       git(repo,"commit","-qm","initial");
       git(repo,"worktree","add","-b","overnight",directory);
     }else write(path.join(directory,"page"),text);
+    if(two) write(path.join(directory,"logo.png"),Buffer.from([0,1]));
     if(third&&!tracked) write(path.join(directory,"preserved"),"draft before departure");
     here.agents.seed(id,{directory,title:"Overnight work"});
     const from=here.start(),to=there.start(),next=third?.start();
@@ -6193,79 +6196,124 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       const page=path.join(directory,"page");
       write(page,"changed at home");
       write(path.join(copy,"other"),"clean work");
+      const logo=path.join(directory,"logo.png");
+      if(two) {
+        fs.writeFileSync(logo,Buffer.from([0,2]));
+        fs.writeFileSync(path.join(copy,"logo.png"),Buffer.from([0,3]));
+      }
       const words="Combine the project files";
-      const steps=[{until:"finish-combine"},{combinePage:true},
-        {update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Combined the page."}}}];
-      const restart=mode==="combine restart",stop=mode==="combine stop";
-      const retry=mode==="combine retry" || restart || stop;
+      const reply={update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Done."}}};
+      const steps=[{until:"finish-combine"},{combinePage:true, picture:picture||mode==="conflict"},reply];
+      const restart=mode==="combine restart", retry=mode==="combine retry", edit=mode==="conflict";
+      const empty=mode==="combine empty", link=mode==="combine link";
       let resident=source;
       const prompts=()=>here.agents.prompts().filter(text=>text.includes(words));
-      here.agents.script(words,restart||stop?["hang"]:retry?[{error:{code:-32603,message:"Could not combine this page."}}]:steps);
+      const folders=()=>{
+        const prompt=prompts().at(-1);
+        const paths=JSON.parse(prompt.match(/^\{.*"result":.*\}$/gm)?.at(-1)??"null");
+        assert.ok(paths,prompt);
+        assert.equal(path.basename(paths.result),"result");
+        assert.equal(path.dirname(path.dirname(paths.result)),path.join(here.home,"run/trips",active.id,"landing/combine"));
+        for(const key of ["before","here","away"]) {
+          const input=path.join(paths[key],"page");
+          if(process.platform!=="win32") assert.equal(fs.statSync(input).mode&0o222,0);
+        }
+        assert.equal(fs.readFileSync(path.join(paths.before,"page"),"utf8"),text);
+        assert.equal(fs.readFileSync(path.join(paths.away,"page"),"utf8"),text.replace("one","ONE"));
+        return paths;
+      };
+      here.agents.script(words,restart||stop?[{combinePage:true},"hang"]:
+        retry?[{error:{code:-32603,message:"Could not combine this page."}}]:
+        empty?[reply]:link?[{until:"finish-combine"},reply]:steps);
       await tripLeg(there,target,id,origin,true);
-      const state=expected=>until(async()=>{
-        const row=await openTrip(resident,id,"landing");
-        return row.state===expected && row;
-      },()=>from.log()+"\n"+to.log(),20000);
-      if(restart||stop){
-        await state("combining");
+      const state=expected=>{
+        let row;
+        return until(async()=>{
+          row=await openTrip(resident,id,"landing");
+          return row.state===expected && row;
+        },()=>"Expected "+expected+", saw "+JSON.stringify(row)+"\n"+from.log()+"\n"+to.log(),20000);
+      };
+      const act=async (landing,action)=>{
+        const r=await request(resident,"POST","kuvo/landings/"+landing.id+"/action",{action});
+        assert.equal(r.status,200,r.text);
+        return r.json.landing;
+      };
+      let active,first;
+      if(!empty&&!retry) {
+        active=await state("combining");
+        assert.deepEqual(active.actions,[]);
         await until(()=>prompts().length===1,()=>from.log(),15000);
-        if(stop){
-          const stopped=await request(resident,"POST","kuvo/sessions/"+id+"/stop",{});
-          assert.equal(stopped.status,200,stopped.text);
+        first=folders();
+        assert.equal(fs.readFileSync(path.join(first.here,"page"),"utf8"),"changed at home");
+        assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
+        if(restart||stop){
+          await until(()=>fs.existsSync(path.join(first.result,"page")),"No partial result");
+          assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
+          if(stop){
+            const stopped=await request(resident,"POST","kuvo/sessions/"+id+"/stop",{});
+            assert.equal(stopped.status,200,stopped.text);
+          }else{
+            await from.stop();
+            resident=await here.start().ready();
+          }
         }else{
-          await from.stop();
-          resident=await here.start().ready();
+          assert.equal((await act(active,"retry")).state,"combining");
+          if(edit) write(page,"another home edit");
+          if(link) fs.symlinkSync(path.join(first.away,"page"),path.join(first.result,"page"));
+          if(link||some) write(path.join(first.result,"extra"),"not requested");
+          here.agents.go("finish-combine");
         }
       }
-      if(retry){
+      if(retry||restart||stop||edit||empty||link){
         const waiting=await state("waits");
         assert.deepEqual(waiting.actions.map(a=>a.id),["retry","undo"]);
         assert.match(waiting.why,/try again/i);
         assert.equal(prompts().length,1);
-        assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
+        assert.equal(fs.readFileSync(page,"utf8"),edit?"another home edit":"changed at home");
         assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
-        if(stop){
-          assert.match(waiting.why,/stopped/i);
-          const action="kuvo/landings/"+waiting.id+"/action";
-          const separate=await request(resident,"POST",action,{action:"separateFolder"});
+        assert.ok(!fs.existsSync(path.join(directory,"extra")));
+        if(two) assert.deepEqual(fs.readFileSync(logo),Buffer.from([0,2]));
+        if(stop||empty||link){
+          if(stop) assert.match(waiting.why,/stopped/i);
+          const separate=await request(resident,"POST","kuvo/landings/"+waiting.id+"/action",{action:"separateFolder"});
           assert.equal(separate.status,409,separate.text);
-          const undo=await request(resident,"POST",action,{action:"undo"});
-          assert.equal(undo.status,200,undo.text);
-          assert.equal(undo.json.landing.state,"undone");
+          assert.equal((await act(waiting,"undo")).state,"undone");
           assert.ok(!fs.existsSync(path.join(directory,"other")));
           assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
           assert.equal(prompts().length,1);
           return;
         }
-        here.agents.script(words,steps);
-        const r=await request(resident,"POST","kuvo/landings/"+waiting.id+"/action",{action:"retry"});
-        assert.equal(r.status,200,r.text);
+        here.agents.script(words,[{until:"retry-combine"},...steps.slice(1)]);
+        await act(waiting,"retry");
+        active=await state("combining");
+        await until(()=>prompts().length===2,()=>"Expected a fresh attempt. "+JSON.stringify(
+          readJSON(path.join(here.home,"run/trips",active.id,"landing/state.json")))+from.log(),15000);
+        const fresh=folders();
+        assert.notEqual(fresh.result,first?.result);
+        assert.equal(fs.readFileSync(path.join(fresh.here,"page"),"utf8"),edit?"another home edit":"changed at home");
+        if(restart) write(path.join(first.result,"page"),"late answer");
+        here.agents.go("retry-combine");
       }
-      const active=await state("combining");
-      assert.deepEqual(active.actions,[]);
-      // A repeated click while the first prompt is in flight must join that turn.
-      const again=await request(resident,"POST","kuvo/landings/"+active.id+"/action",{action:"retry"});
-      assert.equal(again.status,200,again.text);
-      assert.equal(again.json.landing.state,"combining");
-      await until(()=>prompts().length===(retry?2:1),()=>from.log(),15000);
-      assert.match(prompts().at(-1),/before/);
-      assert.match(prompts().at(-1),/away/);
-      assert.match(prompts().at(-1),/page/);
-      assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
-      assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
-      if(!retry) write(page,"another home edit");
-      here.agents.go("finish-combine");
       const result=await state("landed");
-      assert.deepEqual(result.combined,["page"]);
-      assert.equal(fs.readFileSync(page,"utf8"),(retry?"changed at home":"another home edit")+" and away");
-      const undo=await request(resident,"POST","kuvo/landings/"+result.id+"/action",{action:"undo"});
-      assert.equal(undo.status,200,undo.text);
-      assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
+      assert.deepEqual(result.combined,picture||edit?["logo.png","page"]:["page"]);
+      if(some) {
+        assert.match(result.words,/logo\.png.*stayed|1 file stayed/);
+        assert.deepEqual(result.left,["logo.png"]);
+      }
+      assert.ok(!fs.existsSync(path.join(directory,"extra")));
+      const original=edit?"another home edit":"changed at home";
+      const check=()=>{
+        assert.equal(fs.readFileSync(page,"utf8"),original+" and away");
+        if(two) assert.deepEqual(fs.readFileSync(logo),Buffer.from([0,some?2:3]));
+      };
+      check();
+      await act(result,"undo");
+      assert.equal(fs.readFileSync(page,"utf8"),original);
+      if(two) assert.deepEqual(fs.readFileSync(logo),Buffer.from([0,2]));
       assert.ok(!fs.existsSync(path.join(directory,"other")));
-      const redo=await request(resident,"POST","kuvo/landings/"+result.id+"/action",{action:"putBack"});
-      assert.equal(redo.status,200,redo.text);
-      assert.equal(fs.readFileSync(page,"utf8"),(retry?"changed at home":"another home edit")+" and away");
-      assert.equal(prompts().length,retry?2:1);
+      await act(result,"putBack");
+      check();
+      assert.equal(prompts().length,retry||restart||edit?2:1);
       return;
     }
     write(path.join(directory,"page"),own);

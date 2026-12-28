@@ -1,5 +1,6 @@
 //! Save home in the private object store. Git owns the only checkout,
 //! including for plain folders, interrupted moves, Undo and Put Back.
+mod combine;
 mod compare;
 mod repository;
 mod write;
@@ -101,13 +102,19 @@ pub(super) struct State {
     pub result: Resolution,
     #[serde(default)]
     pub notify: bool,
+    // Two immutable trees of just the files the agent supplied. Recovery
+    // never reads an attempt directory after the turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    combination: Option<[String; 2]>,
 }
 #[derive(Serialize, Deserialize, Default)]
 pub(super) enum Resolution {
     #[default]
     Pending,
+    ToCombine,
     Combining {
-        started: bool,
+        #[serde(default)]
+        turn: String,
     },
     Wait(String),
     Released,
@@ -131,9 +138,11 @@ impl State {
         let state: Option<Self> = files::read_json(&journal.join("state.json"))?;
         if state.as_ref().is_some_and(|s| {
             s.version != 2
+                || s.combination.is_some()
+                    && (s.phase != Phase::Writing || s.action != Action::Land)
                 || matches!(
                     s.result,
-                    Resolution::Accepted | Resolution::Combining { .. }
+                    Resolution::Accepted | Resolution::ToCombine | Resolution::Combining { .. }
                 ) && s.phase != Phase::Done
         }) {
             return Err(damaged());
@@ -186,6 +195,7 @@ impl Landing {
             at,
             result: Resolution::Pending,
             notify: phase == Phase::Done && action != Action::Land,
+            combination: None,
         }
         .write(&self.journal)
     }
@@ -358,36 +368,6 @@ impl Landing {
         self.publish(p, &git, false)
     }
 
-    /// The agent edits the live files. Only its named conflicts extend
-    /// the result used by Undo. There is no file of answers to replay.
-    pub fn combined(&self) -> io::Result<Report> {
-        let state = self.state()?.ok_or_else(damaged)?;
-        if state.action != Action::Land || state.phase != Phase::Done {
-            return Err(damaged());
-        }
-        let mut p = self.plan(Action::Land)?;
-        if p.report.conflicts.is_empty() {
-            return Ok(p.report);
-        }
-        let git = self.git(p.plain)?;
-        let snapshot = capture(&self.folder, &self.cache, &Disk::default())?;
-        let now = self.current(&git, &snapshot)?;
-        let files = git.tree(&now.work)?;
-        let mut updates = BTreeMap::new();
-        for name in &p.report.conflicts {
-            if protected(&snapshot.left, name)
-                || !files.contains_key(name) && unavailable(&self.folder, name)?
-            {
-                return Err(changed(name));
-            }
-            updates.insert(name.clone(), files.get(name).cloned());
-        }
-        p.after.work = git.patch_tree(Some(&p.after.work), &updates, p.after.work.len())?;
-        p.report.combined.append(&mut p.report.conflicts);
-        p.report.files += updates.len();
-        self.save(&p)?;
-        Ok(p.report)
-    }
     pub fn retire(&self) -> io::Result<()> {
         self.recover()
     }

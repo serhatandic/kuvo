@@ -235,6 +235,25 @@ fn a_removed_start_or_a_different_project_never_authorizes_a_return() -> io::Res
 }
 
 #[test]
+fn a_combine_without_a_worker_can_be_undone_even_if_the_last_save_failed() -> io::Result<()> {
+    let t = Trip::with_deletion(false, true)?;
+    fs::write(t.folder.join("page"), "mine")?;
+    assert_eq!(t.run("arrive")?["state"], "combining");
+    let lock = try_file_lock(&t.at.join("combine.lock"))?;
+    resolve(&t.at, Resolution::Combining { turn: "msg_attempt".into() })?;
+    assert_eq!(shown(t.temp.path(), BACK)?["state"], "combining");
+    drop(lock);
+    let card = shown(t.temp.path(), BACK)?;
+    assert_eq!(card["state"], "waits");
+    assert_eq!(card["actions"][0]["id"], "retry");
+    assert_eq!(card["actions"][1]["id"], "undo");
+    assert_eq!(t.run("undo")?["state"], "undone");
+    assert_eq!(fs::read(t.folder.join("page"))?, b"mine");
+    assert_eq!(fs::read(t.folder.join("draft"))?, b"draft");
+    Ok(())
+}
+
+#[test]
 fn a_lost_input_releases_the_family_before_checkout() -> io::Result<()> {
     for name in ["visitor", "base.json", "corrupt"] {
         let t = Trip::new(false)?;

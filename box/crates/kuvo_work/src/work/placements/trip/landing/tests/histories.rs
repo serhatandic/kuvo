@@ -49,6 +49,8 @@ fn generated_histories_preserve_home_and_later_edits() {
                 b
             } else if a == b {
                 c
+            } else if b.is_none() || c.is_none() {
+                b.or(c)
             } else {
                 conflicts.push(name.clone());
                 Some("combined")
@@ -82,10 +84,13 @@ fn generated_histories_preserve_home_and_later_edits() {
         assert_eq!(report.conflicts, conflicts);
         check(&home);
         job.finish().unwrap();
-        for name in conflicts {
-            put(&folder, &name, Some(b"combined"));
+        if !conflicts.is_empty() {
+            let attempt = job.attempt("msg_history").unwrap();
+            for name in conflicts {
+                put(&attempt.folder.join("result"), &name, Some(b"combined"));
+            }
+            job.combined(attempt).unwrap();
         }
-        job.combined().unwrap();
         check(&merged);
         let key = format!("f{}", draw(16));
         put(&folder, &key, Some(b"later"));
