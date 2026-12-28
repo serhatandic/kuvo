@@ -139,14 +139,9 @@ pub struct LeftOf {
     directory: String,
 }
 
-/// What the destination can run, with an account reassignment kept distinct
-/// from a refusal. The same account choice places the native lane later.
+/// Only the exact slot can take this conversation.
 pub enum DestinationAccount {
     Ready,
-    Other {
-        agent: &'static str,
-        label: Option<String>,
-    },
     NotInstalled {
         agent: &'static str,
     },
@@ -154,46 +149,6 @@ pub enum DestinationAccount {
         agent: &'static str,
     },
     NeedsModelSignIn,
-}
-
-enum AccountPick<'a> {
-    Signed {
-        entry: &'a crate::roster::Entry,
-        status: crate::account_check::AccountStatus,
-    },
-    Unavailable {
-        installed: bool,
-        fallback: Option<&'a crate::roster::Entry>,
-    },
-}
-impl<'a> AccountPick<'a> {
-    fn entry(self) -> Option<&'a crate::roster::Entry> {
-        match self {
-            Self::Signed { entry, .. } => Some(entry),
-            Self::Unavailable { fallback, .. } => fallback,
-        }
-    }
-}
-async fn pick_account<'a>(roster: &'a Roster, provider: &Provider) -> AccountPick<'a> {
-    let own = roster.find(provider);
-    let others = roster.all().iter().filter(|entry| {
-        entry.account.kind == provider.kind && entry.account.provider() != *provider
-    });
-    let mut installed = false;
-    let mut fallback = own;
-    for entry in own.into_iter().chain(others) {
-        fallback = fallback.or(Some(entry));
-        if let Ok(status) = entry.status(false).await {
-            installed |= status.installed;
-            if status.installed && status.signed_in {
-                return AccountPick::Signed { entry, status };
-            }
-        }
-    }
-    AccountPick::Unavailable {
-        installed,
-        fallback,
-    }
 }
 
 pub struct Packed {
@@ -240,14 +195,20 @@ impl Carrying {
 
     /// A single inventory read for the selected roots and all their descendants.
     pub async fn families(&self, roots: &[String]) -> io::Result<Vec<String>> {
+        Ok(self.families_with_roots(roots).await?.0)
+    }
+
+    /// For each session in the inventory, which selected root brought it along.
+    pub async fn families_with_roots(&self, roots: &[String]) -> io::Result<(Vec<String>, Vec<usize>)> {
         let all = self.store.headers().await?;
         if roots.is_empty() || roots.iter().any(|root| !all.iter().any(|header| header.id() == root)) {
             return Err(ErrorKind::NotFound.into());
         }
         let mut family = vec![];
-        let mut pending = VecDeque::from(roots.to_vec());
+        let mut owners = Vec::new();
+        let mut pending: VecDeque<_> = roots.iter().cloned().enumerate().collect();
         let mut known = BTreeSet::new();
-        while let Some(id) = pending.pop_front() {
+        while let Some((root, id)) = pending.pop_front() {
             if !known.insert(id.clone()) {
                 return Err(invalid("Its conversations aren't its own."));
             }
@@ -255,17 +216,18 @@ impl Carrying {
                 .iter()
                 .filter(|header| header.parent() == Some(id.as_str()))
             {
-                pending.push_back(child.id().to_owned());
+                pending.push_back((root, child.id().to_owned()));
             }
             let mut sides = all
                 .iter()
                 .filter(|header| header.parent().is_none() && header.side_of() == Some(id.as_str()))
                 .collect::<Vec<_>>();
             sides.sort_by(|one, other| one.created().cmp(&other.created()).then_with(|| one.id().cmp(other.id())));
-            pending.extend(sides.into_iter().map(|side| side.id().to_owned()));
+            pending.extend(sides.into_iter().map(|side| (root, side.id().to_owned())));
             family.push(id);
+            owners.push(root);
         }
-        Ok(family)
+        Ok((family, owners))
     }
 
     /// The side chats kept beside `root` (`kuvo.sideOf`), in the order they were started.
@@ -285,25 +247,18 @@ impl Carrying {
         };
         let roster = self.agents.roster();
         let agent = provider.kind.display_name();
-        match pick_account(&roster, &provider).await {
-            AccountPick::Signed { entry, .. } if entry.account.provider() == provider => {
-                DestinationAccount::Ready
-            }
-            AccountPick::Signed { status, .. } => DestinationAccount::Other {
-                agent,
-                label: status.label,
-            },
-            AccountPick::Unavailable { .. }
-                if provider.kind == crate::accounts::AgentKind::OpenCode =>
-            {
-                DestinationAccount::NeedsModelSignIn
-            }
-            AccountPick::Unavailable {
-                installed: true, ..
-            } => DestinationAccount::SignedOut { agent },
-            AccountPick::Unavailable {
-                installed: false, ..
-            } => DestinationAccount::NotInstalled { agent },
+        let status = match roster.find(&provider) {
+            Some(entry) => entry.status(false).await.ok(),
+            None => None,
+        };
+        if status.as_ref().is_some_and(|s| s.installed && s.signed_in && !s.ended && !s.unchecked) {
+            DestinationAccount::Ready
+        } else if provider.kind == crate::accounts::AgentKind::OpenCode {
+            DestinationAccount::NeedsModelSignIn
+        } else if status.is_some_and(|s| !s.installed) {
+            DestinationAccount::NotInstalled { agent }
+        } else {
+            DestinationAccount::SignedOut { agent }
         }
     }
 
@@ -529,6 +484,22 @@ impl Carrying {
         chat: bool,
         project_roots: Vec<String>,
     ) -> io::Result<Placement> {
+        self.place_on(from, keep, directory, root, sessions, rewritten, queued, chat, false, project_roots).await
+    }
+
+    pub async fn place_on(
+        &self,
+        from: &Path,
+        keep: &Path,
+        directory: &Path,
+        root: &str,
+        sessions: &[String],
+        rewritten: BTreeMap<String, Vec<Value>>,
+        queued: BTreeSet<String>,
+        chat: bool,
+        waits: bool,
+        project_roots: Vec<String>,
+    ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
         let project = !project_roots.is_empty();
@@ -543,7 +514,7 @@ impl Carrying {
         {
             return Err(invalid("Its conversations aren't its own."));
         }
-        let roster = self.agents.roster();
+        let mut roster = self.agents.roster();
         let mut hosts = BTreeMap::new();
         let providers = manifest
             .lanes
@@ -561,7 +532,11 @@ impl Carrying {
             let Some(provider) = Provider::of_model(&name) else {
                 continue;
             };
-            if let Some(entry) = pick_account(&roster, &provider).await.entry() {
+            if waits && provider.account != "default" && roster.find(&provider).is_none() {
+                self.agents.arriving_account(provider.clone()).await?;
+                roster = self.agents.roster();
+            }
+            if let Some(entry) = roster.find(&provider) {
                 hosts.insert(
                     name,
                     (entry.account.provider().to_string(), entry.agent.clone()),

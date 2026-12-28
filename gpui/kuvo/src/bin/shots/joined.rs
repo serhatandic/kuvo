@@ -6,7 +6,7 @@
 //! built (`scripts/cargo-box.sh build -p kuvo-box`). Show's check is a stand-in: nothing is asked.
 
 #[path = "../../../../kuvo_box/tests/two_computers/harness.rs"]
-mod harness;
+pub mod harness;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

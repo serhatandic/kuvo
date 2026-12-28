@@ -18,6 +18,7 @@ use kuvo_ui::{
     work_card::{self, MARK_AT},
 };
 
+use crate::plan_list::sign_ins::Now;
 use crate::plan_list::{RING, tile_name};
 
 use super::example::{self, HANDS, Telling};
@@ -72,7 +73,14 @@ impl Turning {
 impl Opening {
     /// What Chief says over the plans, and what the way on is.
     pub fn says(&self, cx: &App) -> Says {
-        let said = self.sign_ins.read(cx).says(cx);
+        let sign_ins = self.sign_ins.read(cx);
+        let mut said = sign_ins.says(cx);
+        // (Its own words while there's nothing else to say.)
+        if let Some(words) = &self.told.words
+            && !said.wants && sign_ins.settled() && sign_ins.on_its_way(cx).is_none() && sign_ins.ready() == self.first_ready
+        {
+            said.words = words.to_string();
+        }
         match self.free.as_ref().filter(|_| !said.wants) {
             Some(FreeModel { state, words: Some(words), .. }) if *state != FreeState::Offered => {
                 let enough = said.enough || matches!(state, FreeState::Coming | FreeState::Given);
@@ -107,7 +115,7 @@ impl Opening {
         }
         let said = self.says(cx);
         let mut all = Vec::new();
-        all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title(TITLE, &lay, cx)));
+        all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title(self.title(), &lay, cx)));
         all.extend(self.his_words(time, stay, cx));
 
         // The example's three become the plans that ran them.
@@ -241,6 +249,19 @@ impl Opening {
         Some(Button::new("opening-free", label).ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.want_free_model(learns, cx))))
     }
 
+    /// What the way on is called. (Over the app nothing is done yet while something waits for an
+    /// account, and closing them before it's being signed in to calls that off.)
+    pub fn way_on(&self, said: &Says, cx: &App) -> &'static str {
+        match &self.told.needs {
+            Some(key) => match self.sign_ins.read(cx).now_of(key, cx) {
+                Now::Unknown | Now::Out { .. } | Now::Stopped { .. } => "Cancel",
+                Now::In | Now::Coming { .. } | Now::Browser { .. } | Now::Asks { .. } => "Close",
+            },
+            None if self.over_app => "Done",
+            None => said.go,
+        }
+    }
+
     /// The other ways in, and the way on.
     fn foot(&mut self, said: &Says, time: &Time, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().colors.text_muted;
@@ -267,8 +288,9 @@ impl Opening {
             _ => {}
         }
         let waits = self.starting.is_some_and(|since| self.since(time, since).past(WAITS_FROM)) && !self.shows_app();
-        let go = Button::new("opening-go", if self.over_app { "Done" } else { said.go }).size(ButtonSize::Large).loading(waits).on_click(cx.listener(|this, _, _, cx| this.start(cx)));
-        let go = if said.enough { go.primary().shortcut("↵") } else { go.ghost() };
+        let needs = self.told.needs.is_some();
+        let go = Button::new("opening-go", self.way_on(said, cx)).size(ButtonSize::Large).loading(waits).on_click(cx.listener(|this, _, _, cx| this.start(cx)));
+        let go = if said.enough && !needs { go.primary().shortcut("↵") } else { go.ghost() };
         div().w_full().h(px(FOOT)).flex().items_center().gap(space::S4).child(ways).child(div().flex_none().child(go))
     }
 

@@ -1509,6 +1509,9 @@ pub struct RowBox {
     pub name: String,
     #[serde(default)]
     pub here: bool,
+    /// The sign-in it is there: `claude-code`, `claude-code@work`, `openrouter`.
+    #[serde(default)]
+    pub provider: String,
 }
 
 /// A list's items this can read: one it can't is left out, not all of them (KuvoClient's `Readable`).

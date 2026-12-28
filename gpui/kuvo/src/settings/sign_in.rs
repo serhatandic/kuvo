@@ -1,4 +1,4 @@
-//! Signing in to an account: a sheet over Settings that offers the box's ways in, in its order and
+//! Signing in to an account, in the small card at its place: the box's ways in, in its order and
 //! its words (`kuvo/sign-in/methods`), and takes each as the engine (or the coding agents' bridge)
 //! does it: a sign-in in the browser, followed through the box (`kuvo/sign-in/status`, about once
 //! a second) until it ends, with a device code to enter or a code to paste back where it has one;
@@ -16,9 +16,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::{BoxClient, Error};
-use kuvo_box::accounts::{Attempt, BrowserReturn, Choice, FormField, FormOption, Method, Side, Status, Ways, said};
+use kuvo_box::accounts::{Attempt, BrowserReturn, FormField, FormOption, Method, Side, Status, Ways, said};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, PickerItem, PickerList, StyledType, TextField, TextFieldEvent, TypeSize,
+    ActiveTheme, IconName, IconSize, PickerItem, PickerList, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
     small::Switch,
     tab_order,
@@ -35,7 +35,7 @@ pub const CODE_CONFIRMATION: Duration = Duration::from_secs(20);
 /// The accounts to choose from shown at once: the rest are found by searching.
 pub const CHOICES_SHOWN: usize = 6;
 
-/// The sheet closed (`signed_in`: by a sign-in that went through).
+/// It closed (`signed_in`: by a sign-in that went through).
 pub struct Closed {
     pub signed_in: bool,
 }
@@ -103,9 +103,6 @@ pub struct SignIn {
     side: Side,
     account: String,
     name: String,
-    sheet_title: String,
-    /// Whom to sign in as, over the ways in (an account your other computers have).
-    note: Option<String>,
     ways: Ways,
     step: Step,
     /// "Other ways to sign in" opened.
@@ -125,18 +122,11 @@ pub struct SignIn {
     fields: Vec<Field>,
     misses: u32,
     wants_focus: bool,
-    /// Drawn in place, in the card beside its plan (the first minutes), rather than as a sheet: no
-    /// card or title of its own.
-    in_place: bool,
     /// What holds it in place, beside other accounts' sign-ins: it takes the keyboard from this,
     /// never from a field another one has in use.
-    beside: Option<FocusHandle>,
-    /// Its agent's mark, by the box's service id, beside the title.
-    mark: Option<String>,
-    /// Searches the accounts to choose from, where the box offers some (`Ways::choices`).
-    search: Entity<TextField>,
-    /// The account it was opened for, while signing in to one chosen from its: Back returns to it.
-    chosen_from: Option<Origin>,
+    beside: FocusHandle,
+    /// The conversation there that goes on with this account once it's signed in to.
+    goes_on: Option<String>,
     /// The key being added, by the name its box knows it by.
     adding: Option<String>,
     /// Closed: a sign-in still starting is given up on as soon as it has started.
@@ -153,23 +143,11 @@ pub struct PutAway;
 
 impl EventEmitter<PutAway> for SignIn {}
 
-/// An account the sheet signs in to, and its ways.
-#[derive(Clone)]
-struct Origin {
-    side: Side,
-    account: String,
-    name: String,
-    sheet_title: String,
-    mark: Option<String>,
-    ways: Ways,
-}
-
 impl SignIn {
-    pub fn new(client: BoxClient, live: bool, side: Side, account: &str, name: &str, cx: &mut Context<Self>) -> SignIn {
+    pub fn new(client: BoxClient, live: bool, side: Side, account: &str, name: &str, beside: FocusHandle, cx: &mut Context<Self>) -> SignIn {
         let key = cx.new(|cx| TextField::new(cx).masked().placeholder("Paste your key"));
         let code = cx.new(|cx| TextField::new(cx).placeholder("Paste the code"));
-        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
-        // Return sends what's in a field; Escape closes the sheet, as anywhere in it.
+        // Return sends what's in a field; Escape puts it away.
         cx.subscribe(&key, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.connect_key(cx),
             TextFieldEvent::Cancel => this.escape(cx),
@@ -182,25 +160,12 @@ impl SignIn {
             TextFieldEvent::Changed => {}
         })
         .detach();
-        // Return takes the first account found.
-        cx.subscribe(&search, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submit(_) => {
-                if let Some(first) = this.found(cx).into_iter().next() {
-                    this.choose_account(first, cx);
-                }
-            }
-            TextFieldEvent::Cancel => this.escape(cx),
-            TextFieldEvent::Changed => cx.notify(),
-        })
-        .detach();
         SignIn {
             client,
             live,
             side,
             account: account.to_owned(),
             name: name.to_owned(),
-            sheet_title: String::new(),
-            note: None,
             ways: Ways::default(),
             step: Step::Loading,
             others: false,
@@ -215,11 +180,8 @@ impl SignIn {
             fields: Vec::new(),
             misses: 0,
             wants_focus: true,
-            in_place: false,
-            beside: None,
-            mark: None,
-            search,
-            chosen_from: None,
+            beside,
+            goes_on: None,
             adding: None,
             closed: Arc::new(AtomicBool::new(false)),
             focus: cx.focus_handle(),
@@ -228,27 +190,8 @@ impl SignIn {
         }
     }
 
-    /// The title supplied for the selected account action.
-    pub fn sheet_title(mut self, title: String) -> Self {
-        self.sheet_title = title;
-        self
-    }
-
-    /// Whom to sign in as, said until it's done.
-    pub fn note(mut self, note: Option<String>) -> Self {
-        self.note = note;
-        self
-    }
-
-    /// Its agent's mark beside the title (a service id the box gave, as `claude`).
-    pub fn mark(mut self, service: Option<String>) -> Self {
-        self.mark = service;
-        self
-    }
-
-    pub fn in_place(mut self, beside: FocusHandle) -> SignIn {
-        self.in_place = true;
-        self.beside = Some(beside);
+    pub fn goes_on(mut self, conversation: Option<String>) -> Self {
+        self.goes_on = conversation;
         self
     }
 
@@ -258,22 +201,21 @@ impl SignIn {
     }
 
     fn may_take_keyboard(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.beside.as_ref().is_none_or(|beside| beside.is_focused(window) || self.has_keyboard(window, cx) || window.focused(cx).is_none())
+        self.beside.is_focused(window) || self.has_keyboard(window, cx) || window.focused(cx).is_none()
     }
 
-    pub fn title(&self) -> String {
-        match &self.step {
-            Step::Done => format!("{} is connected", self.name),
-            _ => self.sheet_title.clone(),
-        }
-    }
-
-    /// Welcome can draw the wait entirely in its row when there's no code or return field.
+    /// The wait can be drawn entirely in its row when there's no code or return field: also where
+    /// this computer passes the page's return on to another.
     pub(crate) fn browser_only(&self) -> bool {
         matches!(&self.step, Step::Waiting { attempt, status }
-            if !self.pasting && self.browser_return.is_none()
+            if !self.pasting && self.browser_return.is_none_or(BrowserReturn::finishes_by_itself)
             && attempt.user_code.is_none() && status.as_ref().is_none_or(|status| status.user_code.is_none())
             && is_page(&attempt.url))
+    }
+
+    /// Whether this computer waits for its page, to pass it on to the one it's for.
+    pub(crate) fn passes_its_page_on(&self) -> bool {
+        self.browser_return.is_some_and(BrowserReturn::finishes_by_itself)
     }
 
     /// Whether it ends on something to paste here, its field open.
@@ -295,34 +237,6 @@ impl SignIn {
 
     pub fn code_field(&self) -> &Entity<TextField> {
         &self.code
-    }
-
-    pub fn search_field(&self) -> &Entity<TextField> {
-        &self.search
-    }
-
-    /// The accounts to choose from that the search finds, in the box's order: every one where
-    /// nothing's typed.
-    pub fn found(&self, cx: &gpui::App) -> Vec<Choice> {
-        let typed = self.search.read(cx).text().trim().to_lowercase();
-        self.ways.choices.iter().filter(|choice| typed.is_empty() || choice.name.to_lowercase().contains(&typed) || choice.id.to_lowercase().contains(&typed)).cloned().collect()
-    }
-
-    /// An account chosen from the ways in: signed in to by its own, as the box offers them; Back
-    /// returns to choosing.
-    pub fn choose_account(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        // (Once, from the accounts to choose from: a second Return while it loads is no choice.)
-        if self.step != Step::Choose || self.chosen_from.is_some() {
-            return;
-        }
-        let origin = Origin { side: self.side, account: self.account.clone(), name: self.name.clone(), sheet_title: self.sheet_title.clone(), mark: self.mark.clone(), ways: self.ways.clone() };
-        self.chosen_from = Some(origin);
-        self.side = choice.side;
-        self.account = choice.id;
-        self.name = choice.name;
-        self.sheet_title = choice.sheet_title;
-        self.mark = choice.service;
-        self.start(cx);
     }
 
     /// Runs `work` against the box (in the app off this thread; in tests and shots at once).
@@ -357,7 +271,7 @@ impl SignIn {
                     let primary: Vec<Method> = this.ways.primary().cloned().collect();
                     // Welcome's plan button takes the native account’s first browser
                     // method (the plan), ahead of console and API key alternatives.
-                    let preferred = primary.iter().find(|method| this.in_place && this.side == Side::Agents && method.kind == "oauth");
+                    let preferred = primary.iter().find(|method| this.side == Side::Agents && method.kind == "oauth");
                     if let Some(method) = preferred {
                         this.pick(method.clone(), cx);
                     } else if let ([only], 0) = (primary.as_slice(), this.ways.legacy().count()) {
@@ -460,7 +374,7 @@ impl SignIn {
 
     /// Whether a field's options are rows to press.
     fn in_rows(&self, spec: &FormField) -> bool {
-        self.in_place && !spec.is_switch() && (1..=OPTIONS_SHOWN).contains(&spec.options.len())
+        !spec.is_switch() && (1..=OPTIONS_SHOWN).contains(&spec.options.len())
     }
 
     /// A press on one of a field's rows: it goes on by itself where nothing else is asked then.
@@ -487,7 +401,7 @@ impl SignIn {
     pub fn go(&mut self, method: Method, cx: &mut Context<Self>) {
         let answer = self.answer(cx);
         let (side, account) = (self.side, self.account.clone());
-        let id = method.id.clone().unwrap_or_default();
+        let (id, goes_on) = (method.id.clone().unwrap_or_default(), self.goes_on.clone());
         if method.kind == "external" {
             self.step = Step::Working("Connecting…".into());
             self.run(move |client| client.use_external(side, &account, &id, Some(&answer)), |this, done, _| this.finished(done), cx);
@@ -497,7 +411,7 @@ impl SignIn {
         let closed = self.closed.clone();
         self.run(
             move |client| {
-                let started = client.start_sign_in(side, &account, &id, Some(&answer));
+                let started = client.start_sign_in(side, &account, &id, Some(&answer), goes_on.as_deref());
                 // Closed while it started: given up on the engine at once, not left waiting.
                 if closed.load(Ordering::SeqCst)
                     && let Ok(attempt) = &started
@@ -573,12 +487,7 @@ impl SignIn {
                 // as the box says to.
                 self.misses += 1;
                 if self.misses >= MISSES {
-                    let who = if self.side == Side::Agents { "The coding agents" } else { "The engine" };
-                    self.step = Step::Failed(if self.in_place {
-                        "Sign-in stopped responding. Try again.".into()
-                    } else {
-                        format!("{who} started over while you were signing in. Try again.")
-                    });
+                    self.step = Step::Failed("Sign-in stopped responding. Try again.".into());
                     return false;
                 }
                 return true;
@@ -693,10 +602,10 @@ impl SignIn {
             field.set_error(None, cx);
             field.set_disabled(true, cx);
         });
-        let attempt = kuvo_box::ids::added_key();
+        let (attempt, goes_on) = (kuvo_box::ids::added_key(), self.goes_on.clone());
         self.adding = Some(attempt.clone());
         self.run(
-            move |client| client.add_key(side, &account, &key, Some(&answer), &attempt),
+            move |client| client.add_key(side, &account, &key, Some(&answer), &attempt, goes_on.as_deref()),
             |this, done, cx| {
                 this.adding = None;
                 this.key.update(cx, |field, cx| field.set_disabled(false, cx));
@@ -753,15 +662,9 @@ impl SignIn {
         );
     }
 
-    /// Back to the ways in; from an account's only way, or its ways, to the accounts it was chosen
-    /// from.
+    /// Back to the ways in.
     fn back(&mut self, cx: &mut Context<Self>) {
         self.cancel_attempt(cx);
-        let at_ways = self.step == Step::Choose || self.ways.methods.len() < 2;
-        if let Some(origin) = self.chosen_from.take_if(|_| at_ways) {
-            let Origin { side, account, name, sheet_title, mark, ways } = origin;
-            (self.side, self.account, self.name, self.sheet_title, self.mark, self.ways) = (side, account, name, sheet_title, mark, ways);
-        }
         self.others = false;
         self.wants_focus = true;
         self.step = Step::Choose;
@@ -770,7 +673,7 @@ impl SignIn {
 
     /// Whether Back goes anywhere from a way's step.
     fn goes_back(&self) -> bool {
-        self.ways.methods.len() > 1 || self.chosen_from.is_some()
+        self.ways.methods.len() > 1
     }
 
     /// Gives a sign-in under way up, or a key being added, on the engine too.
@@ -804,7 +707,7 @@ impl SignIn {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.in_place { cx.emit(PutAway) } else { self.close(cx) }
+        cx.emit(PutAway);
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -843,7 +746,6 @@ fn kind_icon(kind: &str) -> IconName {
 
 impl Render for SignIn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
         if std::mem::take(&mut self.wants_focus) && self.may_take_keyboard(window, cx) {
             match &self.step {
                 Step::Key(_) => window.focus(&self.key.focus_handle(cx), cx),
@@ -856,66 +758,39 @@ impl Render for SignIn {
                     window.focus(&focus, cx);
                 }
                 Step::Waiting { .. } if self.pasting => window.focus(&self.code.focus_handle(cx), cx),
-                Step::Choose if !self.ways.choices.is_empty() => window.focus(&self.search.focus_handle(cx), cx),
-                // The sheet itself, so Escape closes it.
+                // Itself, so Escape is its own.
                 _ => window.focus(&self.focus, cx),
             }
         }
-        let title = self.title();
         let mut foot = Foot::default();
         let body: Vec<AnyElement> = match self.step.clone() {
             Step::Loading => vec![working("Getting the ways to sign in…", cx)],
-            Step::Choose => self.choose(&mut foot, cx),
+            Step::Choose => self.choose(cx),
             Step::Form(method) => self.form(method, &mut foot, window, cx),
             Step::Key(method) => self.key_step(method, &mut foot, window, cx),
             Step::Working(words) => vec![working(&words, cx)],
             Step::Waiting { attempt, status } => self.waiting(&attempt, status.as_ref(), cx),
-            Step::Done => {
-                foot.ahead = Some(Button::new("sign-in-done", "Done").primary().on_click(cx.listener(|this, _, _, cx| this.close(cx))));
-                vec![words("Its models are now in the model picker.", cx)]
-            }
+            // (What holds it closes it.)
+            Step::Done => Vec::new(),
             Step::Failed(why) => {
-                // (One chosen from another's accounts: Back to choosing.)
-                foot.back = self.chosen_from.is_some().then(|| self.back_button(cx));
                 foot.ahead = Some(Button::new("sign-in-again", "Try Again").primary().on_click(cx.listener(|this, _, _, cx| this.start(cx))));
                 vec![kuvo_ui::Notice::said("sign-in-failure", kuvo_ui::Tone::Error, why).into_any_element()]
             }
         };
-        let sheet = div()
+        // (Its host has the way out, except once it failed.)
+        let close = (matches!(self.step, Step::Failed(_)) && foot.back.is_none()).then(|| self.close_button(cx));
+        let buttons: Vec<Button> = foot.back.into_iter().chain(close).chain(foot.ahead).collect();
+        let buttons = (!buttons.is_empty()).then(|| div().flex().justify_end().gap(space::S2).pt(space::S1).children(buttons));
+        div()
             .id("sign-in")
             .debug_selector(|| "sign-in".into())
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                // (In place it goes on to what holds it.)
-                if event.keystroke.key == "escape" && !this.in_place {
-                    this.close(cx);
-                }
-            }));
-        if self.in_place {
-            // (Its host has the way out, except once it failed.)
-            let close = (matches!(self.step, Step::Failed(_)) && foot.back.is_none()).then(|| self.close_button(cx));
-            let buttons: Vec<Button> = foot.back.into_iter().chain(close).chain(foot.ahead).collect();
-            let buttons = (!buttons.is_empty()).then(|| div().flex().justify_end().gap(space::S2).pt(space::S1).children(buttons));
-            return sheet.w_full().flex().flex_col().gap(space::S3).children(body).children(buttons);
-        }
-        let mark: Option<AnyElement> = if self.step == Step::Done {
-            Some(Icon::new(IconName::Check).size(IconSize::Card).color(c.success).into_any_element())
-        } else {
-            self.mark.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| mark.size(px(16.)).into_any_element())
-        };
-        // (Every step can be left by its Cancel; done, there's only Done.)
-        let close = (self.step != Step::Done).then(|| self.close_button(cx));
-        sheet.max_w_full().child(
-            kuvo_ui::Modal::new("sign-in-card", title)
-                .occlude()
-                .width(kuvo_ui::ModalWidth::Medium)
-                .when_some(mark, |d, mark| d.title_mark(mark))
-                .when_some(self.note.clone().filter(|_| self.step != Step::Done), |d, note| d.description_element(div().debug_selector(|| "sign-in-note".into()).child(note)))
-                .children(body)
-                .when_some(foot.back, |d, back| d.footer_start(back))
-                .when_some(close, |d, close| d.button(close))
-                .when_some(foot.ahead, |d, ahead| d.button(ahead)),
-        )
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(space::S3)
+            .children(body)
+            .children(buttons)
     }
 }
 
@@ -937,12 +812,10 @@ impl SignIn {
         Button::new("sign-in-close", label).on_click(cx.listener(|this, _, _, cx| this.close(cx)))
     }
 
-    fn choose(&mut self, foot: &mut Foot, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn choose(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let mut out = Vec::new();
-        if !self.ways.choices.is_empty() {
-            out.extend(self.choices(cx));
-        } else if self.ways.methods.is_empty() {
+        if self.ways.methods.is_empty() {
             out.push(words(&format!("There’s no way to sign in to {} from here.", self.name), cx));
         }
         let method_button = |ix: usize, method: &Method, primary: bool, cx: &mut Context<Self>| {
@@ -984,48 +857,7 @@ impl SignIn {
         if !self.ways.environment.is_empty() {
             out.push(quiet(&format!("Or set {} in your shell profile.", self.ways.environment.join(" or ")), cx));
         }
-        // (One chosen from another's accounts: back to choosing.)
-        foot.back = self.chosen_from.is_some().then(|| self.back_button(cx));
         out
-    }
-
-    /// The accounts to choose from: a search first, then the first few it finds, each with its
-    /// mark and line; the others are found by typing.
-    fn choices(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let found = self.found(cx);
-        let items: Vec<kuvo_ui::PickerItem> = found
-            .iter()
-            .take(CHOICES_SHOWN)
-            .enumerate()
-            .map(|(ix, choice)| {
-                let chosen = choice.clone();
-                let mark = if choice.side == Side::Engine && self.account == "opencode-agent" {
-                    super::page::opencode_provider_mark(&choice.id, format!("sign-in-choice-{ix}-mark"))
-                } else {
-                    choice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map_or_else(
-                        || kuvo_ui::Avatar::new(choice.name.clone()).size(kuvo_ui::AvatarSize::Tiny.pixels()).into_any_element(),
-                        |mark| mark.size(px(16.)).into_any_element(),
-                    )
-                };
-                PickerItem::new(SharedString::from(format!("sign-in-choice-{ix}")), choice.name.clone())
-                    .leading(mark)
-                    .line(choice.line.clone())
-                    .trailing(kuvo_ui::OpensMark::new())
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_account(chosen.clone(), cx)))
-            })
-            .collect();
-        let more = found.len().saturating_sub(CHOICES_SHOWN);
-        vec![
-            PickerList::new("sign-in-choices")
-                .inline()
-                // (Every one shown has room: past them, typing finds the rest.)
-                .max_height(px(CHOICES_SHOWN as f32 * 44.))
-                .search(kuvo_ui::SearchField::new("sign-in-search", &self.search))
-                .items(items)
-                .empty("Nothing found.")
-                .when(more > 0, |d| d.footer(quiet(&found_by_typing(more), cx)))
-                .into_any_element(),
-        ]
     }
 
     fn fields(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1200,10 +1032,8 @@ impl SignIn {
         let waits = !self.pasting && self.browser_return.is_some_and(BrowserReturn::finishes_by_itself);
         // It won't finish by itself: what to paste, with why under it.
         let refused = self.browser_return.is_some_and(|it| !it.finishes_by_itself()) && attempt.mode != "code";
-        let line = if self.in_place && waits {
+        let line = if waits {
             "Finish in your browser.".to_owned()
-        } else if waits {
-            "Finish signing in in your browser.".to_owned()
         } else if refused {
             "Copy the last page’s address from your browser and paste it here.".to_owned()
         } else if self.pasting || user_code.is_none() {
@@ -1256,8 +1086,8 @@ impl SignIn {
                         .into_any_element(),
                 );
             }
-            // Welcome already shows progress next to the account name for a device code.
-            if !self.in_place || waits || attempt.user_code.is_none() {
+            // (Its place says how a device code goes on.)
+            if waits || attempt.user_code.is_none() {
                 // How it's going, in its box's words (an agent being downloaded first), else waiting.
                 let going = status.and_then(|status| status.message.clone()).filter(|message| !message.trim().is_empty()).unwrap_or_else(|| "Waiting for the page…".into());
                 out.push(
@@ -1275,22 +1105,7 @@ impl SignIn {
                 );
             }
         }
-        if self.in_place {
-            out.extend(Self::reopen_page(attempt).map(|button| div().flex().child(button).into_any_element()));
-            return out;
-        }
-        // (None yet: its agent is still getting ready.)
-        if !is_page(&attempt.url) {
-            return out;
-        }
-        let url = attempt.url.clone();
-        out.push(
-            div()
-                .flex()
-                .ml(px(-8.))
-                .child(Button::new("sign-in-open", "Open the Page Again").ghost().size(ButtonSize::Small).icon_after(IconName::External).on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx)))
-                .into_any_element(),
-        );
+        out.extend(Self::reopen_page(attempt).map(|button| div().flex().child(button).into_any_element()));
         out
     }
 

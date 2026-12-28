@@ -590,6 +590,32 @@ fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut Test
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
 }
 
+/// Where a member stopped at a sign-in, the chat's line leads to that member's own chat, whose bar
+/// asks for it. Without a chat to lead to, it only says so.
+#[gpui::test]
+fn its_line_leads_to_the_member_that_waits_for_a_sign_in(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let says = |open: Value| {
+        let d = &mut host.state.lock().unwrap().detail;
+        d.as_object_mut().unwrap().remove("waiting");
+        d["summary"]["state"] = "resting".into();
+        d["summary"]["attention"] = "Mira is signed out.".into();
+        d["summary"]["open"] = open;
+        if d["summary"]["open"].is_null() {
+            d["summary"].as_object_mut().unwrap().remove("open");
+        }
+    };
+    says(Value::Null);
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    assert!(cx.debug_bounds("group-chat-status").is_some());
+    assert!(cx.debug_bounds("group-chat-status-opens").is_none());
+    says(json!({"session":"ses_dark"}));
+    reread(&workspace, cx);
+    click(cx, "group-chat-status-opens");
+    assert_eq!(workspace.read_with(cx, |w, _| (w.area(), w.opened().map(str::to_owned))), (Area::Sessions, Some("ses_dark".into())));
+}
+
 /// One made for the chat is in no list of sessions, so its face, its name and its row among the
 /// members each open its own conversation.
 #[gpui::test]

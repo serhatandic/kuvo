@@ -25,7 +25,7 @@ use crate::yours::SendWith;
 use kuvo_box::queue::DeliveryBox;
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
-use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_beside};
+use kuvo_box::models::{ModelState, Offered, OfferedFor, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_beside};
 use kuvo_box::typed::ModelRef;
 use kuvo_box::mentions::{BotFace, Mention};
 use kuvo_box::session_context::{ContextSize, short_tokens};
@@ -45,6 +45,7 @@ mod editing;
 pub mod dock;
 pub mod history;
 mod names;
+mod sign_in_bar;
 mod suggested;
 pub mod tiles;
 
@@ -121,10 +122,6 @@ pub struct Unavailable {
     pub why: String,
     /// What to offer doing about it ("Sign In"), where its box offers one.
     pub action: Option<kuvo_box::models::Action>,
-    /// Its agent isn't signed in on that computer (`missing: signIn`): its account's provider, its
-    /// agent's name and the picker's line in place of its models ("Claude Code isn’t signed in on
-    /// hetzner.", #5579).
-    pub signed_out: Option<(String, String, String)>,
 }
 
 impl Unavailable {
@@ -149,18 +146,7 @@ impl Unavailable {
             Some(name) => format!("{what} on {name}"),
             None => format!("{what} here"),
         };
-        // BOX-NEEDED: the picker's line for a coding agent not signed in there; the box says only
-        // that it isn't (`missing`) and whose account (`account`) for now. (An engine provider's
-        // keeps its box's sentence over the list.)
-        let signed_out = state.account.as_ref().filter(|account| state.missing.as_deref() == Some("signIn") && kuvo_ui::icon::is_agent_provider(&account.id)).map(|account| {
-            let agent = match &account.label {
-                Some(label) if !account.name.contains(label.as_str()) => format!("{} · {label}", account.name),
-                _ => account.name.clone(),
-            };
-            let line = format!("{agent} isn’t signed in on {}.", on.unwrap_or("this computer"));
-            (account.id.clone(), agent, line)
-        });
-        Some(Unavailable { said, why, action: state.action.clone().filter(|action| action.kind != "choose"), signed_out })
+        Some(Unavailable { said, why, action: state.action.clone().filter(|action| action.kind != "choose") })
     }
 
     /// As the model chip says it: beside the name, and its box's words on hover.
@@ -192,8 +178,13 @@ pub enum ComposerEvent {
     /// The user sent a new message here, before any delivery updates.
     Submitted,
     StopRequested,
-    /// Your accounts, where its model's agent is signed in to (or installed, or given a key).
-    Accounts,
+    /// Its conversation's queue goes on, from the bar of a sign-in that was refused again.
+    Resume,
+    /// Your accounts, where its model's agent is signed in to (or installed, or given a key): at
+    /// one of them, where it's known which.
+    Accounts(Option<crate::rings::Accounts>),
+    /// The plans of the computer it runs on, to sign in to another.
+    Plans(crate::plan_list::PlansAsked),
     /// What's on its way from here changed (`outgoing`): the conversation draws it again.
     Outgoing,
 }
@@ -493,6 +484,15 @@ pub struct Composer {
     session_on_name: Option<String>,
     /// A waiting message being edited in place (`queue.edit`), and Edit on another asked for
     /// meanwhile.
+    /// The sign-in its conversation's queue is held for, and the bar for what it waits for.
+    queue_needs: Option<kuvo_box::models::Needs>,
+    queue_resumes: Option<kuvo_box::queue::Action>,
+    sign_in_bar: Option<sign_in_bar::Bar>,
+    /// The next read brings the models to sign in to there: its picker was opened, or nothing it
+    /// could start on runs there.
+    wants_sign_ins: bool,
+    /// Whose models ran there when another plan was asked for.
+    before_another: Option<HashSet<String>>,
     editing: Option<editing::Editing>,
     next_edit: Option<editing::NextEdit>,
     /// Its conversation's messages, for ↑ to step back through; and the one brought back, with
@@ -844,6 +844,11 @@ impl Composer {
             computer: "this computer".into(),
             session_on: None,
             session_on_name: None,
+            queue_needs: None,
+            queue_resumes: None,
+            sign_in_bar: None,
+            before_another: None,
+            wants_sign_ins: false,
             editing: None,
             next_edit: None,
             history: None,
@@ -1225,7 +1230,11 @@ impl Composer {
     pub fn model(&self) -> Option<ModelRef> {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().map_or_else(|| self.header_model.clone(), |state| state.model.clone()),
-            Target::New(_) | Target::NewBot => self.picked.clone().or_else(|| self.models.offered.as_ref()?.starting.clone().flatten()),
+            // (With nothing that runs there: what it starts on once it's signed in to.)
+            Target::New(_) | Target::NewBot => self.picked.clone().or_else(|| {
+                let offered = self.models.offered.as_ref()?;
+                offered.starting.clone().flatten().or_else(|| offered.starts_on.as_ref().map(|starts| starts.model.clone()))
+            }),
             Target::GroupChat { .. } => None,
         }
     }
@@ -1245,8 +1254,7 @@ impl Composer {
             Target::Session { place, .. } => Some(Side::of(*place)),
             Target::New(_) | Target::NewBot | Target::GroupChat { .. } => None,
         };
-        let models = self.models.offered.as_ref().map(|offered| offered.models.as_slice()).unwrap_or_default();
-        models.iter().filter(|model| model.is_offered() && (self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).cloned().collect()
+        self.models.offered.iter().flat_map(Offered::pickable).filter(|model| model.is_offered() && (self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).cloned().collect()
     }
 
     pub(crate) fn folder_on_screen(&self) -> Option<&str> {
@@ -1318,8 +1326,7 @@ impl Composer {
     /// The model's efforts, as the box offers it.
     pub fn efforts(&self) -> Vec<String> {
         let Some(model) = self.model() else { return Vec::new() };
-        let models = self.models.offered.as_ref().map(|offered| offered.models.as_slice()).unwrap_or_default();
-        models.iter().find(|offered| offered.is(&model)).map(|offered| offered.efforts.clone()).unwrap_or_default()
+        self.models.offered.iter().flat_map(Offered::pickable).find(|offered| offered.is(&model)).map(|offered| offered.efforts.clone()).unwrap_or_default()
     }
 
     /// Whether Send waits for a model to be chosen: the conversation's is gone or there's none, or
@@ -1327,7 +1334,8 @@ impl Composer {
     pub fn needs_model(&self) -> bool {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().is_some_and(|state| state.choose),
-            Target::New(_) | Target::NewBot => self.picked.is_none() && self.models.offered.as_ref().is_some_and(|offered| offered.starting == Some(None)),
+            // (With no agent used anywhere it starts too: what's sent waits for the first.)
+            Target::New(_) | Target::NewBot => self.model().is_none() && self.models.offered.as_ref().is_some_and(|offered| offered.starting == Some(None) && !offered.nobody),
             Target::GroupChat { .. } => false,
         }
     }
@@ -1377,10 +1385,13 @@ impl Composer {
 
     fn read_models_with(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.reads += 1;
+        // (Once each time the picker opens.)
+        self.wants_sign_ins |= refresh;
+        let sign_ins = self.wants_sign_ins;
         self.model_read_pending = true;
         let read = self.reads;
         let (client, target, picked, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.offered_in());
-        self.display_read(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
+        self.display_read(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh, sign_ins), move |this, (offered, said_all, state), cx| {
             if this.reads == read {
                 this.took_models(offered, said_all, state, cx);
             }
@@ -1388,8 +1399,16 @@ impl Composer {
     }
 
     /// A read replaces the selectable catalog; absent readiness keeps the display facts.
-    fn took_models(&mut self, offered: Option<Offered>, said_all: bool, state: Option<Said>, cx: &mut Context<Self>) {
+    fn took_models(&mut self, mut offered: Option<Offered>, said_all: bool, state: Option<Said>, cx: &mut Context<Self>) {
         self.model_read_pending = false;
+        if let Some(offered) = &mut offered {
+            self.wants_sign_ins &= !offered.with_sign_ins;
+            if self.model_menu.is_open() && let Some(before) = &self.models.offered {
+                offered.keep_sign_ins_of(before);
+            }
+            let choose = match &state { Some(Said::Is(state)) => state.choose, _ => false };
+            self.wants_sign_ins |= lacks_a_start(&self.target, self.picked.as_ref(), offered, choose);
+        }
         let mut said_all = said_all;
         // The box alone confirms the list, including an incomplete answer.
         self.remember_model_name();
@@ -1399,6 +1418,7 @@ impl Composer {
         if catalog_changed {
             self.catalog = None;
             self.models.offered = offered;
+            self.follow_another_plan();
         }
         match state {
             // While a pick is on its way, what's said of another model is of the one before.
@@ -1470,7 +1490,7 @@ impl Composer {
     /// Reads what the chips show at once, on this thread (shots and tests, against a stand-in).
     #[cfg(feature = "stand-in")]
     pub fn read_at_once(&mut self, cx: &mut Context<Self>) {
-        let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), false);
+        let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), false, self.wants_sign_ins);
         self.took_models(offered, said_all, state, cx);
         match &self.target {
             Target::Session { id, place } => {
@@ -1548,12 +1568,6 @@ impl Composer {
     pub fn open_picker_unavailable(&self, cx: &App) -> Option<String> {
         let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
         picker.read(cx).unavailable_shown().map(|why| why.to_string())
-    }
-
-    /// The line the open picker says where a signed-out agent's models would be (tests).
-    pub fn open_picker_signed_out(&self, cx: &App) -> Option<String> {
-        let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
-        picker.read(cx).signed_out_shown().map(|line| line.to_string())
     }
 
     /// The models the open picker lists now, by their ids (tests).
@@ -3095,8 +3109,8 @@ impl Composer {
         let starred = self.models.offered.as_ref().and_then(|offered| offered.starred.clone());
         let notice = self.picker_notice();
         // The conversation's model where it can't run here: why, over the list, with its box's
-        // action (Sign In: its computer's accounts).
-        let (unavailable, signed_out) = match self.unavailable() {
+        // action. (Where that's a sign-in, the bar asks for it.)
+        let unavailable = match self.unavailable().filter(|_| self.needed().is_none()) {
             Some(unavailable) => {
                 let this = cx.entity().downgrade();
                 let action = unavailable.action.map(|action| {
@@ -3109,14 +3123,9 @@ impl Composer {
                     });
                     (SharedString::from(action.label), on_action)
                 });
-                // Its agent not signed in there: one line with Sign In where its models would be,
-                // and none of them (#5579).
-                match unavailable.signed_out {
-                    Some((provider, agent, line)) => (None, Some(crate::model_picker::SignedOut { provider: provider.into(), agent: agent.into(), line: line.into(), action })),
-                    None => (Some((SharedString::from(unavailable.why), action)), None),
-                }
+                Some((SharedString::from(unavailable.why), action))
             }
-            None => (None, None),
+            None => None,
         };
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
@@ -3171,7 +3180,6 @@ impl Composer {
             .permissions(permissions)
             .notice(notice)
             .unavailable(unavailable)
-            .signed_out(signed_out)
             .catalog_states(catalog_states)
             .note(note)
             .on_starred(Rc::new(move |starred: Vec<Starred>, cx| {
@@ -3229,7 +3237,8 @@ impl Composer {
                 effort_beside(picked.filter(|_| !self.efforts().is_empty()), None)
             }
         });
-        let unavailable = self.unavailable().map(Unavailable::on_chip);
+        // (The bar says it, where it's a sign-in.)
+        let unavailable = self.unavailable().filter(|_| self.needed().is_none()).map(Unavailable::on_chip);
         crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, approval: self.approval(), unavailable }
     }
 
@@ -3269,8 +3278,14 @@ impl Composer {
     /// accounts, where that's done for every computer.
     pub fn take_model_action(&mut self, cx: &mut Context<Self>) {
         if matches!(self.target, Target::Session { .. }) {
-            cx.emit(ComposerEvent::Accounts);
+            cx.emit(ComposerEvent::Accounts(None));
         }
+    }
+
+    /// Opens Accounts at `account` of `side`, on the computer the conversation is on.
+    pub(crate) fn show_account(&mut self, side: &str, account: &str, cx: &mut Context<Self>) {
+        let computer = self.session_on.clone().unwrap_or_default();
+        cx.emit(ComposerEvent::Accounts(Some(crate::rings::Accounts { account: format!("account-{side}-{account}"), computer })));
     }
 
     /// "Local ⌄" or "Worktree ⌄", for a new conversation in a project: whether it works in the
@@ -3377,17 +3392,27 @@ enum Said {
     Unsaid(Option<ModelRef>),
 }
 
+/// Whether nothing that runs there is what it's on or would start on: the models to sign in to
+/// say what it waits for.
+fn lacks_a_start(target: &Target, picked: Option<&ModelRef>, offered: &Offered, choose: bool) -> bool {
+    match target {
+        Target::New(_) | Target::NewBot => match picked {
+            Some(picked) => !offered.models.iter().any(|model| model.is(picked)),
+            None => offered.starting == Some(None),
+        },
+        Target::Session { .. } => choose,
+        Target::GroupChat { .. } => false,
+    }
+}
+
 /// The box's confirmed catalog, whether it is complete, and the conversation's model.
-fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, refresh: bool) -> (Option<Offered>, bool, Option<Said>) {
+fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, refresh: bool, sign_ins: bool) -> (Option<Offered>, bool, Option<Said>) {
     let session = match target { Target::Session { id, .. } => Some(id.as_str()), _ => None };
-    let offered = if let Target::New(StartIn::Side(main)) = target {
-        client.offered_models_beside(picked, main, refresh)
-    } else if refresh {
-        client.refresh_offered_models(picked, folder, session)
-    } else {
-        client.offered_models_for_session(picked, folder, session)
-    }.ok();
-    let said_all = offered.as_ref().is_some_and(Offered::is_whole);
+    let asked = match target {
+        Target::New(StartIn::Side(main)) => OfferedFor { wanted: picked, side: Some(main), refresh, sign_ins, ..Default::default() },
+        _ => OfferedFor { wanted: picked, folder, session, refresh, sign_ins, side: None },
+    };
+    let mut offered = client.models_offered(asked).ok();
     let state = match target {
         Target::Session { id, place } => Some(match client.session_models(&[id.as_str()]).ok().and_then(|mut all| all.remove(id)) {
             Some(state) => Said::Is(Box::new(state)),
@@ -3395,6 +3420,11 @@ fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, fol
         }),
         Target::New(_) | Target::NewBot | Target::GroupChat { .. } => None,
     };
+    let choose = matches!(&state, Some(Said::Is(state)) if state.choose);
+    if !sign_ins && client.advertises(kuvo_box::accounts::SIGN_IN_WAITS) && offered.as_ref().is_some_and(|offered| lacks_a_start(target, picked, offered, choose)) {
+        offered = client.models_offered(OfferedFor { refresh: false, sign_ins: true, ..asked }).ok().or(offered);
+    }
+    let said_all = offered.as_ref().is_some_and(Offered::is_whole);
     (offered, said_all, state)
 }
 
@@ -3765,7 +3795,9 @@ impl Composer {
             let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
             return row_saying(left, notices, right, status_slot(self.context, cx)).into_any_element();
         }
-        left.push(div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held() || (self.sending && self.target == Target::NewBot)).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element());
+        // (Nothing to put a file in while a sign-in has the box's place.)
+        let boxed = !matches!(self.target, Target::Session { .. }) || self.needed().is_none();
+        left.extend(boxed.then(|| div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held() || (self.sending && self.target == Target::NewBot)).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element()));
         left.extend(self.runs_on_chip(cx).or_else(|| self.session_runs_on_chip()));
         left.extend(self.worktree_chip(cx));
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();

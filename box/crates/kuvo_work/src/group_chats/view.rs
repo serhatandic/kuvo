@@ -156,6 +156,37 @@ fn session_provider(view: &View, peer: Option<&ComputerKey>, session: &str) -> O
 /// finishes sending its session list after the chat first appears.
 pub(super) fn session_faces(summary: &mut GroupChatSummary, reader: &Reader) {
     let view = reader.view();
+    // As with session faces, add this only to a client's snapshot. Neither
+    // these words nor an open action belong to the shared group directory.
+    let accounts = view.accounts(reader.now());
+    let bots = std::iter::once(summary.leader.as_str()).chain(summary.other_members.iter()
+        .flatten().filter_map(|member| match member { Pick::Bot(b) => Some(b.bot.as_str()), _ => None }));
+    for bot in bots {
+        let Some(owner) = view.owner_of(RecordScope::Bot, bot, reader.now()) else { continue };
+        let peer = if owner.local { None } else { owner.key.as_ref() };
+        if !owner.local && peer.is_none() { continue; }
+        let Some(person) = view.group_chat_candidates(peer).into_iter().find(|a| a.id.as_deref() == Some(bot)) else { continue };
+        let Some(told) = accounts.iter().find(|row| !row.checking && !row.older && !row.origin.standing.away()
+            && peer.map_or(row.origin.here, |key| row.origin.computer.id == encode(key))) else { continue };
+        let provider = if let Some(key) = peer {
+            view.peer_sessions(key).and_then(|rows| rows.iter().find(|row| row.id == person.session))
+                .and_then(|row| row.agent.as_deref())
+        } else {
+            view.local.list.as_ref().and_then(|list| list.sessions.get(&person.session))
+                .and_then(|row| row.work_provider.as_deref().or(row.provider.as_deref()))
+        };
+        let (Some(id), Some(accounts)) = (provider, told.accounts.as_ref()) else { continue };
+        // A peer names the agent, not which of its accounts this bot uses.
+        if peer.is_some() && accounts.rows.iter().any(|row| row["id"].as_str()
+            .and_then(|account| account.split_once('@')).is_some_and(|(agent, _)| agent == id)) {
+            continue;
+        }
+        if accounts.need(id).is_some() {
+            summary.attention = Some(format!("{} needs a sign-in.", person.name));
+            summary.open = serde_json::from_value(serde_json::json!({"session":person.session})).ok();
+            break;
+        }
+    }
     let mut providers = std::collections::BTreeMap::new();
     let mut asking = 0;
     for member in summary.other_members.iter().flatten() {
@@ -440,6 +471,7 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         waits_for_you: Some(asks::waiting(group_chat).len().into()),
         waiting: Some(waits(group_chat)),
         attention: rest_words(group_chat),
+        open: None,
         status: if group_chat.state == GroupChatState::Resting { String::new() } else { doing(group_chat) },
         freshness: Freshness::Fresh,
         notice: None,

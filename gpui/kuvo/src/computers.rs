@@ -310,6 +310,8 @@ pub struct ComputersView {
     pub opened: Option<String>,
     /// The setup's account (#5112), and Plans drawn from it.
     account: Option<Entity<crate::plans::Account>>,
+    /// The sandboxes there were as another was paid for, until its page opens.
+    sandboxes_before: Option<Vec<String>>,
     plans: Option<Entity<crate::plans::page::PlansView>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -376,6 +378,7 @@ impl ComputersView {
             opened: None,
             account: None,
             plans: None,
+            sandboxes_before: None,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
             items: Vec::new(),
@@ -701,6 +704,7 @@ impl ComputersView {
             self.read_setup(cx);
             self.read_stale(cx);
             self.rebuild(cx);
+            self.open_new_sandbox(cx);
         }
     }
 
@@ -747,8 +751,12 @@ impl ComputersView {
         self._subscriptions.push(cx.subscribe(&plans, |this: &mut ComputersView, _, event: &crate::plans::page::PlansEvent, cx| {
             cx.emit(ComputersEvent::ReadAgain);
             match event {
-                // (A new sandbox shows among your computers, getting ready; a licence, where it was.)
-                crate::plans::page::PlansEvent::Paid { sandbox: true } => cx.emit(ComputersEvent::Select(None)),
+                // (A new sandbox shows among your computers, getting ready, and its page opens once it
+                // does; a licence, where it was.)
+                crate::plans::page::PlansEvent::Paid { sandbox: true } => {
+                    this.sandboxes_before = Some(this.sandboxes());
+                    cx.emit(ComputersEvent::Select(None));
+                }
                 crate::plans::page::PlansEvent::Paid { sandbox: false } => {}
                 crate::plans::page::PlansEvent::Changed => {
                     let back = this.changing_key(cx);
@@ -765,6 +773,24 @@ impl ComputersView {
     /// Plans as this page draws it (tests and shots).
     pub fn plans(&self) -> Option<&Entity<crate::plans::page::PlansView>> {
         self.plans.as_ref()
+    }
+
+    fn sandboxes(&self) -> Vec<String> {
+        let Reading::Ready(computers) = &self.computers else { return Vec::new() };
+        computers.iter().filter_map(|computer| computer.sandbox.as_ref()).map(|sandbox| sandbox.id.clone()).collect()
+    }
+
+    /// The sandbox just paid for is among your computers now: its page, unless you went somewhere
+    /// else meanwhile.
+    fn open_new_sandbox(&mut self, cx: &mut Context<Self>) {
+        let (Some(before), Reading::Ready(computers)) = (&self.sandboxes_before, &self.computers) else { return };
+        let new = computers.iter().find(|computer| computer.sandbox.as_ref().is_some_and(|sandbox| !before.contains(&sandbox.id))).map(|computer| computer.key.clone());
+        if self.shown != Shown::This {
+            self.sandboxes_before = None;
+        } else if let Some(key) = new {
+            self.sandboxes_before = None;
+            cx.emit(ComputersEvent::Select(Some(format!("computer:{key}"))));
+        }
     }
 
     /// The page of the sandbox whose plan Plans is changing.

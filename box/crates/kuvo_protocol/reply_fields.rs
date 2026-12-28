@@ -130,6 +130,13 @@ fn add_owned(value: &mut Shape, path: &[&str], name: &'static str, kind: String)
     add(value, path, name, &kind)
 }
 
+pub(super) const NEEDS: &str = r#"{"object":{
+    "first":{"oneOf":[{"literal":"signIn"},{"literal":"install"},{"literal":"key"}]},
+    "why":{"oneOf":[{"literal":"never"},{"literal":"ended"}]},
+    "side":{"oneOf":[{"literal":"agents"},{"literal":"engine"}]},
+    "account":{"object":{"id":"string","name":"string","shortName":"string","label?":"string"}},
+    "words":"string"}}"#;
+
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for route in &mut answers.routes {
         if route.route.split_once(' ').is_some_and(|(_, path)| {
@@ -152,6 +159,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Which of a proposal's texts it's about: a name that's taken.)
             add(route.answers.get_mut(&409).ok_or("The exported answer shape has changed")?, &[], "field", r#""string""#)?;
         }
+        if route.route == "POST kuvo/bots" {
+            add(route.answers.get_mut(&201).ok_or("Missing bot reply")?, &[], "needs", NEEDS)?;
+        }
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
@@ -162,6 +172,28 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         // (Every answer that's a queue's state says whether it's held at a limit, #5631.)
         for place in queue_states(answer) {
             queue_limit(answer, place)?;
+            add(answer, place, "needs", NEEDS)?;
+        }
+        if route.route == "POST kuvo/sessions" {
+            add(answer, &[], "needs", NEEDS)?;
+        }
+        if route.route == "GET kuvo/moves/places" {
+            add(answer, &["places", "*"], "needs", NEEDS)?;
+        }
+        if route.route == "GET kuvo/accounts/catalog" {
+            add(answer, &[], "usedElsewhere", r#"{"list":{"object":{"id":"string","side":{"oneOf":[{"literal":"agents"},{"literal":"engine"}]}}}}"#)?;
+        }
+        if route.route == "GET kuvo/models/offered" {
+            let names = r#"{"list":{"object":{"providerID":"string","id":"string","name":"string","side":"string","efforts":{"list":"string"},"aliases":{"list":"string"}}}}"#;
+            let model = r#"{"object":{"providerID":"string","id":"string","variant?":"string"}}"#;
+            add(answer, &[], "signInsRevision", r#""string""#)?;
+            add(answer, &[], "signInsUnchanged", r#""bool""#)?;
+            add_owned(answer, &[], "toSignIn", format!(r#"{{"list":{{"object":{{"needs":{NEEDS},"models":{names}}}}}}}"#))?;
+            add_owned(answer, &[], "startsOn", format!(r#"{{"object":{{"model":{model},"needs":{NEEDS}}}}}"#))?;
+            add(answer, &[], "nobody", r#""bool""#)?;
+        }
+        if route.route == "GET kuvo/sessions/models" {
+            add(answer, &["sessions", "*"], "needs", NEEDS)?;
         }
         if matches!(
             route.route.as_str(),

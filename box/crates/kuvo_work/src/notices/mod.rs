@@ -175,6 +175,28 @@ impl Notices {
     /// resident received the notice. Never extend its visibility on replay.
     pub fn keep_at(
         &self,
+        notice: Notice,
+        by_agent: bool,
+        at: i64,
+        unless: impl FnOnce(&[Told]) -> Option<String>,
+    ) -> Option<Result<Told, String>> {
+        self.keep_as(new_id(), notice, by_agent, at, unless)
+    }
+
+    /// The same notice ID across a crash between saving the notice and
+    /// marking the queue. No extra field travels with a bell entry.
+    pub(crate) fn sign_in_wait(&self, notice: Notice, session: &str, since: u64) -> bool {
+        use sha2::{Digest, Sha256};
+        let key = Sha256::digest(format!("sign-in/{session}/{since}"));
+        let id = format!("ntc_{}", kuvo_wire::keys::encode(&key[..12]));
+        self.keep_as(id.clone(), notice, false, now(), |rows| {
+            rows.iter().any(|row| row.id == id).then(String::new)
+        }).is_some()
+    }
+
+    fn keep_as(
+        &self,
+        id: String,
         mut notice: Notice,
         by_agent: bool,
         at: i64,
@@ -184,7 +206,7 @@ impl Notices {
         notice.mark_destination();
         notice.mark_analytics_kind();
         let entry = Told {
-            id: new_id(),
+            id,
             at: at.min(now),
             notice: words::short_notice(notice),
             by: by_agent.then(|| "agent".to_owned()),

@@ -40,6 +40,17 @@ pub(super) fn kind(mail: &Envelope) -> Kind {
     let field = field(mail);
     if field == "workQueue" {
         let said = &mail.0[field];
+        // Immediate file reads share this envelope with unrelated calls,
+        // including during handover. Only ever report fixed names.
+        if said["memory"] == true {
+            if said["act"]["action"] == "file" {
+                return Kind(field, Some("fileRequest"));
+            }
+            let value = &said["acted"]["value"];
+            if value["from"].is_u64() && value["data"].is_string() {
+                return Kind(field, Some("fileReply"));
+            }
+        }
         let area = said["act"]["area"].as_str();
         let about = QUEUE.into_iter().find(|name| said.get(name).is_some())
             .or_else(|| AREAS.into_iter().find(|known| Some(*known) == area));
@@ -156,6 +167,15 @@ impl Traffic {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn queue_files_are_distinct_from_other_immediate_calls() {
+        let name = |said| kind(&crate::parts::memory_work_queue_mails(said, 42).unwrap()[0]).to_string();
+        assert_eq!(name(json!({"act":{"action":"file","name":"private"}})), "workQueue.fileRequest");
+        assert_eq!(name(json!({"acted":{"value":{"from":0,"data":"private"}}})), "workQueue.fileReply");
+        assert_eq!(name(json!({"act":{"action":"private"}})), "workQueue");
+        assert_eq!(name(json!({"acted":{"value":{"from":0}}})), "workQueue");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn only_busy_minutes_report_counts_without_peer_fields() {

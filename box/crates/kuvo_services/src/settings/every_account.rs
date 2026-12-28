@@ -244,18 +244,28 @@ pub(super) async fn change(ctx: &Context, at: &Told, change: Change) -> Result<V
         return here(ctx, &change, &computer_title(ctx).await, true).await;
     }
     let answer = ask(ctx, at, "accounts", &change.does, serde_json::to_value(&change).unwrap_or_default()).await?;
-    // It tells its accounts anew: the page this answers with has them, where that's soon.
+    // An unrelated update can arrive first. A successful rename promises the new
+    // name on the very next read. Other actions still refresh on a best-effort basis.
     let peers = &ctx.settings.peers;
-    let mut changes = peers.clone();
-    let differs = async {
+    let mut changes = peers.watch();
+    let rename = change.does == "rename";
+    let settled = async {
         loop {
             let now = peers.view().accounts(peers.now());
-            if now.iter().find(|each| each.origin.computer.id == at.origin.computer.id).is_none_or(|each| each.accounts != at.accounts) || changes.changed().await.is_err() {
-                return;
-            }
+            let current = now.iter().find(|each| each.origin.computer.id == at.origin.computer.id);
+            let ready = if rename {
+                current.is_some_and(|each| standing(each, None) == Standing::Answers
+                    && each.accounts.as_deref().is_some_and(|accounts| change.renamed(accounts)))
+            } else {
+                current.is_none_or(|each| each.accounts != at.accounts)
+            };
+            if ready { return true; }
+            if changes.changed().await.is_err() { return false; }
         }
     };
-    let _ = tokio::time::timeout(SETTLES, differs).await;
+    if !tokio::time::timeout(SETTLES, settled).await.unwrap_or(false) && rename {
+        return Err(refused(StatusCode::GATEWAY_TIMEOUT, "Couldn’t confirm the new name. Check Accounts again."));
+    }
     Ok(answer)
 }
 
@@ -288,6 +298,14 @@ fn offers(row: &Value, does: &str, here: bool) -> bool {
 }
 
 impl Change {
+    fn renamed(&self, accounts: &kuvo_peers::lists::accounts::Accounts) -> bool {
+        let Some(label) = self.label.as_deref() else { return false };
+        accounts.rows.iter().chain(&accounts.apart).any(|row| {
+            row["id"] == self.account.as_str() && row["side"].as_str().unwrap_or("agents") == self.side
+                && !model_settings::unchecked(row) && row["metadata"]["accountLabel"] == label
+        })
+    }
+
     fn known(&self) -> Result<(), Refusal> {
         match self.does.as_str() {
             "install" if !self.service.is_empty() => Ok(()),
@@ -419,6 +437,22 @@ impl ArchiveHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_checked_name_of_this_account_confirms_a_rename() {
+        let change = Change { does: "rename".into(), account: "second".into(), side: "agents".into(), label: Some("Work".into()), ..Change::default() };
+        let mut accounts = kuvo_peers::lists::accounts::Accounts::default();
+        accounts.rows = vec![
+            json!({"id":"second", "metadata":{"accountLabel":"Old"}}),
+            json!({"id":"first", "metadata":{"accountLabel":"Work"}}),
+            json!({"id":"second", "side":"engine", "metadata":{"accountLabel":"Work"}}),
+        ];
+        assert!(!change.renamed(&accounts));
+        accounts.rows[0]["metadata"] = json!({"unchecked":true, "accountLabel":"Work"});
+        assert!(!change.renamed(&accounts));
+        accounts.rows[0]["metadata"]["unchecked"] = json!(false);
+        assert!(change.renamed(&accounts));
+    }
 
     #[tokio::test]
     async fn only_a_confirmed_absence_can_complete_a_sign_out_without_acting() {

@@ -510,8 +510,10 @@ async fn create_as(
             .or(own_model)
     };
     // (None named: the one this computer starts on, as its picker shows it.)
+    let waits = person && flag("waits") && remote.is_none() && local.is_none() && group_chat.is_none();
     let model = match model {
         Some(model) if model["providerID"] != "auto" => Some(model),
+        _ if waits => None,
         _ => starting_model(engine).await,
     };
     if let Some(model) = &model {
@@ -521,11 +523,16 @@ async fn create_as(
             return Err(bad("Choose a model by its provider and id."));
         }
     }
-    if model.as_ref().and_then(|model| model["providerID"].as_str()).is_none() {
+    if !waits && model.as_ref().and_then(|model| model["providerID"].as_str()).is_none() {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "Choose a model to start a session.",
         ));
+    }
+    if !person && let Some(model) = &model && let Some(need) = engine.model_needs(model).await {
+        let name = need["account"]["name"].as_str().unwrap_or("this account");
+        return Err(Refusal::new(StatusCode::CONFLICT,
+            format!("Sign in to {name} on this computer first, or choose another model.")));
     }
     let agents = engine.agent_sessions.get().cloned().ok_or_else(|| {
         Refusal::new(
@@ -658,6 +665,8 @@ async fn create_as(
     }
     if let Some(model) = &model {
         body["model"] = model.clone();
+    } else if waits {
+        body["metadata"]["kuvo"]["waitsForModel"] = true.into();
     }
     // A side chat is made only while its conversation stays here: not while it's being moved
     // (it would be left behind) or deleted (it would be left without it).
@@ -691,6 +700,7 @@ async fn create_as(
         }
     };
     let id = made["id"].as_str().expect("checked session id");
+    if waits && model.is_none() { engine.wait_for_model(id, None); }
     if let Some(steps) = steps {
         steps.made(id);
     }
@@ -710,6 +720,9 @@ async fn create_as(
     }
     let mut answer =
         json!({ "session": id, "title": title, "folder": folder, "project": project_title });
+    if person && let Some(model) = &model && let Some(need) = engine.needs_here(model, Some(id)).await {
+        answer["needs"] = need;
+    }
     if local.is_some() || remote.is_some() {
         // The tool's reply wording follows its request, but the step names the actual session.
         answer["startedTitle"] = json!(made["title"].as_str().filter(|title| !title.is_empty())

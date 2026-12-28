@@ -336,6 +336,41 @@ impl Fixture {
         }
     }
 
+    /// Advance the watcher's timers while waiting for a real commit or delivery.
+    /// A permanently paused runtime can skip straight to a timeout while SQLite
+    /// is still working on another thread. Bound that work by real elapsed time.
+    async fn recorded(&self, what: &str, count: usize, done: impl Fn(&Value) -> bool) {
+        let mut commits = kuvo_store::work::TOLD.changes(&self.home.path().join("run"));
+        let mut sent = self.agent.told.subscribe();
+        let saved = async {
+            while !done(&self.kept()) {
+                commits.changed().await.unwrap();
+            }
+            while self.told().len() < count {
+                sent.changed().await.unwrap();
+            }
+        };
+        tokio::pin!(saved);
+        let began = std::time::Instant::now();
+        while tokio::time::timeout(Duration::from_millis(25), &mut saved).await.is_err() {
+            assert!(began.elapsed() < Duration::from_secs(60), "never recorded {what}: {:#?}\n{}", self.told(), self.kept());
+            later(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// After the exact turn and its deliveries, keep the full duplicate
+    /// observation window on the watcher's clock.
+    async fn finished_turn(&self, count: usize) {
+        let end = self.agent.rows.lock().unwrap().last().unwrap()["id"].clone();
+        self.recorded("end of turn", count, |kept| kept["through"]["id"] == end && kept["open"].is_null()).await;
+        let mut sent = self.agent.told.subscribe();
+        tokio::time::pause();
+        let duplicate = tokio::time::timeout(SETTLED, sent.changed()).await;
+        tokio::time::resume();
+        assert!(duplicate.is_err(), "another delivery: {:?}", self.told());
+        assert_eq!(self.told().len(), count, "{:?}", self.told());
+    }
+
     /// Waits for its finish to be kept until something it left running ends.
     async fn holds(&self) {
         let held = async {
@@ -651,11 +686,11 @@ async fn a_server_left_up_past_its_limit_ends_the_request_without_a_word() {
     let mut server = command();
     server["commands"][0]["started"] = rows[1]["time"]["created"].clone();
     let fixture = started_with(Agent::new(rows, Some(server)), its).await;
-    tokio::time::sleep(SETTLED).await;
+    fixture.recorded("answer to msg_1", 0, |kept| kept["request"] == "msg_1" && kept["open"].is_null()).await;
     assert!(fixture.kept()["open"].is_null(), "{:#}", fixture.kept());
     fixture.agent.begin(user("What's this server?"), "word-three");
     fixture.agent.end(None);
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    fixture.finished_turn(0).await;
     assert_eq!(fixture.told(), Vec::<String>::new());
 }
 
@@ -726,7 +761,7 @@ async fn a_request_is_over_by_the_time_though_nothing_says_so() {
         // (Before what's open is looked at after a start.)
         fixture.agent.begin(user("Just between us?"), "word-three");
         fixture.agent.end(None);
-        tokio::time::sleep(SETTLED).await;
+        fixture.finished_turn(expected).await;
         let told = fixture.told();
         assert_eq!(told.len(), expected, "{told:?}");
         assert!(told.iter().all(|line| line.ends_with(":\nword-two")), "{told:?}");
@@ -900,10 +935,11 @@ async fn a_turn_after_a_finished_request_is_told_unless_the_person_began_it() {
         let fixture = fresh(Agent::new(Vec::new(), None)).await;
         fixture.agent.begin(from_lead("Build it"), "word-one");
         fixture.agent.end(None);
-        fixture.hears(1).await;
+        fixture.finished_turn(1).await;
         fixture.agent.begin(row, "word-two");
         fixture.agent.end(None);
-        tokio::time::sleep(SETTLED).await;
+        fixture.finished_turn(1 + usize::from(begin != "the person")).await;
+        assert_eq!(fixture.told().iter().filter(|line| line.contains("word-one")).count(), 1);
         let count = fixture.told().iter().filter(|line| line.contains("word-two")).count();
         if count != usize::from(begin != "the person") {
             wrong.push(format!("begun by {begin}: told {count} times"));

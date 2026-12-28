@@ -365,6 +365,12 @@ impl Program {
         api_key_identity(&saved)
     }
 
+    /// A new login or token gets one new try. A status timestamp alone does not.
+    pub async fn login_mark(&self) -> Option<String> {
+        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        oauth(&saved).map(|login| fingerprint(&login.token)).or_else(|| api_key_identity(&saved))
+    }
+
     /// The member identity stays stable through token renewals.
     pub async fn identity(&self) -> Option<String> {
         let saved = self.auth.read(self.codex_home()?, read_auth).await?;

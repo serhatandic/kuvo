@@ -5,6 +5,7 @@
 use kuvo_box::transport::Request;
 use serde_json::{Value, json};
 
+use super::sign_in_waits::Agent;
 use super::{StandIn, State};
 
 /// This box's side of the trips.
@@ -21,6 +22,12 @@ pub(super) struct Trips {
     ended: Vec<(String, Value)>,
     /// Why its places can't take a project now, by key.
     refuses: Vec<(String, String)>,
+    /// The agents that aren't signed in at its places, by key: until they are.
+    needs: Vec<(String, Agent)>,
+    /// The chosen computer takes a while to say whether it can take a trip.
+    checks: bool,
+    /// What the next trip asked for is refused with.
+    refusal: Option<Value>,
     /// What came home, by its session (`landing` of the opened page).
     landings: Vec<(String, Value)>,
     /// What was asked of moves, in order: `{route, body}`.
@@ -55,6 +62,27 @@ impl StandIn {
     pub fn trip_refused(&self, key: &str, why: &str) {
         if let Some(trips) = &mut self.state().trips {
             trips.refuses.push((key.into(), why.into()));
+        }
+    }
+
+    /// A trip to computer `key` needs `agent` signed in there first.
+    pub fn trip_needs(&self, key: &str, agent: Agent) {
+        if let Some(trips) = &mut self.state().trips {
+            trips.needs.push((key.into(), agent));
+        }
+    }
+
+    /// From now on a trip starts by asking the computer it goes to, until `trip_says` otherwise.
+    pub fn trip_checks(&self, checks: bool) {
+        if let Some(trips) = &mut self.state().trips {
+            trips.checks = checks;
+        }
+    }
+
+    /// The next trip asked for is refused at once, with what's said (`message`, `reason`, `field`).
+    pub fn trip_refuses_next(&self, refusal: Value) {
+        if let Some(trips) = &mut self.state().trips {
+            trips.refusal = Some(refusal);
         }
     }
 
@@ -133,7 +161,8 @@ impl Trips {
     }
 }
 
-/// Undo takes a landing out, Put Back lands it again, Try Again combines it again.
+/// Undo takes a landing out, Put Back lands it again, Try Again combines it again, Use a Separate
+/// Folder lands it beside where its own folder was.
 fn act(trips: &mut Trips, id: &str, body: &Value) -> (u16, Value) {
     let action = text(body, "action");
     trips.asked.push(json!({ "route": format!("kuvo/landings/{id}/action"), "body": body }));
@@ -142,6 +171,7 @@ fn act(trips: &mut Trips, id: &str, body: &Value) -> (u16, Value) {
         "undo" => json!({ "stays": null, "state": "undone", "title": null, "words": "Taken out of Website again.", "actions": [{ "id": "putBack", "label": "Put Back" }] }),
         "putBack" => json!({ "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website.", "actions": [{ "id": "undo", "label": "Undo" }] }),
         "retry" => json!({ "state": "combining", "title": "You both changed 2 files", "words": "Claude Code is combining them.", "why": null, "actions": [] }),
+        "separateFolder" => json!({ "state": "landed", "title": "Back on This Mac", "words": "Website is in a folder of its own now, Website 2.", "why": null, "actions": [] }),
         _ => return (400, json!({ "message": "There’s no such action." })),
     };
     for (key, value) in said.as_object().into_iter().flatten() {
@@ -197,6 +227,8 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
     let ours = state.sessions.get(&session).is_some_and(|facts| facts["kind"] == "project");
     let mut others: Vec<(String, String)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.state().name())).collect();
     others.sort();
+    // (Signed in there since: nothing is needed any more.)
+    let needs: Vec<(String, Value)> = state.trips.as_ref()?.needs.iter().filter(|(key, agent)| state.peers.get(key).is_none_or(|peer| !peer.state().is_in(agent))).map(|(key, agent)| (key.clone(), agent.needs(false))).collect();
     let trips = state.trips.as_mut()?;
     let ended = |trips: &Trips, id: &str| trips.ended.iter().find(|(each, _)| each == id).map(|(_, said)| said.clone());
     Some(match (request.method.as_str(), route.as_str()) {
@@ -207,6 +239,9 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
                 None => others.iter().map(|(key, name)| place(key, name, false)).collect(),
             };
             for place in &mut places {
+                if let Some((_, needs)) = needs.iter().find(|(key, _)| place["key"] == json!(key)) {
+                    place["needs"] = needs.clone();
+                }
                 if let Some((_, why)) = trips.refuses.iter().find(|(key, _)| place["key"] == json!(key)) {
                     *place = json!({ "key": place["key"], "name": place["name"], "kind": "machine", "ok": false, "why": why });
                 }
@@ -219,18 +254,25 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
         }
         ("POST", "kuvo/moves") if ours => {
             trips.asked.push(json!({ "route": route, "body": body }));
+            if let Some(refusal) = trips.refusal.take() {
+                return Some((409, refusal));
+            }
+            if body["env"] == json!(true) && body["envFiles"] != trips.project["env"]["files"] {
+                return Some((409, json!({ "message": "The settings files changed.", "reason": "settings" })));
+            }
             let to = text(&body, "to");
             let place = match &trips.home {
                 Some((_, home)) => home.state().name(),
                 None => others.iter().find(|(key, _)| *key == to).map(|(_, name)| name.clone()).unwrap_or_default(),
             };
+            let checks = trips.checks;
             let with = body["with"].as_array().cloned().unwrap_or_default();
             let trip = format!("trp_{}", trips.asked.len());
             trips.moves = std::iter::once(json!(session)).chain(with).map(|thing| json!({
                 "id": format!("mov_{}_{}", trips.asked.len(), thing.as_str().unwrap_or_default()), "kind": "chat", "thing": thing, "name": "A session", "from": trips.key, "to": to, "place": place, "role": "from",
-                "stage": "copying", "sessions": [thing], "trip": trip, "phase": "copying", "keepOpen": true, "going": if trips.home.is_some() { "home" } else { "away" },
-                "title": if trips.home.is_some() { json!(null) } else { json!("Keep this Mac open") }, "percent": 0,
-                "progress": if trips.home.is_some() { "Website is coming home…".to_owned() } else { format!("Website is going to {place}…") },
+                "stage": "copying", "sessions": [thing], "trip": trip, "phase": if checks { "checking" } else { "copying" }, "keepOpen": true, "going": if trips.home.is_some() { "home" } else { "away" },
+                "title": if checks || trips.home.is_some() { json!(null) } else { json!("Keep this Mac open") }, "percent": 0,
+                "progress": if checks { format!("Checking {place}…") } else if trips.home.is_some() { "Website is coming home…".to_owned() } else { format!("Website is going to {place}…") },
             })).collect();
             (202, json!({ "move": trips.moves[0] }))
         }

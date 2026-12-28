@@ -2,9 +2,11 @@
 
 mod cache;
 mod early;
+pub(crate) mod elsewhere;
 mod place;
 mod plan;
 mod sign_in_files;
+pub mod signed;
 pub(crate) mod order;
 #[cfg(test)]
 mod picker_catalog;
@@ -460,14 +462,14 @@ impl Catalog {
         }
         let fallback = self.fallback.as_ref()?;
         if let Some(fallback) = fallback
-            && self.runnable(fallback).is_some()
+            && self.runnable(fallback).is_some_and(|listed| !listed.free())
         {
             return Some(Some(fallback.clone()));
         }
         Some(
             offered
                 .iter()
-                .find(|model| !model.retiring() && model.hidden != Some(true))
+                .find(|model| !model.free() && !model.retiring() && model.hidden != Some(true))
                 .map(|model| ModelRef {
                     variant: None,
                     ..model.identity.clone()
@@ -858,10 +860,9 @@ impl Engine {
 
     /// A confirmed sign-in from OpenCode's saved provider catalog. Never starts the
     /// engine or reads app integrations as though they were model providers.
-    pub async fn has_signed_in_provider(&self) -> bool {
+    pub async fn checked_provider_sign_in(&self) -> Option<bool> {
         let home = self.home.clone();
-        tokio::task::spawn_blocking(move || kept::has_provider_sign_in(&home))
-            .await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || kept::checked_provider_sign_in(&home)).await.ok()?
     }
 
     /// What a lead may start sessions on here (list_models): the engine's only while it runs.
@@ -1071,6 +1072,7 @@ async fn offer(
     } else {
         None
     };
+    let preferred = [configured.clone(), chosen.as_ref().and_then(last_used)];
     let configured = configured.and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
     let last = wanted.is_none() && configured.is_none();
     let last = chosen.as_ref().filter(|_| last).and_then(last_used).and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
@@ -1123,6 +1125,9 @@ async fn offer(
                 json!({"label": "Choose a Model", "refusal": "Choose a model to send it."});
         }
         answer["starting"] = json!(starting);
+    }
+    if query("signIns").as_deref() == Some("1") {
+        engine.offer_sign_ins(&mut answer, &preferred, query("signInsRevision").as_deref()).await;
     }
     if defaults || place.is_some() {
         answer["scoped"] = json!(true);
@@ -1515,6 +1520,9 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
         let Ok(catalog) = source.catalog(false).await else {
             return Some(None);
         };
+        if matches!(source.sign_in(&model.provider, false).await, Ok(Some(signed::Reading::Checking(_)))) {
+            return Some(None);
+        }
         let known = |names: &Names| catalog.readiness(&model, names.get(&model));
         let mut answer = named(engine, Some(&model), known).await;
         if model.variant.is_none()
@@ -1527,7 +1535,18 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
     }
     let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
     let lease = engine.opencode(Demand::Passive).await;
-    Some(readiness(engine, lease.as_ref(), &session).await)
+    let answer = readiness(engine, lease.as_ref(), &session).await;
+    if answer.is_none() && lease.is_none()
+        && let Some(need) = engine.model_needs(&json!(model)).await
+    {
+        let name = need["account"]["name"].as_str()?;
+        return Some(Some(json!({
+            "model":model, "runs":false, "missing":need["first"], "account":need["account"],
+            "refusal":format!("{} needs a sign-in to {name}: sign in, or choose another model.", model.id),
+            "action":action("signIn", "Sign In", format!("Sign in to {name}")), "needs":need,
+        })));
+    }
+    Some(answer)
 }
 
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) {
@@ -1557,20 +1576,35 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let rows = futures_util::future::join_all(ids.into_iter().map(|id| {
                 let engine = &engine;
                 async move {
-                    agent_readiness(engine, &id)
-                        .await
-                        .flatten()
-                        .map(|mut answer| {
-                            let provider = crate::session_provider::resolve_session_provider(
-                                answer["model"]["providerID"].as_str().or(answer["plan"]["provider"].as_str()).or(answer["account"]["id"].as_str()),
-                                answer["model"]["id"].as_str(),
-                                answer["account"]["name"].as_str(),
-                            );
-                            if answer["provider"].is_null() {
-                                if let Some(provider) = provider { answer["provider"] = json!(provider); }
-                            }
-                            (id, answer)
-                        })
+                    let mut answer = agent_readiness(engine, &id).await.flatten()?;
+                    if let Some(need) = engine.sign_in_words(&id, &answer["model"]).await {
+                        if answer["runs"] == true {
+                            let name = need["account"]["name"].as_str().unwrap_or_default();
+                            answer["runs"] = false.into();
+                            answer["missing"] = need["first"].clone();
+                            answer["refusal"] = format!("Sign in to {name} again to go on.").into();
+                            answer["action"] = action("signIn", "Sign In Again", format!("Sign in to {name}"));
+                            answer["account"] = need["account"].clone();
+                        }
+                        answer["needs"] = need;
+                        if answer["name"].is_null()
+                            && let Ok(model) = serde_json::from_value::<ModelRef>(answer["model"].clone())
+                            && let Some(name) = Names::kept(&engine.home).await.get(&model).map(str::to_owned).or_else(|| engine.name_elsewhere(&model))
+                        {
+                            answer["name"] = name.into();
+                        }
+                    }
+                    let provider = crate::session_provider::resolve_session_provider(
+                        answer["model"]["providerID"].as_str().or(answer["plan"]["provider"].as_str()).or(answer["account"]["id"].as_str()),
+                        answer["model"]["id"].as_str(),
+                        answer["account"]["name"].as_str(),
+                    );
+                    if answer["provider"].is_null()
+                        && let Some(provider) = provider
+                    {
+                        answer["provider"] = json!(provider);
+                    }
+                    Some((id, answer))
                 }
             }))
             .await;

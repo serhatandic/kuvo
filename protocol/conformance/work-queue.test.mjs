@@ -1910,31 +1910,38 @@ test("an attachment opens after the main changes, and goes from every computer w
   const { id } = added.json.item, folder = box => path.join(queueRoot(box), "files", id), route = `${items}/${id}/files/spec.txt`;
   await until(() => readSetup(path.join(lab.home, "run", "link.json")).leadership?.[setup.epoch],
     "Lab did not receive the current leadership certificate.", 20000, 100);
+  const said = { Studio: [], Lab: [] };
+  for (const [name, run] of [["Studio", primary], ["Lab", labProcess]]) createInterface({ input: run.child.stderr }).on("line", line => {
+    const [, kind, bytes] = line.match(/^relay-frame workQueue\.(fileRequest|fileReply) (\d+)/) ?? [];
+    if (bytes) said[name].push([kind, Number(bytes)]);
+  });
   assert.equal((await main("POST", "kuvo/setup/handover", { primary: labKey, epoch: setup.epoch }, { "x-kuvo-from": "mac" }, 30000)).status, 202);
   await until(() => savedState(queueRoot(lab), "main")?.ready === true, "Lab did not take over the Work Queue.", 60000, 100);
   await until(() => ownRows(studio).length === 0 && copyRows(studio).some(row => row.id === id),
     "Studio did not make its queue a copy of Lab's.", 60000, 100);
   assert.equal(existsSync(folder(lab)), false, "a file goes at once as the main changes");
-  // (A request for a file and its answer have no name of their own among what's said of the queue.)
-  const said = { Studio: [], Lab: [] };
-  for (const [name, run] of [["Studio", primary], ["Lab", labProcess]]) createInterface({ input: run.child.stderr }).on("line", line => {
-    const [, kind, bytes] = line.match(/^relay-frame workQueue(\.\S+)? (\d+)/) ?? [];
-    if (bytes) said[name].push([kind ?? "file", Number(bytes)]);
-  });
+  assert.deepEqual(said, { Studio: [], Lab: [] });
   const opened = await member("GET", route, undefined, app);
   assert.equal(opened.status, 200, opened.text);
   assert.equal(opened.text, text);
+  // The HTTP answer and the two stderr pipes arrive independently.
+  await until(() => said.Lab.length && said.Studio.length, () => JSON.stringify(said));
   t.diagnostic(`Opening ${text.length} bytes that are on Studio: ${JSON.stringify(said)}`);
-  const acts = name => said[name].filter(([kind]) => kind === "file");
-  assert.deepEqual([acts("Lab").length, acts("Studio").length], [1, 1], JSON.stringify(said));
-  assert.ok(acts("Lab")[0][1] < 400, JSON.stringify(said));
+  const once = () => {
+    assert.deepEqual(said.Lab.map(([kind]) => kind), ["fileRequest"], JSON.stringify(said));
+    assert.deepEqual(said.Studio.map(([kind]) => kind), ["fileReply"], JSON.stringify(said));
+  };
+  once();
+  assert.ok(said.Lab[0][1] < 400, JSON.stringify(said));
+  assert.ok(said.Studio[0][1] < 400, JSON.stringify(said));
   // The main has it now: it isn't sent again, and opens with Studio off.
   assert.equal((await member("GET", route, undefined, app)).text, text);
-  assert.equal(acts("Lab").length, 1);
+  once();
   const other = await main("POST", items, { operation: "attached-later", title: "Another",
     files: [{ name: "note.txt", uri: "data:text/plain;base64,TGF0ZXI=" }] }, app);
   assert.equal(other.status, 200, other.text);
   await primary.stop();
+  once();
   assert.equal((await member("GET", route, undefined, app)).text, text);
   // A file isn't said to be gone while a computer that may have it is off. (Lab's own is lost here.)
   rmSync(path.join(queueRoot(lab), "files", other.json.item.id), { recursive: true });

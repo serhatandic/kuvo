@@ -837,16 +837,17 @@ impl AgentSessionSource for Inventory {
 
     fn create(&self, new: NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async move {
-            let _model = new.model["id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or_else(no_model)?;
-            let provider = new.model["providerID"].as_str().ok_or_else(no_model)?;
-            let agents = self.agents.as_ref().ok_or_else(no_model)?;
-            if !Provider::of_model(provider)
-                .is_some_and(|provider| agents.roster().find(&provider).is_some())
-            {
-                return Err(no_model());
+            let waiting = new.model.is_null()
+                && new.metadata.get("kuvo").is_some_and(|kuvo| kuvo["waitsForModel"] == true);
+            if !waiting {
+                let provider = new.model["providerID"].as_str().ok_or_else(no_model)?;
+                let agents = self.agents.as_ref().ok_or_else(no_model)?;
+                if new.model["id"].as_str().is_none_or(str::is_empty)
+                    || !Provider::of_model(provider)
+                        .is_some_and(|provider| agents.roster().find(&provider).is_some())
+                {
+                    return Err(no_model());
+                }
             }
             let NewAgentSession {
                 id,

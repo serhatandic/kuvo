@@ -1801,6 +1801,9 @@ impl kuvo_engine::ProjectPlaces for Placements {
     fn trips(&self) -> &dyn kuvo_engine::ProjectTrips {
         self
     }
+    fn transfer_ready(&self) -> bool {
+        self.linked()
+    }
     fn place(&self, project: &Value) -> Result<kuvo_engine::Placed, kuvo_server::Refusal> {
         use http::StatusCode;
         let refusal = |status: StatusCode, why: &str| kuvo_server::Refusal::new(status, why.to_owned());

@@ -203,6 +203,10 @@ impl Agent for Acp {
 
     /// A process started on another sign-in starts again at its next turn: `credential` is in
     /// its launch key.
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { self.flavour().credential() })
+    }
+
     fn sign_in_files(&self) -> Vec<PathBuf> {
         self.flavour().sign_in_files()
     }

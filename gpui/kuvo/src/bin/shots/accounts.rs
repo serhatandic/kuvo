@@ -26,12 +26,10 @@ const fn shot(state: &'static str) -> Shot {
 /// "Add Account…", and in "signed-out" the first account's "Sign In…" and the second's "…".
 const ADD: (f32, f32) = (1093., 92.);
 const SIGN_IN: (f32, f32) = (1082., 231.);
-/// What's in the first's menu.
-const CODEX_ITEM: (f32, f32) = (911., 160.);
-const GROK_BUILD_ITEM: (f32, f32) = (923., 287.);
+/// What's in the first's menu: which computer it's for.
+const ON_DEVBOX: (f32, f32) = (923., 160.);
 /// In "menu" the second account's "…", and what's in its menu.
 const MENU: (f32, f32) = (1107., 252.);
-const SIGN_IN_ON_DEVBOX: (f32, f32) = (933., 316.);
 const RENAME: (f32, f32) = (941., 385.);
 const SIGN_OUT: (f32, f32) = (942., 424.);
 
@@ -65,12 +63,9 @@ const SHOTS: &[Shot] = &[
     Shot { presses: &[ADD], ..shot("add-first") },
     Shot { presses: &[SIGN_IN], ..shot("sign-in") },
     Shot { presses: &[MENU], ..shot("menu") },
-    Shot { presses: &[MENU, SIGN_IN_ON_DEVBOX], ..shot("menu-sign-in") },
     Shot { presses: &[MENU, RENAME], ..shot("menu-rename") },
     Shot { presses: &[MENU, SIGN_OUT], ..shot("menu-sign-out") },
-    Shot { presses: &[ADD, CODEX_ITEM], ..shot("add-where") },
-    Shot { presses: &[ADD, GROK_BUILD_ITEM], ..shot("add-installs") },
-    shot("installing"),
+    Shot { presses: &[ADD, ON_DEVBOX], ..shot("add-there") },
 ];
 
 const SAM: Own = Own { agent: "claude-code", label: None, who: "sam@example.com", plan: Some("Max"), ended: false };
@@ -127,14 +122,14 @@ fn computers(state: &str) -> StandIn {
         });
     }
     match state {
-        "signed-out" | "signed-out-narrow" | "away-signed-out" | "needs-elsewhere" | "add" | "add-where" | "add-installs" | "installing" | "sign-in" => {
+        "signed-out" | "signed-out-narrow" | "away-signed-out" | "needs-elsewhere" | "add" | "add-there" | "sign-in" => {
             mac.settings(|settings| {
                 settings.accounts_are(&[SAM, WORK, CODEX], &["antigravity", "opencode-agent"]);
                 settings.provider_key("openrouter", "Team key");
             });
             devbox.settings(|settings| settings.accounts_are(&[Own { ended: true, ..SAM }, CODEX], &["opencode-agent"]));
         }
-        "menu" | "menu-sign-in" | "menu-rename" | "menu-sign-out" => mac.settings(|settings| {
+        "menu" | "menu-rename" | "menu-sign-out" => mac.settings(|settings| {
             settings.accounts_are(&[SAM, WORK, CODEX], &["antigravity", "opencode-agent"]);
             settings.provider_key("openrouter", "Team key");
         }),
@@ -185,7 +180,7 @@ fn computers(state: &str) -> StandIn {
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     for Shot { state, size, presses } in SHOTS {
         let place = if *state == "needs-elsewhere" { "yours/general" } else { "yours/accounts" };
-        take(cx, only, out, &Page { slug: format!("every-accounts-{state}"), size: *size, presses, place, reading: *state == "reading", told: (*state == "installing").then_some(|settings, cx| settings.draw_busy("add-account", "Installing Grok Build…", cx)) }, &|_| computers(state))?;
+        take(cx, only, out, &Page { slug: format!("every-accounts-{state}"), size: *size, presses, place, reading: *state == "reading", told: None }, &|_| computers(state))?;
     }
     Ok(())
 }

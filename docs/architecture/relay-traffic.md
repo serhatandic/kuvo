@@ -718,6 +718,38 @@ Separate requests in the same fixture measure the following exposures.
   has no large repository or attachments. Their declarations catch large
   answers without truncating an older reader's data.
 
+### Sign-in choices
+
+Only a picker requesting `signIns=1` gets `toSignIn`. Two copies of a full 2,000-model catalog
+produce one 238,194-byte JSON array (the newest names only), measured after encoding the route
+reply in `only_the_newest_names_are_sent_once_for_a_full_catalog`. The containing key adds 12
+bytes. A caller with the list returns the opaque `signInsRevision` in the query. A match sends
+`signInsUnchanged` and the revision while omitting the array. The complete generated JSON
+fixture measures 238,572 bytes on the first read and 390 on the matching read, before transport
+encoding. This uses the existing account and model lists. A saved catalog from beta 105 lacks
+a local receipt time. Its first fingerprint requests confirmation through the existing
+copies request. If that answer is lost, a matching fingerprint after the usual retry
+interval can ask again. The receiver saves the time even for identical names. Later matching
+fingerprints need no request, including after restart.
+
+### Moving to a computer without a sign-in
+
+A move between two computers with `sign-in.waits` adds 19 bytes to the existing
+check. Its reply adds one `needs` when applicable, 174 bytes for the Codex example.
+Neither addition includes history. The test
+`sign_in_costs_one_flag_and_one_answer_even_with_many_side_chats` measures JSON
+before compression with 0 and 2,000 side chats. Earlier computers get neither
+addition. A waiting batch carries `afterSignIn` once in the queue header, 19 JSON bytes with
+either 0 or 2,000 ordered IDs (`carrying_batch_order_costs_one_flag_regardless_of_history`).
+A source refuses a move to an incompatible computer locally. There is no extra round trip
+or traffic while a conversation waits.
+
+For a project, a refused agent check returns the position of the conversation in the
+request. The source resolves that to the selected session without another message.
+`a_refusal_returns_one_position_even_for_thousands_of_conversations` measures 10 extra
+JSON bytes for the first conversation and 13 for the 2,000th side chat. No history
+travels in this check. A successful answer and earlier versions pay nothing for it.
+
 ## Insights with the screen closed
 
 `usage-on-demand.test.mjs` starts two real residents on a private relay with

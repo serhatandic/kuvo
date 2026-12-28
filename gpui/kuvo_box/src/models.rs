@@ -84,10 +84,61 @@ pub struct ModelState {
     /// Its agent picks it (a coding agent's subagent): the chip names it and offers no choice.
     #[serde(default)]
     pub fixed: bool,
+    /// The sign-in it waits for: only once its box has read that account since it started.
+    #[serde(default, deserialize_with = "lenient")]
+    pub needs: Option<Needs>,
 }
 
-/// An action as the box says it; one this client can't read is none, never the whole answer lost.
-pub(crate) fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Action>, D::Error> {
+/// A sign-in a conversation or a model waits for, as its box says it (`sign-in.waits`). Left out,
+/// nothing is missing, or it isn't known.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Needs {
+    /// What Sign In does first: `signIn`, `key`, or `install` (its agent isn't there yet).
+    pub first: String,
+    /// `never` signed in there, or its sign-in has `ended`.
+    pub why: String,
+    pub account: NeedsAccount,
+    pub side: Side,
+    /// The bar's sentence, with `{computer}` where the computer's name goes.
+    pub words: String,
+}
+
+/// The account to sign in to: its `id` is what a sign-in is started with.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeedsAccount {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub short_name: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl Needs {
+    /// Its sentence, for the computer called `name`.
+    pub fn words_on(&self, name: &str) -> String {
+        self.words.replace("{computer}", name)
+    }
+}
+
+/// An agent you use on another computer that isn't signed in here, with its models' names
+/// (`models.offered.toSignIn`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ToSignIn {
+    pub needs: Needs,
+    pub models: Vec<OfferedModel>,
+}
+
+/// What a new conversation starts on here once signed in (`models.offered.startsOn`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StartsOn {
+    pub model: ModelRef,
+    pub needs: Needs,
+}
+
+/// Something as the box says it; one this client can't read is none, never the whole answer lost.
+pub(crate) fn lenient<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
 }
@@ -104,6 +155,7 @@ impl ModelState {
         self.refusal = None;
         self.choose = false;
         self.action = None;
+        self.needs = None;
     }
 }
 
@@ -299,6 +351,78 @@ pub struct Offered {
     pub starting: Option<Option<ModelRef>>,
     #[serde(default, rename = "startChoice")]
     pub start_choice: Option<StartChoice>,
+    /// The agents to sign in to here first, with the models they'd bring.
+    #[serde(default, rename = "toSignIn")]
+    pub to_sign_in: Vec<ToSignIn>,
+    #[serde(default, rename = "startsOn", deserialize_with = "lenient")]
+    pub starts_on: Option<StartsOn>,
+    /// No agent is signed in here, and you use none anywhere.
+    #[serde(default)]
+    pub nobody: bool,
+    /// Names `to_sign_in` as it is now: said back, an unchanged list isn't sent again.
+    #[serde(default, rename = "signInsRevision")]
+    pub sign_ins_revision: Option<String>,
+    #[serde(default, rename = "signInsUnchanged")]
+    pub sign_ins_unchanged: bool,
+    /// Whether those to sign in to were asked for: without that, having none says nothing.
+    #[serde(skip)]
+    pub with_sign_ins: bool,
+}
+
+/// What the models are offered for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OfferedFor<'a> {
+    /// The model picked last on this client.
+    pub wanted: Option<&'a ModelRef>,
+    pub folder: Option<&'a str>,
+    pub session: Option<&'a str>,
+    /// The conversation a side chat is about to start beside.
+    pub side: Option<&'a str>,
+    /// The catalog is read again there.
+    pub refresh: bool,
+    /// Those that wait for a sign-in too, and what a new one starts on without any that run.
+    pub sign_ins: bool,
+}
+
+/// The lists of models to sign in to that a box last sent, each with its revision, by what they
+/// were offered for.
+#[derive(Default)]
+pub(crate) struct SignInLists(std::sync::Mutex<std::collections::VecDeque<(String, String, Vec<ToSignIn>)>>);
+
+impl SignInLists {
+    const MOST: usize = 4;
+
+    fn of(&self, scope: &str) -> Option<(String, Vec<ToSignIn>)> {
+        self.0.lock().unwrap().iter().find(|(of, ..)| of == scope).map(|(_, revision, list)| (revision.clone(), list.clone()))
+    }
+
+    fn keep(&self, scope: String, revision: String, list: Vec<ToSignIn>) {
+        let mut lists = self.0.lock().unwrap();
+        lists.retain(|(of, ..)| *of != scope);
+        lists.push_front((scope, revision, list));
+        lists.truncate(Self::MOST);
+    }
+}
+
+impl Offered {
+    /// Those to sign in to as `before` had them: this answer wasn't asked for them.
+    pub fn keep_sign_ins_of(&mut self, before: &Offered) {
+        if before.with_sign_ins && !self.with_sign_ins {
+            (self.to_sign_in, self.sign_ins_revision, self.with_sign_ins) = (before.to_sign_in.clone(), before.sign_ins_revision.clone(), true);
+        }
+    }
+
+    /// Every model to pick: those that run here, then those that wait for a sign-in first.
+    pub fn pickable(&self) -> impl Iterator<Item = &OfferedModel> {
+        self.models.iter().chain(self.to_sign_in.iter().flat_map(|to| &to.models).filter(|model| !self.models.iter().any(|runs| runs.is(&model.reference()))))
+    }
+
+    /// The sign-in `model` waits for here, where it's one of an agent not signed in.
+    pub fn needs_of(&self, model: &ModelRef) -> Option<&Needs> {
+        let runs = self.models.iter().any(|offered| offered.is(model));
+        self.to_sign_in.iter().filter(|_| !runs).find(|to| to.models.iter().any(|offered| offered.is(model))).map(|to| &to.needs)
+            .or_else(|| self.starts_on.as_ref().filter(|starts| !runs && starts.model.provider_id == model.provider_id && starts.model.id == model.id).map(|starts| &starts.needs))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -466,12 +590,7 @@ impl BoxClient {
 
     /// The box decides which models this conversation can use.
     pub fn offered_models_for_session(&self, wanted: Option<&ModelRef>, folder: Option<&str>, session: Option<&str>) -> Result<Offered> {
-        self.read_offered_models(wanted, folder, session, false)
-    }
-
-    /// Reads the catalog again when a picker opens.
-    pub fn refresh_offered_models(&self, wanted: Option<&ModelRef>, folder: Option<&str>, session: Option<&str>) -> Result<Offered> {
-        self.read_offered_models(wanted, folder, session, true)
+        self.models_offered(OfferedFor { wanted, folder, session, ..Default::default() })
     }
 
     /// Models the box offers for its default and subagent settings.
@@ -484,38 +603,51 @@ impl BoxClient {
         Ok(catalog)
     }
 
-    /// The models a side chat about to start beside `main` can be on, in its folder: the one it
-    /// starts on is that conversation's, as its box says.
-    pub fn offered_models_beside(&self, wanted: Option<&ModelRef>, main: &str, refresh: bool) -> Result<Offered> {
-        self.read_offered_models_as(wanted, None, None, Some(main), refresh)
-    }
-
-    fn read_offered_models(&self, wanted: Option<&ModelRef>, folder: Option<&str>, session: Option<&str>, refresh: bool) -> Result<Offered> {
-        self.read_offered_models_as(wanted, folder, session, None, refresh)
-    }
-
-    fn read_offered_models_as(&self, wanted: Option<&ModelRef>, folder: Option<&str>, session: Option<&str>, side: Option<&str>, refresh: bool) -> Result<Offered> {
+    /// The models offered for `asked`: for a side chat about to start, what it can be on in its
+    /// conversation's folder, starting on that one's model, as its box says.
+    pub fn models_offered(&self, asked: OfferedFor) -> Result<Offered> {
+        let mut scope = Vec::new();
+        if let Some(side) = asked.side {
+            scope.push(format!("side={}", paths::query_value(side)));
+        }
+        if let Some(session) = asked.session {
+            scope.push(format!("session={}", paths::query_value(session)));
+        }
+        if let Some(folder) = asked.folder.filter(|folder| !folder.is_empty()) {
+            scope.push(format!("folder={}", paths::query_value(folder)));
+        }
+        let scope = scope.join("&");
+        let sign_ins = asked.sign_ins && self.advertised(crate::accounts::SIGN_IN_WAITS);
+        let known = sign_ins.then(|| self.sign_in_lists.of(&scope)).flatten();
         let mut query = Vec::new();
-        if refresh {
+        if asked.refresh {
             query.push("refresh=1".to_owned());
         }
-        if let Some(side) = side {
-            query.push(format!("side={}", paths::query_value(side)));
+        if sign_ins {
+            query.push("signIns=1".to_owned());
         }
-        if let Some(session) = session {
-            query.push(format!("session={}", paths::query_value(session)));
+        if let Some((revision, _)) = &known {
+            query.push(format!("signInsRevision={}", paths::query_value(revision)));
         }
-        if let Some(folder) = folder.filter(|folder| !folder.is_empty()) {
-            query.push(format!("folder={}", paths::query_value(folder)));
+        if !scope.is_empty() {
+            query.push(scope.clone());
         }
-        if let Some(wanted) = wanted {
+        if let Some(wanted) = asked.wanted {
             query.push(format!("provider={}&model={}", paths::query_value(&wanted.provider_id), paths::query_value(&wanted.id)));
             if let Some(variant) = &wanted.variant {
                 query.push(format!("variant={}", paths::query_value(variant)));
             }
         }
         let path = if query.is_empty() { "kuvo/models/offered".to_owned() } else { format!("kuvo/models/offered?{}", query.join("&")) };
-        self.offered_answer(&path)
+        let mut offered = self.offered_answer(&path)?;
+        offered.with_sign_ins = sign_ins;
+        if std::mem::take(&mut offered.sign_ins_unchanged) {
+            let Some((_, list)) = known.filter(|(revision, _)| offered.sign_ins_revision.as_ref() == Some(revision)) else { return Err(crate::Error::Unreadable) };
+            offered.to_sign_in = list;
+        } else if let Some(revision) = offered.sign_ins_revision.clone().filter(|_| sign_ins) {
+            self.sign_in_lists.keep(scope, revision, offered.to_sign_in.clone());
+        }
+        Ok(offered)
     }
 
     fn offered_answer(&self, path: &str) -> Result<Offered> {
@@ -593,6 +725,10 @@ impl BoxClient {
         }
         if let Some(computer) = &how.computer {
             body["computer"] = json!(computer);
+        }
+        // (Without its agent signed in there, it starts too: what's sent to it waits.)
+        if self.has_feature(crate::accounts::SIGN_IN_WAITS)? {
+            body["waits"] = json!(true);
         }
         self.value(&Request::post("kuvo/sessions", body))
     }

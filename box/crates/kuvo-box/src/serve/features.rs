@@ -83,6 +83,12 @@ pub(super) fn advertised(
     }
     features.extend_from_slice(kuvo_work::asks::FEATURES);
     features.extend_from_slice(kuvo_work::accounts::FEATURES);
+    // Exercise the two independent move capabilities with a real receiving resident.
+    if cfg!(debug_assertions) && kuvo_peers::moves::project_moves()
+        && std::env::var_os("KUVO_TEST_NO_SIGN_IN_WAITS").is_some()
+    {
+        features.retain(|feature| *feature != "sign-in.waits");
+    }
     features.push("shell.stop");
     features.push("usage.settings");
     if permits_pairing {

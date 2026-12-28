@@ -117,8 +117,10 @@ pub enum Act {
     Analytics(bool),
     Tray(bool),
     ReadTray,
-    SignIn { side: Side, account: String, name: String, sheet_title: String, on: SheetOn },
-    AddAgent { account: String, name: String, sheet_title: String, on: SheetOn },
+    /// An account signed in to again, on another computer where it says so.
+    SignIn { side: Side, account: String, computer: Option<String> },
+    /// Another account on a computer (none: the window's): its plans, over the app.
+    Plans { on: Option<String> },
     /// One of your own settings changed, kept on this device.
     Yours(crate::yours::Change),
     /// The app restarts into the version that's ready (`crate::updates`).
@@ -186,7 +188,6 @@ impl Act {
         matches!(
             self,
             Act::SignIn { .. }
-                | Act::AddAgent { .. }
                 | Act::Change { .. }
                 | Act::Do { .. }
                 | Act::Send { .. }
@@ -200,17 +201,6 @@ impl Act {
                 | Act::Sheet(_)
         )
     }
-}
-
-/// Where a sign-in sheet signs in, and what it says besides its title.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SheetOn {
-    /// Another computer than the one whose page it's on, by its key.
-    pub computer: Option<String>,
-    /// Whom to sign in as.
-    pub note: Option<String>,
-    /// Its agent's mark, by service id.
-    pub mark: Option<String>,
 }
 
 /// Where a change to a row the box describes goes: its section, its id, the revision it was read

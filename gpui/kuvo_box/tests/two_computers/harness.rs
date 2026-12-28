@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use kuvo_box::BoxClient;
-use kuvo_box::boxes::{Boxes, Options, Reach};
+use kuvo_box::boxes::{Boxes, Options, Pairing, Reach};
 use kuvo_box::link::{MemoryKeeper, WebSocketDial};
 use kuvo_box::link::relay::{Dial, Halves, Incoming, Outgoing};
 use kuvo_box::local::{LocalServer, Speaker};
@@ -393,15 +393,24 @@ impl TwoComputers {
         let (watched, process, boxes) = (two.watched.clone(), two.process.clone(), two.boxes.clone());
         let test = std::thread::current().name().unwrap_or("a two-computer test").to_owned();
         std::thread::Builder::new().name(test).spawn(move || watched.watch(&process, &boxes)).expect("a thread to watch the test");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let row = two.boxes.rows().into_iter().find(|row| row.key() == two.b.key);
-            if row.as_ref().is_some_and(|row| row.reach == Reach::Connected) {
-                break;
+        // Mixed versions keep the app's automatic retry path and need no
+        // extra route from the older computer.
+        let mut check_grant = std::env::var_os("KUVO_TEST_BOX_A").is_none()
+            && std::env::var_os("KUVO_TEST_BOX_B").is_none();
+        until("the app on A to reach B over the relay", Duration::from_secs(60), || {
+            let row = two.boxes.rows().into_iter().find(|row| row.key() == two.b.key)?;
+            // A can accept the pairing just before B hears of it. Once B has
+            // the actual grant, check the link once instead of waiting for
+            // the desktop's periodic retry. Never submit another pairing.
+            if check_grant && matches!(row.reach, Reach::NotPaired | Reach::Waiting(_))
+                && two.boxes.pairing() == Pairing::Paired
+            {
+                check_grant = false;
+                two.command("B", "box.paired", json!([]), ANSWERING);
+                let _ = two.boxes.check(&two.b.key);
             }
-            assert!(Instant::now() < deadline, "the app on A never reached B over the relay: {:?}; pairing {:?}", row.map(|row| row.reach), two.boxes.pairing());
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            (row.reach == Reach::Connected).then_some(())
+        });
         two
     }
 

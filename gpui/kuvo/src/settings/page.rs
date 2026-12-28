@@ -24,12 +24,6 @@ use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
 use crate::time;
 
-pub(super) fn opencode_provider_mark(id: &str, selector: String) -> AnyElement {
-    div().debug_selector(move || selector).flex_none().flex()
-        .child(kuvo_ui::icon::Mark::opencode_provider(id)).into_any_element()
-}
-
-
 /// The most room the computers an account is on take in its row's margin.
 const PLACES_WIDTH: gpui::Pixels = px(200.);
 /// From how many letters those, and what's beside its name, may be cut: the whole is under the pointer.
@@ -283,6 +277,7 @@ impl SettingsView {
             Item::End => div().h(space::S10).into_any_element(),
             Item::ProjectReview(card) => card.upgrade().and_then(|card| crate::ask_card::over(&card, cx)).unwrap_or_else(|| div().into_any_element()),
             Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.page(cx))),
+            Item::Plans => div().pt(space::S6).children(self.plans().cloned()).into_any_element(),
             Item::Asking => div().pt(space::S6).child(kuvo_ui::LoadingRows::new("computer-asking", format!("Asking {}", self.computer_name()), kuvo_ui::RowShape::new(px(0.)).one_line().in_card().end(px(28.))).count(3)).into_any_element(),
         };
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
@@ -337,7 +332,9 @@ impl SettingsView {
         let chip = chip.map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().map(|drawn| if long_chip { drawn.shrinks().tooltip(chip) } else { drawn }));
         let troubles: Vec<AnyElement> = troubles.into_iter().enumerate().map(|(ix, trouble)| {
             let id = format!("{key}-trouble-{ix}");
+            let signing_in = self.signing_in(trouble.push.as_ref().and_then(|push| push.act.as_ref()));
             let end = match (trouble.push, trouble.why) {
+                _ if signing_in.is_some() => signing_in,
                 (Some(Push { label, act: Some(act), .. }), _) => Some(Button::new(SharedString::from(format!("{id}-button")), label).size(ButtonSize::Row).primary()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()),
                 (_, Some(why)) => Some(div().pt(px(3.)).text_ui(TypeSize::Small).text_color(c.text_muted).child(why).into_any_element()),
@@ -660,6 +657,9 @@ impl SettingsView {
     fn steps(&mut self, key: &str, steps: Vec<Step>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let buttons: Vec<AnyElement> = steps.into_iter().map(|step| {
+            if let Some(signing_in) = self.signing_in(step.act.as_ref()) {
+                return signing_in;
+            }
             let more=step.label=="…";
             let suffix=if more {"more".to_owned()} else {step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-').to_owned()};
             let id=SharedString::from(format!("{key}-{suffix}"));
@@ -772,14 +772,15 @@ impl SettingsView {
         buttons
             .into_iter()
             .map(|push| {
+                if let Some(signing_in) = self.signing_in(push.act.as_ref()) {
+                    return signing_in;
+                }
                 let id = SharedString::from(format!("{key}-{}", push.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
                 // (A Copy just used says so, with a check, for two seconds; its id stays.)
                 let copied = matches!(&push.act, Some(Act::Copy(text)) if self.copied.as_ref().is_some_and(|(copied, _)| copied == text));
                 let leads = push.leads();
                 let button = if copied { Button::new(id, "Copied").icon(IconName::Check) } else { Button::new(id, push.label).leads(leads) }.size(ButtonSize::Row);
-                let button = if push.removes { button.removal() }
-                    else if matches!(&push.act, Some(Act::AddAgent { .. })) { button.ghost() }
-                    else { button.outlined() };
+                let button = if push.removes { button.removal() } else { button.outlined() };
                 match push.act {
                     Some(act) if key=="vault-recipient" => button.ghost().icon(IconName::Plus).on_click(cx.listener(move |this,_,window,cx|{
                         this.act(act.clone(),cx);
@@ -1408,10 +1409,6 @@ impl Render for SettingsView {
                 cx.notify();
             }), cx)
         });
-        let sign_in = self.sign_in.clone().map(|sheet_view| {
-            let close = sheet_view.clone();
-            sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.close(cx)), cx)
-        });
         // (A click outside one with something typed in it keeps it: only an untouched one goes.)
         let form = self.form().cloned().map(|form| {
             let cancel = form.clone();
@@ -1496,7 +1493,6 @@ impl Render for SettingsView {
                 }))
             })
             .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)).children(picks_foot))
-            .children(sign_in)
             .children(form)
             // (Over the form it's asked from.)
             .children(confirm)

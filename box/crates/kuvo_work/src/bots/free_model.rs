@@ -5,7 +5,7 @@
 use std::{sync::Mutex, time::Duration};
 
 use http::StatusCode;
-use kuvo_protocol::routes::{delete_kuvo_free_model as drop_it, post_kuvo_free_model as want};
+use kuvo_protocol::routes::{get_kuvo_free_model as read, delete_kuvo_free_model as drop_it, post_kuvo_free_model as want};
 use kuvo_server::{Access, Caller, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Registry, RouteReply, Transport};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -35,19 +35,42 @@ enum Stage {
     /// Only ones that may learn are free: it would be this one.
     Learns(String),
     NoneFree,
+    Given(Value),
 }
 
 /// Where the free model asked for is, until Chief has it. A box that starts over has none asked
 /// for: what it was installing goes on, and it's a press away again.
 #[derive(Default)]
 pub(super) struct State {
-    now: Mutex<Option<(Stage, CancellationToken)>>,
+    chief: Choice,
+    // Only the latest request for each open conversation, for at most ten minutes.
+    targets: Mutex<std::collections::BTreeMap<String, (std::time::Instant, std::sync::Arc<Choice>)>>,
     /// Held while OpenCode's install stops for one given up: another asked for waits, or it would
     /// join that install and end with it.
     stopping: tokio::sync::Mutex<()>,
 }
 
 impl State {
+    fn target(&self, session: &str) -> std::sync::Arc<Choice> {
+        let mut all = self.targets.lock().expect("free model requests");
+        all.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
+        let (at, choice) = all.entry(session.to_owned()).or_insert_with(|| (std::time::Instant::now(), Default::default()));
+        *at = std::time::Instant::now();
+        choice.clone()
+    }
+}
+
+impl std::ops::Deref for State {
+    type Target = Choice;
+    fn deref(&self) -> &Choice { &self.chief }
+}
+
+#[derive(Default)]
+pub(super) struct Choice {
+    now: Mutex<Option<(Stage, CancellationToken)>>,
+}
+
+impl Choice {
     fn begin(&self) -> CancellationToken {
         self.end();
         let wanted = CancellationToken::new();
@@ -92,6 +115,7 @@ impl State {
                 "state": "learns", "label": "Use It Anyway", "model": model,
                 "words": format!("Every model that’s free right now may learn from what you send. This would be {model}."),
             }),
+            Some(Stage::Given(model)) => json!({"state":"given", "model":model}),
             Some(Stage::NoneFree) => json!({ "state": "none", "words": "OpenCode has no free model right now." }),
         }
     }
@@ -193,31 +217,77 @@ impl Bots {
 
     /// `chief` as he was when it was asked for: a model picked for him since is kept.
     async fn get_free_model(&self, chief: &BotHere, learns: bool, wanted: &CancellationToken, dispatcher: &Dispatcher) {
+        let model = match self.free_choice(learns, dispatcher, &self.inner.free_model, wanted).await {
+            Ok(model) => model,
+            Err(stage) => {
+                if self.inner.free_model.at(wanted, stage) { self.changed(); }
+                return;
+            }
+        };
+        let at = |stage| { if self.inner.free_model.at(wanted, stage) { self.changed(); } };
+        let on = json!({ "providerID": PROVIDER, "id": model["id"] });
+        let before = chief.described.get("model").unwrap_or(&Value::Null);
+        if !self.choose_model(&chief.session, before, &on, None, Some(model)).await {
+            return at(Some(Stage::Failed("Chief couldn’t switch models. Try again.".into())));
+        }
+        at(None);
+    }
+
+    async fn free_choice(&self, learns: bool, dispatcher: &Dispatcher, state: &Choice, wanted: &CancellationToken) -> Result<Value, Option<Stage>> {
         let at = |stage: Option<Stage>| {
-            if self.inner.free_model.at(wanted, stage) {
+            if state.at(wanted, stage) && std::ptr::eq(state, &self.inner.free_model.chief) {
                 self.changed();
             }
         };
         drop(self.inner.free_model.stopping.lock().await);
         match install(dispatcher).await {
             Installed::There => at(Some(Stage::Asking)),
-            Installed::Cancelled => return at(None),
-            Installed::Not(why) => return at(Some(Stage::Failed(why))),
+            Installed::Cancelled => return Err(None),
+            Installed::Not(why) => return Err(Some(Stage::Failed(why))),
         }
         let engine = self.inner.engine.work_engine();
         let Some(free) = tokio::time::timeout(SAYS_WITHIN, engine.free_models()).await.ok().flatten() else {
-            return at(Some(Stage::Failed("OpenCode didn’t say which models are free. Try again.".into())));
+            return Err(Some(Stage::Failed("OpenCode didn’t say which models are free. Try again.".into())));
         };
-        let Some(model) = pick(free) else { return at(Some(Stage::NoneFree)) };
+        let Some(model) = pick(free) else { return Err(Some(Stage::NoneFree)) };
         if model["learns"] == true && !learns {
-            return at(Some(Stage::Learns(model["name"].as_str().unwrap_or_default().to_owned())));
+            return Err(Some(Stage::Learns(model["name"].as_str().unwrap_or_default().to_owned())));
         }
-        let on = json!({ "providerID": PROVIDER, "id": model["id"] });
-        let before = chief.described.get("model");
-        if let Err(error) = self.put_primary_on(chief, &on, Some(model), |now| super::edit::same_model(now, before)).await {
-            return at(Some(Stage::Failed(format!("Chief couldn’t be put on it: {error}. Try again."))));
+        Ok(model)
+    }
+
+    async fn free_for(&self, id: &str, start: Option<(bool, Dispatcher)>) -> Result<Value, Refusal> {
+        let before = if id == "new" { Value::Null } else {
+            self.inner.engine.work_engine().session_data(id).await
+                .map_err(|_| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn’t here."))?["model"].clone()
+        };
+        let state = self.inner.free_model.target(id);
+        if let Some((learns, dispatcher)) = start {
+            let wanted = state.begin();
+            let (bots, state, id) = (self.clone(), state.clone(), id.to_owned());
+            tokio::spawn(async move {
+                let stage = tokio::select! {
+                    () = wanted.cancelled() => return,
+                    answer = bots.free_choice(learns, &dispatcher, &state, &wanted) => match answer {
+                        Ok(model) => {
+                            let on = json!({"providerID":PROVIDER, "id":model["id"]});
+                            if id == "new" || bots.choose_for_wait(&id, &before, &on).await {
+                                Some(Stage::Given(on))
+                            } else {
+                                Some(Stage::Failed("The conversation changed. Choose the model again.".into()))
+                            }
+                        }
+                        Err(stage) => stage,
+                    }
+                };
+                state.at(&wanted, stage);
+            });
         }
-        at(None);
+        let mut said = state.said();
+        if kuvo_setup::leaving::rented(&self.inner.home) {
+            said["note"] = json!("May not answer from a rented computer");
+        }
+        Ok(said)
     }
 
     /// A model given away noted with the one `fields` have, or none any more.
@@ -231,10 +301,27 @@ impl Bots {
 
 pub(super) fn register(bots: &Bots, routes: &mut Registry) {
     let here = bots.clone();
+    routes.register::<read::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = call.request.path.split_once('?').and_then(|(_, query)| query.split('&').find_map(|pair| pair.strip_prefix("for=")));
+            let answer = match id {
+                Some(id) => bots.free_for(id, None).await?,
+                None => bots.inner.free_model.said(),
+            };
+            Ok(RouteReply::json::<200>(super::routes::typed(answer)?))
+        }
+    });
+    let here = bots.clone();
     routes.register::<want::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         async move {
-            let learns = super::routes::body_of(&call)["learns"] == true;
+            let body = super::routes::body_of(&call);
+            let learns = body["learns"] == true;
+            if let Some(id) = body["for"].as_str() {
+                let answer = bots.free_for(id, Some((learns, call.dispatcher()))).await?;
+                return Ok(RouteReply::json::<200>(super::routes::typed(answer)?));
+            }
             bots.want_free_model(learns, call.dispatcher()).map_err(super::routes::refused)?;
             Ok(RouteReply::json::<200>(super::routes::typed(json!({}))?))
         }

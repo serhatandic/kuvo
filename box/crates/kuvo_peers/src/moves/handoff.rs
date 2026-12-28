@@ -52,14 +52,19 @@ pub(super) async fn prepare(
     }
     if row.extra["phase"] == "step" {
         sessions.settle_writes(&row.sessions).await?;
+        // Copying left the family writable. An account may have signed out while
+        // the folder travelled. Check under the fence before pausing even one turn.
+        let accepts = kuvo_wire::keys::decode_exact(&trip.peer)
+            .is_some_and(|peer| reader.view().advertises(&peer, "sign-in.waits"));
+        row.check_waits(agents, accepts).await?;
         for id in &trip.sessions {
-            sessions.prepare(id).await.map_err(io::Error::other)?;
+            sessions.prepare(id).await.map_err(|error| row.session_error(id, error))?;
         }
         if agents.carrying.families(&trip.sessions).await? != row.sessions {
             return Err(io::Error::other("The sessions in this folder changed. Try the move again."));
         }
         for id in &row.sessions {
-            runs.ready_to_move(id).await?;
+            runs.ready_to_move(id).await.map_err(|error| row.session_error(id, error))?;
         }
         if !row.extra.contains_key("turns") {
             let current = runs.turns();
@@ -99,20 +104,22 @@ pub(super) async fn prepare(
             runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
         })).await;
         check()?;
-        for result in results { result?; }
+        for (id, result) in turns.keys().zip(results) {
+            result.map_err(|error| row.session_error(id, error))?;
+        }
         if testing("cut") {
             let _ = cancel.changed().await;
             return Err(stayed());
         }
         reconcile(agents, row).await?;
         for id in row.sessions.clone() {
-            runs.ready_to_move(&id).await?;
+            runs.ready_to_move(&id).await.map_err(|error| row.session_error(&id, error))?;
             runs.stop_move_commands(&id, check, |command| {
                 let stops = row.extra.entry("stops").or_insert_with(|| json!({}));
                 if stops[&id].is_null() { stops[&id] = json!([]); }
                 stops[&id].as_array_mut().ok_or(io::ErrorKind::InvalidData)?.push(command.into());
                 row.save(run)
-            }).await?;
+            }).await.map_err(|error| row.session_error(&id, error))?;
         }
         sessions.settle(&row.sessions).await.map_err(io::Error::other)?;
         check()?;

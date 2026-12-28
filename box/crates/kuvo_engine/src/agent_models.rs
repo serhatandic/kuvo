@@ -10,6 +10,17 @@ use crate::models::{ModelRef, ModelSpeed, order};
 pub type CatalogRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
 pub trait AgentModelSource: Send + Sync {
+    /// The account behind one model. Does not enumerate or start other agents.
+    fn sign_in<'a>(&'a self, _provider: &'a str, _refresh: bool) -> CatalogRead<'a, Option<crate::signed::Reading>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Identify a refused sign-in even after the agent has marked it expired.
+    fn login_mark<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn login_identity<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog>;
     /// `catalog` as far as it's known: no agent is started for it.
     fn known_catalog(&self) -> CatalogRead<'_, AgentCatalog> { self.catalog(false) }

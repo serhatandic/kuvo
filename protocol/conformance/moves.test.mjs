@@ -3332,11 +3332,12 @@ test("a conversation stays home while its background work is running", { timeout
   assert.equal(agentSessionIds(there).length, 0);
 });
 
-test("an unavailable destination or missing sign-in refuses before work is held", {
-  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
+test("a legacy destination refuses a missing sign-in before work is held", {
+  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"
+    || !process.env.KUVO_LEAD_BIN && "Provide the released box",
 }, async t => {
   const { computer, relay } = await agentBench(t);
-  const here = await computer("account-source"), there = await computer("account-target");
+  const here = await computer("account-source"), there = await computer("account-target", boxBinary(process.env.KUVO_LEAD_BIN));
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const codec = await testMail(t), incoming = mailBetween(relay, codec, there, here);
@@ -3407,13 +3408,8 @@ test("an unavailable destination or missing sign-in refuses before work is held"
     relay.replay({ ...packet, payload: frame(Frame.mail, 0, message) });
     return true;
   }));
-  const retry = await move();
-  assert.equal(retry.status, 202, retry.text);
-  await moveRetired(here, retry.json.move.id, () => "The provider check warned: " + note, 45000);
-  const moved = await status(retry.json.move.id);
-  assert.equal(moved.json?.state, "done", moved.text);
-  assert.equal(moved.json.note, note);
-  assert.equal(hasAgentSession(there, id), true);
+  // A warning identifies a substitution. Leave the original in place.
+  await refuses();
 });
 
 test("a restart restores legacy wake-up holds without releasing another move", { timeout: 45000 }, async t => {
@@ -4900,7 +4896,7 @@ test("a native conversation with the same portable ID on its destination is left
   assert.equal((await target.agents.rows(dest,id)).find(row=>row.id==="msg_twin")?.text,"Destination copy.");
 });
 
-test("a bot on a managed Claude account moves to the signed-in personal account with its native conversation", {
+test("a bot keeps its managed Claude account and native conversation beside a signed-in personal account", {
   timeout:180000,
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
@@ -4935,13 +4931,15 @@ test("a bot on a managed Claude account moves to the signed-in personal account 
   assert.equal(begun.status,202,begun.text);
   await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
   const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
-  assert.equal(receipt.json.state,"done",receipt.text);assert.match(receipt.json.note??"",/uses the Claude Code account signed in there/);
+  assert.equal(receipt.json.state,"done",receipt.text);assert.equal(receipt.json.note,undefined);
   const answer=await request(dest,"GET",`kuvo/agents/api/session/${id}`,undefined,agentHeaders);
   assert.equal(answer.status,200,answer.text);
-  assert.equal((answer.json.data??answer.json).model.providerID,"claude-code");
-  assert.equal(readJSON(path.join(placed,"bot.json")).model.providerID,"claude-code");
-  assert.equal(readJSON(path.join(target.home,"agents/sessions",id,"agent.json")).threads["claude-code"].state.claudeSession,native);
-  assert.equal(fs.readFileSync(path.join(project(path.join(target.env.HOME,".claude"),destination),native+".jsonl"),"utf8"),bytes);
+  assert.equal((answer.json.data??answer.json).model.providerID,provider);
+  assert.equal(readJSON(path.join(placed,"bot.json")).model.providerID,provider);
+  assert.equal(readJSON(path.join(target.home,"agents/sessions",id,"agent.json")).threads[provider].state.claudeSession,native);
+  const moved = path.join(target.home,"agents/claude/accounts/work");
+  assert.equal(fs.existsSync(path.join(moved,".credentials.json")),false);
+  assert.equal(fs.readFileSync(path.join(project(moved,destination),native+".jsonl"),"utf8"),bytes);
 });
 
 test("a native bot with a transcript over 100 MB goes whole after its relay disconnects", {
@@ -5457,12 +5455,65 @@ test("a project move refuses beta 105 before the copy and 105 leaves the trip da
   const failed=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,receipt:true,project:true});
   assert.equal(failed.status,409,failed.text);
   assert.match(failed.json.message,/needs a newer version/);
+  assert.equal(failed.json.reason,undefined);
+  assert.equal(failed.json.field,undefined);
   const old=await request(target,"GET","kuvo/moves/places?kind=chat&id="+oldId);
   assert.ok(old.status===404 || old.status===409,old.text);
   await older.stop();
   assert.equal(fs.readFileSync(kept,"utf8"),marker);
   assert.ok(hasAgentSession(here,id));
   assert.ok(hasAgentSession(there,oldId));
+});
+
+test("a project checks the chosen computer before copying and can be cancelled during the check", {timeout:60000}, async t=>{
+  const {computer,relay}=await agentBench(t);
+  const here=await computer("checking-home"),there=await computer("checking-away");
+  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
+  const {main,member}=seedPeerSetup(here.home,relay.url);
+  seedPeerSetup(there.home,relay.url,2);
+  const id="ses_checkProject",directory=path.join(here.env.HOME,"folder");
+  write(path.join(directory,"page"),"only");
+  here.agents.seed(id,{directory});
+  const from=here.start(),to=there.start();
+  const [source]=await Promise.all([from.ready(),to.ready()]);
+  await readyToMove(source,id,member);
+  await here.agents.holdTurn(id);
+  // Hold the answer at the relay so the check cannot race past the three reads.
+  const release=relay.intercept(Buffer.from(member.address,"base64url"),Buffer.from(main.address,"base64url"),()=>true);
+  t.after(release);
+  const line=await openLine(source,"","kuvo/moves/events");
+  t.after(()=>line.close());
+  assert.equal(line.status,200);
+  const events=line.frames();
+  assert.deepEqual((await events.next()).value.moves,[]);
+  const body={kind:"chat",id,to:member.key,receipt:true,project:true};
+  const start=await request(source,"POST","kuvo/moves",body);
+  assert.equal(start.status,202,start.text);
+  const move=start.json.move.id;
+  function checking(row) {
+    assert.equal(row.id,move);
+    assert.equal(row.phase,"checking");
+    assert.equal(row.progress,"Checking "+member.name+"…");
+    for (const field of ["title","percent","sent","size"]) assert.equal(row[field],undefined,field);
+  }
+  checking(start.json.move);
+  checking((await request(source,"GET","kuvo/moves")).json.moves.find(m=>m.id===move));
+  for (;;) {
+    const {value,done}=await events.next();
+    assert.equal(done,false);
+    const row=value.moves.find(m=>m.id===move);
+    if (row) { checking(row); break; }
+  }
+  const receipt=()=>request(source,"GET","kuvo/moves/receipt?id="+move);
+  checking((await receipt()).json.move);
+  const cancel=await request(source,"POST","kuvo/moves/"+move+"/cancel",{});
+  assert.equal(cancel.status,200,cancel.text);
+  release();
+  await until(async()=>(await receipt()).json?.state==="failed",()=>from.log()+to.log(),15000);
+  assert.equal(here.agents.cancels(id),0);
+  assert.ok(!hasAgentSession(there,id));
+  assert.ok(!fs.existsSync(path.join(there.home,"run/trips",move+".json")));
+  await here.agents.finishTurn(id);
 });
 
 test("canceling a project at the step leaves the conversation and files on the source", {timeout:60000},async t=>{
@@ -5523,8 +5574,9 @@ test("a project trip refuses a missing agent before holding anyone, then takes o
   const secret=randomBytes(48).toString("hex");
   write(path.join(directory,"page"),"first");
   write(path.join(directory,".env"),secret);
-  for(const name of [id,other]) here.agents.seed(name,{directory,title:name});
-  seedClaudeSession(here.home,stays,{directory,model:"default"});
+  for(const name of [id,other,stays]) here.agents.seed(name,{directory,title:name});
+  here.agents.seed("ses_otherSide",{directory,metadata:{kuvo:{sideOf:stays}}});
+  seedClaudeSession(here.home,"ses_stuckSide",{directory,model:"default",metadata:{kuvo:{sideOf:"ses_otherSide"}}});
   const from=here.start(),to=there.start();
   const [source]=await Promise.all([from.ready(),to.ready()]);
   await readyToMove(source,id,member);
@@ -5532,7 +5584,6 @@ test("a project trip refuses a missing agent before holding anyone, then takes o
   const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
   assert.deepEqual(places.json.project.sessions.map(s=>s.id).sort(),[other,stays].sort());
   const move = {kind:"chat",id,to:member.key,project:true,env:true,receipt:true};
-  assert.equal((await request(source,"POST","kuvo/moves",move)).status,409);
   const take = withIds => request(source,"POST","kuvo/moves",{...move, with:withIds, envFiles:places.json.project.env.files});
   const refused = await take([other, stays]);
   assert.equal(refused.status,202,refused.text);
@@ -5540,9 +5591,16 @@ test("a project trip refuses a missing agent before holding anyone, then takes o
     const reply = await request(source, "GET", "kuvo/moves/receipt?id=" + refused.json.move.id);
     assert.notEqual(reply.json.move?.phase, "step", "a refused family must never pause");
     if (reply.json.state !== "failed") return false;
-    assert.match(reply.text, /Claude Code/);
+    assert.match(reply.json.message, /Claude Code/);
+    assert.ok(reply.json.message.includes(stays),reply.text);
+    assert.equal(reply.json.reason,"session");
+    assert.equal(reply.json.field,stays);
     return true;
   }, () => from.log() + to.log(), 20000);
+  await moveRetired(here,refused.json.move.id,()=>from.log()+to.log());
+  const kept=await request(source,"GET","kuvo/moves/receipt?id="+refused.json.move.id);
+  assert.equal(kept.json.reason,"session");
+  assert.equal(kept.json.field,stays);
   const start = await take([other]);
   assert.equal(start.status,202,start.text);
   const receipt=()=>request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
@@ -5724,6 +5782,8 @@ test("one project move owns the whole family after restarts and Cancel in every 
         const id = "ses_family", other = "ses_member", side = "ses_side", child = "ses_child";
         const directory = path.join(here.env.HOME, "site");
         write(path.join(directory, "page"), "the only page");
+        const secret = randomBytes(48).toString("hex");
+        write(path.join(directory, ".env"), secret);
         for (const session of [id, other]) here.agents.seed(session, {directory});
         here.agents.seed(side, {directory, metadata: {kuvo: {sideOf:other}}});
         here.agents.seed(child, {directory, parent:side});
@@ -5733,7 +5793,11 @@ test("one project move owns the whole family after restarts and Cancel in every 
         const logs = () => from.log()+"\n"+to.log();
         await readyToMove(source,id,member);
         setWakes(here.home,other,{hold:"paused",wakes:{ "4102444800-tomorrow": "Keep this wake" }});
-        const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,with:[other],project:true,receipt:true});
+        const places = await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
+        const start = await request(source,"POST","kuvo/moves",{
+          kind:"chat",id,to:member.key,with:[other],project:true,receipt:true,
+          env:true,envFiles:places.json.project.env.files,
+        });
         assert.equal(start.status,202,start.text);
         const move = start.json.move.id;
         const journal = place => path.join(place.home,"run/moves",move+".json");
@@ -5750,6 +5814,12 @@ test("one project move owns the whole family after restarts and Cancel in every 
           return record(there).setUpAt;
         },logs,25000);
         if (phase !== "done") assert.deepEqual(record(here).sessions,[id,other,side,child]);
+        const privateCopy = path.join(there.home,"run/trips",move,"work");
+        const staged = path.join(there.home,"run/moves",move);
+        if (phase === "sending" || phase === "starting") {
+          assert.ok(fs.readFileSync(path.join(staged,"received-carry/trip-settings/.env"),"utf8") === secret);
+          assert.ok(!fs.existsSync(path.join(privateCopy,".env")));
+        }
         // Both stop at the durable boundary. Bring them up in either order, with no
         // shared in-memory owner, timers, queued requests or acknowledgements.
         await from.stop();
@@ -5788,7 +5858,10 @@ test("one project move owns the whole family after restarts and Cancel in every 
           assert.equal(fs.readFileSync(path.join(location,"page"),"utf8"),"the only page");
         }
         assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"the only page");
-        assert.equal(fs.existsSync(path.join(there.home,"run/trips",move,"work")),!gaveUp);
+        assert.equal(fs.existsSync(privateCopy),!gaveUp);
+        assert.ok(!fs.existsSync(staged));
+        assert.ok(fs.readFileSync(path.join(directory,".env"),"utf8") === secret);
+        if (!gaveUp) assert.ok(fs.readFileSync(path.join(privateCopy,".env"),"utf8") === secret);
         assert.deepEqual(savedQueue(owner.home,side).waiting.map(w=>w.message.id),[waiting.id]);
         assert.ok(!savedQueue(empty.home,side)?.waiting?.length);
         assert.equal(wakesOf(owner.home,other).hold,"paused");
@@ -6116,6 +6189,14 @@ test("a project approval freezes only the listed settings before the step", {tim
   const envFiles=places.json.project.env.files;
   assert.deepEqual(envFiles,[".env"]);
   const body={kind:"chat",id,to:member.key,project:true,env:true,envFiles,receipt:true};
+  for (const names of [undefined,[".env.previous"]]) {
+    const refused=await request(source,"POST","kuvo/moves",{...body,envFiles:names});
+    assert.equal(refused.status,409,refused.text);
+    assert.equal(refused.json.reason,"settings");
+    assert.equal(refused.json.field,undefined);
+    assert.match(refused.json.message,/settings files/i);
+    assert.doesNotMatch(refused.json.message,/Open Runs on|Open Take Along/);
+  }
   const start=await request(source,"POST","kuvo/moves",body);
   assert.equal(start.status,202,start.text);
   const receipt=async fn=>until(async()=>{

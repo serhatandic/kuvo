@@ -14,7 +14,7 @@ use kuvo_ui::small::{Checkbox, spinner};
 use kuvo_ui::theme::space;
 use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconName, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
 
-use crate::moves::{Asking, MovesView, Notice as Ended};
+use crate::moves::{Choice, MovesView, Notice as Ended};
 use crate::project_place::ProjectPlace;
 
 /// Where a checkbox's words start: its box, then the room before them.
@@ -25,6 +25,9 @@ const COMMAND: usize = 48;
 
 /// How many sessions or files are named before the rest are counted.
 const NAMES: usize = 3;
+
+/// How many things can be done about what came home.
+const ACTIONS: usize = 2;
 
 /// What a conversation knows of its trips.
 pub(crate) struct Shown<'a> {
@@ -43,10 +46,15 @@ impl Shown<'_> {
         let (view, target) = (self.moves.read(cx), self.target);
         let ended = view.trip_notice(target);
         let place = self.place.read(cx);
-        let notice = if let Some(asking) = view.asking(target) {
-            question(self.moves, target, asking, cx)
+        let notice = if let Some(choice) = view.asking(target) {
+            question(self.moves, target, choice, None, cx)
+        } else if let Some((choice, account, asks)) = view.signing_in(target, cx) {
+            signing_in(self.moves, target, choice, account, asks, cx)
         } else if let Some(ended) = ended.filter(|ended| !matches!(ended, Ended::Done { .. })) {
             ending(self.moves, target, ended, view.is_retrying(), cx)
+        } else if let Some((choice, slow)) = view.checking(target) {
+            let check = Check { slow, canceling: view.is_canceling(target), words: view.moving(target).and_then(|moving| moving.progress.clone()) };
+            if choice.asks() { question(self.moves, target, choice, Some(check), cx) } else { checking(self.moves, target, choice, check, cx) }
         } else if let Some(moving) = view.trip_under_way(target) {
             under_way(self.moves, target, moving, view.is_canceling(target), self.client, cx)
         } else if let Some(landing) = place.landing().filter(|landing| !landing.quiet) {
@@ -62,14 +70,16 @@ impl Shown<'_> {
     pub(crate) fn line(&self, cx: &App) -> Option<Said> {
         let place = self.place.read(cx);
         let landing = place.landing().filter(|landing| landing.quiet)?;
-        Some(Said::new("landing", tone(&landing.state), landing.words.clone()).trailing(self.actions(landing, place.acting(), true)))
+        let (words, _) = said(landing);
+        Some(Said::new("landing", tone(&landing.state), words).trailing(self.actions(landing, place.acting(), true)))
     }
 
     /// The files at home: on their way into the folder, there, or taken out again.
     fn landed(&self, landing: &Landing, acting: Option<&str>, cx: &App) -> Notice {
-        let (title, detail) = match &landing.title {
-            Some(title) => (title.clone(), Some(landing.words.clone())),
-            None => (landing.words.clone(), None),
+        let (words, title) = said(landing);
+        let (title, detail) = match title {
+            Some(title) => (title, Some(words)),
+            None => (words, None),
         };
         let detail = [detail, landing.why.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let mut notice = Notice::inline(SharedString::from(format!("landing-{}", landing.state)), tone(&landing.state), title).callout().wraps().detail(detail);
@@ -83,18 +93,31 @@ impl Shown<'_> {
         notice.trailing(self.actions(landing, acting, false))
     }
 
+    /// Two at most, as its computer orders them: the first is the one to press, unless what changed
+    /// can be looked at, and the way back beside that is quiet.
     fn actions(&self, landing: &Landing, acting: Option<&str>, quiet: bool) -> AnyElement {
-        let mut all: Vec<Button> = landing.actions.iter().map(|action| {
+        let show = self.show_changes.clone().filter(|_| !quiet && landing.state == "landed" && landing.files > 0 && landing.actions.len() < ACTIONS);
+        let first = !quiet && show.is_none();
+        let mut all: Vec<Button> = landing.actions.iter().take(ACTIONS).enumerate().map(|(at, action)| {
             let (place, client, id) = (self.place.clone(), self.client.clone(), action.id.clone());
             let button = Button::new(SharedString::from(format!("landing-{}", action.id)), action.label.clone()).size(ButtonSize::Small).loading(acting == Some(action.id.as_str())).disabled(acting.is_some());
-            // (What needs the person is the thing to press; a way back is there if it's wanted.)
-            let button = if action.id == "retry" { button.outlined() } else { button.ghost() };
+            let button = if first && at == 0 { button.outlined() } else { button.ghost() };
             button.on_click(move |_, _, cx| place.update(cx, |place, cx| place.act_on_landing(&id, client.clone(), cx)))
         }).collect();
-        if let Some(show) = self.show_changes.clone().filter(|_| !quiet && landing.state == "landed" && landing.files > 0) {
+        // (The one to press is at the end, as everywhere.)
+        all.reverse();
+        if let Some(show) = show {
             all.push(Button::new("landing-review", "Review Changes").outlined().size(ButtonSize::Small).on_click(move |_, window, cx| show(window, cx)));
         }
         buttons(all)
+    }
+}
+
+/// Its words, and what's over them (what isn't known yet is left out of either).
+fn said(landing: &Landing) -> (String, Option<String>) {
+    match &landing.title {
+        Some(title) if landing.words.is_empty() => (title.clone(), None),
+        title => (landing.words.clone(), title.clone()),
     }
 }
 
@@ -106,42 +129,102 @@ fn tone(state: &str) -> Tone {
     }
 }
 
-/// Before it leaves: what stops, and what else could go.
-fn question(moves: &Entity<MovesView>, target: &Target, asking: &Asking, cx: &App) -> Notice {
-    let (place, project) = (asking.place(), asking.project());
+/// How the check goes that comes before anything leaves.
+struct Check {
+    /// It takes long enough to say so.
+    slow: bool,
+    canceling: bool,
+    /// Its computer's words for it.
+    words: Option<String>,
+}
+
+impl Check {
+    fn words(&self, choice: &Choice) -> String {
+        self.words.clone().unwrap_or_else(|| format!("Checking {}…", choice.place().name))
+    }
+}
+
+/// Before it leaves: what stops, and what else could go. Answered, it stands as it is while that
+/// computer is asked whether it can take it (`check`).
+fn question(moves: &Entity<MovesView>, target: &Target, choice: &Choice, check: Option<Check>, cx: &App) -> Notice {
+    let place = choice.place();
     let (title, label) = match &place.confirm {
         Some(confirm) => (confirm.title.clone(), confirm.label.clone()),
         None => (format!("Take this session to {}?", place.name), "Take Along".to_owned()),
     };
-    let working: Vec<&Beside> = project.sessions.iter().filter(|other| other.working).collect();
+    let title = check.as_ref().filter(|check| check.slow).map_or(title, |check| check.words(choice));
+    let stops = stops(&choice.stops().collect::<Vec<_>>());
+    let words = if choice.ticks.changed { Some("The settings files changed. Choose again whether they go.".to_owned()) } else { choice.project().and_then(|project| project.words.clone()) };
+    let detail = [words, stops].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let mut notice = Notice::inline("trip-ask", Tone::Info, title).callout().wraps().detail(detail);
+    notice = match check {
+        Some(_) => notice.leading(spinner("trip-checking", IconSize::Nav, cx.theme().colors.text_muted)),
+        None => notice.icon(IconName::Computer),
+    };
+    if let Some(boxes) = boxes(moves, target, choice, check.is_some(), cx) {
+        notice = notice.below(boxes);
+    }
+    let canceling = check.as_ref().is_some_and(|check| check.canceling);
+    let (of, to) = (moves.clone(), target.clone());
+    notice.trailing(buttons([
+        never_mind("Cancel", canceling, moves, target),
+        Button::new("trip-go", label).primary().size(ButtonSize::Small).loading(check.is_some()).disabled(check.is_some()).on_click(move |_, _, cx| of.update(cx, |moves, cx| moves.answer(&to, true, cx))),
+    ]))
+}
+
+/// What goes along, each with its box; none where there's nothing to tick.
+fn boxes(moves: &Entity<MovesView>, target: &Target, choice: &Choice, fixed: bool, cx: &App) -> Option<AnyElement> {
+    if !choice.has_ticks() {
+        return None;
+    }
+    let project = choice.project()?;
+    let working: Vec<&Beside> = choice.working().collect();
     let mut boxes = div().flex().flex_col().gap(space::S2).pt(space::S0_5);
     if !working.is_empty() {
         let (moves, target) = (moves.clone(), target.clone());
-        let check = Checkbox::new("trip-others", asking.others).label(others(&working, &project.name, place.home)).on_change(move |on, _, cx| {
-            moves.update(cx, |moves, cx| moves.tick(&target, |asking| asking.others = on, cx));
+        let check = Checkbox::new("trip-others", choice.ticks.others).disabled(fixed).label(others(&working, &project.name, choice.place().home)).on_change(move |on, _, cx| {
+            moves.update(cx, |moves, cx| moves.tick(&target, |ticks| ticks.others = on, cx));
         });
         boxes = boxes.child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(check).children(names(&working, cx)));
     }
     if let Some(env) = &project.env {
         let (moves, target) = (moves.clone(), target.clone());
-        boxes = boxes.child(Checkbox::new("trip-env", asking.env).label(format!("Also copy {}", env_files(&env.files))).on_change(move |on, _, cx| {
-            moves.update(cx, |moves, cx| moves.tick(&target, |asking| asking.env = on, cx));
-        }));
+        let (label, all) = env_files(&env.files);
+        let check = Checkbox::new("trip-env", choice.ticks.env).disabled(fixed).label(format!("Also copy {label}")).on_change(move |on, _, cx| {
+            moves.update(cx, |moves, cx| moves.tick(&target, |ticks| ticks.env = on, cx));
+        });
+        // (A yes is for these files and no others, so every one is said.)
+        let all = all.map(|all| div().debug_selector(|| "trip-env-names".into()).w_full().min_w_0().pl(UNDER_LABEL).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(all));
+        boxes = boxes.child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(check).children(all));
     }
-    let stops = stops(&asking.stops().collect::<Vec<_>>());
-    let detail = [project.words.clone(), stops].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    let answer = |goes: bool| {
-        let (moves, target) = (moves.clone(), target.clone());
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| moves.update(cx, |moves, cx| moves.answer(&target, goes, cx))
-    };
-    let mut notice = Notice::inline("trip-ask", Tone::Info, title).icon(IconName::Computer).callout().wraps().detail(detail);
-    if !working.is_empty() || project.env.is_some() {
-        notice = notice.below(boxes);
-    }
-    notice.trailing(buttons([
-        Button::new("trip-no", "Cancel").ghost().size(ButtonSize::Small).on_click(answer(false)),
-        Button::new("trip-go", label).primary().size(ButtonSize::Small).on_click(answer(true)),
-    ]))
+    Some(boxes.into_any_element())
+}
+
+/// The session stays: Cancel, or Dismiss once it's said why.
+fn never_mind(label: &'static str, busy: bool, moves: &Entity<MovesView>, target: &Target) -> Button {
+    let (moves, target) = (moves.clone(), target.clone());
+    Button::new("trip-no", label).ghost().size(ButtonSize::Small).loading(busy).disabled(busy).on_click(move |_: &ClickEvent, _, cx| moves.update(cx, |moves, cx| moves.call_off(&target, cx)))
+}
+
+/// The same check where nothing was asked before it.
+fn checking(moves: &Entity<MovesView>, target: &Target, choice: &Choice, check: Check, cx: &App) -> Notice {
+    Notice::inline("trip-going", Tone::Info, check.words(choice)).callout().wraps()
+        .leading(spinner("trip-checking", IconSize::Nav, cx.theme().colors.text_muted))
+        .trailing(never_mind("Cancel", check.canceling, moves, target))
+}
+
+/// Its agent is being signed in to there, and the plans were put away: it goes on by itself.
+fn signing_in(moves: &Entity<MovesView>, target: &Target, choice: &Choice, account: &str, asks: Option<SharedString>, cx: &App) -> Notice {
+    let place = choice.place();
+    let goes = if place.home { "The session comes home once that’s done." } else { "The session goes along once that’s done." };
+    let detail = asks.map(|asks| format!("{}.", asks.trim_end_matches(['.', '…']))).into_iter().chain([goes.to_owned()]).collect::<Vec<_>>().join(" ");
+    let (of, to) = (moves.clone(), target.clone());
+    Notice::inline("trip-signs-in", Tone::Info, format!("Signing in to {account} on {}…", place.name)).callout().wraps().detail(detail)
+        .leading(spinner("trip-spinner", IconSize::Nav, cx.theme().colors.text_muted))
+        .trailing(buttons([
+            never_mind("Cancel", false, moves, target),
+            Button::new("trip-sign-in", "Continue").outlined().size(ButtonSize::Small).on_click(move |_, _, cx| of.update(cx, |moves, cx| moves.show_sign_in(&to, cx))),
+        ]))
 }
 
 fn under_way(moves: &Entity<MovesView>, target: &Target, moving: Option<&Moving>, canceling: bool, client: &BoxClient, cx: &App) -> Notice {
@@ -183,11 +266,22 @@ fn ending(moves: &Entity<MovesView>, target: &Target, ended: &Ended, retrying: b
         Ended::Tracking { message, .. } => Notice::inline("trip-unknown", Tone::Warning, "Couldn’t check how far it is").callout().wraps().detail(*message).trailing(
             Button::new("trip-dismiss", "Dismiss").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| moves.update(cx, |moves, cx| moves.dismiss_trip(&target, cx))),
         ),
-        Ended::Failed { title, message, .. } => Notice::inline("trip-failed", Tone::Warning, title.clone().unwrap_or_else(|| "The session is still here".into())).callout().wraps().detail(message.clone()).trailing(
-            Button::new("trip-again", "Try Again").outlined().size(ButtonSize::Small).loading(retrying).disabled(retrying).on_click(move |_, window, cx| {
-                moves.update(cx, |moves, cx| moves.retry_trip(&target, window, cx));
-            }),
-        ),
+        // (Why, in its computer's words, with what was chosen still there to change; another
+        // computer is one press away in Runs on.)
+        Ended::Failed { title, message, choice, who } => {
+            let mut notice = Notice::inline("trip-failed", Tone::Warning, title.clone().unwrap_or_else(|| "The session is still here".into())).callout().wraps().detail(message.clone());
+            if let Some(boxes) = boxes(&moves, &target, choice, retrying, cx) {
+                notice = notice.below(boxes);
+            }
+            let (of, to) = (moves.clone(), target.clone());
+            let again = Button::new("trip-again", "Try Again").size(ButtonSize::Small).loading(retrying).disabled(retrying).on_click(move |_, window, cx| of.update(cx, |moves, cx| moves.retry_trip(&to, window, cx)));
+            let without = who.as_ref().filter(|_| choice.ticks.others || choice.place().home).map(|_| {
+                let (moves, target) = (moves.clone(), target.clone());
+                Button::new("trip-without", "Go Without It").outlined().size(ButtonSize::Small).disabled(retrying).on_click(move |_, _, cx| moves.update(cx, |moves, cx| moves.go_without(&target, cx)))
+            });
+            let again = if without.is_some() { again.ghost() } else { again.outlined() };
+            notice.trailing(buttons([never_mind("Dismiss", false, &moves, &target), again].into_iter().chain(without)))
+        }
     }
 }
 
@@ -254,13 +348,13 @@ fn stayed_line(id: &'static str, lead: &str, stays: &Stays, cx: &App) -> Option<
     )
 }
 
-/// `.env`, `.env and .env.local`, `.env and 3 more files`.
-fn env_files(files: &[String]) -> String {
+/// `.env`, `.env and .env.local`, or how many there are and, apart, which: a yes is for each of them.
+fn env_files(files: &[String]) -> (String, Option<String>) {
     match files {
-        [] => ".env files".into(),
-        [one] => one.clone(),
-        [one, two] => format!("{one} and {two}"),
-        [one, rest @ ..] => format!("{one} and {} more files", rest.len()),
+        [] => ("its settings files".into(), None),
+        [one] => (one.clone(), None),
+        [one, two] => (format!("{one} and {two}"), None),
+        all => (format!("{} settings files", all.len()), Some(all.join(", "))),
     }
 }
 
@@ -294,6 +388,14 @@ mod tests {
         assert_eq!(others(&[&dark], "Website", false), "Also take “Dark mode for the settings page”");
         assert_eq!(others(&[&dark, &blog], "Website", false), "Also take the 2 other sessions working in Website");
         assert_eq!(others(&[&dark, &blog], "Website", true), "Also bring the 2 other sessions working in Website");
+    }
+
+    #[test]
+    fn every_settings_file_is_named_before_a_yes() {
+        let said = |files: &[&str]| env_files(&files.iter().map(|file| (*file).to_owned()).collect::<Vec<_>>());
+        assert_eq!(said(&[".env"]), (".env".into(), None));
+        assert_eq!(said(&[".env", ".env.local"]), (".env and .env.local".into(), None));
+        assert_eq!(said(&[".env", ".env.local", "api/.env"]), ("3 settings files".into(), Some(".env, .env.local, api/.env".into())));
     }
 
     #[test]

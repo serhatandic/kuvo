@@ -645,6 +645,8 @@ impl News<'_> {
                 }
                 if kind == "session.execution.failed" {
                     let error = &data["error"];
+                    // The account hold has one notice shared with unattended messages.
+                    if matches!(error["type"].as_str(), Some("signin" | "provider.auth")) { return None; }
                     let reason = reason_words(
                         error["message"]
                             .as_str()

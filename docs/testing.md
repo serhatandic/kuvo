@@ -36,6 +36,11 @@ Use a controlled clock (`workspace.set_now(NOW, cx)` or an explicit `now`) and w
 or bounded conditions (`cx.run_until_parked()` or `until` with a failure message). Fix a flaky
 test at its cause. Sleeps and reruns hide the failure.
 
+The pinned round runs `python3 -I scripts/check-test-waits.py COMMIT` on each merge against
+its first parent. Without a commit it checks tracked edits against HEAD. For a timer that
+measures a real interval or advances a paused clock, explain why the interval matters on the
+same line or immediately above. Existing unchanged waits do not block a merge.
+
 Stop only processes you started, by PID. Clean up the test’s files. In Node use `launch`,
 `isolatedEnv` and `scratch` from `protocol/conformance/adapter.mjs`, or `tied(env)`,
 so children end even if the test runner dies.
@@ -137,6 +142,8 @@ Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scri
 And on a Linux computer, on the release's x86-64 Linux program (musl, as people get it): `KUVO_TEST_BIN=<release kuvo-box> scripts/cargo-box.sh test -p kuvo-box --test peers a_busy_computer_starts_and_catches_up_within_its_memory_budget -- --ignored --nocapture` (about two minutes once the test is built). It fails when a computer with much history takes 400 MiB or more while it starts and catches up. It isn't part of a debug round: a debug build takes twice as much.
 
 On Mac and Linux, run `KUVO_TEST_BIN=<release kuvo-box> scripts/cargo-box.sh test -p kuvo-box --test peers a_long_history_stays_within_the_residents_memory_budget -- --ignored --nocapture`. With the sidebar open and one old Work Queue item read, the program must settle below 180 MiB (Mac footprint or Linux anonymous resident memory). The budget stays the same as the history grows.
+
+On Mac, with `KUVO_TEST_BIN` unset, run `scripts/cargo-box.sh test --release --features agent-runtime-fixture -p kuvo-box --test peers after_closing_busy_conversations -- --ignored --nocapture`. This runs ten stand-in turns twice with the sidebar and a full Work Queue open. Relative to the sidebar alone, the test allows 24 MiB more live allocations during work and 64 MiB more heap including fragmentation after closing. It measures the test process with `vmmap -summary` and reports the whole footprint separately. macOS can still count empty large mappings there until it reclaims them.
 
 To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh observe node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
 

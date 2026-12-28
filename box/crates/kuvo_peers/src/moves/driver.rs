@@ -299,9 +299,11 @@ impl Driver {
                     if let Err(error) = result
                         && let Ok(Some(mut row)) = Journal::read(self.run_dir(), &id)
                         && let Some(key) = decode_exact(&row.peer)
-                        && let Err(error) = self.fail_source(&self.reader.view(), key, &mut row, error.to_string(), 409).await
                     {
-                        eprintln!("Giving up the move: {error}");
+                        let message = row.failure(error);
+                        if let Err(error) = self.fail_source(&self.reader.view(), key, &mut row, message, 409).await {
+                            eprintln!("Giving up the move: {error}");
+                        }
                     }
                     true
                 }
@@ -508,11 +510,19 @@ impl Driver {
                 format!("{name} needs a newer version of Kuvo. It updates by itself."),
             ));
         }
+        if folder.is_none() && let (Some(port), Some(peer)) = (self.agents.get(), destination) {
+            let sessions: Vec<_> = family().map(str::to_owned).collect();
+            port.sessions.check_waits(&sessions, view.advertises(&peer.key, "sign-in.waits"))
+                .await.map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+        }
         let scope = self.ownership.scope(&root, None).map_err(|error| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
         })?;
         let held = scope.held || scope.owner.is_some_and(|owner| !owner.local);
         if held {
+            if request.project && !request.with.is_empty() {
+                return Err(session_refusal(&root, format!("{name} is changing computers. Try again once it arrives.")));
+            }
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
                 "This record is held while its owner changes.",
@@ -583,6 +593,7 @@ impl Driver {
         }
         if let Some(folder) = folder {
             let mut sessions = vec![row.thing.clone()];
+            let mut titles = vec![row.display_name().to_owned()];
             for id in request.with {
                 if sessions.contains(&id) {
                     continue;
@@ -600,26 +611,37 @@ impl Driver {
                     Kind::Chat,
                     &id,
                 )
-                .await?;
+                .await
+                .map_err(|error| match error.status() {
+                    StatusCode::NOT_FOUND | StatusCode::CONFLICT => session_refusal(
+                        &id, "One of the selected sessions is no longer available in this project.",
+                    ),
+                    _ => error,
+                })?;
                 if other.folder.as_ref() != Some(&folder) {
-                    return Err(Refusal::new(
-                        StatusCode::CONFLICT,
-                        "That session works in a different folder.",
-                    ));
+                    return Err(session_refusal(&id, format!("{} works in a different folder.", other.name)));
                 }
+                titles.push(other.name);
                 sessions.push(id);
             }
             let agents = self.agents.get().ok_or_else(unavailable)?;
-            row.sessions = agents.carrying.families(&sessions).await.map_err(|_| gone())?;
+            let (family, owners) = agents.carrying.families_with_roots(&sessions).await.map_err(|_| gone())?;
+            row.sessions = family;
+            // Keep the selection local. The destination need only say which check failed.
+            if sessions.len() > 1 && row.sessions.len() > sessions.len() {
+                row.extra.insert("sideRoots".into(), json!(&owners[sessions.len()..]));
+            }
             let mut checks = Vec::new();
-            for id in row.sessions.iter().skip(1) {
-                let header = agents.sessions.lookup(id).await.map_err(|_| unavailable())?.ok_or_else(gone)?;
-                let name = chat_name(&header);
+            for (id, &selected) in row.sessions.iter().zip(&owners).skip(1) {
+                let title = &titles[selected];
+                let header = agents.sessions.lookup(id).await.map_err(|_| unavailable())?.ok_or_else(|| {
+                    session_refusal(&sessions[selected], format!("The conversations in {title} changed. Try again."))
+                })?;
                 let scope = self.ownership.scope(id, None).map_err(|_| unavailable())?;
                 if scope.held || scope.owner.is_some_and(|owner| !owner.local) {
-                    return Err(Refusal::new(StatusCode::CONFLICT, format!("{name} is moving already.")));
+                    return Err(session_refusal(&sessions[selected], format!("{title} is already moving.")));
                 }
-                checks.push(SideChat { id: id.clone(), model: self::model(&header), name });
+                checks.push(SideChat { id: id.clone(), model: self::model(&header), name: chat_name(&header) });
             }
             if !checks.is_empty() {
                 row.extra.insert("sides".into(), json!(checks));
@@ -629,13 +651,28 @@ impl Driver {
             let trip = kuvo_engine::ProjectTrip {
                 id: row.id.clone(), folder, peer: row.peer.clone(), sessions, env: request.env, home,
             };
-            let names = request.env_files.as_deref();
-            if !home && trip.env == Some(true) && names.is_none_or(|names| names.is_empty() || names.len() > 20) {
-                return Err(Refusal::new(StatusCode::CONFLICT, "Open Take Along again to confirm which settings files to take."));
-            }
-            trips.freeze(&trip, names).map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
-            row.step = Some("check".into());
             row.extra.insert("trip".into(), json!(trip));
+            // All selected sessions and descendants must pass before freezing settings or pausing.
+            let accepts = destination.is_some_and(|peer| view.advertises(&peer.key, "sign-in.waits"));
+            if let Err(error) = row.check_waits(agents, accepts).await {
+                let message = row.failure(error);
+                return Err(match row.extra.get("failedSession").and_then(Value::as_str) {
+                    Some(id) => session_refusal(id, message),
+                    None => Refusal::new(StatusCode::CONFLICT, message),
+                });
+            }
+            let names = request.env_files.as_deref();
+            if trip.env == Some(true) && names.is_none_or(|names| names.is_empty() || names.len() > 20) {
+                return Err(settings_refusal("Choose which local settings files to take."));
+            }
+            trips.freeze(&trip, names).map_err(|error| {
+                if trip.env == Some(true) && error.kind() == io::ErrorKind::InvalidInput {
+                    settings_refusal(error.to_string())
+                } else {
+                    Refusal::new(StatusCode::CONFLICT, error.to_string())
+                }
+            })?;
+            row.step = Some("check".into());
             row.extra.insert("phase".into(), "copying".into());
         }
         let reserved = self.reserve(&row);
@@ -826,6 +863,9 @@ impl Driver {
                 }
                 return next;
             }
+            if connected && row.stage == Stage::Holding && self.waits_for_link(row) {
+                at(ticks + Duration::from_secs(1));
+            }
             if !self.owned.contains(&row.id) {
                 at(wall(
                     resume_until(row).saturating_add(1),
@@ -934,6 +974,13 @@ impl Driver {
             *before = Arc::new(waiting);
             true
         });
+    }
+
+    // The relay and the project store are available before the project link is attached.
+    // Even a saved first pass will need that link for the final pass after pausing.
+    fn waits_for_link(&self, row: &Journal) -> bool {
+        row.extra.contains_key("trip") && !row.extra.contains_key("left")
+            && !self.engine.project_places().is_some_and(|places| places.transfer_ready())
     }
 
     async fn source_step(&mut self, view: &View, row: &mut Journal) -> io::Result<()> {
@@ -1045,7 +1092,8 @@ impl Driver {
             if self.is_relay_connected(view) && self.retry_ready(row, STEP_AGAIN) {
                 let mut check = json!({"kind":row.kind,"name":row.name});
                 if row.lane {
-                    check["lane"] = true.into();
+                    check_lane(&mut check, view.advertises(&key, "sign-in.waits"));
+                    if row.extra.contains_key("trip") { check["project"] = true.into(); }
                 }
                 if let Some(model) = row.extra.get("model") {
                     check["model"] = model.clone();
@@ -1067,6 +1115,7 @@ impl Driver {
             if let Some(value) = row.extra.get("trip")
                 && !row.extra.contains_key("left")
             {
+                if self.waits_for_link(row) { return Ok(()); }
                 let trip = serde_json::from_value(value.clone())?;
                 let (cancel, stop) = watch::channel(false);
                 let agents = self.agents.get().cloned().ok_or(io::ErrorKind::WouldBlock)?;
@@ -1085,7 +1134,7 @@ impl Driver {
                     self.offer(view, key, row).await;
                     return Ok(());
                 }
-                Ok(Err(error)) => error.to_string(),
+                Ok(Err(error)) => row.failure(error),
                 Err(_) => preparation_timeout(self.run_dir(), row),
             };
             return self.fail_source(view, key, row, message, 409).await;
@@ -1193,8 +1242,7 @@ impl Driver {
         }
         if op == "check" {
             let answer = match self.check_destination(view, given).await {
-                Ok(Some(note)) => json!({"ok":true,"note":note}),
-                Ok(None) => json!({"ok":true}),
+                Ok(checked) => checked,
                 Err(message) => json!({"ok":false,"message":message}),
             };
             self.wire(view, key, id, &Bundle::default(), "checked", answer)
@@ -1274,9 +1322,23 @@ impl Driver {
                 if given["ok"] != true {
                     let message = given["message"]
                         .as_str()
-                        .unwrap_or("It couldn’t go there.")
+                        .unwrap_or("The other computer couldn’t take this conversation.")
                         .to_owned();
+                    let message = match given["index"].as_u64().and_then(|i| usize::try_from(i).ok()) {
+                        Some(index) => row.session_failure(index, message),
+                        None => message,
+                    };
                     return self.fail_source(view, key, &mut row, message, 409).await;
+                }
+                // Earlier destinations report a substitution only for the root.
+                // For a different side-chat account require its own confirmation
+                // from that computer's existing account list as well.
+                if row.lane && (given["note"].is_string() || !view.advertises(&key, "sign-in.waits")
+                    && !side_accounts_match(view, key, &row))
+                {
+                    let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
+                    let why = format!("Sign in to the same account on {place} before moving this conversation.");
+                    return self.fail_source(view, key, &mut row, why, 409).await;
                 }
                 row.note = given["note"].as_str().map(str::to_owned);
                 row.step = None;
@@ -1365,9 +1427,8 @@ impl Driver {
                     if row.stage == Stage::Switching {
                         return Err(error);
                     }
-                    return self
-                        .fail_source(view, key, &mut row, error.to_string(), 409)
-                        .await;
+                    let message = row.failure(error);
+                    return self.fail_source(view, key, &mut row, message, 409).await;
                 }
             }
             "refused" | "failed" if row.stage == Stage::Copying => {
@@ -1516,6 +1577,9 @@ impl Driver {
             .settle(&row.sessions)
             .await
             .map_err(io::Error::other)?;
+        // Include side chats and messages added since the initial check.
+        let accepts = decode_exact(&row.peer).is_some_and(|key| view.advertises(&key, "sign-in.waits"));
+        row.check_waits(&agents, accepts).await?;
         // What Claude Code saved here for a bot goes with it: before its folder and conversations
         // are packed, and while nothing of it runs.
         if row.kind == Some(Kind::Bot) {
@@ -1827,6 +1891,7 @@ impl Driver {
         )?;
         if let Some(trip) = row.extra.get("trip") {
             if handoff::testing("sending") { return Ok(()); }
+            row.check_waits(&agents, self.reader.view().advertises(&key, "sign-in.waits")).await?;
             self.trips()?.check_source(&serde_json::from_value(trip.clone())?)?;
         }
         let decision = try_file_lock(&self.run_dir().join("moves/.admission-edit.lock"))?;
@@ -2712,8 +2777,10 @@ impl Driver {
         } else {
             Default::default()
         };
+        let waits = decode_exact(&row.peer)
+            .is_some_and(|peer| self.reader.view().advertises(&peer, "sign-in.waits"));
         let placed = carry
-            .place(
+            .place_on(
                 &path,
                 &self.staged(&row.id).join("placed-carry"),
                 &directory,
@@ -2722,6 +2789,7 @@ impl Driver {
                 rewritten,
                 queues.keys().cloned().collect(),
                 chat && project.is_none(),
+                waits,
                 project_roots,
             )
             .await?;
@@ -2902,6 +2970,9 @@ impl Driver {
         }
         handoff::remove_completed(self.run_dir(), row)?;
         self.retire_memory(&row.id);
+        if row.extra.contains_key("trip") {
+            self.trips()?.activated(&row.id);
+        }
         self.answer_decision(view, key, row).await?;
         Ok(())
     }
@@ -3132,7 +3203,7 @@ impl Driver {
         &self,
         view: &View,
         given: &Value,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Value, String> {
         // (By its name: this is read on the computer the conversation is moving from.)
         let place = listing::place_name(Some(&view.roster.name));
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -3140,30 +3211,39 @@ impl Driver {
         let unavailable = || self.not_running(view, lane);
         let engine = self.ready_target(lane, deadline).await.ok_or_else(unavailable)?;
         let name = given["name"].as_str().unwrap_or("It");
-        let note = match model(given) {
-            Some(model) => Self::account_here(&engine, &place, name, name, &model, lane, deadline)
-                .await
-                .map_err(|refused| refused.unwrap_or_else(unavailable))?,
-            None => None,
-        };
+        let waits = lane && given["signInWaits"] == true;
+        // A project can wait for a sign-in, but must not pause the family
+        // for a computer which cannot run its agent.
+        let can_wait = |need: &Value| given["project"] != true || need["first"] != "install";
+        let mut checked = json!({"ok":true});
+        if let Some(model) = model(given) {
+            if waits && let Some(need) = engine.sessions.model_needs(&given["model"]).await.filter(can_wait) {
+                checked["needs"] = need;
+            } else if let Err(refused) = Self::account_here(&engine, &place, name, name, &model, lane, deadline).await {
+                return refused_check(given, 0, refused, unavailable);
+            }
+        }
         // (Its side chats go with it: each one's agent is to be here too.)
         let sides = given["sides"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|side| serde_json::from_value::<SideChat>(side.clone()).ok());
-        for side in sides {
+            .enumerate();
+        for (i, side) in sides {
+            let Ok(side) = serde_json::from_value::<SideChat>(side.clone()) else { continue };
             let Some(model) = &side.model else { continue };
-            Self::account_here(&engine, &place, &side.name, name, model, lane, deadline)
-                .await
-                .map_err(|refused| refused.unwrap_or_else(unavailable))?;
+            if waits && let Some(need) = engine.sessions.model_needs(&json!(model)).await.filter(can_wait) {
+                if checked["needs"].is_null() { checked["needs"] = need; }
+                continue;
+            }
+            if let Err(refused) = Self::account_here(&engine, &place, &side.name, name, model, lane, deadline).await {
+                return refused_check(given, i + 1, refused, unavailable);
+            }
         }
-        Ok(note)
+        Ok(checked)
     }
 
-    /// Whether `who` (the conversation `name`, or one of its side chats) can talk with its agent
-    /// here: a note where it'll use another account, or why not (none: this computer's agents
-    /// aren't running).
+    /// Each side chat keeps its own account, just like the root conversation.
     async fn account_here(
         engine: &AgentMoves,
         place: &str,
@@ -3172,24 +3252,13 @@ impl Driver {
         model: &Model,
         lane: bool,
         deadline: Instant,
-    ) -> Result<Option<String>, Option<String>> {
+    ) -> Result<(), Option<String>> {
         use kuvo_agents::session_store::carry::DestinationAccount;
         let checked =
             tokio::time::timeout_at(deadline, engine.carrying.destination_account(&model.provider)).await;
         let side = who != name;
         match checked {
-            Ok(DestinationAccount::Ready) => Ok(None),
-            // (The note is the conversation's: a side chat just uses that account too.)
-            Ok(DestinationAccount::Other { .. }) if side => Ok(None),
-            Ok(DestinationAccount::Other { agent, label }) => {
-                let account = label
-                    .filter(|label| !label.is_empty())
-                    .map(|label| format!(" ({label})"))
-                    .unwrap_or_default();
-                Ok(Some(format!(
-                    "On {place}, {name} uses the {agent} account signed in there{account}."
-                )))
-            }
+            Ok(DestinationAccount::Ready) => Ok(()),
             Ok(DestinationAccount::NotInstalled { agent }) => Err(Some(format!(
                 "{who} talks with {agent}, which isn’t installed on {place}. Install it for {place} in Settings › Accounts."
             ))),
@@ -3203,7 +3272,7 @@ impl Driver {
                 "{name}’s model needs a sign-in on {place}. Sign in to it there in Settings › Accounts, or choose another model, then move {name}."
             ))),
             // The old engine's sign-in probe has always been advisory.
-            _ if !lane => Ok(None),
+            _ if !lane => Ok(()),
             _ => Err(None),
         }
     }
@@ -3241,6 +3310,46 @@ impl Driver {
             "The engine on {} isn’t running. Try again once it is.",
             local_place(self.run_dir(), view)
         )
+    }
+}
+
+// A failed project check echoes just the position in the source's check. Only
+// the source knows which selected session a side chat belongs to.
+fn refused_check(
+    given: &Value,
+    index: usize,
+    refused: Option<String>,
+    unavailable: impl FnOnce() -> String,
+) -> Result<Value, String> {
+    let message = refused.ok_or_else(unavailable)?;
+    if given["project"] != true {
+        return Err(message);
+    }
+    Ok(json!({"ok":false, "message":message, "index":index}))
+}
+
+fn settings_refusal(message: impl Into<String>) -> Refusal {
+    Refusal::json(StatusCode::CONFLICT, json!({"reason":"settings", "message":message.into()}))
+}
+
+fn session_refusal(field: &str, message: impl Into<String>) -> Refusal {
+    Refusal::json(StatusCode::CONFLICT, json!({"reason":"session", "field":field, "message":message.into()}))
+}
+
+fn side_accounts_match(view: &View, key: ComputerKey, row: &Journal) -> bool {
+    let root = row.extra.get("model").and_then(|m| m["providerID"].as_str());
+    let accounts = view.lists.get(&key).and_then(|copy| copy.value.accounts.as_ref());
+    row.extra.get("sides").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|side| side["model"]["providerID"].as_str())
+        .filter(|provider| Some(*provider) != root)
+        .all(|provider| accounts.is_some_and(|accounts| accounts.rows.iter().any(|row|
+            row["id"] == provider && row["state"] == "signedIn" && row["metadata"]["unchecked"] != true)))
+}
+
+fn check_lane(check: &mut Value, waits: bool) {
+    check["lane"] = true.into();
+    if waits {
+        check["signInWaits"] = true.into();
     }
 }
 
@@ -3309,7 +3418,65 @@ fn without_clocks(queues: &std::collections::BTreeMap<String, Value>) -> io::Res
     Ok(value)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct SessionFailure {
+    index: usize,
+    message: String,
+}
+
 impl Journal {
+    pub(super) fn session_error(&self, id: &str, error: impl std::fmt::Display) -> io::Error {
+        match self.sessions.iter().position(|session| session == id) {
+            Some(index) => io::Error::other(SessionFailure { index, message: error.to_string() }),
+            None => io::Error::other(error.to_string()),
+        }
+    }
+
+    pub(super) async fn check_waits(&self, agents: &AgentMoves, accepts: bool) -> io::Result<()> {
+        if !self.extra.contains_key("trip") {
+            return agents.sessions.check_waits(&self.sessions, accepts).await.map_err(io::Error::other);
+        }
+        for id in &self.sessions {
+            agents.sessions.check_waits(std::slice::from_ref(id), accepts).await
+                .map_err(|error| self.session_error(id, error))?;
+        }
+        Ok(())
+    }
+
+    fn failure(&mut self, error: io::Error) -> String {
+        if let Some(problem) = error.get_ref().and_then(|e| e.downcast_ref::<SessionFailure>()) {
+            self.session_failure(problem.index, problem.message.clone())
+        } else {
+            error.to_string()
+        }
+    }
+
+    fn session_failure(&mut self, index: usize, message: String) -> String {
+        let Some(roots) = self.extra.get("trip").and_then(|trip| trip["sessions"].as_array()) else {
+            return message;
+        };
+        if roots.len() < 2 || index >= self.sessions.len() {
+            return message;
+        }
+        let selected = if index < roots.len() {
+            index
+        } else {
+            let Some(root) = self.extra.get("sideRoots").and_then(|map| map[index - roots.len()].as_u64()) else {
+                return message;
+            };
+            root as usize
+        };
+        let Some(field) = roots.get(selected).and_then(Value::as_str).map(str::to_owned) else { return message };
+        self.extra.insert("failedSession".into(), field.into());
+        let name = if selected == 0 {
+            self.display_name()
+        } else {
+            self.extra["sides"][selected - 1]["name"].as_str().unwrap_or("One session")
+        };
+        if message.starts_with(name) { message } else { format!("{name} can’t move. {message}") }
+    }
+
     fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or("It")
     }
@@ -3740,6 +3907,44 @@ mod tests {
         };
         assert_eq!(PART_BYTES, 30_000);
         assert!(bytes("part", json!(part)) < 40_200);
+    }
+
+    #[test]
+    fn a_refusal_returns_one_position_even_for_thousands_of_conversations() {
+        let message = "The agent is missing.";
+        let bytes = |v: Value| serde_json::to_vec(&v).unwrap().len();
+        let plain = bytes(json!({"ok":false,"message":message}));
+        for index in [0, 2_000] {
+            let answer = refused_check(&json!({"project":true}), index, Some(message.into()), || unreachable!()).unwrap();
+            assert_eq!(bytes(answer) - plain, 9 + index.to_string().len());
+        }
+        assert_eq!(refused_check(&json!({}), 0, Some(message.into()), || unreachable!()).unwrap_err(), message);
+    }
+
+    #[test]
+    fn sign_in_costs_one_flag_and_one_answer_even_with_many_side_chats() {
+        use kuvo_engine::signed::{Account, First, Need, Side, Why};
+        let model = json!({"providerID":"codex-cli", "id":"example"});
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap().len();
+        for count in [0, 2000] {
+            let sides: Vec<_> = (0..count).map(|n| json!({"id":format!("ses_{n}"),"model":model})).collect();
+            let mut check = json!({"kind":"bot","name":"Mira","model":model,"sides":sides});
+            check_lane(&mut check, false);
+            assert!(check.get("signInWaits").is_none());
+            let before = bytes(&check);
+            check_lane(&mut check, true);
+            assert_eq!(bytes(&check) - before, 19);
+        }
+        let need = Need {
+            account: Account { id: "codex-cli".into(), name: "Codex".into(), short_name: "Codex".into(), label: None },
+            first: First::SignIn,
+            side: Side::Agents,
+            why: Why::Never,
+        };
+        let mut checked = json!({"ok":true});
+        let before = bytes(&checked);
+        checked["needs"] = need.shown(false, None, None);
+        assert_eq!(bytes(&checked) - before, 174);
     }
 
     #[test]

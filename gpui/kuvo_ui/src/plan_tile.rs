@@ -65,6 +65,11 @@ impl PlanTile {
         Self { id: id.into(), mark, name: name.into(), under: under.into(), end: End::Nothing, stopped: false, lit: false, shown: None, focus: None, on_hover: None }
     }
 
+    /// The place of a plan nobody knows the name of yet: as large as one, still, with nothing in it.
+    pub fn waiting(id: impl Into<gpui::ElementId>) -> Waiting {
+        Waiting(id.into())
+    }
+
     /// A press anywhere on it does this.
     pub fn does(mut self, action: impl Into<SharedString>, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.end = End::Does(action.into(), Rc::new(handler));
@@ -157,6 +162,17 @@ impl PlanTile {
                     .child(div().text_ui(TypeSize::Caption).text_color(if self.stopped { c.danger } else { c.text_muted }).truncate().child(self.under)),
             )
             .children(end.map(|end| div().flex_none().child(end)))
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Waiting(gpui::ElementId);
+
+impl RenderOnce for Waiting {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let [rest, ..] = fills(&cx.theme().colors);
+        let selector = self.0.to_string();
+        div().id(self.0).debug_selector(move || selector).size_full().rounded(px(CORNER)).bg(rest).opacity(0.5).role(gpui::Role::Group).aria_label("Loading")
     }
 }
 

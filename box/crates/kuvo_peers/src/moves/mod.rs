@@ -268,6 +268,7 @@ impl Journal {
             waiting: None,
             trip: self.extra.get("trip").and_then(|t| {
                 let phase = match self.stage {
+                    Stage::Holding if self.step.as_deref() == Some("check") => "checking",
                     Stage::Holding => self
                         .extra
                         .get("phase")
@@ -277,7 +278,7 @@ impl Journal {
                     Stage::Switching => "starting",
                     Stage::Finishing => "done",
                 };
-                let keep_open = phase != "done";
+                let keep_open = !matches!(phase, "checking" | "done");
                 let computer = if cfg!(target_os = "macos") {
                     "Mac"
                 } else {

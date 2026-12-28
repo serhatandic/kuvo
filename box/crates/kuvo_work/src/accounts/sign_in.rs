@@ -7,6 +7,7 @@ use crate::queue::{GitHubSignIn, local_work_queue_app};
 use http::{HeaderMap, StatusCode};
 use kuvo_agents::accounts::{AgentKind, Provider};
 use kuvo_agents::sign_in::keys::Keys;
+use kuvo_engine::PlanAttempt;
 use kuvo_server::{Caller, Refusal};
 use kuvo_services::first_jobs::{Agent, FirstJobs};
 use kuvo_services::settings::CheckAccounts;
@@ -38,6 +39,8 @@ pub struct SignIn {
     first_jobs: Option<FirstJobs>,
     /// The keys being added to OpenCode's providers.
     adding_keys: Keys,
+    bots: Option<crate::bots::Bots>,
+    agents: Option<kuvo_agents::resident::ResidentAgents>,
 }
 
 impl SignIn {
@@ -148,12 +151,12 @@ impl SignIn {
                 if let Some(integration) = provider(&call.request.path) {
                     let side = service.side(&call.request, call.dispatcher())?;
                     let asker = service.asker(&call.request);
+                    let began = kuvo_store::now_ms_u64();
+                    let target = service.target(&body, &integration, began).await?;
                     let started = providers::start(&side, &integration, &body, &asker, &service.returns).await?;
                     if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
                         service.signing_in.started(&integration, attempt, kuvo_store::now_ms_u64());
-                        if !side.agents() {
-                            service.hold(&integration, attempt);
-                        }
+                        service.hold(&integration, attempt, side.agents(), target, began).await;
                     }
                     if !side.agents() {
                         service.provider_reads.changed(Some(&integration));
@@ -217,7 +220,9 @@ impl SignIn {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
                     let side = service.side(&call.request, call.dispatcher())?;
+                    let began = kuvo_store::now_ms_u64();
                     let added_key = matches!(&action, Action::AddKey { .. });
+                    let target = if added_key { service.target(&body, &provider, began).await? } else { None };
                     let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
                     // (OpenCode knows no key's name: its providers' are given up here.)
                     let adding = match &mut action {
@@ -261,6 +266,9 @@ impl SignIn {
                             engine.provider_credentials_changed().await;
                         }
                         service.provider_reads.changed(Some(&provider));
+                    }
+                    if added_key {
+                        service.completed(&provider, target, began).await;
                     }
                     return typed(answer);
                 }
@@ -307,6 +315,8 @@ impl SignIn {
             signing_in: super::SigningIn::default(),
             first_jobs: None,
             adding_keys: Keys::default(),
+            bots: None,
+            agents: None,
         }
     }
 
@@ -504,6 +514,15 @@ impl SignIn {
         if let Err(why) = agents {
             answer["agentsDown"] = why;
         }
+        if query(&asked.path, "used").as_deref() == Some("1") && answer["agentsDown"].is_null()
+            && let Some(mut plans) = self.bots.as_ref().and_then(crate::bots::Bots::other_accounts)
+        {
+            plans.retain(|plan| !["agents", "engine"].into_iter().any(|side| {
+                answer[side].as_array().into_iter().flatten().any(|row| row["id"] == plan["id"]
+                    && matches!(row["state"].as_str(), Some("signedIn" | "unchecked")))
+            }));
+            answer["usedElsewhere"] = plans.into();
+        }
         answer
     }
 
@@ -669,14 +688,51 @@ impl SignIn {
         Ok(json!({ "methods": [], "environment": [], "hint": "", "choices": account_facts::choices(&described) }))
     }
 
+    pub fn for_conversations(mut self, bots: crate::bots::Bots, agents: Option<kuvo_agents::resident::ResidentAgents>) -> Self {
+        self.bots = Some(bots);
+        self.agents = agents;
+        self
+    }
+
+    async fn target(&self, body: &Value, provider: &str, began: u64) -> Result<Option<PlanAttempt>, Refusal> {
+        let Some(id) = body["for"].as_str() else { return Ok(None) };
+        let missing = || Refusal::new(StatusCode::NOT_FOUND, "That conversation isn’t here.");
+        let header = self.engine.as_ref().ok_or_else(missing)?.work_engine()
+            .session_data(id).await.map_err(|_| missing())?;
+        if header["model"]["providerID"] == provider { return Ok(None); }
+        self.engine.as_ref().ok_or_else(missing)?
+            .reserve_plan(id, provider, header["model"].clone(), began).await
+            .map(Some)
+            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "That conversation changed. Try again."))
+    }
+
+    async fn completed(&self, provider: &str, target: Option<PlanAttempt>, began: u64) {
+        if let Some(target) = target && let Err(error) = target.complete().await {
+            eprintln!("Recording the sign-in for a conversation: {error}");
+        }
+        if let Some(engine) = &self.engine {
+            engine.signed_in_again(provider, began).await;
+        }
+    }
+
     /// OpenCode stays up until this sign-in of its ends, followed by a client or not; one that
     /// completes counts as signed in even if no client is left to hear it.
-    fn hold(&self, integration: &str, attempt: &str) {
+    async fn hold(&self, integration: &str, attempt: &str, agents: bool, target: Option<PlanAttempt>, began: u64) {
         let Some(engine) = self.engine.clone() else { return };
+        let native = if agents {
+            let (Some(agents), Some(provider)) = (&self.agents, Provider::parse(integration)) else { return };
+            Some(agents.follow_sign_in(&provider, attempt).await)
+        } else { None };
         let (service, integration, attempt) = (self.clone(), integration.to_owned(), attempt.to_owned());
         tokio::spawn(async move {
-            if engine.hold_sign_in(&providers::attempt_route(&integration, &attempt)).await {
-                service.signed_in(&integration);
+            let complete = if let Some(result) = native {
+                result.await
+            } else {
+                engine.hold_sign_in(&providers::attempt_route(&integration, &attempt)).await
+            };
+            if complete {
+                if !agents { service.signed_in(&integration); }
+                service.completed(&integration, target, began).await;
             }
             service.signing_in.ended(&integration, &attempt);
         });

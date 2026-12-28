@@ -548,6 +548,10 @@ impl LocalSessions {
     }
 
     pub(crate) fn start(engine: Engine) -> Self {
+        Self::with_watches(engine, WatchHub::default())
+    }
+
+    fn with_watches(engine: Engine, files: WatchHub) -> Self {
         let (refresh, mut requests) = mpsc::channel(1);
         let (updates, snapshot) = watch::channel(None);
         let (pulls, mut pull_updates) = watch::channel(PullUpdate::default());
@@ -568,7 +572,6 @@ impl LocalSessions {
             .and_then(|source| source.running_changes());
         let ownership = engine.ownership.clone();
         let list = tokio::spawn(async move {
-            let files = WatchHub::default();
             let bots = engine.home.join("bots");
             let mut bot_edits = kuvo_os::watch::FileSet::new(files.clone());
             bot_edits.set_child_files(bots.clone(), ["bot.json", "session"]);

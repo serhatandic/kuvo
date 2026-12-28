@@ -58,6 +58,8 @@ pub enum BotsEvent {
     File { bot: String, session: String, path: String },
     /// A bot was made in New Bot: it's told `made.first`, in its chat if New Bot still shows (`open`).
     Made { made: Box<BotMade>, open: bool },
+    /// The plans of the computer a new one is made on.
+    Plans(crate::plan_list::PlansAsked),
     /// Open one of its sessions.
     Session(String),
     /// Pick this row in the sidebar (none: nothing).
@@ -379,7 +381,7 @@ pub struct BotsView {
     personality_name: Entity<TextField>,
     personality_description: Entity<TextField>,
     /// New Bot, once it has been opened: what's written in it stays until its bot is made.
-    new_bot: Option<(Entity<NewBotPage>, [Subscription; 2])>,
+    new_bot: Option<(Entity<NewBotPage>, [Subscription; 3])>,
     /// What takes the keyboard as it's next drawn.
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
@@ -514,7 +516,13 @@ impl BotsView {
             cx.emit(BotsEvent::Made { made: Box::new(made.clone()), open: this.shown == Shown::New });
         });
         let drawn = cx.observe(&page, |_, _, cx| cx.notify());
-        self.new_bot = Some((page.clone(), [made, drawn]));
+        let composer = page.read(cx).composer().clone();
+        let plans = cx.subscribe(&composer, |_: &mut BotsView, _, event: &crate::composer::ComposerEvent, cx| {
+            if let crate::composer::ComposerEvent::Plans(asked) = event {
+                cx.emit(BotsEvent::Plans(asked.clone()));
+            }
+        });
+        self.new_bot = Some((page.clone(), [made, drawn, plans]));
         page.update(cx, |page, cx| page.set_runs_on(self.runs_on.clone(), self.runs_on_now, cx));
         self.tell_new_bot(cx);
         page

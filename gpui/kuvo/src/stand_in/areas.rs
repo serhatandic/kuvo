@@ -1576,6 +1576,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let (mut max, mut twenty) = (max, twenty);
             if sample == UsageSample::CardsSaid {
                 twenty["card"]["action"] = json!({ "id": "sign-in", "label": "Sign In" });
+                twenty["boxes"][0]["provider"] = json!("claude-code");
                 // (As the box says it, card and strip alike: Max's row shows its week.)
                 max["card"]["line"] = json!("seven_day");
                 max["card"]["tip"] = json!([{ "text": "This Mac" }, sep, { "text": "Weekly" }]);

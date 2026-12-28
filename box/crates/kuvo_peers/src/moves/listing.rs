@@ -39,6 +39,7 @@ impl Shown {
         };
         let progress = if let Some(t) = &self.trip {
             match t.phase.as_str() {
+                "checking" => format!("Checking {to}…"),
                 "copying" => format!("Copying the project to {to}…"),
                 "step" => "Finishing the current step…".into(),
                 "sending" => format!("Sending the last changes and conversation to {to}…"),
@@ -203,6 +204,7 @@ struct Outcome {
     note: Option<String>,
     message: Option<String>,
     status: Option<u16>,
+    field: Option<String>,
     stays: Option<Value>,
     #[serde(default)]
     project: bool,
@@ -211,15 +213,24 @@ struct Outcome {
 enum Report {
     Moving(WithWords),
     Done(WithWords, Option<String>, Option<Value>),
-    Failed(StatusCode, String, bool),
+    Failed(StatusCode, Value),
 }
 
 impl Report {
-    fn failed(message: String, status: Option<u16>, project: bool) -> Self {
+    fn failed(message: String, status: Option<u16>, project: bool, field: Option<&str>) -> Self {
         let status = status
             .and_then(|status| StatusCode::from_u16(status).ok())
             .unwrap_or(StatusCode::CONFLICT);
-        Self::Failed(status, message, project)
+        let mut answer = json!({"message":message});
+        if project {
+            let computer = if cfg!(target_os = "macos") { "this Mac" } else { "this PC" };
+            answer["title"] = format!("The session is still on {computer}.").into();
+            if let Some(field) = field {
+                answer["reason"] = "session".into();
+                answer["field"] = field.into();
+            }
+        }
+        Self::Failed(status, answer)
     }
 
     fn public(self) -> Value {
@@ -243,16 +254,8 @@ impl Report {
                 }
                 result
             }
-            Self::Failed(_, message, project) => {
-                let mut answer = json!({ "state": "failed", "message": message });
-                if project {
-                    let computer = if cfg!(target_os = "macos") {
-                        "This Mac"
-                    } else {
-                        "This PC"
-                    };
-                    answer["title"] = format!("The session is still on {computer}.").into();
-                }
+            Self::Failed(_, mut answer) => {
+                answer["state"] = "failed".into();
                 answer
             }
         }
@@ -276,6 +279,7 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
             message.clone(),
             status,
             record.extra.contains_key("trip"),
+            record.extra.get("failedSession").and_then(Value::as_str),
         ));
     }
     let kept = match move_id(id) {
@@ -289,7 +293,7 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
     let (movement, done, note, stays) = if let Some(outcome) = kept {
         if !outcome.ok {
             if let Some(message) = outcome.message {
-                return Ok(Report::failed(message, outcome.status, outcome.project));
+                return Ok(Report::failed(message, outcome.status, outcome.project, outcome.field.as_deref()));
             }
             return Err(result_unavailable());
         }
@@ -365,6 +369,9 @@ pub(super) fn save_outcome(
         let mut result = json!({"ok":false, "status":status, "message":message});
         if row.extra.contains_key("trip") {
             result["project"] = true.into();
+            if let Some(field) = row.extra.get("failedSession") {
+                result["field"] = field.clone();
+            }
         }
         result
     } else {
@@ -593,6 +600,7 @@ pub(crate) fn register_start(
                 fit_project(&mut about,count);
                 details=Some(about);
             }
+            let accounts = view.accounts(look.now());
             let mut places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {
                 let key = kuvo_wire::keys::encode(&peer.key);
                 let entry = view.announced.get(&key);
@@ -643,10 +651,23 @@ pub(crate) fn register_start(
                         message.push_str(&format!(" Its unanswered questions stay on {source}."));
                     }
                     message.push_str(&format!(" Vault items, integrations and browser sign-ins stay on {source}. The original goes to {trash} on {source}."));
-                    json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm": {
+                    let nobody = view.lists.get(&peer.key).is_some_and(|copy| copy.value.agent_signed_in == Some(false));
+                    let need = accounts.iter().find(|t| t.origin.computer.id == key && !t.checking && !t.older
+                        && view.advertises(&peer.key, "sign-in.waits") && !t.origin.standing.away())
+                        .and_then(|t| t.accounts.as_ref())
+                        .and_then(|accounts| model.iter().chain(sides.iter().filter_map(|side| side.model.as_ref()))
+                            .find_map(|model| accounts.need_for_move(&view.local, &model.provider, &model.id, nobody)));
+                    if let Some(need) = &need {
+                        message.push_str(&format!(" {} isn’t signed in on {name} yet, so {what} waits there until you sign in.", need.account.name));
+                    }
+                    let mut place = json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm": {
                         "title":if kind==super::Kind::Bot{format!("Move “{what}” to {name}?")}else{format!("Move {what} to {name}?")}, "label":"Move",
                         "message":message,
-                    }})
+                    }});
+                    if let Some(need) = need {
+                        place["needs"] = need.shown(false, None, None);
+                    }
+                    place
                 }
             }).collect();
             if let Some(info)=&details {
@@ -659,6 +680,9 @@ pub(crate) fn register_start(
                     let mut message=format!("The conversation and a copy of {} go to {name}. Local .env files stay here.",preview.name);
                     if others!=0 {message.push_str(&format!(" Other sessions working here stay here ({others})."));}
                     if info["stopCount"].is_number() || info["stops"].as_array().is_some_and(|v|!v.is_empty()) {message.push_str(" Its running commands stop.");}
+                    if let Some(account) = place["needs"]["account"]["name"].as_str() {
+                        message.push_str(&format!(" {account} isn’t signed in on {name} yet, so {what} waits there until you sign in."));
+                    }
                     let confirm=json!({"title":format!("Take this session to {name}?"),"label":"Take Along","message":message});
                     place["confirm"]=confirm;
                 }
@@ -697,7 +721,7 @@ pub(crate) fn register_start(
                         if let Some(note) = note { reply["note"] = note.into(); }
                         return Ok(RouteReply::json::<200>(route_shape(reply)?));
                     }
-                    Report::Failed(status, message, _) => return Err(Refusal::new(status, message)),
+                    Report::Failed(status, fields) => return Err(Refusal::json(status, fields)),
                     Report::Moving(_) => tokio::select! {
                         _ = journals.changed() => {},
                         changed = peers.changed() => if changed.is_err() { return Err(result_unavailable()); },

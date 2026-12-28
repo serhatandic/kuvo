@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, SharedString, Subscription, Task, WeakEntity};
 use kuvo_box::BoxClient;
-use kuvo_box::accounts::{AccountEntry, Accounts, Action, Installed, NotInstalled, ProgramInstall, Side, State, said};
+use kuvo_box::accounts::{AccountEntry, Accounts, Action, Installed, NotInstalled, ProgramInstall, Side, State, UsedElsewhere, said};
 use kuvo_box::error::{Error, Offered};
 use kuvo_box::welcome::{self, Stand};
 use kuvo_ui::{Button, icon::Mark};
@@ -27,9 +27,84 @@ enum Attempt {
         /// Cancel was pressed, and the box is stopping it.
         cancelling: bool,
     },
+    /// Asked for before the accounts were read: it goes on once they are.
+    Unread,
     /// It's here: the sign-in opens as soon as the box offers it.
     Installed,
-    SignIn { sheet: Entity<SignIn>, _watch: [Subscription; 3] },
+    /// Another account of an agent signed in to already is being made, to sign in to.
+    Adding,
+    /// `added`: the account made for it, which goes again unless it's signed in to.
+    SignIn { sheet: Entity<SignIn>, added: Option<String>, _watch: [Subscription; 3] },
+}
+
+/// The sign-ins of each of your computers, by its key (none: the window's own). Every place that
+/// signs in there goes by the same ones, and what's under way goes on once that place has gone.
+#[derive(Default)]
+struct Everywhere {
+    known: HashMap<Option<String>, WeakEntity<SignIns>>,
+    under_way: HashMap<Option<String>, Entity<SignIns>>,
+}
+
+impl Global for Everywhere {}
+
+/// The sign-ins of the computer `key`, whose box is `client` and which is `name` in a sentence.
+pub fn on(key: Option<&str>, name: &str, client: BoxClient, live: bool, cx: &mut App) -> Entity<SignIns> {
+    let key = key.map(str::to_owned);
+    let known = cx.default_global::<Everywhere>().known.get(&key).and_then(WeakEntity::upgrade);
+    // (The window's own computer may be another by now.)
+    if let Some(known) = known.filter(|known| key.is_some() || known.read(cx).client.as_ref().is_none_or(|before| before.same_connection(&client))) {
+        known.update(cx, |sign_ins, cx| {
+            // (One may have been signed in to elsewhere since they were last read.)
+            if sign_ins.client.replace(client).is_none() { cx.notify(); }
+            sign_ins.read(cx);
+        });
+        return known;
+    }
+    let sign_ins = cx.new(|cx| {
+        let mut sign_ins = SignIns::new(live, cx);
+        sign_ins.place = name.to_owned().into();
+        sign_ins.set_up(client, cx);
+        sign_ins
+    });
+    share(key, &sign_ins, cx);
+    sign_ins
+}
+
+/// The ones of the window's own computer, where any place has them now.
+pub fn of_the_window(client: &BoxClient, cx: &mut App) -> Option<Entity<SignIns>> {
+    let known = cx.default_global::<Everywhere>().known.get(&None).and_then(WeakEntity::upgrade)?;
+    known.read(cx).client.as_ref().is_none_or(|before| before.same_connection(client)).then_some(known)
+}
+
+/// These are the ones of the computer `key` from now on.
+pub fn share(key: Option<String>, sign_ins: &Entity<SignIns>, cx: &mut App) {
+    let everywhere = cx.default_global::<Everywhere>();
+    if everywhere.known.get(&key).is_some_and(|known| known.entity_id() == sign_ins.entity_id()) {
+        return;
+    }
+    everywhere.known.insert(key.clone(), sign_ins.downgrade());
+    everywhere.under_way.remove(&key);
+    let keep = move |sign_ins: Entity<SignIns>, cx: &mut App| {
+        let goes_on = sign_ins.read(cx).on_its_way(cx).is_some();
+        let everywhere = cx.default_global::<Everywhere>();
+        // (Others took their place meanwhile.)
+        if everywhere.known.get(&key).is_none_or(|known| known.entity_id() != sign_ins.entity_id()) {
+            return;
+        }
+        if goes_on {
+            everywhere.under_way.insert(key.clone(), sign_ins);
+        } else {
+            everywhere.under_way.remove(&key);
+        }
+    };
+    keep(sign_ins.clone(), cx);
+    cx.observe(sign_ins, keep).detach();
+}
+
+/// Every computer's start over (each picture begins with none).
+#[cfg(feature = "shots")]
+pub fn forget_all(cx: &mut App) {
+    cx.set_global(Everywhere::default());
 }
 
 /// Why an account's last attempt came to nothing: in a few words, and in a sentence that says what
@@ -155,7 +230,12 @@ pub struct Keyed {
     pub others: Vec<(String, String, SharedString)>,
 }
 
+/// What one of them asks for was put away (Escape in it): the account, by its key.
+pub struct CardPutAway(pub String);
+
 pub struct SignIns {
+    /// The computer's name, as a sentence has it.
+    place: SharedString,
     /// The box, once it has answered.
     client: Option<BoxClient>,
     live: bool,
@@ -175,19 +255,23 @@ pub struct SignIns {
     checking: HashSet<String>,
     attempts: HashMap<String, Attempt>,
     stopped: HashMap<String, Stopped>,
-    /// What a sign-in drawn here takes the keyboard from, never from another one's field.
+    /// What a sign-in drawn here takes the keyboard from, never from another one's field; and
+    /// what one asked for somewhere else takes it from there.
     focus: FocusHandle,
+    asked_from: HashMap<String, FocusHandle>,
+    /// The conversation that goes on with the account, by its key.
+    goes_on: HashMap<String, String>,
     /// The free model asked for waits for OpenCode's install too.
     free_comes: bool,
     tasks: Vec<Task<()>>,
 }
 
-/// (Escape in what one of them asks for.)
-impl EventEmitter<PutAway> for SignIns {}
+impl EventEmitter<CardPutAway> for SignIns {}
 
 impl SignIns {
     pub fn new(live: bool, cx: &mut Context<Self>) -> Self {
         Self {
+            place: HERE_IN_WORDS.into(),
             client: None,
             live,
             accounts: None,
@@ -200,6 +284,8 @@ impl SignIns {
             attempts: HashMap::new(),
             stopped: HashMap::new(),
             focus: cx.focus_handle(),
+            asked_from: HashMap::new(),
+            goes_on: HashMap::new(),
             free_comes: false,
             tasks: Vec::new(),
         }
@@ -207,6 +293,11 @@ impl SignIns {
 
     pub fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// The computer's name, as a sentence has it.
+    pub fn place(&self) -> &SharedString {
+        &self.place
     }
 
     pub fn free_model_comes(&mut self, comes: bool) {
@@ -255,7 +346,14 @@ impl SignIns {
                         (this.accounts, this.unread) = (Some(accounts), None);
                         this.settle(cx);
                     }
-                    Err(error) => this.unread = Some(said(&error)),
+                    Err(error) => {
+                        let why = said(&error);
+                        for key in this.not_begun() {
+                            this.attempts.remove(&key);
+                            this.stopped.insert(key, Stopped { short: COULDNT.into(), why: why.clone() });
+                        }
+                        this.unread = Some(why);
+                    }
                 }
                 this.ask_again(cx);
             },
@@ -283,6 +381,11 @@ impl SignIns {
         }));
     }
 
+    /// Those asked for before anything was read.
+    fn not_begun(&self) -> Vec<String> {
+        self.attempts.iter().filter(|(_, attempt)| matches!(attempt, Attempt::Unread)).map(|(key, _)| key.clone()).collect()
+    }
+
     fn restarting(&self) -> bool {
         self.accounts.as_ref().is_some_and(|accounts| accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting))
     }
@@ -297,6 +400,15 @@ impl SignIns {
     fn settle(&mut self, cx: &mut Context<Self>) {
         self.find_installs(cx);
         let settled = self.settled();
+        for key in self.not_begun() {
+            if self.entry(&key).is_some_and(|entry| entry.state != State::Unchecked) || settled {
+                self.attempts.remove(&key);
+                self.act(&key, cx);
+                if !self.in_use(&key) {
+                    self.stopped.insert(key, Stopped { short: COULDNT.into(), why: "It can’t be signed in to from here.".into() });
+                }
+            }
+        }
         let installed: Vec<String> = self.attempts.iter().filter(|(_, attempt)| matches!(attempt, Attempt::Installed)).map(|(key, _)| key.clone()).collect();
         for key in installed {
             match self.entry(&key).cloned() {
@@ -416,6 +528,26 @@ impl SignIns {
         self.accounts.as_ref().is_none_or(|accounts| if agent { accounts.agents_down.is_some() } else { accounts.engine_down.is_some() })
     }
 
+    /// Those you use on your other computers, for a computer without any: every plan where you use
+    /// none, or its box is older and never says. None while it isn't known.
+    pub fn used_elsewhere(&self, cx: &App) -> Option<Vec<String>> {
+        let every = || self.tiles(cx).into_iter().map(|row| row.key.to_string()).collect();
+        match &self.accounts.as_ref()?.used_elsewhere {
+            UsedElsewhere::Unknown => None,
+            UsedElsewhere::These(used) if !used.is_empty() => Some(used.iter().map(|(side, id)| key(*side == Side::Agents, id)).collect()),
+            UsedElsewhere::These(_) | UsedElsewhere::Untold => Some(every()),
+        }
+    }
+
+    /// Everything signed in to or going on here, by its key.
+    pub fn in_use_now(&self) -> Vec<String> {
+        let mut going: Vec<String> = self.attempts.keys().chain(self.stopped.keys()).chain(&self.checking).cloned().collect();
+        going.sort_unstable();
+        let mut all = self.signed_in();
+        going.into_iter().for_each(|key| if !all.contains(&key) { all.push(key) });
+        all
+    }
+
     /// The other providers, by who sells their plans.
     pub fn keyed(&self) -> Keyed {
         let Some(accounts) = &self.accounts else { return Keyed::default() };
@@ -449,12 +581,28 @@ impl SignIns {
         Row { key: key.into(), id: entry.integration.id.clone().into(), agent: entry.side == Side::Agents, name: name.to_owned().into(), runs: runs.to_owned().into(), now }
     }
 
+    /// What's going on with the account `key`, also before it was read.
+    fn going(&self, key: &str, cx: &App) -> Option<Now> {
+        Some(match self.attempts.get(key)? {
+            Attempt::Installing { cancelling, .. } => Now::Coming { cancels: !cancelling },
+            Attempt::Installed | Attempt::Unread => Now::Browser { says: OPENS.into(), cancels: true },
+            Attempt::Adding => Now::Browser { says: OPENS.into(), cancels: false },
+            Attempt::SignIn { sheet, .. } => under_way(sheet, cx),
+        })
+    }
+
+    /// How the account `key` stands, whether or not it's among what was read.
+    pub fn now_of(&self, key: &str, cx: &App) -> Now {
+        let unread = || match self.stopped.get(key) {
+            Some(Stopped { short, why }) => Now::Stopped { short: short.clone(), why: why.clone() },
+            None => Now::Unknown,
+        };
+        self.entry(key).map(|entry| self.now(key, entry, cx)).or_else(|| self.going(key, cx)).unwrap_or_else(unread)
+    }
+
     fn now(&self, key: &str, entry: &AccountEntry, cx: &App) -> Now {
-        match self.attempts.get(key) {
-            Some(Attempt::Installing { cancelling, .. }) => return Now::Coming { cancels: !cancelling },
-            Some(Attempt::Installed) => return Now::Browser { says: OPENS.into(), cancels: true },
-            Some(Attempt::SignIn { sheet, .. }) => return under_way(sheet, cx),
-            None => {}
+        if let Some(going) = self.going(key, cx) {
+            return going;
         }
         if entry.state == State::SignedIn {
             return Now::In;
@@ -482,7 +630,7 @@ impl SignIns {
         let trouble = self.trouble();
         if !self.known() {
             let wants = trouble.is_some();
-            return welcome::Says { words: trouble.unwrap_or_else(|| welcome::looking(HERE_IN_WORDS)), go: "Skip for Now", enough: false, wants };
+            return welcome::Says { words: trouble.unwrap_or_else(|| welcome::looking(&self.place)), go: "Skip for Now", enough: false, wants };
         }
         let tiles = self.tiles(cx);
         // (One of the others counts as much, once it's in use or something's going on with it.)
@@ -493,12 +641,12 @@ impl SignIns {
             .filter_map(|(key, name)| Some(Row { name: name.clone(), ..self.row_of(key, cx)? }))
             .collect();
         let plans: Vec<(&str, &str, Stand)> = tiles.iter().chain(&others).map(|row| (row.name.as_ref(), row.runs.as_ref(), row.stand())).collect();
-        let mut says = welcome::says(&plans, self.found.unwrap_or(usize::MAX), HERE_IN_WORDS);
+        let mut says = welcome::says(&plans, self.found.unwrap_or(usize::MAX), &self.place);
         // (Not every one is known: what isn't there isn't said to be signed out.)
         if let Some(why) = trouble && !says.enough {
             (says.words, says.wants) = (why, true);
         } else if !self.settled() && !says.enough && !says.wants {
-            says.words = welcome::looking(HERE_IN_WORDS);
+            says.words = welcome::looking(&self.place);
         }
         says
     }
@@ -537,17 +685,38 @@ impl SignIns {
 
     /// The page a sign-in waits for in the browser, to open again.
     pub fn reopen_page(&self, cx: &App) -> Option<Button> {
-        self.attempts.values().find_map(|attempt| match attempt {
-            Attempt::SignIn { sheet, .. } => match sheet.read(cx).step() {
-                sign_in::Step::Waiting { attempt, .. } if sheet.read(cx).browser_only() => SignIn::reopen_page(attempt),
-                _ => None,
-            },
+        self.attempts.keys().find_map(|key| self.reopen_page_of(key, cx))
+    }
+
+    /// The one the sign-in of `key` waits for.
+    pub fn reopen_page_of(&self, key: &str, cx: &App) -> Option<Button> {
+        let Some(Attempt::SignIn { sheet, .. }) = self.attempts.get(key) else { return None };
+        match sheet.read(cx).step() {
+            sign_in::Step::Waiting { attempt, .. } if sheet.read(cx).browser_only() => SignIn::reopen_page(attempt),
             _ => None,
-        })
+        }
+    }
+
+    /// The same with, for a page that comes back to another computer through this one, its address
+    /// pasted instead.
+    pub fn page_buttons_of(&self, key: &str, cx: &App) -> Vec<Button> {
+        let page = self.reopen_page_of(key, cx);
+        let paste = page.as_ref().and_then(|_| self.sheet_of(key)).filter(|sheet| sheet.read(cx).passes_its_page_on()).cloned().map(|sheet| {
+            Button::new("sign-in-paste-instead", "Paste the Address Instead").on_click(move |_, _, cx| sheet.update(cx, |sheet, cx| sheet.paste_instead(cx)))
+        });
+        paste.into_iter().chain(page).collect()
+    }
+
+    /// The sign-in of `key` under way.
+    pub fn sheet_of(&self, key: &str) -> Option<&Entity<SignIn>> {
+        match self.attempts.get(key) {
+            Some(Attempt::SignIn { sheet, .. }) => Some(sheet),
+            _ => None,
+        }
     }
 
     /// Why they couldn't be read, or not all of them, in the box's words.
-    fn trouble(&self) -> Option<String> {
+    pub fn trouble(&self) -> Option<String> {
         let accounts = self.accounts.as_ref();
         let down = accounts.and_then(|accounts| accounts.agents_down.as_ref().or(accounts.engine_down.as_ref().filter(|_| !accounts.providers_reading())));
         down.map(|why| why.message.clone()).or_else(|| self.unread.clone())
@@ -606,10 +775,46 @@ impl SignIns {
 
     // MARK: What's done about one
 
+    /// The same, asked for at another place than the first minutes: what it asks takes the keyboard
+    /// from there.
+    pub fn act_from(&mut self, key: &str, from: FocusHandle, cx: &mut Context<Self>) {
+        self.asked_from.insert(key.to_owned(), from);
+        if self.known() {
+            return self.act(key, cx);
+        }
+        self.stopped.remove(key);
+        self.attempts.insert(key.to_owned(), Attempt::Unread);
+        // (It couldn't be read, or isn't yet: asked at once, not when it would be next.)
+        if self.unread.is_some() {
+            self.read(cx);
+        }
+        cx.notify();
+    }
+
+    /// `conversation` goes on with the account `key`, once it's signed in to from here.
+    pub fn goes_on(&mut self, key: &str, conversation: Option<String>) {
+        match conversation {
+            Some(conversation) => self.goes_on.insert(key.to_owned(), conversation),
+            None => self.goes_on.remove(key),
+        };
+    }
+
+    /// Signs in to the account `key` itself, whatever was last read of it: a conversation on it was
+    /// refused.
+    pub fn sign_in_again(&mut self, key: &str, from: FocusHandle, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry(key).filter(|entry| entry.state == State::SignedIn).cloned() else { return self.act_from(key, from, cx) };
+        self.asked_from.insert(key.to_owned(), from);
+        self.drop_attempt(key, cx);
+        self.open_sign_in(&entry, cx);
+    }
+
     /// Sign In, Add Key or Try Again on an account: what it needs is installed first where it isn't
-    /// here, then its sign-in opens.
+    /// here, then its sign-in opens. On one signed in to already, another account beside it.
     pub fn act(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(key).cloned() else { return };
+        if entry.state == State::SignedIn {
+            return self.add_another(key, &entry, cx);
+        }
         if self.offer(&entry).is_none() {
             return;
         }
@@ -623,6 +828,52 @@ impl SignIns {
             None => self.open_sign_in(&entry, cx),
         }
         cx.notify();
+    }
+
+    /// Whose the account `key` is, as its box says it, and how many more of that agent there are.
+    pub fn whose(&self, key: &str) -> Option<SharedString> {
+        let entry = self.entry(key).filter(|entry| entry.state == State::SignedIn && !entry.line.is_empty())?;
+        let is_beside = |other: &&AccountEntry| other.added && other.state == State::SignedIn && other.service.is_some() && other.service == entry.service;
+        let more = self.accounts.as_ref()?.agents.iter().filter(is_beside).count();
+        Some(if more == 0 { entry.line.clone().into() } else { format!("{} and {more} more", entry.line).into() })
+    }
+
+    /// Whether the account `key`, signed in to, can have another beside it from here.
+    pub fn takes_another(&self, key: &str) -> bool {
+        self.entry(key).is_some_and(|entry| entry.state == State::SignedIn && self.adds(entry))
+    }
+
+    fn adds(&self, entry: &AccountEntry) -> bool {
+        let here = self.client.as_ref().is_some_and(BoxClient::here);
+        entry.side == Side::Agents && entry.actions.iter().any(|action| action.id == "addAnother" && action.offered(here))
+    }
+
+    /// Makes another account of an agent and signs in to it. It's told at the first one's place.
+    fn add_another(&mut self, key: &str, entry: &AccountEntry, cx: &mut Context<Self>) {
+        if !self.adds(entry) {
+            return;
+        }
+        self.drop_attempt(key, cx);
+        self.attempts.insert(key.to_owned(), Attempt::Adding);
+        let (key, first, name) = (key.to_owned(), entry.integration.id.clone(), entry.integration.name.clone());
+        self.run(
+            move |client| client.add_agent_account(&first),
+            move |this, made, cx| match made {
+                Ok(account) => this.open_sign_in_of(key, Side::Agents, account.clone(), name, Some(account), cx),
+                Err(error) => {
+                    this.attempts.remove(&key);
+                    this.stopped.insert(key, Stopped { short: "Couldn’t add another".into(), why: said(&error) });
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// An account made for a sign-in that came to nothing goes again.
+    fn let_go_of_added(&mut self, added: Option<String>, cx: &mut Context<Self>) {
+        let Some(added) = added else { return };
+        self.run(move |client| client.remove_unfinished_agent_account(&added).ok(), |this, _, cx| this.read(cx), cx);
     }
 
     /// Waits for `program`'s install on the box, then for the sign-in of the account `key`: one
@@ -681,11 +932,17 @@ impl SignIns {
     /// Starts an account's sign-in, beside any other under way: in the browser by itself, or with
     /// what it asks for drawn here.
     fn open_sign_in(&mut self, entry: &AccountEntry, cx: &mut Context<Self>) {
+        self.open_sign_in_of(key_of(entry), entry.side, entry.integration.id.clone(), entry.integration.name.clone(), None, cx);
+    }
+
+    /// The sign-in of `account`, told at the place of `key`.
+    fn open_sign_in_of(&mut self, key: String, side: Side, account: String, name: String, added: Option<String>, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
-        let key = key_of(entry);
         self.stopped.remove(&key);
-        let focus = self.focus.clone();
-        let sheet = cx.new(|cx| SignIn::new(client, self.live, entry.side, &entry.integration.id, &entry.integration.name, cx).in_place(focus));
+        let focus = self.asked_from.get(&key).unwrap_or(&self.focus).clone();
+        let goes_on = self.goes_on.get(&key).cloned();
+        let sheet = cx.new(|cx| SignIn::new(client, self.live, side, &account, &name, focus, cx).goes_on(goes_on));
+        let away = key.clone();
         let watch = [
             // Signed in: its own row says so (the accounts are read again as it closes).
             cx.observe(&sheet, |_: &mut Self, sheet, cx| {
@@ -697,19 +954,21 @@ impl SignIns {
             cx.subscribe(&sheet, |this: &mut Self, sheet, closed: &sign_in::Closed, cx| {
                 let key = this.attempts.iter().find(|(_, attempt)| matches!(attempt, Attempt::SignIn { sheet: own, .. } if *own == sheet)).map(|(key, _)| key.clone());
                 if let Some(key) = key {
-                    this.attempts.remove(&key);
+                    let ended = this.attempts.remove(&key);
                     if closed.signed_in {
                         this.checking.insert(key);
+                    } else if let Some(Attempt::SignIn { added: Some(added), .. }) = ended {
+                        return this.let_go_of_added(Some(added), cx);
                     }
                 }
                 // However it ended (a key may have gone in as it closed): read again.
                 this.read(cx);
                 cx.notify();
             }),
-            cx.subscribe(&sheet, |_, _, _: &PutAway, cx| cx.emit(PutAway)),
+            cx.subscribe(&sheet, move |_, _, _: &PutAway, cx| cx.emit(CardPutAway(away.clone()))),
         ];
         sheet.update(cx, |sheet, cx| sheet.start(cx));
-        self.attempts.insert(key, Attempt::SignIn { sheet, _watch: watch });
+        self.attempts.insert(key, Attempt::SignIn { sheet, added, _watch: watch });
         cx.notify();
     }
 
@@ -744,15 +1003,15 @@ impl SignIns {
 
     /// Another of a maker's plans or regions instead: what was asked of the first goes, and an
     /// install both need goes on for the second.
-    pub fn instead(&mut self, was: &str, key: &str, cx: &mut Context<Self>) {
+    pub fn instead(&mut self, was: &str, key: &str, from: FocusHandle, cx: &mut Context<Self>) {
         if let Some(Attempt::Installing { .. }) = self.attempts.get(was) && let Some(attempt) = self.attempts.remove(was) {
             // (Its answer goes to the first's key: asked for again, the box joins the two.)
             drop(attempt);
-            self.act(key, cx);
+            self.act_from(key, from, cx);
             return;
         }
         self.drop_attempt(was, cx);
-        self.act(key, cx);
+        self.act_from(key, from, cx);
     }
 
     /// Whether something else here waits for what runs OpenCode's providers: a free model given up
@@ -765,9 +1024,10 @@ impl SignIns {
     /// earlier try.
     fn drop_attempt(&mut self, key: &str, cx: &mut Context<Self>) {
         self.stopped.remove(key);
-        if let Some(Attempt::SignIn { sheet, _watch }) = self.attempts.remove(key) {
+        if let Some(Attempt::SignIn { sheet, added, _watch }) = self.attempts.remove(key) {
             drop(_watch);
             sheet.update(cx, |sheet, cx| sheet.close(cx));
+            self.let_go_of_added(added, cx);
             // (A key may have gone in as it closed.)
             self.read(cx);
         }
@@ -784,6 +1044,7 @@ impl SignIns {
 }
 
 const OPENS: &str = "Opening your browser…";
+const COULDNT: &str = "Couldn’t sign in";
 
 /// A sign-in under way: what goes on in the browser, or what it wants here.
 fn under_way(sheet: &Entity<SignIn>, cx: &App) -> Now {
@@ -796,7 +1057,7 @@ fn under_way(sheet: &Entity<SignIn>, cx: &App) -> Now {
         Step::Choose => asks("Pick a way to sign in", false),
         Step::Form(_) => asks("It asks for a little more", false),
         Step::Key(_) => asks("Add its key", false),
-        Step::Failed(why) => Now::Stopped { short: "Couldn’t sign in".into(), why: why.clone() },
+        Step::Failed(why) => Now::Stopped { short: COULDNT.into(), why: why.clone() },
         Step::Waiting { .. } if sign_in.browser_only() => browser("Finish in your browser".into()),
         Step::Waiting { .. } if sign_in.pastes() => asks("Waiting for its code", true),
         Step::Waiting { attempt, status } => {

@@ -6,7 +6,7 @@ use std::io::Read;
 
 const LIMIT: u64 = 1 << 20;
 fn changed() -> io::Error {
-    io::Error::other("The local settings changed. Open Runs on again and check the files.")
+    io::Error::other("The local settings files changed.")
 }
 
 // Like the plain project chooser, only list files in the root and one
@@ -104,7 +104,10 @@ pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>) -> 
         let listed = list(folder)?;
         if t.env == Some(true) {
             if listed.is_empty() || Some(listed.as_slice()) != names {
-                return Err(changed());
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The local settings files have changed since you chose them.",
+                ));
             }
             remember = listed.clone();
             listed

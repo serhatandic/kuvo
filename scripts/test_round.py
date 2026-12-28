@@ -18,7 +18,7 @@ class Round(unittest.TestCase):
         self.env = dict(HOME=str(self.home), PATH=f"{self.home}:{os.environ['PATH']}", GIT_CONFIG_NOSYSTEM="1")
         (self.root / "scripts").mkdir(parents=True)
         (self.root / "box").mkdir()
-        for name in ("test-round.sh", "round-build.py", "scenario-streams.py", "round-tests.sh"):
+        for name in ("test-round.sh", "round-build.py", "scenario-streams.py", "round-tests.sh", "check-test-waits.py"):
             shutil.copy(Path(__file__).with_name(name), self.root / "scripts")
 
         def program(path, body):
@@ -110,6 +110,33 @@ class Round(unittest.TestCase):
                               ["x", "y", "settings-everywhere", "app-routes"])
         self.assertEqual([line.split()[1] for line in lines if line.startswith("RUST ")],
                          ["kuvo_engine", "other", "kuvo_store"])
+
+    def test_round_rejects_new_unexplained_waits_before_building(self):
+        scenario = self.root / "protocol/conformance/x.test.mjs"
+        production = self.root / "box/watcher.rs"
+        pause = "sleep" + "(interval)"
+        scenario.write_text("await " + pause + "\n")
+        scenario.with_name("kısa ara.test.mjs").write_text("await " + pause + "\n")
+        production.write_text("fn schedule() { " + pause + "; }\n")
+        self.git("add", ".")
+        first = self.commit()
+        scenario.write_text(scenario.read_text() + "await " + pause + " // Count two heartbeats.\n")
+        production.write_text(production.read_text() + "#[cfg(test)]\nmod tests {\n    fn guess() { " + pause + "; }\n}\n")
+        self.git("add", ".")
+        second = self.commit()
+        for n, commit, where in [("5", first, "x.test.mjs:1"), ("6", second, "watcher.rs:4")]:
+            (self.logs / f"merge{n}.log").write_text(f"merged={commit}\nbuilt=0\ncheck=0\ndone=1\n")
+            with self.run_round(n, "", "x") as job:
+                out = job.communicate(timeout=15)[0]
+                self.assertNotEqual(job.returncode, 0, out)
+                self.assertIn(where, out)
+                if commit == first:
+                    self.assertIn("kısa ara.test.mjs:1", out)
+                else:
+                    self.assertNotIn("kısa ara.test.mjs:1", out)
+                self.assertNotIn("watcher.rs:1", out)
+                self.assertNotIn("x.test.mjs:2", out)
+        self.assertFalse((self.home / "builds").exists())
 
     def test_wrong_commit_and_failed_merge_never_start(self):
         other = self.commit()

@@ -26,6 +26,7 @@ const TAKES_OVER: Duration = Duration::from_secs(15);
 type Answer<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
+    Arriving(Provider, Answer<()>),
     Add(AgentKind, Option<String>, Answer<Account>),
     Rename(Provider, Option<String>, Answer<()>),
     Remove(Provider, bool, Answer<()>),
@@ -294,7 +295,7 @@ impl ResidentAgents {
                 crate::turn_facts::provider_changed(provider.kind, true);
             }
             drop(_gate);
-            completion.outcome.send_replace(Some(ended));
+            let _ = completion.outcome.set(ended);
             if let Some(tracked) = tracked.upgrade() {
                 tracked.lock().await.release_attempt(&provider, &attempt_id);
             }
@@ -321,6 +322,16 @@ impl ResidentAgents {
         })
     }
 
+    /// Subscribe before returning the page. The screen may consume the
+    /// answer as soon as it gets the attempt ID.
+    pub async fn follow_sign_in(&self, provider: &Provider, id: &str) -> impl Future<Output = bool> + Send + use<> {
+        let completion = self.sign_ins.lock().await.completion(provider, id);
+        async move {
+            let Some(completion) = completion else { return false };
+            completion.result().await == Status::Complete
+        }
+    }
+
     pub async fn sign_in_status(&self, provider: &Provider, id: &str) -> io::Result<Status> {
         let (status, completion) = {
             let mut attempts = self.sign_ins.lock().await;
@@ -331,7 +342,7 @@ impl ResidentAgents {
         if status == Status::Expired {
             return Ok(status);
         }
-        let settled = completion.outcome.borrow().clone();
+        let settled = completion.outcome.get().cloned();
         let outcome = if let Some(settled) = settled {
             settled
         } else if matches!(status, Status::Pending { .. }) {
@@ -505,6 +516,14 @@ impl ResidentAgents {
         ));
     }
 
+    pub(crate) async fn arriving_account(&self, provider: Provider) -> io::Result<()> {
+        self.not_removed(provider.kind)?;
+        self.ask(|reply| Command::Arriving(provider.clone(), reply)).await?;
+        self.account_changed(&provider);
+        self.feed.tell_clients(&provider, false);
+        Ok(())
+    }
+
     pub async fn add(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {
         self.not_removed(kind)?;
         let account = self.ask(|reply| Command::Add(kind, label, reply)).await?;
@@ -664,6 +683,20 @@ async fn run(
     let mut staged = Vec::<Account>::new();
     while let Some(command) = commands.recv().await {
         match command {
+            Command::Arriving(provider, reply) => {
+                let result = async {
+                    if roster.find(&provider).is_some() { return Ok(()); }
+                    if !factories.contains_key(&provider.kind) { return Err(io::ErrorKind::Unsupported.into()); }
+                    let account = accounts.add_slot(provider.kind, provider.account, None).await?;
+                    if let Err(error) = roster.reconcile_staged(accounts, &factories, &staged).await {
+                        let _ = accounts.remove(account.provider()).await;
+                        return Err(error);
+                    }
+                    published.send_replace(Arc::new(roster.clone()));
+                    Ok(())
+                }.await;
+                let _ = reply.send(result);
+            }
             Command::Add(kind, label, reply) => {
                 let result = async {
                     if !factories.contains_key(&kind) {

@@ -776,6 +776,14 @@ impl Workspace {
         self.note_settings_place(cx);
     }
 
+    /// Accounts: at one of them, where it's known which.
+    pub(super) fn show_accounts(&mut self, at: Option<&crate::rings::Accounts>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_setting(crate::settings::ACCOUNTS, window, cx);
+        if let (Some(at), Some(settings)) = (at, self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()) {
+            settings.update(cx, |settings, cx| settings.reveal_account(&at.account, &at.computer, cx));
+        }
+    }
+
     /// The Settings button and ⌘,: Settings, where it was left.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_area(Area::Settings, window, cx);

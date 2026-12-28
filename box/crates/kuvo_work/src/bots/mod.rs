@@ -367,7 +367,10 @@ impl Bots {
                 }
                 let mut value = bot.value;
                 let reply = replies.remove(&bot.here.id);
-                let now = told.now_of(&bot.here.id, count, rest, at);
+                let mut now = told.now_of(&bot.here.id, count, rest, at);
+                if self.inner.engine.waits_for_sign_in(&bot.here.session) {
+                    now.state = now::State::NeedsYou;
+                }
                 if let Some(first) = first_work::said(&bot.here.described, &now, reply.as_ref().map(|reply| reply.start.as_str()), at) {
                     if let Some(result) = first_work::to_keep(&bot.here.described, &first) {
                         self.keep_first_result(&bot.here, result);
@@ -458,6 +461,11 @@ impl Bots {
             said["pins"] = pins;
         }
         (said, turns)
+    }
+
+    pub(crate) fn other_accounts(&self) -> Option<Vec<Value>> {
+        let peers = &self.inner.peers;
+        kuvo_peers::lists::accounts::elsewhere(&peers.view().accounts(peers.now()))
     }
 
     /// What this computer tells your other computers its bots are doing (`bots` in its lists), with

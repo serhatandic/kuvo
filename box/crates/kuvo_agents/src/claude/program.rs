@@ -140,7 +140,7 @@ impl Program {
 
     /// When the sign-in was last written: signing in, or renewing it. Claude Code keeps it in
     /// `.credentials.json` in its folder, or on a Mac in the Keychain, by the folder's name.
-    fn credentials_written(&self) -> SystemTime {
+    pub(super) fn credentials_written(&self) -> SystemTime {
         let env: Environment = std::env::vars_os().collect();
         let platform = Platform::current();
         let own = self.managed.clone().or_else(|| {
@@ -301,11 +301,35 @@ impl Program {
         self.oauth_sign_in(false).await.map(|sign_in| sign_in.identity)
     }
 
-    async fn oauth_sign_in(&self, plan_only: bool) -> Option<crate::roster::PlanSignIn> {
+    /// A replacement login can belong to the same account. Ignore changes
+    /// to preferences and rewrites of the same credential in the same file.
+    pub(super) async fn login_mark(&self) -> Option<String> {
+        let (account, _) = self.record_identity().await?;
+        let program = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let file = program.config_home(program.home.root())?.join(".credentials.json");
+            let mut hash = Sha256::new();
+            hash.update(account);
+            let generation = match fs::File::open(file) {
+                Ok(mut login) => {
+                    let metadata = login.metadata().ok()?;
+                    std::io::copy(&mut login, &mut hash).ok()?;
+                    metadata.created().or_else(|_| metadata.modified()).ok()?
+                }
+                // Keychain-owned credentials stay in the Keychain.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => program.credentials_written(),
+                Err(_) => return None,
+            };
+            hash.update(generation.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos().to_le_bytes());
+            Some(hex::encode(hash.finalize()))
+        }).await.ok()?
+    }
+
+    pub(super) async fn record_identity(&self) -> Option<(String, String)> {
         let path = self.record_home()?.join(".claude.json");
         let stamp = tokio::fs::metadata(&path).await.ok()?;
         let stamp = (stamp.len(), stamp.modified().ok());
-        let identity = {
+        {
             let mut cache = self.identity.lock().await;
             if let Some(kept) = cache
                 .as_ref()
@@ -342,7 +366,11 @@ impl Program {
                 });
                 parsed
             }
-        }?;
+        }
+    }
+
+    async fn oauth_sign_in(&self, plan_only: bool) -> Option<crate::roster::PlanSignIn> {
+        let identity = self.record_identity().await?;
         // The identity record outlives some sign-outs. Accounts' local status
         // also requires the CLI's actual OAuth credential (file or Keychain).
         let program = self.clone();

@@ -313,6 +313,17 @@ test("Chief starts on a free model without an account, and goes on with an agent
   assert.deepEqual([learns.comes, heard()], [undefined, []]);
   await line(undefined, "It's still said to go to a free model.");
 
+  // Asking for a new conversation returns the selection without changing Chief.
+  await want({ for:"new", learns:true });
+  const choice = await until(async () => {
+    const answer = await ask("GET", "kuvo/free-model?for=new", undefined, headers);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.state === "given" && answer.json;
+  }, "The new conversation was never offered its free model.");
+  assert.deepEqual(choice.model, { providerID:"opencode", id:"big-pickle" });
+  assert.deepEqual(heard(), []);
+  assert.equal((await primary(ask)).model?.id, undefined);
+
   // The person takes it, knowing that.
   await want({ learns: true });
   const given = await guide(ask, said => said.free.state === "given", "Chief wasn't put on it.");

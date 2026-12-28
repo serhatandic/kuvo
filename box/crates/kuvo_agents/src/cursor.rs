@@ -436,6 +436,10 @@ impl Cursor {
 }
 
 impl Agent for Cursor {
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { Some(self.shared.api_key()?.1) })
+    }
+
     fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async {
             let (key, credential) = self.shared.api_key()?;

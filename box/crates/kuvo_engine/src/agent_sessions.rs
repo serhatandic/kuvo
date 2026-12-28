@@ -943,7 +943,8 @@ impl crate::Engine {
                 // (The source keeps this, and the engine keeps the source: it holds neither.)
                 let models = Arc::downgrade(models);
                 source.use_line_gate(Arc::new(move |session: &str| {
-                    models.upgrade().is_some_and(|models| models.has_plan_caps())
+                    // Sign-in can end while a message is waiting behind a turn.
+                    models.upgrade().is_some()
                         && ask.send(session.to_owned()).is_ok()
                 }));
             }

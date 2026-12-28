@@ -56,6 +56,7 @@ for m in $merges; do
     if ! [[ $commit =~ ^[a-f0-9]{7,40}$ ]] || ! git merge-base --is-ancestor "$commit" "$H"; then
         fail "merge $m is outside the requested snapshot $H. Request a new round."
     fi
+    python3 -I scripts/check-test-waits.py "$commit" || fail "merge $m has unexplained test waits"
 done
 
 R=$PWD

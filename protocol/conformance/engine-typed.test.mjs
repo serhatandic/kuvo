@@ -44,7 +44,7 @@ test("a typed decision is answered once across restart and sends no message itse
   assert.deepEqual(await here.agents.users(again, conversation), []);
 });
 
-test("typed and draft sends restore the words while its agent needs a sign-in", { timeout: 60000 }, async t => {
+test("a legacy typed check keeps its refusal while a draft waits for a sign-in", { timeout: 60000 }, async t => {
   const here = await typedOn(t, "engine-draft-model-refusal");
   here.agents.signOut();
   const record = await here.start().ready();
@@ -58,7 +58,16 @@ test("typed and draft sends restore the words while its agent needs a sign-in", 
   const draft = (id, said) => request(record, "POST", base + "/draft", { id, text: said, message: {} }, desktop);
   const original = await draft("msg_modelRefused", text);
   assert.equal(original.status, 200, original.text);
-  assert.deepEqual(original.json, { answer: refuse });
+  assert.deepEqual(original.json.answer, { send: { text, quoted: true } });
+  assert.equal(original.json.message, "msg_modelRefused");
+  // The draft receipt can arrive before the message appears in the queue.
+  const held = await until(async () => {
+    const reply = await request(record, "GET", base + "/queue?items=1", undefined, desktop);
+    return reply.json.items?.length && reply.json;
+  }, "The accepted draft never appeared in its conversation", 20000);
+  assert.equal(held.needs?.account.id, "antigravity");
+  assert.deepEqual(held.items.map(item => item.words), [text]);
+  assert.deepEqual((await draft("msg_modelRefused", text)).json, original.json);
   assert.deepEqual(here.agents.prompts(), []);
 
   // Signed in since: what it's told goes.
@@ -78,10 +87,10 @@ test("typed and draft sends restore the words while its agent needs a sign-in", 
     assert.deepEqual((await draft(id, said)).json, sent.json);
     assert.equal((await draft(id, said + " again")).status, 409);
   }
-  await until(() => here.agents.prompts().length === 2, "The drafts never reached the agent.", 20000);
+  await until(() => here.agents.prompts().length === 3, "The drafts never reached the agent.", 20000);
   // (The first behind the Work Queue's line, as a conversation's first prompt is (f078275de).)
-  assertPrompts(here.agents.prompts(), ["/goal ship it", "! ls"]);
-  assert.deepEqual(await here.agents.users(record, conversation), ["msg_slash", "msg_bang"]);
+  assertPrompts(here.agents.prompts(), [text, "/goal ship it", "! ls"]);
+  assert.deepEqual(await here.agents.users(record, conversation), ["msg_modelRefused", "msg_slash", "msg_bang"]);
 });
 
 test("a missing conversation keeps the words, and a decision needs them", { timeout: 45000 }, async t => {

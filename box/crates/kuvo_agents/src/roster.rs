@@ -318,6 +318,18 @@ pub trait Agent: Adoption {
         Vec::new()
     }
 
+    /// Local mark of the login an agent can refuse. A change allows one
+    /// more try, but only a fresh status can confirm it is signed in.
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        self.account_identity()
+    }
+
+    /// Local identity even after a refusal. Agents with rotating login marks
+    /// supply the stable account behind them, or None if it isn't known.
+    fn login_identity(&self) -> BoxFuture<'_, Option<String>> {
+        self.login_mark()
+    }
+
     /// Its sign-in changed outside Kuvo: what still runs on the old one makes way once its turns
     /// end, never during one.
     fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
@@ -424,6 +436,10 @@ impl Entry {
             AgentKind::Claude | AgentKind::Codex => self.agent.plan_sign_in().await.map(|s| s.mark),
             _ => status.identity.clone(),
         }
+    }
+
+    pub async fn seen_signed_in(&self) -> bool {
+        self.known.seen_signed_in().await
     }
 
     pub async fn known_status(&self) -> Option<AccountStatus> {

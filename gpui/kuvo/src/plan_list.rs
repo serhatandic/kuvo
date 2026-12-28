@@ -3,27 +3,39 @@
 //! whatever goes on for a plan is said in its own tile, and what a sign-in asks for opens in a
 //! small card beside it. Whoever holds it lays its pieces out.
 
+pub mod account_row;
+pub mod bar;
 mod card;
+pub mod computer_plans;
 pub mod sign_ins;
 
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement as _, ParentElement as _, ScrollHandle, SharedString,
-    Styled as _, Subscription, Window, canvas, div, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    ScrollHandle, SharedString, Styled as _, Subscription, Window, canvas, div, px,
 };
 use kuvo_ui::{ActiveTheme as _, Button, PlanChip, PlanTile, StyledType as _, TypeSize, menu::OwnTrigger, theme::space};
 
-use crate::settings::sign_in::PutAway;
-
 use card::{Card, OTHERS, maker_name};
-use sign_ins::{Now, Row, SignIns, mark};
+use sign_ins::{CardPutAway, Now, Row, SignIns, mark};
 
 /// Room for a tile's focus ring at the edge of what scrolls.
 pub const RING: f32 = 8.;
 
 /// The pointer came to a plan, or left it.
 pub struct Pointed;
+
+/// The plans of one of your computers, asked for somewhere in the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlansAsked {
+    /// Which, by its key (none: the window's own).
+    pub on: Option<String>,
+    /// To add an account; else to sign in to a first one.
+    pub adds: bool,
+    /// The conversation there that goes on with the one signed in to.
+    pub goes_on: Option<String>,
+}
 
 pub struct PlanList {
     sign_ins: Entity<SignIns>,
@@ -37,10 +49,16 @@ pub struct PlanList {
     /// What a sign-in asks for, beside its plan; and those whose question was shown.
     card: Option<Card>,
     asked: HashSet<String>,
+    /// The sign-ins asked for here: only what they ask for opens here. None: whichever asks.
+    begun: Option<HashSet<String>>,
+    /// A plan signed in to can have another account here.
+    adds: bool,
+    /// The conversation that goes on with what's signed in to here.
+    goes_on: Option<String>,
     /// What it scrolls in, while it doesn't fit.
     scrolls: Option<ScrollHandle>,
     wants_focus: Option<FocusHandle>,
-    _put_away: Subscription,
+    _watch: Vec<Subscription>,
 }
 
 impl EventEmitter<Pointed> for PlanList {}
@@ -58,8 +76,12 @@ pub fn tile_name(key: &str) -> SharedString {
 
 impl PlanList {
     pub fn new(sign_ins: Entity<SignIns>, cx: &mut Context<Self>) -> Self {
-        let put_away = cx.subscribe(&sign_ins, |this: &mut Self, _, _: &PutAway, cx| this.put_away(true, cx));
         let focus = sign_ins.read(cx).focus().clone();
+        let put_away = cx.subscribe(&sign_ins, |this: &mut Self, _, away: &CardPutAway, cx| {
+            if this.card.as_ref().is_some_and(|card| card.is_of(&away.0)) {
+                this.put_away(true, cx);
+            }
+        });
         Self {
             sign_ins,
             focus,
@@ -68,10 +90,45 @@ impl PlanList {
             places: HashMap::new(),
             card: None,
             asked: HashSet::new(),
+            begun: None,
+            adds: false,
+            goes_on: None,
             scrolls: None,
             wants_focus: None,
-            _put_away: put_away,
+            _watch: vec![put_away],
         }
+    }
+
+    /// The same somewhere else in the app, beside other places that sign in there: it has a
+    /// keyboard's place of its own, and opens only what's asked of a sign-in begun in it.
+    pub fn in_app(sign_ins: Entity<SignIns>, cx: &mut Context<Self>) -> Self {
+        let follows = cx.observe(&sign_ins, |this: &mut Self, _, cx| {
+            this.follow_cards(cx);
+            cx.notify();
+        });
+        let mut list = Self::new(sign_ins, cx);
+        list._watch.push(follows);
+        (list.focus, list.begun) = (cx.focus_handle(), Some(HashSet::new()));
+        list
+    }
+
+    /// A plan signed in to can have another account from here on.
+    pub fn adds_accounts(&mut self) {
+        self.adds = true;
+    }
+
+    /// `conversation`, on this computer, goes on with what's signed in to here.
+    pub fn goes_on(&mut self, conversation: Option<String>) {
+        self.goes_on = conversation;
+    }
+
+    /// The keyboard starts at the plan `key`, the one it's opened for.
+    pub fn starts_at(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.wants_focus = Some(self.place_of(&tile_name(key), cx));
+    }
+
+    pub fn sign_ins(&self) -> &Entity<SignIns> {
+        &self.sign_ins
     }
 
     /// What takes the keyboard now, once: whoever draws the list gives it that.
@@ -147,7 +204,9 @@ impl PlanList {
         let name = tile_name(&row.key);
         let focus = self.place_of(&name, cx);
         let hovered = name.clone();
-        let tile = PlanTile::new(name.clone(), row.mark(), row.name.clone(), row.under())
+        // (Whose it is counts where another can be added to it.)
+        let under = Some(&row.now).filter(|now| self.adds && matches!(now, Now::In)).and_then(|_| self.sign_ins.read(cx).whose(&row.key)).unwrap_or_else(|| row.under());
+        let tile = PlanTile::new(name.clone(), row.mark(), row.name.clone(), under)
             .lit(self.hovered.as_ref() == Some(&name))
             .track_focus(focus)
             .on_hover(cx.listener(move |this, on: &bool, _, cx| this.point_at(hovered.clone(), *on, cx)));
@@ -162,6 +221,7 @@ impl PlanList {
         match &row.now {
             Now::Unknown | Now::Out { does: None, .. } => tile,
             Now::Out { does: Some(does), .. } => tile.does(*does, cx.listener(move |this, _, _, cx| this.sign_in(&key, cx))),
+            Now::In if self.adds && self.sign_ins.read(cx).takes_another(&key) => tile.does("Add Another", cx.listener(move |this, _, _, cx| this.sign_in(&key, cx))),
             Now::In => tile.ready("Signed in"),
             Now::Coming { cancels } | Now::Browser { cancels, .. } => tile.busy(cancels.then(|| stop(cx))),
             Now::Asks { .. } if self.card.as_ref().is_some_and(|card| card.is_of(&key)) => tile.busy(Some(stop(cx))),
@@ -187,8 +247,31 @@ impl PlanList {
 
     /// Sign In, Add Key or Try Again on a plan.
     pub fn sign_in(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.sign_ins.update(cx, |sign_ins, cx| sign_ins.act(key, cx));
+        self.begin(key);
+        let (from, goes_on) = (self.focus.clone(), self.goes_on.clone());
+        self.sign_ins.update(cx, |sign_ins, cx| {
+            sign_ins.goes_on(key, goes_on);
+            sign_ins.act_from(key, from, cx);
+        });
         cx.notify();
+    }
+
+    /// The same, on that account itself also where it's said to be signed in to.
+    fn sign_in_again(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.begin(key);
+        let (from, goes_on) = (self.focus.clone(), self.goes_on.clone());
+        self.sign_ins.update(cx, |sign_ins, cx| {
+            sign_ins.goes_on(key, goes_on);
+            sign_ins.sign_in_again(key, from, cx);
+        });
+        cx.notify();
+    }
+
+    /// What this sign-in asks for opens here from now on.
+    fn begin(&mut self, key: &str) {
+        if let Some(begun) = &mut self.begun {
+            begun.insert(key.to_owned());
+        }
     }
 
     /// The makers whose plans come with a key, those of the others that are in use, and what opens
@@ -260,6 +343,31 @@ impl PlanList {
             cx.notify();
         }
         true
+    }
+
+    /// `body` as the place it's held in somewhere in the app: the keyboard's while it's at none of
+    /// its things. Escape puts its card away, the arrow keys go round plans `across` to a row.
+    fn held(&mut self, body: Div, across: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(focus) = self.takes_focus() {
+            window.focus(&focus, cx);
+        }
+        body.track_focus(&self.focus)
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let taken = match key {
+                    _ if event.keystroke.modifiers.modified() => false,
+                    "escape" if this.has_card() => {
+                        this.close_card(window, cx);
+                        true
+                    }
+                    "left" | "right" | "up" | "down" if !this.has_card() => across.is_some_and(|across| this.walk(key, across, window, cx)),
+                    _ => false,
+                };
+                if taken {
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element()
     }
 
     /// Scrolls to the thing called `name` where the keyboard is at it and it's out of sight.

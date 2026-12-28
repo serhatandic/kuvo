@@ -149,6 +149,25 @@ struct Said {
     since: f64,
 }
 
+/// The plans opened over the app for a computer: what's over them, and what's said while nothing
+/// goes on there.
+#[derive(Clone, Default)]
+pub struct Told {
+    /// None: as in the first minutes.
+    pub title: Option<SharedString>,
+    pub words: Option<SharedString>,
+    /// A plan signed in to can have another account.
+    pub adds: bool,
+    /// Another computer than the window's own, by its key: what that one says of itself isn't for
+    /// it.
+    pub computer: Option<String>,
+    /// The conversation there that goes on with the one signed in to.
+    pub goes_on: Option<String>,
+    /// Opened for this one account, by its key: something waits for it, and closing them before
+    /// it's being signed in to calls that off.
+    pub needs: Option<String>,
+}
+
 pub struct Opening {
     client: Option<BoxClient>,
     live: bool,
@@ -182,6 +201,7 @@ pub struct Opening {
     closing: Option<Closing>,
     /// Its plans were opened over the app, which is there behind them.
     over_app: bool,
+    told: Told,
     /// Since when it just goes, and whether the app has its place.
     gone: Option<f64>,
     over: bool,
@@ -191,6 +211,8 @@ pub struct Opening {
     list: Entity<PlanList>,
     /// How many plans were signed in to as last heard, once that's known.
     ready: Option<usize>,
+    /// The same as they first were: his own words stay until another is.
+    first_ready: Option<usize>,
     /// What he says at this step, and what he said last at the one before.
     said: Said,
     said_before: Said,
@@ -266,12 +288,14 @@ impl Opening {
             looked_with: None,
             closing: None,
             over_app: false,
+            told: Told::default(),
             gone: None,
             over: false,
             lay: Lay::of(1240., 820., 1.),
             sign_ins,
             list,
             ready: None,
+            first_ready: None,
             said: Said::default(),
             said_before: Said::default(),
             announced: SharedString::default(),
@@ -314,6 +338,28 @@ impl Opening {
         let mut opening = Self::beside(sign_ins, Step::Plans, live, cx);
         opening.over_app = true;
         opening
+    }
+
+    /// The same, told in words of its own.
+    pub fn told(mut self, told: Told, cx: &mut Context<Self>) -> Self {
+        if told.adds {
+            self.list.update(cx, |list, _| list.adds_accounts());
+        }
+        self.list.update(cx, |list, _| list.goes_on(told.goes_on.clone()));
+        self.told = told;
+        self.said = Said::default();
+        self.follow_sign_ins(cx);
+        self
+    }
+
+    /// The computer it's for, by its key (none: the window's own).
+    pub fn computer(&self) -> Option<&str> {
+        self.told.computer.as_deref()
+    }
+
+    /// What's over the plans.
+    pub fn title(&self) -> SharedString {
+        self.told.title.clone().unwrap_or_else(|| plans::TITLE.into())
     }
 
     pub fn is_over_app(&self) -> bool {
@@ -661,6 +707,7 @@ impl Opening {
             bot_face::tell(CHIEF, State::Done, Duration::ZERO, false, cx);
         }
         self.ready = ready.or(self.ready);
+        self.first_ready = self.first_ready.or(ready);
         self.look_for_jobs(cx);
         self.see_whether_it_joins(cx);
         // (What one asks for is drawn beside the plans alone.)
@@ -671,7 +718,7 @@ impl Opening {
             let words: SharedString = self.says(cx).words.into();
             if self.said.now != words {
                 let first = self.said.now.is_empty();
-                self.announce(if first { format!("{} {words}", plans::TITLE).into() } else { words.clone() });
+                self.announce(if first { format!("{} {words}", self.title()).into() } else { words.clone() });
                 self.say(words, first);
             }
             self.tell_him(cx);

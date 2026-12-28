@@ -132,8 +132,10 @@ test("usage goes to another computer when it's looked at there, and says so unti
 test("a day without looking saves just the new calls at the committed cursor", { timeout: 410000 }, async t => {
   const { boxes, runs, start, frames } = await pair(t, 101);
   const index = name => path.join(boxes[name].home, "agents/usage/insights-2.sqlite");
+  // The running writer can hold the database while committing a page.
+  const live = name => new DatabaseSync(index(name), { readOnly: true, timeout: 10_000 });
   const calls = (name, tokens) => {
-    const db = new DatabaseSync(index(name), { readOnly: true });
+    const db = live(name);
     try { return db.prepare("SELECT COUNT(*) AS n FROM event WHERE tokens=?").get(tokens).n; }
     finally { db.close(); }
   };
@@ -154,7 +156,7 @@ test("a day without looking saves just the new calls at the committed cursor", {
     return after;
   };
   await until(() => {
-    const db = new DatabaseSync(index("studio"), { readOnly: true });
+    const db = live("studio");
     try { return db.prepare("SELECT 1 FROM state WHERE key LIKE 'peer-copy/%'").get(); }
     finally { db.close(); }
   }, "no first daily deadline", 80000, 250);
@@ -182,7 +184,7 @@ test("a day without looking saves just the new calls at the committed cursor", {
       "the daily copy never came", 80000, 250);
     await delay(4500); // Two chances to fall back into the two-second catch-up.
     assert.deepEqual(frames.map(frame => frame.name).sort(), ["lab", "studio"]);
-    const db = new DatabaseSync(index("lab"), { readOnly: true });
+    const db = live("lab");
     try {
       const requested = db.prepare("SELECT json_extract(body, '$.after') AS n FROM state WHERE key LIKE 'served/%'").get();
       assert.equal(requested.n, after, "the copy must start at the reader's committed cursor");

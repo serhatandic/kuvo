@@ -33,6 +33,9 @@ pub struct Queue {
     /// otherwise.
     #[serde(default, rename = "waitsForYou")]
     pub waits_for_you: Option<WaitsForYou>,
+    /// The sign-in it's held for, with the words for what waits (`sign-in.waits`).
+    #[serde(default, deserialize_with = "crate::models::lenient")]
+    pub needs: Option<crate::models::Needs>,
 }
 
 /// A usage limit a conversation's queue is held at: since when, its reset (or, where none is

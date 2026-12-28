@@ -38,7 +38,20 @@ fn older_manifests_keep_their_conversations_and_write_the_version_their_fields_n
         input["formatVersion"] = json!(written);
         assert_eq!(read(&path), input, "input version {version:?}");
     }
-    for stamp in [json!(4), json!(-1), json!(null), json!("3")] {
+    // A project family alone needs v4, even when it has no notes or replay evidence.
+    let mut project = fields.clone();
+    project["formatVersion"] = json!(4);
+    project["exports"] = json!([]);
+    project["lane"] = json!({"root":"ses_saved","sessions":["ses_saved","ses_other","ses_side"]});
+    project["trip"] = json!({"id":"mov_project","roots":["ses_saved","ses_other"],"wakes":[]});
+    let mut kept = Manifest::decode(&serde_json::to_vec(&project).unwrap()).unwrap();
+    kept.write(&path).unwrap();
+    assert_eq!(read(&path), project);
+    kept.extra.remove("trip");
+    kept.write(&path).unwrap();
+    assert_eq!(read(&path)["formatVersion"], 1);
+
+    for stamp in [json!(5), json!(-1), json!(null), json!("3")] {
         let mut input = fields.clone();
         input["formatVersion"] = stamp;
         assert!(matches!(
