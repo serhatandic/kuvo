@@ -428,6 +428,15 @@ impl Navigation {
                     sidebar("Settings")
                 }
             }
+            // (A computer's own plans are on its page; every plan, where an account is added.)
+            "plan_list" if file == "plan_list/computer_plans.rs" => {
+                vec!["Sidebar".into(), self.area("Settings"), "{computer}".into()]
+            }
+            "plan_list" | "plan_list.rs" => {
+                let mut path = self.settings("every-account", false);
+                path.push("Add Account…".into());
+                return path;
+            }
             // (Your computers are listed in Settings, each its own page.)
             "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "join_setup.rs" | "fleet.rs" => {
                 sidebar("Settings")
