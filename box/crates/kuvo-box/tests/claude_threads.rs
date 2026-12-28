@@ -1141,6 +1141,7 @@ async fn native_after_merge_scenario(root: PathBuf) {
         inbox::{Delivery, InboxEvent, Input},
         session_store::MessageOrder,
     };
+    const FIRST: &str = "wait for a check that joins a message";
     const QUESTION: &str = "ordinary question after the check";
     let (runtime, agents, runs) = resident_fixture(&root).await;
     let store = runtime.sessions();
@@ -1178,7 +1179,7 @@ async fn native_after_merge_scenario(root: PathBuf) {
         .await
         .unwrap();
     };
-    ask("msg_merge00000001", "wait for a check that joins a message").await;
+    ask("msg_merge00000001", FIRST).await;
     ended(&mut events, &mut seen).await;
     fs::write(root.join("end-check"), "go").unwrap();
     // The verdict and the deferred notice each have a gathering window. Advance
@@ -1242,17 +1243,22 @@ async fn native_after_merge_scenario(root: PathBuf) {
         "Claude Code's own turn was interrupted"
     );
     // What Claude Code was sent, each once: the first message, and the one with the notice.
-    let sent: Vec<_> = fs::read_dir(root.join(".claude/projects/fixture-project"))
-        .unwrap()
-        .flat_map(|file| {
-            fs::read_to_string(file.unwrap().path())
-                .unwrap()
-                .lines()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut sent = Vec::new();
+    for file in fs::read_dir(root.join(".claude/projects/fixture-project")).unwrap() {
+        for line in fs::read_to_string(file.unwrap().path()).unwrap().lines() {
+            sent.push(serde_json::from_str::<Value>(line).unwrap());
+        }
+    }
     assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().all(|row| row["uuid"].is_string()), "{sent:?}");
+    assert_ne!(sent[0]["uuid"], sent[1]["uuid"], "{sent:?}");
+    assert!(sent.iter().any(|row| row["text"] == FIRST), "{sent:?}");
+    assert!(
+        sent.iter().any(|row| row["text"].as_str().is_some_and(|text| {
+            text.starts_with(QUESTION) && text.contains("the joined check passed")
+        })),
+        "{sent:?}"
+    );
 
     let rows = store
         .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
@@ -2399,13 +2405,19 @@ fn claude_wire_fixture() {
         fs::create_dir_all(&folder).unwrap();
         folder.join(format!("{native}.jsonl"))
     };
-    let took = |uuid: &Value| {
+    let took = |input: &Value| {
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&transcript)
             .unwrap();
-        writeln!(file, "{}", json!({"type":"user","uuid":uuid})).unwrap();
+        // Keep the thread and the words alongside the ID. A stray send,
+        // including one to another thread, must be identifiable on failure.
+        let row = json!({
+            "type": "user", "uuid": input["uuid"], "sessionId": native,
+            "pid": std::process::id(), "text": input["message"]["content"][0]["text"],
+        });
+        writeln!(file, "{row}").unwrap();
     };
     let ask = json!({
         "type":"control_request","request_id":"approval","request":{
@@ -2472,7 +2484,7 @@ fn claude_wire_fixture() {
             Some("user") if message["priority"] == "next" => {
                 if let Some(first) = quiet.take() {
                     result(vec![first]);
-                    took(&message["uuid"]);
+                    took(&message);
                     emit(json!({"type":"assistant","message":{"id":"tests","model":"haiku","content":[
                         {"type":"tool_use","id":"long-call","name":"Bash","input":{"command":"make test"}}]}}));
                     let uuid = message["uuid"].clone();
@@ -2486,27 +2498,27 @@ fn claude_wire_fixture() {
                 } else if let Some(first) = slow.as_ref() {
                     if let Some(steered) = steered.take() {
                         took(&steered);
-                        took(&message["uuid"]);
+                        took(&message);
                         assistant("slow-next", "Both steers answered");
-                        result(vec![steered, message["uuid"].clone()]);
+                        result(vec![steered["uuid"].clone(), message["uuid"].clone()]);
                         slow = None;
                     } else {
-                        steered = Some(message["uuid"].clone());
+                        steered = Some(message);
                         emit(json!({"type":"result","subtype":"success","is_error":false,
                             "user_message_uuids":[first], "modelUsage":{"haiku":{"contextWindow":120000}}}));
                     }
                 } else if message["message"]["content"][0]["text"] == "withdraw" {
                     emit(json!({"type":"control_cancel_request", "request_id":"approval"}));
                     open = false;
-                    took(&message["uuid"]);
+                    took(&message);
                     result(vec![message["uuid"].clone()]);
                 } else {
                     assert!(steered.is_none(), "a message reached the CLI twice");
-                    steered = Some(message["uuid"].clone());
+                    steered = Some(message);
                 }
             }
             Some("user") => {
-                took(&message["uuid"]);
+                took(&message);
                 let text = message["message"]["content"][0]["text"].as_str().unwrap();
                 match text {
                     "wait for a check that joins a message" => {
@@ -2999,7 +3011,7 @@ fn claude_wire_fixture() {
                 let steered = steered.take().unwrap();
                 took(&steered);
                 assistant("second", "second message answered");
-                result(vec![steered]);
+                result(vec![steered["uuid"].clone()]);
             }
             _ => panic!("unexpected fixture input"),
         }
