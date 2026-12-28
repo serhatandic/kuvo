@@ -129,6 +129,7 @@ timers! {
     BackupRelayRetry => "backup.relay-retry",
     InstallerJoinRetry => "setup.installer-join-retry",
     // Not timers: wakes a test counts.
+    WorkQueueRound => "work-queue.round",
     PeersViewTold => "peers.view-told",
     PeersViewHanded => "peers.view-handed",
     WakeBackgroundForPeers => "agents.background-peers-wake",

@@ -68,12 +68,21 @@ pub trait ProposalKind: Send + Sync {
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// An Undo that would now take other work with it needs the person's
+    /// decision about that work. The original line stays until they decide.
+    fn confirm_undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Vec<Draft>, Refusal>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// Takes it back as its message goes (`back`), or does it again as that comes back. None: it was
     /// that way already, so nothing was done. Where someone else changed it since, it's refused. What
     /// taking it back answers is given (`left`) to doing it again.
     fn with_message<'a>(&'a self, _payload: &'a Value, _back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// A redo that creates a fresh installation can return its verified
+    /// revision. Bind that line's future Undo to just this installation.
+    fn redone(&self, _payload: &mut Value, _result: &Value) -> bool { false }
+
     /// Whether `with_message` needs nothing but this computer: no other computer, service or app
     /// that may be long in answering, or away.
     fn here(&self, _payload: &Value) -> bool {
@@ -641,6 +650,33 @@ impl Proposals {
     /// Keeps what was done at once (`run/proposals/und_<id>.json`), and says it as the agent's step
     /// carries it, with its `undo`.
     pub fn done_at_once(&self, asker: Asker, done: AtOnce) -> Result<Value, String> {
+        self.keep_step(asker, done, None, false).map(|(step, _)| step)
+    }
+
+    /// Keep Undo before starting work. Retrying a request, including after a
+    /// restart, gets the very same plan and Undo. Only the returned plan runs.
+    pub fn plan_once(&self, asker: Asker, done: AtOnce, key: &str) -> Result<(Value, Value), String> {
+        self.keep_step(asker, done, Some(key), false)
+    }
+
+    /// Keep the request before sending it. A repeat in a later turn can
+    /// find an unanswered request, even after a restart. It isn't an Undo
+    /// or part of a conversation rewind until its owner has answered.
+    pub fn plan_with_owner(&self, asker: Asker, done: AtOnce, key: &str) -> Result<(Value, Value), String> {
+        self.keep_step(asker, done, Some(key), true)
+    }
+
+    pub fn owner_confirmed(&self, id: &Value) -> Result<(), String> {
+        let tail = id.as_str().and_then(|id| id.strip_prefix("prp_"))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric())).ok_or(NO_UNDO)?;
+        let _writing = self.0.writing.lock().expect("proposals");
+        let done = self.0.folder.join(format!("und_{tail}.json"));
+        if done.is_file() { return Ok(()); }
+        std::fs::rename(self.0.folder.join(format!("wait_{tail}.json")), done)
+            .map_err(|error| format!("The change was made, but Kuvo couldn’t show Undo yet. Try the same request again. {error}"))
+    }
+
+    fn keep_step(&self, asker: Asker, done: AtOnce, key: Option<&str>, waiting: bool) -> Result<(Value, Value), String> {
         let tail = random("");
         let record = Record {
             version: VERSION,
@@ -649,7 +685,7 @@ impl Proposals {
             session: asker.session,
             at: u64::try_from(now_ms()).unwrap_or_default(),
             kind: done.kind.into(),
-            key: String::new(),
+            key: key.unwrap_or_default().into(),
             title: done.title,
             declined: String::new(),
             declined_words: String::new(),
@@ -667,11 +703,44 @@ impl Proposals {
         if let Some(open) = done.open { shown["open"] = json!(open); }
         let _writing = self.0.writing.lock().expect("proposals");
         let old = u64::try_from(now_ms() - REOPEN_FOR).unwrap_or_default();
-        for (file, _) in self.undos().into_iter().filter(|(_, kept)| kept.at < old) {
-            let _ = std::fs::remove_file(file);
+        for (file, kept) in self.steps(true) {
+            if kept.at < old {
+                let _ = std::fs::remove_file(file);
+            } else if key.is_some() && kept.kind == record.kind && kept.session == record.session
+                && (kept.key == record.key || waiting
+                    && file.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("wait_"))
+                    && record.payload["retry"].is_string() && kept.payload["retry"] == record.payload["retry"])
+            {
+                shown["at"] = json!(kept.at);
+                return Ok((kept_card(&kept, &view, shown), kept.payload));
+            }
         }
-        self.keep(&format!("und_{tail}.json"), &record).map_err(|error| format!("Couldn't keep how to undo it: {error}"))?;
-        Ok(kept_card(&record, &view, shown))
+        let prefix = if waiting { "wait" } else { "und" };
+        self.keep(&format!("{prefix}_{tail}.json"), &record).map_err(|error| format!("Couldn't keep how to undo it: {error}"))?;
+        Ok((kept_card(&record, &view, shown), record.payload))
+    }
+
+    /// If the box stopped between a write and its line, a repeat can put
+    /// the original Undo back on the step. The caller checks the actual
+    /// saved value before reporting success. Never save a second copy of
+    /// the user's words in the proposal.
+    pub fn saved_change(&self, session: &str, kind: &str, retry: &Value) -> Option<(Value, Value)> {
+        let (_, kept) = self.undos().into_iter().filter(|(_, kept)|
+            kept.session == session && kept.kind == kind && !kept.offer
+            && !retry.is_null() && kept.payload.get("retry") == Some(retry)
+        ).max_by_key(|(_, kept)| kept.at)?;
+        let step = kept_card(&kept, &View::default(), json!({ "undo": "Undo", "at": kept.at }));
+        Some((step, kept.payload))
+    }
+
+    /// A replay of a different invocation can still be the same change.
+    pub async fn already_shown(&self, session: &str, id: &Value) -> bool {
+        let Some(source) = self.0.engine.get().and_then(Engine::agent_source) else { return false };
+        let Ok(rows) = source.recent(session, 64).await else { return false };
+        rows.iter().filter_map(|row| row["metadata"]["kuvo"]["toolResults"].as_object())
+            .flat_map(|results| results.values())
+            .flat_map(|result| result["changed"].as_array().into_iter().flatten())
+            .any(|step| &step["id"] == id)
     }
 
     /// The action the person saw on the step. A repeated dismissal is still a dismissal.
@@ -706,6 +775,14 @@ impl Proposals {
                     }
                 }
                 proposals.changed();
+                return Ok(());
+            }
+            let confirm = kind.confirm_undo(&record.payload).await?;
+            if !confirm.is_empty() {
+                for draft in confirm {
+                    let asker = Asker { session: record.session.clone(), bot: record.bot.clone(), name: record.name.clone() };
+                    proposals.propose(asker, draft).await.map_err(|why| Refusal::new(StatusCode::CONFLICT, why))?;
+                }
                 return Ok(());
             }
             let done = kind.undo(&record.payload).await?;
@@ -758,7 +835,22 @@ impl Proposals {
     /// and comes with the message.
     pub async fn take_with_message(&self, done: &DoneAtOnce, back: bool, left: Option<&Value>) -> Result<Option<Value>, Refusal> {
         let kind = self.kind(&done.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
-        kind.with_message(&done.payload, back, left).await
+        let result = kind.with_message(&done.payload, back, left).await?;
+        if !back && let Some(answer) = result.as_ref().filter(|v| !v.is_null()) {
+            let mut next = done.payload.clone();
+            if kind.redone(&mut next, answer) {
+                let _writing = self.0.writing.lock().expect("proposals");
+                if let Some((file, mut record)) = self.undos().into_iter()
+                    .find(|(_, record)| record.id == done.id && record.payload == done.payload)
+                {
+                    record.payload = next;
+                    let name = file.file_name().and_then(|name| name.to_str())
+                        .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, NO_UNDO))?;
+                    self.keep(name, &record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// `ProposalKind::here`.
@@ -769,7 +861,7 @@ impl Proposals {
     /// Its message is gone for good, and what was done with it.
     pub fn forget_done(&self, id: &str) {
         let _writing = self.0.writing.lock().expect("proposals");
-        if let Some((file, _)) = self.undos().into_iter().find(|(_, record)| record.id == id) { let _ = std::fs::remove_file(file); }
+        if let Some((file, _)) = self.steps(true).into_iter().find(|(_, record)| record.id == id) { let _ = std::fs::remove_file(file); }
     }
 
     /// The open proposals of `sessions`, as their cards.
@@ -980,7 +1072,7 @@ impl Proposals {
             for record in self.kept().iter().filter(|record| theirs(record)) {
                 self.remove(&record.id);
             }
-            for (file, record) in self.undos() {
+            for (file, record) in self.steps(true) {
                 if theirs(&record) { let _ = std::fs::remove_file(file); }
             }
         }
@@ -1018,8 +1110,13 @@ impl Proposals {
 
     /// What can still be taken back, and its file.
     fn undos(&self) -> Vec<(PathBuf, Record)> {
+        self.steps(false)
+    }
+
+    fn steps(&self, include_waiting: bool) -> Vec<(PathBuf, Record)> {
         kuvo_store::files::list_of(&self.0.folder).into_iter()
-            .filter(|name| name.to_str().is_some_and(|name| name.starts_with("und_") && name.ends_with(".json")))
+            .filter(|name| name.to_str().is_some_and(|name| name.ends_with(".json")
+                && (name.starts_with("und_") || include_waiting && name.starts_with("wait_"))))
             .filter_map(|name| {
                 let file = self.0.folder.join(name);
                 let record = kuvo_store::files::read_json::<Record>(&file).ok().flatten()?;

@@ -175,7 +175,14 @@ impl RemoteWork for Elsewhere {
                     return Ok(Answer::rows(rows));
                 }
                 Tool::StopSession => work.stop_session_tool(&engine, lead, args).await,
-                // (To make one, its own computer has the person's yes on a card there.)
+                // Only an authenticated call from the asking computer can
+                // vouch for a request. It isn't a verb of the agent tools.
+                Tool::Bots if args.get("do").and_then(Value::as_str) == Some("requested") => {
+                    match work.requested_bot(sender, lead, args).await {
+                        Ok(done) => super::agent_tools::said(done.to_string()),
+                        Err(why) => super::agent_tools::refused(why),
+                    }
+                }
                 Tool::Bots => match work.list.for_agent(args).await {
                     Ok(done) => super::agent_tools::said(done.to_string()),
                     Err((_, why)) => super::agent_tools::refused(why),

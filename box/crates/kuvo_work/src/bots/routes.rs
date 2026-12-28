@@ -173,9 +173,8 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         }
     });
     let here = bots.clone();
-    // (No agent makes or deletes a bot by itself, whatever its approval: it proposes that on a
-    // card, `bot_propose` and `bot_delete`. It changes one only with `bot_change`, which keeps the
-    // Undo. Only the person's own app or paired device comes to these three.)
+    // The agent's tools enforce the request, card and Undo rules. Only
+    // the person's own app or paired device comes to these three routes.
     routes.register::<make::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         let market = marketplace.clone();

@@ -7,13 +7,22 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- You can cancel one sandbox bought with others and keep the rest renewing together.
+- A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
+- Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
+- The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
+- In Full Access, ask for a bot or a team, a new job, a skill or a reversible setting or switch. You can ask for a bot or a new job on another of your computers too. Kuvo waits for that computer to confirm the change. When Kuvo can verify your request and undo the change, you see a line with **Undo** in the chat. After reading the web or a connected service, Kuvo still asks before saving instructions, skills or new bot jobs. Raising or removing a usage cap always asks.
+
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.
 - Restarting Kuvo no longer assigns a model to a bot that had none unless it was waiting for its first sign-in.
+- The Work Queue no longer checks all its items every time a conversation title changes.
+- Changing a conversation title takes less processor time while Kuvo shows your conversations and what’s waiting for you.
+- With thousands of conversations, Kuvo uses less processor time to keep an older computer’s list up to date.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.

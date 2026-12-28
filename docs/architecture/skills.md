@@ -151,15 +151,18 @@ from, where it runs, and what needs the person, each in words a client shows as 
 
 ## Proposed in a chat
 
-Every agent has `skill_read` and `skill_propose`. Neither saves. A proposal is a record on the
-conversation's computer (`kuvo_services::proposals`), shown as a card in that conversation. It
-survives a restart, doesn't expire and doesn't hold up the agent. The agent hears the answer as a
-message in the same conversation.
+Every agent has `skill_read` and `skill_propose`. A verified request in Full Access
+(`kuvo_services::direct`) can save a new text skill or edit the person's own in place.
+`marketplace/written.rs` keeps just the files that changed and their positions before saving.
+A retry can recover a missing line only if the saved revision matches. Undo checks the revision
+before restoring earlier bytes or moving the new skill to Recently Deleted. Redo checks that
+removal's key and binds Undo to the restored installation. A rename,
+a script, a change of source, a legacy skill, a change too large to reverse or an open proposal
+still gets a card. Changing someone else's skill makes the person's own copy and stops its updates.
 
-Only the person's answer to the card saves (`POST kuvo/sessions/:id/asks/:ask`). That route refuses
-agents, whatever their approval mode. The card is the only way
-to write one in the app too (below). Changing someone else's skill makes it the
-person's own copy, and its updates stop.
+The card lives on the conversation's computer (`kuvo_services::proposals`) for three days and
+survives a restart. Only the person's answer saves it (`POST kuvo/sessions/:id/asks/:ask`).
+The agent hears the answer in that conversation.
 
 The card is drawn from how the skill is now, never from how it was when proposed. Its `version`
 covers both the proposal and the skill, so an answer to anything older is refused and the card is
@@ -172,7 +175,12 @@ same functions as the page's buttons:
 |---|---|
 | `skill_add`, `skill_change` with `update` | Asks on a card: it brings text agents follow, and may bring scripts. |
 | `skill_change` with `turn_off`, `delete` | Done at once, with Undo in the chat: each can be put back. |
-| `skill_change` with `turn_on`, `restore` | Asks on a card: it gives agents something to use. |
+| `skill_change` with `turn_on` | A verified request has Undo. Otherwise the person gets a card. |
+| `skill_change` with `restore` | Still asks. Deleting again would start a different removal with a new lifetime. |
+
+A save, edit or turn-on still asks after a web, browser or connected service step in this turn.
+Undo for a switch follows the skill through edits and updates. It checks the source and
+restoration key for a managed skill, the folder for a local one or the id for a built-in one.
 
 An add card holds each file as the agent's request found it, and the yes adds exactly that: a
 repository is fetched again at the same commit, and a folder or ZIP that says something else by then

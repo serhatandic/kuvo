@@ -74,6 +74,9 @@ pub const DELETE_NAMED: &str = "bots.delete-named";
 /// Says when a changed job is another one, which the person is asked about, and puts it in place
 /// on their yes.
 pub const JOB_ASKS: &str = "bots.job-asks";
+/// The owner keeps the outcome of a requested creation or job replacement
+/// and checks what would be lost before undoing a creation.
+pub const REQUESTED_BOTS: &str = "bots.requested";
 
 impl Tool {
     fn name(self) -> &'static str {
@@ -217,6 +220,16 @@ pub struct Request {
 }
 
 impl Request {
+    /// The asking computer checked the person and the conversation. The
+    /// owner needs neither their words nor the asking agent's permissions.
+    pub fn requested_bot(args: Map<String, Value>) -> Self {
+        Self {
+            tool: Tool::Bots,
+            args,
+            lead: Lead { name: String::new(), free: false, rules: vec![], bot: None, start: None },
+        }
+    }
+
     /// A direct request needs the computer awake on both sides of the call.
     /// Browsing saved lists, stopping all work and polling a move do not.
     pub(crate) fn needs_computer(&self) -> bool {
@@ -1495,6 +1508,46 @@ pub fn note_homes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_bot_mail_cost() {
+        let now = 1_798_462_100_123;
+        let id = Id::try_from("cal_8vfUuyjm2LqdjuY2a70lSA".to_owned()).unwrap();
+        let answer = Id::try_from(format!("{}-a", id.as_str())).unwrap();
+        let from = "ses_53b19f3c00004bQCi7uRG2eC8Z";
+        let request = "01a2c84c-511b-7c91-a7ce-3b9cb414724e";
+        let job = "Check the release board every weekday. Compare open items with the milestone and flag any blocker that could delay the next release. Tell me who owns it and link to the issue. Leave the board and the project files as they are.";
+        let mut bots: Vec<_> = (0..5000).map(|i| json!({"id":format!("bot_{i:010}"),"name":format!("Bot {i}")})).collect();
+        bots[2356] = json!({"id":"bot_z5f8m2gak7","name":"Scout","job":job,
+            "history":(0..10000).map(|i| format!("Earlier message {i}")).collect::<Vec<_>>()});
+        let row = &bots[2356];
+        for (action, want) in [("make", [735, 336, 96, 98]), ("job", [574, 264, 96, 98])] {
+            let mut result = json!({"bot":row["id"],"name":row["name"]});
+            let input = if action == "make" {
+                result["look"] = json!({"color":"mint","shape":"pebble","face":"curious"});
+                json!({"id":row["id"],"name":row["name"],"job":row["job"],"project":"Website",
+                    "model":"antigravity/gemini-3-pro","wakes":[{"when":"2027-01-04T09:00","every":"weekdays","note":"Check the release board."}]})
+            } else {
+                json!({"bot":row["id"],"job":row["job"]})
+            };
+            let args = json!({"do":"requested","action":action,"request":request,"input":input});
+            let call = MailedCall {
+                id: id.clone(), from: from.into(), made: now, at: now,
+                request: Request::requested_bot(args.as_object().unwrap().clone()),
+            };
+            let completed = Completed {
+                at: now, sender: [3; 32], lead: from.into(), tool: Tool::Bots, session: None,
+                answer: Some(Answer { text: result.to_string(), refused: false, started_session: None, answered_session: None }),
+            };
+            let mut mail = vec![packet(json!({"at":now,"call":call}))];
+            mail.extend(reply(&id, Some(&completed), "Lab", now));
+            mail.push(receipt(&answer, None, now));
+            assert_eq!(mail.iter().map(|e| e.encode().len()).collect::<Vec<_>>(), want);
+            let bytes: usize = mail.iter().map(|e| e.packed_frame_size().unwrap()).sum();
+            eprintln!("{action} across computers, four packed frames, {bytes} bytes");
+            assert!(bytes <= if action == "make" { 1200 } else { 1050 });
+        }
+    }
 
     /// An answer's words go along to its lead's computer; too long for a letter, they stay behind
     /// and the session it answered is still named.

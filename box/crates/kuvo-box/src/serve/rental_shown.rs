@@ -40,7 +40,7 @@ pub(super) struct Said<'a> {
     /// A plan's price for a billing as people read it ("$49/mo"), where the plans are known.
     pub price: &'a dyn Fn(&str, &str) -> Option<String>,
     /// Whether a plan includes the work licence.
-    pub includes_licence: &'a dyn Fn(&str) -> bool,
+    pub includes_licence: &'a dyn Fn(&str) -> Option<bool>,
     pub export: &'a dyn Fn(&str) -> Option<Export>,
 }
 
@@ -335,37 +335,23 @@ fn say_plan(rental: &mut Rental, name: &str, others: Others, said: &Said) {
         Some(price) => format!("{plan_name} · {price}"),
         None => plan_name,
     };
-    let mut words: Vec<String> = Vec::new();
-    // (Cancelled, it runs to the end of what's paid: nothing changes or renews any more.)
     let stops = text("status").as_deref() == Some("scheduled_cancel");
-    let (pending_plan, pending_billing) = if stops { (None, None) } else { (text("pendingPlan"), text("pendingBilling")) };
-    if pending_plan.is_some() || pending_billing.is_some() {
-        let to = (said.plan_name)(pending_plan.as_deref().unwrap_or(&plan)).map(|size| format!(" to {size}")).unwrap_or_default();
-        words.push(match pending_billing {
-            Some(billing) => format!("Changes{to}, billed {billing}, at renewal"),
-            None => format!("Changes{to} at renewal"),
-        });
-    }
     // (A paid one that couldn't be made has its plan ended with its refund: it renews no more.
     // A grant's subscription reads canceled too, and is still cancelled from its page.)
     let ended = text("state").as_deref() == Some("failed") && !granted && text("status").as_deref() == Some("canceled");
     let renews = text("renews").filter(|_| !ended).and_then(|iso| day(&iso));
-    words.extend(match &renews {
-        Some(day) if stops => Some(format!("Works until {day}, and isn’t renewed")),
-        Some(day) => Some(format!("Renews {day}")),
-        None => stops.then(|| "It isn’t renewed".into()),
-    });
     if stops && let Some(grant) = rental.grant.as_mut() {
         grant.words = renews.as_ref().map_or_else(|| "It isn’t renewed.".into(), |day| format!("Works until {day}, and isn’t renewed."));
     }
-    if (said.includes_licence)(&plan) {
-        words.push("includes your work licence".into());
+    // A granted plan says its grant in place of a price and renewal.
+    if !granted {
+        let pending = if ended { (None, None) } else { (text("pendingPlan"), text("pendingBilling")) };
+        let words = kuvo_protocol::paid::plan_line(
+            (&plan, &billing), (pending.0.as_deref(), pending.1.as_deref()),
+            renews.as_deref(), stops, said.plan_name, said.includes_licence,
+        );
+        rental.plan_line = Some(PlanLine { title, words });
     }
-    let words = words.join(" · ");
-    let mut chars = words.chars();
-    let words = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    // (A granted plan says its grant in place of a price and renewal; it's cancelled all the same.)
-    if !granted { rental.plan_line = Some(PlanLine { title, words }); }
     rental.notice = match text("state").as_deref() {
         Some("renewal_failed") => Some(Notice { title: "Its renewal didn’t go through".into(), words: "Update your payment method before it’s paused.".into(), billing_label: Some("Open Billing".into()) }),
         Some("paused") => Some(Notice { title: "It’s paused".into(), words: "Its renewal wasn’t paid. Pay it to start it again.".into(), billing_label: Some("Open Billing".into()) }),
@@ -420,10 +406,32 @@ mod tests {
             given: &|_| None,
             exports_here: if export_here { Ok(()) } else { Err(Some("Studio".into())) },
             resubscribe: if resubscribe { can } else { &|_| false },
-            plan_name: &|plan| match plan { "pro" => Some("Medium".into()), "max" => Some("Large".into()), _ => None },
+            plan_name: &|plan| match plan { "starter" => Some("Small".into()), "pro" => Some("Medium".into()), "max" => Some("Large".into()), _ => None },
             price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490/yr".into() } else { "$49/mo".into() }),
-            includes_licence: &|plan| matches!(plan, "pro" | "max"),
+            includes_licence: &|plan| Some(matches!(plan, "pro" | "max")),
             export: &|_| None,
+        }
+    }
+
+    #[test]
+    fn a_scheduled_change_says_when_and_which_terms_change() {
+        let now = said("2026-12-28T10:00:00Z", true, true, &|_| None, &|_| true);
+        let date = Some("2027-01-27T00:00:00Z");
+        for (plan, next, billing, renews, words) in [
+            ("pro", "starter", "monthly", date, "Changes to Small on 27 January 2027 · includes your work licence until then"),
+            ("pro", "starter", "yearly", date, "Changes to Small, billed yearly, on 27 January 2027 · includes your work licence until then"),
+            ("pro", "starter", "monthly", None, "Changes to Small at renewal · includes your work licence until then"),
+            ("max", "pro", "monthly", date, "Changes to Medium on 27 January 2027 · includes your work licence"),
+            ("starter", "starter", "yearly", date, "Changes to Small, billed yearly, on 27 January 2027"),
+            ("starter", "starter", "monthly", date, "Renews 27 January 2027"),
+        ] {
+            let mut rented: Rental = serde_json::from_value(serde_json::json!({
+                "id":"sbx_1","plan":plan,"billing":"monthly","state":"ready","computerKey":"key-1",
+                "pendingPlan":next,"pendingBilling":billing,"overCapacity":false,"subscriptionId":"sub_1",
+                "renews":renews,"status":"active"
+            })).expect("a rental");
+            say(&mut rented, Others::default(), &now);
+            assert_eq!(rented.plan_line.expect("its plan").words, words);
         }
     }
 
@@ -438,7 +446,7 @@ mod tests {
         say(&mut ready, Others::default(), &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         let line = ready.plan_line.as_ref().expect("its plan");
         assert_eq!(line.title, "Medium sandbox · $49/mo");
-        assert_eq!(line.words, "Changes to Large at renewal · Renews 28 December 2026 · includes your work licence");
+        assert_eq!(line.words, "Changes to Large on 28 December 2026 · includes your work licence");
         assert_eq!(ready.size.as_deref(), Some("4 CPUs · 8 GB memory · 80 GB disk"));
         let cancel = ready.cancel.as_ref().expect("cancelled from its page");
         assert_eq!(cancel.title, "Cancel Builder?");
