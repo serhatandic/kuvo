@@ -1945,18 +1945,24 @@ async fn checking_a_sign_in_never_offers_a_resume_that_cannot_work() {
 async fn a_move_carries_one_continuation_for_an_interrupted_sign_in() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
-    engine.queues.put(SESSION, |q| {
+    let at = crate::disk::now();
+    engine.queues.put(SESSION, move |q| {
+        q.interrupted_at = Some(at);
         q.hold.wait = super::Wait::SignIn(serde_json::from_value(json!({
             "account":{"id":"codex-cli","name":"Codex","shortName":"Codex"},
-            "side":"agents","first":"signIn","why":"ended","since":crate::disk::now(),"interrupted":true
+            "side":"agents","first":"signIn","why":"ended","since":crate::disk::now()
         })).unwrap());
     }).await.unwrap();
-    let source = Accepts::default();
+    let source = Ran::default();
+    source.rows.lock().unwrap().push(json!({"type":"idle","outcome":"failed","time":{"created":at}}));
     let state = engine.queues.get(SESSION).await.unwrap();
-    assert!(state.check_move(false, engine.queues.opened).is_err());
+    assert!(state.check_move(false).is_err());
     let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()]).await.unwrap();
     assert_eq!(moved[SESSION]["waiting"].as_array().unwrap().len(), 1);
     assert_eq!(moved[SESSION]["paused"], false);
+    source.rows.lock().unwrap().insert(0, json!({"type":"user","text":"Next"}));
+    let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()]).await.unwrap();
+    assert!(moved[SESSION]["waiting"].as_array().is_none_or(Vec::is_empty));
 }
 
 #[test]

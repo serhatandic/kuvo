@@ -94,7 +94,7 @@ impl Engine {
 
     /// Whether what's sent to `session` waits: for its project, or for a model.
     pub(crate) fn holds(&self, session: &str) -> bool {
-        self.project_holds(session) || self.waits_for_model(session)
+        self.project_holds(session) || self.waits_for_model(session) || self.queues.choosing(session)
     }
 
     pub(crate) fn project_placed(&self, session: &str) -> bool {

@@ -2,7 +2,6 @@
 //! and updates changed. One broadcast for every agent; their conversations' turns join it where
 //! the feed is served.
 
-use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -19,14 +18,12 @@ pub struct FeedEvent {
 pub struct Feed(
     broadcast::Sender<FeedEvent>,
     tokio::sync::watch::Sender<()>,
-    // Local only. A watch can combine several accounts into one wake.
-    Arc<Mutex<BTreeMap<String, u64>>>,
 );
 
 impl Default for Feed {
     fn default() -> Self {
         // (Subagents' words stream here too, piece by piece.)
-        Self(broadcast::channel(1024).0, tokio::sync::watch::Sender::new(()), Default::default())
+        Self(broadcast::channel(1024).0, tokio::sync::watch::Sender::new(()))
     }
 }
 
@@ -65,14 +62,6 @@ impl Feed {
 
     pub fn subscribe(&self) -> broadcast::Receiver<FeedEvent> {
         self.0.subscribe()
-    }
-
-    pub(crate) fn returned(&self, provider: &crate::accounts::Provider, since: u64) {
-        self.2.lock().unwrap().insert(provider.to_string(), since);
-    }
-
-    pub fn take_returns(&self) -> BTreeMap<String, u64> {
-        std::mem::take(&mut self.2.lock().unwrap())
     }
 
     pub fn account_changes(&self) -> tokio::sync::watch::Receiver<()> {

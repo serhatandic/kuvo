@@ -718,7 +718,7 @@ impl Agent for Claude {
     }
 
     fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
-        Box::pin(async { self.program.record_identity().await.map(|(mark, _)| mark) })
+        Box::pin(self.program.login_mark())
     }
 
     fn sign_in_files(&self) -> Vec<PathBuf> {

@@ -318,8 +318,8 @@ pub trait Agent: Adoption {
         Vec::new()
     }
 
-    /// Stable across rewrites and token refreshes. A remembered identity
-    /// can identify a refused login but never proves that it's signed in.
+    /// Local mark of the login an agent can refuse. A change allows one
+    /// more try, but only a fresh status can confirm it is signed in.
     fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
         self.account_identity()
     }

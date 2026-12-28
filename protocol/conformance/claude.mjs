@@ -270,8 +270,8 @@ export async function scriptedClaude(fixture = {}) {
   const claude = {
     binary, home, env,
     get listener() { return listener; },
-    async start() {
-      resident = startBox({ binary, home, env, relay });
+    async start(version = binary) {
+      resident = startBox({ binary: version, home, env, relay });
       listener = await resident.ready();
       return listener;
     },

@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Cancelling a sign-in or restarting Kuvo keeps your original account choice. When you finish signing in, an interrupted conversation continues once, even if you used an earlier version in between.
+
 - A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
 
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.

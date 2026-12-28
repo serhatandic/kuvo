@@ -7,6 +7,7 @@ use crate::queue::{GitHubSignIn, local_work_queue_app};
 use http::{HeaderMap, StatusCode};
 use kuvo_agents::accounts::{AgentKind, Provider};
 use kuvo_agents::sign_in::keys::Keys;
+use kuvo_engine::PlanAttempt;
 use kuvo_server::{Caller, Refusal};
 use kuvo_services::first_jobs::{Agent, FirstJobs};
 use kuvo_services::settings::CheckAccounts;
@@ -15,13 +16,6 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout};
 
 const INTEGRATION: &str = account_facts::WORK_QUEUE;
-
-/// A sign-in is allowed to change only the conversation and selection
-/// the person saw when starting that attempt.
-struct Target {
-    session: String,
-    began: u64,
-}
 
 #[derive(Clone)]
 pub struct SignIn {
@@ -159,18 +153,10 @@ impl SignIn {
                     let asker = service.asker(&call.request);
                     let began = kuvo_store::now_ms_u64();
                     let target = service.target(&body, &integration, began).await?;
-                    let started = match providers::start(&side, &integration, &body, &asker, &service.returns).await {
-                        Ok(started) => started,
-                        Err(error) => {
-                            service.finish_target(target, false).await;
-                            return Err(error);
-                        }
-                    };
+                    let started = providers::start(&side, &integration, &body, &asker, &service.returns).await?;
                     if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
                         service.signing_in.started(&integration, attempt, kuvo_store::now_ms_u64());
-                        service.hold(&integration, attempt, side.agents(), target, began);
-                    } else {
-                        service.finish_target(target, false).await;
+                        service.hold(&integration, attempt, side.agents(), target, began).await;
                     }
                     if !side.agents() {
                         service.provider_reads.changed(Some(&integration));
@@ -263,14 +249,7 @@ impl SignIn {
                         } else {
                             why
                         }
-                    });
-                    let answer = match answer {
-                        Ok(answer) => answer,
-                        Err(error) => {
-                            service.finish_target(target, false).await;
-                            return Err(error);
-                        }
-                    };
+                    })?;
                     if let Some(attempt) = &cancelled {
                         service.signing_in.ended(&provider, attempt);
                     }
@@ -715,7 +694,7 @@ impl SignIn {
         self
     }
 
-    async fn target(&self, body: &Value, provider: &str, began: u64) -> Result<Option<Target>, Refusal> {
+    async fn target(&self, body: &Value, provider: &str, began: u64) -> Result<Option<PlanAttempt>, Refusal> {
         let Some(id) = body["for"].as_str() else { return Ok(None) };
         let missing = || Refusal::new(StatusCode::NOT_FOUND, "That conversation isn’t here.");
         let header = self.engine.as_ref().ok_or_else(missing)?.work_engine()
@@ -723,19 +702,14 @@ impl SignIn {
         if header["model"]["providerID"] == provider { return Ok(None); }
         self.engine.as_ref().ok_or_else(missing)?
             .reserve_plan(id, provider, header["model"].clone(), began).await
-            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "That conversation changed. Try again."))?;
-        Ok(Some(Target { session: id.to_owned(), began }))
+            .map(Some)
+            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "That conversation changed. Try again."))
     }
 
-    async fn finish_target(&self, target: Option<Target>, confirmed: bool) {
-        if let (Some(engine), Some(target)) = (&self.engine, target)
-            && let Err(error) = engine.plan_attempt_ended(&target.session, target.began, confirmed).await {
+    async fn completed(&self, provider: &str, target: Option<PlanAttempt>, began: u64) {
+        if let Some(target) = target && let Err(error) = target.complete().await {
             eprintln!("Recording the sign-in for a conversation: {error}");
         }
-    }
-
-    async fn completed(&self, provider: &str, target: Option<Target>, began: u64) {
-        self.finish_target(target, true).await;
         if let Some(engine) = &self.engine {
             engine.signed_in_again(provider, began).await;
         }
@@ -743,21 +717,22 @@ impl SignIn {
 
     /// OpenCode stays up until this sign-in of its ends, followed by a client or not; one that
     /// completes counts as signed in even if no client is left to hear it.
-    fn hold(&self, integration: &str, attempt: &str, agents: bool, target: Option<Target>, began: u64) {
+    async fn hold(&self, integration: &str, attempt: &str, agents: bool, target: Option<PlanAttempt>, began: u64) {
         let Some(engine) = self.engine.clone() else { return };
+        let native = if agents {
+            let (Some(agents), Some(provider)) = (&self.agents, Provider::parse(integration)) else { return };
+            Some(agents.follow_sign_in(&provider, attempt).await)
+        } else { None };
         let (service, integration, attempt) = (self.clone(), integration.to_owned(), attempt.to_owned());
         tokio::spawn(async move {
-            let complete = if agents {
-                let (Some(agents), Some(provider)) = (&service.agents, Provider::parse(&integration)) else { return };
-                agents.completed_sign_in(&provider, &attempt).await
+            let complete = if let Some(result) = native {
+                result.await
             } else {
                 engine.hold_sign_in(&providers::attempt_route(&integration, &attempt)).await
             };
             if complete {
                 if !agents { service.signed_in(&integration); }
                 service.completed(&integration, target, began).await;
-            } else {
-                service.finish_target(target, false).await;
             }
             service.signing_in.ended(&integration, &attempt);
         });

@@ -239,7 +239,7 @@ pub async fn run(
     // (What waited for a project put here keeps waiting until the placements run.)
     engine.hold_until_placed(kuvo_work::work::placements::held_sessions(home));
     for session in kuvo_work::bots::without_model(home) {
-        engine.wait_for_model(&session, None);
+        engine.restore_model_wait(&session).await?;
     }
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     if let Some(server) = &opencode { tool_engine.attach(server); }
@@ -693,7 +693,7 @@ pub async fn run(
             && header.get("model").is_none_or(|model| !model["providerID"].is_string())
     }).await {
         if let Some(session) = header["id"].as_str() {
-            engine.wait_for_model(session, None);
+            engine.restore_model_wait(session).await?;
         }
     }
     // The native background-stop route uses the same attached agent-session source as bot work.
@@ -2235,9 +2235,6 @@ async fn follow_agent_sign_ins(
         if let Some(accounts) = &accounts {
             let mut changed = accounts.feed().account_changes();
             while changed.changed().await.is_ok() {
-                for (provider, since) in accounts.feed().take_returns() {
-                    engine.signed_in_again(&provider, since).await;
-                }
                 engine.sign_ins_read();
             }
         }

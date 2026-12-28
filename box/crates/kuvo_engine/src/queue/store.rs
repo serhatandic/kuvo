@@ -24,7 +24,7 @@ pub(crate) struct ActiveLimit {
 #[derive(Clone)]
 pub(crate) struct QueueStore {
     messages: Arc<Messages>,
-    pub(crate) opened: u64,
+    choosing: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) awaits_model: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     /// Each change goes through it, any number at once; alone in it is what no queue may change
     /// under (`archive_guard`, `leave`).
@@ -93,7 +93,7 @@ impl QueueStore {
     pub(crate) fn open(home: &Path) -> Self {
         Self {
             messages: Messages::of(home),
-            opened: disk::now(),
+            choosing: Arc::default(),
             awaits_model: Arc::default(),
             gate: Arc::default(),
             leaving: Arc::default(),
@@ -104,6 +104,20 @@ impl QueueStore {
             cap_checks: Default::default(),
             views: views::Views::new(),
         }
+    }
+
+    pub(super) fn begin_choice(&self, session: &str) -> bool {
+        locked(&self.choosing).insert(session.to_owned())
+    }
+
+    pub(crate) fn choosing(&self, session: &str) -> bool {
+        locked(&self.choosing).contains(session)
+    }
+
+    pub(super) fn end_choice(&self, session: &str) {
+        locked(&self.choosing).remove(session);
+        self.notify();
+        self.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     pub(super) fn checked(&self, session: &str, current: bool) {
@@ -283,6 +297,7 @@ impl QueueStore {
     ) -> io::Result<bool> {
         let (id, mut prompt) = (session.to_owned(), prompt.clone());
         let words = words.unwrap_or(&prompt.text).to_owned();
+        let choosing = self.choosing(session);
         let awaits_model = self.awaits_model.clone();
         let (_, kept) = self.change(session, false, move |queue, db| {
             // (Once in its agent's line, that keeps it.)
@@ -304,6 +319,7 @@ impl QueueStore {
             {
                 prompt.delivery = Delivery::Queue;
             }
+            queue.ordered |= choosing;
             let force = force || queue.ordered;
             let steers = prompt.delivery == Delivery::Steer && !arriving && !limited;
             // (Behind those still waiting here, though nothing holds them any more: each turn's end
@@ -350,7 +366,7 @@ impl QueueStore {
             queue.came_held.retain(|held| *held != id);
             if !sent && queue.waiting.is_empty() && queue.held.is_empty() && queue.order.is_empty()
                 && queue.hold.account() && queue.plan().is_none()
-                && !matches!(&queue.hold.wait, super::Wait::SignIn(stop) if stop.interrupted) {
+                && queue.interrupted_at.is_none() {
                 queue.hold.wait = super::Wait::None;
             }
         }).await

@@ -138,6 +138,17 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Hold, D:
 /// a queue this one saved leaves `heldBy` as it was, so its own fields go first.
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn settle(row: &mut Map<String, Value>) {
+    // Pre-release queues could contain an open page. Never promote it
+    // on restart. Keep only the prerequisite it covered, if any.
+    if let Some(wait) = row.get_mut("modelWait")
+        && wait.pointer("/plan/confirmed").is_some_and(|v| v == false)
+    {
+        *wait = wait.pointer_mut("/plan/previous").map(Value::take).unwrap_or(json!("checking"));
+    }
+    let old = row.get("signInStop").or_else(|| row.get("modelWait")?.get("signIn"));
+    if let Some(stop) = old.filter(|stop| stop["interrupted"] == true) {
+        row.insert("interruptedAt".into(), stop["since"].clone());
+    }
     let yours = row.remove("userPaused").is_some_and(|yours| yours == true);
     // Beta 105 rewrites an unrecognised owner as "unknown" on any
     // edit. Its preserved wait identifies that pause.
@@ -176,6 +187,19 @@ pub(super) fn settle(row: &mut Map<String, Value>) {
 mod tests {
     use super::*;
     use crate::queue::Queue;
+
+    #[test]
+    fn an_old_unfinished_choice_cannot_replace_the_original_wait() {
+        let mut row = json!({"paused":true,"heldBy":"signIn","modelWait":{"plan":{
+            "provider":"new","before":null,"began":10,"confirmed":false,
+            "previous":{"signIn":{"account":{"id":"old","name":"Old","shortName":"Old"},
+                "side":"agents","first":"signIn","why":"ended","since":8,"interrupted":true}}
+        }}});
+        settle(row.as_object_mut().unwrap());
+        let queue: Queue = serde_json::from_value(row).unwrap();
+        assert_eq!(queue.sign_in().unwrap().need.account.id, "old");
+        assert_eq!(queue.interrupted_at, Some(8));
+    }
 
     #[test]
     fn resume_uncovers_the_same_wait_across_a_restart() {

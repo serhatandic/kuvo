@@ -78,6 +78,9 @@ pub(crate) struct Queue {
     resumed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resumed_limit_at: Option<u64>,
+    /// End of the refused turn, independent of which account can take it over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupted_at: Option<u64>,
     /// This batch keeps its order through subsequent pauses until the last handoff.
     #[serde(rename = "afterSignIn", default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ordered: bool,
@@ -1401,8 +1404,9 @@ async fn hold_admitted(
             }
             queue.keep_held(held, &remaining, by);
             // Stopping an empty conversation cancels an automatic continuation.
-            if how != Hold::Queue && queue.order(&remaining).is_empty() && queue.plan().is_none() {
-                queue.hold.wait = Wait::None;
+            if how != Hold::Queue && queue.order(&remaining).is_empty() {
+                queue.interrupted_at = None;
+                if queue.plan().is_none() { queue.hold.wait = Wait::None; }
             }
             if how == Hold::Queue && queue.is_paused() {
                 queue.hold_for_person();
@@ -1862,21 +1866,23 @@ pub(crate) async fn pack_move(
         // carries an interrupted turn as one queued continuation, or the
         // messages that will continue it. Old work still needs a human.
         let mut hold = state.hold.clone();
+        if waiting.is_empty()
+            && let Some(at) = state.interruption(target, session).await.map_err(MoveEngineError::UnreadableQueue)?
+        {
+            let message = limit::continuation(engine, "Go on with what you were doing before the move.")
+                .map_err(MoveEngineError::UnreadableQueue)?;
+            waiting.push(CarriedWaiting {
+                shown: Waiting {
+                    id: message.id.clone(),
+                    text: message.text.clone(),
+                    from: Some("Kuvo".into()),
+                    at,
+                    ..Default::default()
+                },
+                message,
+            });
+        }
         if let Wait::SignIn(stop) = &state.hold.wait {
-            if stop.interrupted && waiting.is_empty() {
-                let message = limit::continuation(engine, "Go on with what you were doing before the move.")
-                    .map_err(MoveEngineError::UnreadableQueue)?;
-                waiting.push(CarriedWaiting {
-                    shown: Waiting {
-                        id: message.id.clone(),
-                        text: message.text.clone(),
-                        from: Some("Kuvo".into()),
-                        at: stop.since,
-                        ..Default::default()
-                    },
-                    message,
-                });
-            }
             let now = disk::now();
             let old = now.saturating_sub(stop.since) > limit::OLD || limit::waited_too_long(&state, now);
             // Retain no login information. The receiver checks its own slot.
@@ -1884,11 +1890,6 @@ pub(crate) async fn pack_move(
             if old && hold.pause.is_none() { hold.pause = Some(HeldBy::Age); }
         } else if state.held_for_sign_in() && limit::waited_too_long(&state, disk::now()) {
             hold.pause = Some(HeldBy::Age);
-        }
-        if let Wait::Plan(plan) = &mut hold.wait {
-            plan.previous = None;
-            // The source has ruled out a live login before packing.
-            plan.confirmed = true;
         }
         let carried = CarriedQueue {
             hold,
@@ -3238,6 +3239,7 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
         engine
             .queues
             .put(session, move |state| {
+                state.interrupted_at.take_if(|ended| *ended < at);
                 // (Kept while what waited at that limit still waits: it says why, if it gets old.)
                 if state.resumed_limit_at.is_some_and(|resumed| resumed <= at) && !state.waits_since_limit() {
                     state.resumed_limit_at = None;
@@ -3331,7 +3333,8 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
             && matches!(end["error"]["type"].as_str(), Some("signin" | "provider.auth"))
             && saved.stopped.is_none_or(|stopped| stopped < at)
         {
-            sign_in::check(engine, lease, session, &saved, Some((at, &end["error"]["model"]))).await?;
+            let ended = end["time"]["created"].as_u64().unwrap_or(at);
+            sign_in::check(engine, lease, session, &saved, Some((ended, &end["error"]["model"]))).await?;
         }
         if let Some(limit) = limit
             && (!saved.is_paused() || saved.hold.limit().is_some())

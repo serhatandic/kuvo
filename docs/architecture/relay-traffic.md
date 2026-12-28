@@ -704,8 +704,9 @@ bytes. A caller with the list returns the opaque `signInsRevision` in the query.
 `signInsUnchanged` and the revision while omitting the array. The complete generated JSON
 fixture measures 238,572 bytes on the first read and 390 on the matching read, before transport
 encoding. This uses the existing account and model lists. A saved catalog from beta 105 lacks
-a local receipt time. Its first fingerprint requests one confirmation through the existing
-copies request. The receiver saves the time even for identical names. Later matching
+a local receipt time. Its first fingerprint requests confirmation through the existing
+copies request. If that answer is lost, a matching fingerprint after the usual retry
+interval can ask again. The receiver saves the time even for identical names. Later matching
 fingerprints need no request, including after restart.
 
 ### Moving to a computer without a sign-in

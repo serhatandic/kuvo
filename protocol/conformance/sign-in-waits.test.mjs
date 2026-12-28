@@ -264,7 +264,7 @@ test("a rejected sign-in stops a turn again after one continuation", { timeout: 
   await box.stop();
   const wait = savedQueue(box.home, id);
   assert.equal(wait.heldBy, "signIn");
-  assert.equal(wait.signInStop.interrupted, true);
+  assert.ok(wait.interruptedAt > 0);
   // Changing unrelated agent preferences must not look like another login.
   write(path.join(box.env.HOME, ".claude/settings.json"), "{}");
   await box.start();
@@ -623,16 +623,7 @@ test("an open second edit holds the third message across an automatic reset", { 
   assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["First","Edited","Third"]);
 });
 
-test("a confirmed terminal sign-out and return renews the same refused account", {timeout:60000}, async t => {
-  const box = await scriptedClaude();
-  t.after(() => box.close());
-  const id = "ses_signedBackIn";
-  box.seed(id);
-  box.script("Start",refusal);
-  await box.start();
-  await send(box,id,"Start");
-  await box.idles(id);
-  await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(), 20000);
+async function terminalLogout(box) {
   const feed = await feedOf(box.listener, undefined);
   try {
     fs.unlinkSync(path.join(box.env.HOME,".claude",".credentials.json"));
@@ -645,9 +636,131 @@ test("a confirmed terminal sign-out and return renews the same refused account",
     const list = await read(box, "accounts/catalog?layout=rows");
     return list.agents.some(row => row.id === "claude-code" && row.state === "signedOut");
   }, "The terminal logout wasn't observed", 15000);
+}
+
+test("a confirmed terminal sign-out and return renews the same refused account", {timeout:60000}, async t => {
+  const box = await scriptedClaude();
+  t.after(() => box.close());
+  const id = "ses_signedBackIn";
+  box.seed(id);
+  box.script("Start",refusal);
+  await box.start();
+  await send(box,id,"Start");
+  await box.idles(id);
+  await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(), 20000);
+  await terminalLogout(box);
   seedClaudeAuth(box.env.HOME);
   await box.idles(id,2);
   assert.equal(box.heard().filter(row => row.type === "user").length, 2);
+});
+
+const choice = "?integration=codex-cli&agents=1";
+
+for (const mode of ["cancel", "change", "restart", "unseen", "rollback"]) test({
+  cancel: "cancelling a different plan lets the renewed account send Next",
+  change: "a completed change of plan continues the interrupted turn once",
+  restart: "the same refused account can return while the computer is off",
+  unseen: "an unseen logout and replacement login give the same account one more try",
+  rollback: "a turn begun on beta 105 takes over an interrupted turn on upgrade",
+}[mode], {timeout:90000, skip:mode === "rollback" && !process.env.KUVO_LEAD_BIN}, async t => {
+  const box = await scriptedClaude();
+  t.after(() => box.close());
+  const id = "ses_changePlan";
+  if (mode === "cancel" || mode === "change") {
+    const root = box.env.HOME;
+    const bin = standInCodex(root, {signedIn:null});
+    Object.assign(box.env, {CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root, PATH:bin + path.delimiter + box.env.PATH});
+  }
+  box.seed(id);
+  box.script("Begin",refusal);
+  await box.start();
+  await send(box,id,"Begin");
+  await box.idles(id);
+  await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(),20000);
+  const users = rows => rows.filter(row => row.type === "user").map(row => row.text);
+  if (mode === "change") {
+    await read(box,"sign-in/action"+choice,{action:"addKey",key:"sk-fixture",for:id});
+    const rows = await box.idles(id,2);
+    assert.equal((await state(box,id)).model.providerID,provider);
+    assert.deepEqual(users(rows), ["Begin","The account is signed in again. Go on with what you were doing."]);
+    return;
+  }
+  await send(box,id,"Next");
+  await listing(box,id,1);
+  if (mode === "rollback") {
+    await box.stop();
+    changeClaudeLogin(box);
+    await box.start(boxBinary(process.env.KUVO_LEAD_BIN));
+    await read(box,"sessions/"+id+"/queue/resume",{});
+    assert.deepEqual(users(await box.idles(id,2)), ["Begin","Next"]);
+    await box.stop();
+    await box.start();
+    await send(box,id,"Control");
+    const rows = await until(async () => {
+      const rows = await box.rows(id);
+      return users(rows).includes("Control") && rows.at(-1)?.type === "idle" && rows;
+    }, () => box.log(),20000);
+    assert.deepEqual(users(rows), ["Begin","Next","Control"]);
+    return;
+  }
+  const page = mode === "cancel" && await read(box,"sign-in/start"+choice,{methodID:"chatgpt",for:id});
+  if (mode === "unseen") {
+    await box.stop();
+    fs.unlinkSync(path.join(box.env.HOME,".claude",".credentials.json"));
+    box.script("Next",refusal);
+  } else {
+    await terminalLogout(box);
+    if (!page) await box.stop();
+  }
+  seedClaudeAuth(box.env.HOME);
+  if (page) {
+    await until(async () => (await read(box,"accounts/catalog?layout=rows")).agents
+      .some(row => row.id === "claude-code" && row.state === "signedIn"), "Claude did not return",15000);
+    assert.equal(users(await box.rows(id)).length,1);
+    await read(box,"sign-in/action"+choice,{action:"cancel",attempt:page.attemptID});
+  } else await box.start();
+  assert.deepEqual(users(await box.idles(id,2)), ["Begin","Next"]);
+  if (mode === "unseen") {
+    await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(),20000);
+    await box.stop();
+    await box.start();
+    await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(),20000);
+    assert.deepEqual(users(await box.rows(id)), ["Begin","Next"]);
+  }
+});
+
+test("Chief inherits the order of a beta 105 queue with an open edit", {
+  timeout:90000, skip:!process.env.KUVO_LEAD_BIN,
+}, async t => {
+  const {computer} = await bench(t,{agents:true});
+  const box = await computer("Studio");
+  box.agents.signOut();
+  write(path.join(box.home,"bin/bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
+  fs.unlinkSync(path.join(box.home,"run/link.json"));
+  const old = box.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  box.listener = await old.ready();
+  const id = await until(async () => {
+    const list = await read(box,"bots");
+    return list.bots.find(row => row.id === list.primaryBot)?.session;
+  }, () => old.log(),30000);
+  for (const text of ["First","Second"]) await send(box,id,text);
+  await listing(box,id,2);
+  await old.stop();
+  const running = box.start();
+  box.listener = await running.ready();
+  const edit = "sessions/"+id+"/queue/msg_First/edit";
+  const opened = await read(box,edit);
+  box.agents.signIn();
+  await read(box,"agents/api/integration?fresh=1");
+  await until(async () => (await state(box,id))?.model?.providerID === "antigravity", () => running.log(),30000);
+  // Observe the handoff decision while the editor is still open.
+  await until(() => {
+    const saved = savedQueue(box.home,id);
+    return box.agents.inputs().length || saved?.afterSignIn && !saved.paused;
+  }, () => running.log(),20000);
+  await read(box,edit,{revision:opened.revision,words:"Edited"});
+  await until(() => box.agents.inputs().length >= 2, () => running.log(),30000);
+  assert.deepEqual(box.agents.inputs().map(text => text.split("\n").at(-1)),["Edited","Second"]);
 });
 
 for (const chief of [false, true]) test(chief
@@ -698,9 +811,11 @@ for (const chief of [false, true]) test(chief
   assert.equal((await state(box,id)).model.providerID,provider);
 });
 
-for (const mode of ["old", "new", "choosing", "first"]) test({
+for (const mode of ["old", "new", "choosing", "restart", "own", "first"]) test({
   old: "a transfer of waiting work cannot reach 105 even with both accounts ready",
   new: "a login changed during transfer never redirects waiting work",
+  own: "moving during the chosen account’s sign-in leaves it local and waits at the destination",
+  restart: "an unfinished sign-in cannot redirect a move after a crash",
   choosing: "a conversation stays here while the other plan's sign-in page is open",
   first: "a transfer of first-model work cannot reach 105",
 }[mode], {timeout:100000, skip:["first","old"].includes(mode) && !process.env.KUVO_LEAD_BIN}, async t => {
@@ -739,10 +854,18 @@ for (const mode of ["old", "new", "choosing", "first"]) test({
   await until(async () => (await read(source,"moves/places?kind=chat&id="+id)).places.some(p => p.key === member.key && p.ok),logs,30000);
   assert.equal((await send(source,id,"Before")).waits,true);
   await listing(source,id,1);
-  if (mode === "choosing") await read(source,"sign-in/start?integration=codex-cli&agents=1",{methodID:"chatgpt",for:id});
+  const chosen = "?integration=codex-cli%40account2&agents=1";
+  const own = mode === "own" && await read(source,"sign-in/start"+chosen,{methodID:"chatgpt",for:id});
+  if (mode === "choosing" || mode === "restart") await read(source,"sign-in/start?integration=codex-cli&agents=1",{methodID:"chatgpt",for:id});
+  if (mode === "restart") {
+    a.child.kill("SIGKILL");
+    await a.exited;
+    source.listener = await source.start().ready();
+    await until(async () => (await read(source,"moves/places?kind=chat&id="+id)).places.some(p => p.key === member.key && p.ok),logs,30000);
+  }
   let copied = false;
   t.after(relay.intercept(Buffer.from(main.address,"base64url"),Buffer.from(member.address,"base64url"),() => {
-    if (copied) return false;
+    if (copied || mode === "restart") return false;
     const folder = path.join(source.home,"run/moves");
     if (!fs.existsSync(folder)) return false;
     for (const file of fs.readdirSync(folder).filter(name => /^mov_[\w-]+\.json$/.test(name))) {
@@ -763,9 +886,29 @@ for (const mode of ["old", "new", "choosing", "first"]) test({
   const heard = path.join(dest.agents.root,"codex-heard.jsonl");
   const calls = () => fs.existsSync(heard) ? fs.readFileSync(heard,"utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
   const turns = () => calls().filter(row => row.message?.method === "turn/start");
-  if (mode === "new") {
+  if (mode === "restart") {
+    assert.equal(outcome.state,"done",JSON.stringify(outcome));
+    await until(async () => (await dest.agents.rows(dest.listener,id)).some(row => row.type === "idle"), logs, 30000);
+    assert.equal(turns().length,1);
+    assert.equal(calls().find(row => row.pid === turns()[0].pid && row.env)?.env.CODEX_HOME, work(dest));
+    return;
+  }
+  if (mode === "new" || own) {
     assert.equal(outcome.state,"done",JSON.stringify(outcome));
     assert.equal(copied,true);
+    if (own) {
+      source.agents.go("codex-login-complete");
+      await until(async () => {
+        const result = await read(source,"sign-in/status"+chosen+"&attempt="+own.attemptID);
+        assert.ok(["pending","complete"].includes(result.status),JSON.stringify(result));
+        return result.status === "complete";
+      }, logs,20000);
+      // Retirement can finish after the receipt is visible.
+      await until(() => !savedQueue(source.home,id)?.waiting?.length,
+        () => JSON.stringify(outcome)+"\n"+logs(),20000);
+      const sourceLog = path.join(source.agents.root,"codex-heard.jsonl");
+      assert.doesNotMatch(fs.readFileSync(sourceLog,"utf8"),/"method":"turn\/start"/);
+    }
     await until(async () => turns().length || (await queue(dest,id)).needs?.account.id === provider+"@account2",logs,20000);
     assert.equal(turns().length,0);
     assert.equal((await state(dest,id)).model.providerID,provider+"@account2");
@@ -825,3 +968,18 @@ for (const legacy of ["source", "destination", null]) {
     assert.equal((await queue(dest,id)).needs, undefined);
   });
 }
+
+test("a message waits for its own sign-in again once another account's is given up", { timeout: 60000 }, async t => {
+  const box = await scriptedCodex({ signedIn: null });
+  t.after(() => box.close());
+  const id = "ses_givenUp";
+  box.seed(id);
+  await box.start();
+  assert.equal((await send(box, id, "Before")).waits, true);
+  const added = await request(box.listener, "POST", "kuvo/agents/api/kuvo/accounts", { provider }, headers);
+  const another = added.json.data.providerID;
+  const query = "?integration=" + encodeURIComponent(another) + "&agents=1";
+  const page = await read(box, "sign-in/start" + query, { methodID: "chatgpt", for: id });
+  await read(box, "sign-in/action" + query, { action: "cancel", attempt: page.attemptID });
+  await until(async () => (await queue(box, id)).needs?.account.id === provider, () => "Nothing says what it waits for\n" + box.log(), 10000);
+});

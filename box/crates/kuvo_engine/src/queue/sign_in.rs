@@ -22,8 +22,6 @@ pub(super) struct Stop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub interrupted: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     told: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot: Option<String>,
@@ -35,10 +33,41 @@ pub struct Plan {
     pub provider: String,
     pub before: Value,
     pub began: u64,
-    pub(super) confirmed: bool,
-    /// Cancellation restores the wait this choice displaced. Never carried.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) previous: Option<Box<Wait>>,
+}
+
+/// A login page fences the conversation only for its lifetime. Nothing on
+/// disk depends on closing the page, cancelling it or surviving a crash.
+pub struct PlanAttempt {
+    engine: Engine,
+    session: String,
+    plan: Plan,
+}
+
+impl Drop for PlanAttempt {
+    fn drop(&mut self) {
+        self.engine.queues.end_choice(&self.session);
+    }
+}
+
+impl PlanAttempt {
+    pub async fn complete(self) -> io::Result<()> {
+        let engine = &self.engine;
+        let id = &self.session;
+        let _turn = engine.turn(id).await;
+        // A late read is safe: the chooser rechecks the model before
+        // applying this plan. A deletion or an explicit switch wins.
+        if let Ok(now) = engine.work_engine().session_here(id).await
+            && now.is_none_or(|header| header["model"] != self.plan.before)
+        {
+            return Ok(());
+        }
+        let choice = self.plan.clone();
+        engine.queues.put(id, move |queue| {
+            queue.hold.wait = Wait::Plan(choice);
+            queue.cancel_send_now();
+        }).await?;
+        Ok(())
+    }
 }
 
 impl Queue {
@@ -56,17 +85,7 @@ impl Queue {
         }
     }
 
-    pub(crate) fn check_move(
-        &self,
-        accepts_waits: bool,
-        opened: u64,
-    ) -> Result<(), crate::MoveEngineError> {
-        if self
-            .plan()
-            .is_some_and(|plan| !plan.confirmed && plan.began >= opened)
-        {
-            return Err(crate::MoveEngineError::SigningIn);
-        }
+    pub(crate) fn check_move(&self, accepts_waits: bool) -> Result<(), crate::MoveEngineError> {
         if !accepts_waits
             && (self.plan().is_some()
                 || self.ordered
@@ -74,7 +93,7 @@ impl Queue {
                     && (self.has_waiting()
                         || !self.held.is_empty()
                         || !self.order.is_empty()
-                        || matches!(&self.hold.wait, Wait::SignIn(stop) if stop.interrupted)))
+                        || self.interrupted_at.is_some()))
         {
             return Err(crate::MoveEngineError::NeedsWaits);
         }
@@ -83,6 +102,17 @@ impl Queue {
 }
 
 impl Engine {
+    /// Chief on 105 could already have messages before its first model.
+    /// Restore their order before any chooser or sender can run.
+    pub async fn restore_model_wait(&self, session: &str) -> io::Result<()> {
+        if !self.waits_for_model(session) {
+            self.wait_for_model(session, None);
+        }
+        self.queues.put(session, |queue| {
+            if queue.has_waiting() { queue.hold_first(); }
+        }).await.map(drop)
+    }
+
     /// Reserve the conversation before opening a login. No reading of the
     /// previous account can release it during the login or model discovery.
     pub async fn reserve_plan(
@@ -91,7 +121,7 @@ impl Engine {
         provider: &str,
         before: Value,
         began: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<PlanAttempt> {
         let _turn = self.turn(session).await;
         let _move = crate::session_move::admit(self, session, None)
             .await
@@ -101,72 +131,19 @@ impl Engine {
             .session_data(session)
             .await
             .map_err(|_| io::Error::other("Missing conversation"))?;
-        if now["model"] != before {
+        if now["model"] != before || !self.queues.begin_choice(session) {
             return Err(io::Error::other("Changed model"));
         }
-        let mut choice = Plan {
-            provider: provider.into(),
-            before,
-            began,
-            confirmed: false,
-            previous: None,
-        };
-        self.queues
-            .put(session, move |queue| {
-                choice.previous = match std::mem::take(&mut queue.hold.wait) {
-                    Wait::Plan(plan) => plan.previous,
-                    Wait::None => None,
-                    wait => Some(Box::new(wait)),
-                };
-                queue.hold.wait = Wait::Plan(choice);
-                queue.cancel_send_now();
-            })
-            .await?;
-        self.queues.checked(session, false);
-        Ok(())
+        Ok(PlanAttempt {
+            engine: self.clone(),
+            session: session.to_owned(),
+            plan: Plan { provider: provider.into(), before, began },
+        })
     }
 
-    pub async fn plan_attempt_ended(
-        &self,
-        session: &str,
-        began: u64,
-        confirmed: bool,
-    ) -> io::Result<()> {
-        let _turn = self.turn(session).await;
-        self.queues
-            .put(session, move |queue| {
-                let empty = !queue.has_waiting() && queue.held.is_empty() && queue.order.is_empty();
-                if let Wait::Plan(plan) = &mut queue.hold.wait
-                    && plan.began == began
-                {
-                    if confirmed {
-                        plan.confirmed = true;
-                    } else {
-                        queue.hold.wait = match plan.previous.take() {
-                            Some(previous) => *previous,
-                            None if empty => Wait::None,
-                            None if plan.before.is_null() => Wait::First,
-                            None => Wait::Checking,
-                        };
-                    }
-                }
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// On restart the login window is gone. Only the requested account's
-    /// current models can complete its choice.
     pub async fn pending_plans(&self) -> io::Result<Vec<(String, Plan)>> {
-        Ok(self
-            .queues
-            .index()
-            .await?
-            .into_iter()
-            .filter_map(|(id, q)| {
-                let plan = q.plan()?;
-                (plan.confirmed || plan.began < self.queues.opened).then(|| (id, plan.clone()))
-            })
+        Ok(self.queues.index().await?.into_iter()
+            .filter_map(|(id, q)| q.plan().cloned().map(|plan| (id, plan)))
             .collect())
     }
 
@@ -180,7 +157,8 @@ impl Engine {
     ) -> Option<impl Send + use<>> {
         let turn = self.turn(session).await;
         let movement = crate::session_move::admit(self, session, None).await.ok()?;
-        if self.queues.get(session).await.ok()?.plan().map(|p| p.began) != plan {
+        let queue = self.queues.get(session).await.ok()?;
+        if self.queues.choosing(session) || queue.plan().map(|p| p.began) != plan {
             return None;
         }
         let header = self.work_engine().session_data(session).await.ok()?;
@@ -212,7 +190,7 @@ impl Stop {
     fn refuses(&self, model: &ModelRef, identity: Option<&str>) -> bool {
         self.need.account.id == model.provider
             && self.failed.as_ref().is_some_and(|failed| {
-                identity.is_none() || *failed == mark(None) || *failed == mark(identity)
+                identity.is_none() || *failed == mark(identity)
             })
     }
 }
@@ -273,10 +251,7 @@ pub(crate) async fn check(
                 .get("model")
                 .is_none_or(|m| !m["providerID"].is_string())
         {
-            engine.wait_for_model(session, None);
-            if saved.has_waiting() {
-                engine.queues.put(session, Queue::hold_first).await?;
-            }
+            engine.restore_model_wait(session).await?;
             return Ok(true);
         }
         if prior.is_some() {
@@ -390,13 +365,13 @@ pub(crate) async fn check(
             .map(|stop| stop.since)
             .or(failed_at)
             .unwrap_or_else(disk::now),
-        interrupted: failed_at.is_some() || prior.is_some_and(|stop| stop.interrupted),
     };
-    if prior != Some(&stop) {
+    if prior != Some(&stop) || failed_at.is_some() {
         let saved = engine
             .queues
             .put(session, move |state| {
                 if !state.is_paused() || state.held_for_sign_in() {
+                    state.interrupted_at = failed_at.or(state.interrupted_at);
                     state.hold.wait = Wait::SignIn(stop);
                     state.cancel_send_now();
                 }
@@ -411,6 +386,22 @@ pub(crate) async fn check(
 }
 
 impl Queue {
+    /// A later turn can have started on a version that preserved this
+    /// field without knowing it. The transcript decides who took over.
+    pub(super) async fn interruption(&self, target: Target<'_>, session: &str) -> io::Result<Option<u64>> {
+        let Some(at) = self.interrupted_at else { return Ok(None) };
+        let mut page = target.0.recent(session, 6).await?;
+        loop {
+            if super::ran_since_failed(&page) { return Ok(None); }
+            if let Some(end) = super::failed_end(&page) {
+                return Ok((end["time"]["created"] == at).then_some(at));
+            }
+            // A model switch can leave notes after the failure.
+            let Some(id) = page.last().and_then(|row| row["id"].as_str()) else { return Ok(None) };
+            page = target.0.before(session, id, 32).await?.unwrap_or_default();
+        }
+    }
+
     fn wake_name(&self) -> Option<String> {
         self.waiting.iter().find_map(|row| {
             let metadata = row.prompt.metadata.as_ref()?;
@@ -499,7 +490,7 @@ impl Engine {
                 continue;
             };
             let wake = queue.wake_name();
-            if !stop.interrupted
+            if queue.interrupted_at.is_none()
                 && wake.is_none()
                 // A sender label alone could be Kuvo introducing a new bot.
                 && !queue.waiting.iter().any(|row| {
@@ -546,8 +537,8 @@ impl Engine {
             .await;
     }
 
-    /// The existing account observer calls this after reading the local
-    /// sign-ins. No new timer, client subscription or peer publication.
+    /// Completing a sign-in here also counts when the agent reused the same key.
+    /// Never clear a refusal that came after this attempt started.
     pub async fn signed_in_again(&self, provider: &str, began: u64) {
         let Ok(queues) = self.queues.index().await else {
             return;
@@ -612,7 +603,7 @@ pub(super) async fn release(
     session: &str,
     saved: &Queue,
 ) -> io::Result<()> {
-    if !saved.held_for_sign_in() {
+    if !saved.held_for_sign_in() || engine.queues.choosing(session) {
         return Ok(());
     }
     let current;
@@ -626,8 +617,9 @@ pub(super) async fn release(
         {
             return Ok(());
         }
+        // The chooser owns the first-model registration and its current
+        // description. A recheck can only release it once the model exists.
         if !model["providerID"].is_string() {
-            engine.wait_for_model(session, None);
             return Ok(());
         }
         engine.has_model(session);
@@ -643,13 +635,15 @@ pub(super) async fn release(
     if check(engine, target, session, saved, None).await? {
         return Ok(());
     }
-    let old = stop.is_some_and(|stop| disk::now().saturating_sub(stop.since) > limit::OLD);
+    let old = saved.interrupted_at.or_else(|| stop.map(|s| s.since))
+        .is_some_and(|at| disk::now().saturating_sub(at) > limit::OLD);
     let held = old || limit::held_back(engine, session, saved).await.is_some();
     let rows = super::inbox(engine, target, session)
         .await
         .map_err(io::Error::other)?;
     let note =
-        if !held && stop.is_some_and(|stop| stop.interrupted) && saved.order(&rows).is_empty() {
+        if !held && saved.order(&rows).is_empty()
+            && saved.interruption(target, session).await?.is_some() {
             Some(limit::continuation(
                 engine,
                 "The account is signed in again. Go on with what you were doing.",
@@ -709,6 +703,10 @@ async fn no_account_reader_cannot_release_a_saved_sign_in_wait() {
         fn inventory(&self) -> crate::AgentSessionRead<'_> {
             Box::pin(async { Ok(Vec::new()) })
         }
+
+        fn session<'a>(&'a self, _: &'a str) -> crate::AgentCall<'a, Option<serde_json::Map<String, Value>>> {
+            Box::pin(async { Ok(Some(Default::default())) })
+        }
     }
 
     let home = tempfile::tempdir().unwrap();
@@ -725,4 +723,11 @@ async fn no_account_reader_cannot_release_a_saved_sign_in_wait() {
         .await
         .unwrap();
     assert!(engine.queues.get(session).await.unwrap().held_for_sign_in());
+
+    // A recheck can run after the installer has said what the model wait is for.
+    let saved = engine.queues.put(session, |q| q.hold.wait = Wait::First).await.unwrap();
+    let coming = Some("Waiting for the chosen model".to_owned());
+    engine.wait_for_model(session, coming.clone());
+    release(&engine, Target(&Inventory), session, &saved).await.unwrap();
+    assert_eq!(engine.model_awaited(session), Some(coming));
 }

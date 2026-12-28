@@ -950,8 +950,9 @@ impl AgentMove {
     /// Checked before proposing a move and again with the family fenced.
     pub async fn check_waits(&self, sessions: &[String], accepts_waits: bool) -> Result<(), MoveEngineError> {
         for session in sessions {
+            if self.engine.queues.choosing(session) { return Err(MoveEngineError::SigningIn); }
             self.engine.queues.get(session).await.map_err(MoveEngineError::UnreadableQueue)?
-                .check_move(accepts_waits, self.engine.queues.opened)?;
+                .check_move(accepts_waits)?;
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! Sign-ins made or ended outside Kuvo (`codex login` in a terminal, say): each agent's sign-in
 //! follows the files it keeps it in. When one changes its sign-in is read again; only a different
-//! answer counts (a renewed token is the same sign-in), and that one is said as Kuvo's own are.
+//! answer or a different login wakes the conversations waiting for it.
 
 use std::{sync::Arc, time::Duration};
 
@@ -69,12 +69,9 @@ async fn account(
     let initial = entry.status(false).await.ok();
     let mut mark = entry.agent.login_mark().await;
     let mut seen = initial.and_then(Seen::of);
-    let mut signed_out = seen.as_ref().filter(|old| old.installed && !old.signed_in && !old.ended)
-        .map(|_| kuvo_store::now_ms_u64());
     loop {
         watched.changed().await;
         timer_fires::sleep(Timer::AgentSignInSettle, SETTLE).await;
-        let checked = kuvo_store::now_ms_u64();
         let status = entry.status(true).await.ok();
         let Some(now) = status.clone().and_then(Seen::of) else {
             continue;
@@ -87,13 +84,6 @@ async fn account(
         let connected = now.signed_in && !now.ended && seen.as_ref().is_some_and(|old| {
             !old.signed_in || old.ended || matches!((&old.identity, &now.identity), (Some(a), Some(b)) if a != b)
         });
-        // An expiry is not a logout. Use the time of the confirmed absence:
-        // a rejection from the returning login must survive a late observer.
-        if now.installed && !now.signed_in && !now.ended {
-            signed_out = Some(checked);
-        } else if now.signed_in && !now.ended && let Some(since) = signed_out.take() {
-            feed.returned(&provider, since);
-        }
         if connected {
             kuvo_store::plan_refusal::set(&run, &provider.to_string(), false);
             crate::turn_facts::provider_changed(provider.kind, true);

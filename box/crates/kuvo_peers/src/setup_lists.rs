@@ -1621,13 +1621,12 @@ impl Resident {
                     }
                 }
                 if let Some(named) = payload.get("modelsAre").and_then(Value::as_str)
-                    // A 105 copy has no receipt order. Ask once, even for the same
-                    // fingerprint, then persist the first confirmed receipt.
+                    // A 105 copy has no receipt order. Ask until its first
+                    // confirmation, retrying a lost answer at the usual interval.
                     && self.view.models.get(&key).is_none_or(|kept| kept.received.is_none() || kept.fingerprint != named || kept.short.as_deref().is_some_and(|by| by != KNOWS))
                     // (Said again while the list is on its way.)
                     && self.models_asked.get(&key).is_none_or(|(asked, at)| asked != named
-                        || now.saturating_sub(*at) >= MODELS_ASKED
-                            && !self.view.models.get(&key).is_some_and(|old| old.received.is_none() && old.fingerprint == named))
+                        || now.saturating_sub(*at) >= MODELS_ASKED)
                 {
                     self.models_asked.insert(key, (named.to_owned(), now));
                     missing.push("models");
@@ -2194,7 +2193,7 @@ mod announced_tests {
     }
 
     #[test]
-    fn catalogs_without_a_receipt_are_confirmed_once_per_computer() {
+    fn catalogs_without_a_receipt_retry_a_lost_confirmation_until_received() {
         let run = tempfile::tempdir().unwrap();
         let mut roster = other_computer();
         roster.members[0].name = "Alpha".into();
@@ -2228,7 +2227,8 @@ mod announced_tests {
             let mail = |body| relay::Event::Mail { from, key, envelope:envelope(body) };
             let same = || mail(json!({"modelsAre":told.fingerprint}));
             assert!(here.receive(same(), now - MODELS_ASKED).unwrap().reply.is_some());
-            assert!(here.receive(same(), now).unwrap().reply.is_none());
+            assert!(here.receive(same(), now - 1).unwrap().reply.is_none());
+            assert!(here.receive(same(), now).unwrap().reply.is_some(), "lost confirmation");
             let mut body = json!(told);
             body["at"] = json!(now);
             here.receive(mail(json!({"models":body})), now).unwrap();

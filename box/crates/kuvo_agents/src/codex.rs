@@ -227,6 +227,10 @@ impl Agent for Codex {
         Box::pin(crate::generate::stoppable(move |stop| generate::answer(shared, prompt, model, stop)))
     }
 
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(self.shared.program.login_mark())
+    }
+
     fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async {
             self.shared.program.identity().await.filter(|identity| {

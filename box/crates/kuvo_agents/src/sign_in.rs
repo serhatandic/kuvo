@@ -5,10 +5,10 @@ pub mod keys;
 pub(crate) mod outside;
 pub(crate) mod starting;
 
-use std::{collections::HashMap, io, sync::Arc, time::Duration};
+use std::{collections::HashMap, io, sync::{Arc, OnceLock}, time::Duration};
 
 use serde::Serialize;
-use tokio::{sync::{Notify, watch}, time::Instant};
+use tokio::{sync::Notify, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::{accounts::Provider, runtime::AdapterCall};
@@ -122,22 +122,23 @@ pub(crate) async fn wait_for_terminal(changed: &Notify, status: impl Fn() -> Sta
 #[derive(Clone)]
 pub(crate) struct Completion {
     pub(crate) stop: CancellationToken,
-    pub(crate) outcome: watch::Sender<Option<Status>>,
+    pub(crate) outcome: Arc<OnceLock<Status>>,
     /// Nothing of it runs any more, and the account is free.
     pub(crate) over: CancellationToken,
 }
 
 impl Default for Completion {
     fn default() -> Self {
-        Self { stop: CancellationToken::new(), outcome: watch::channel(None).0, over: CancellationToken::new() }
+        Self { stop: CancellationToken::new(), outcome: Arc::default(), over: CancellationToken::new() }
     }
 }
 
 impl Completion {
     pub(crate) async fn result(&self) -> Status {
-        let mut outcome = self.outcome.subscribe();
-        let settled = outcome.wait_for(Option::is_some).await.expect("watcher owns the result");
-        settled.clone().expect("settled")
+        // The watcher releases the gate on every exit, including cancellation.
+        // An abandoned page has no successful result to publish.
+        self.over.cancelled().await;
+        self.outcome.get().cloned().unwrap_or(Status::Expired)
     }
 }
 
@@ -228,7 +229,7 @@ impl SignIns {
             self.cancel(provider, id);
             return Some(Status::Expired);
         }
-        entry.completion.outcome.borrow().clone()
+        entry.completion.outcome.get().cloned()
             .or_else(|| entry.attempt.as_ref().map(|attempt| attempt.status()))
     }
 
@@ -262,7 +263,7 @@ impl SignIns {
             signed_in(provider, kuvo_telemetry::catalog::SignInStep::Failed, Some(method));
             return Some(Status::Expired);
         }
-        let status = entry.completion.outcome.borrow().clone().or_else(|| entry.attempt.as_ref().map(|attempt| attempt.status()))?;
+        let status = entry.completion.outcome.get().cloned().or_else(|| entry.attempt.as_ref().map(|attempt| attempt.status()))?;
         if !matches!(status, Status::Pending { .. }) {
             self.attempts.remove(id);
             let step = match status {
