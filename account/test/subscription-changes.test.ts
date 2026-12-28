@@ -22,7 +22,7 @@ async function goingDown(email: string) {
 it("an upgrade Creem refuses after the planned downgrade was taken back: it's planned again, at the lower price", async () => {
   const { token, id } = await goingDown("refused@example.com");
   creem().changeAnswers = ["ok", "refused"];
-  assert.equal((await change(token, id, "max")).status, 503);
+  assert.equal((await change(token, id, "max")).status, 409);
   assert.equal(creem().sub(id).productId, PRODUCT_IDS.starter_monthly);
   matches(await only(token), { sandbox: { plan: "pro", pendingPlan: "starter" } });
   await deliver(creem().renew(id));
@@ -32,7 +32,7 @@ it("an upgrade Creem refuses after the planned downgrade was taken back: it's pl
 it("Creem won't put the planned downgrade back either: the owner hears of it once, and its buyer can still cancel", async () => {
   const { token, id } = await goingDown("stuck@example.com");
   creem().changeAnswers = ["ok", ...Array(50).fill("refused")];
-  assert.equal((await change(token, id, "max")).status, 503);
+  assert.equal((await change(token, id, "max")).status, 409);
   for (let n = 0; n < 5; n++) { clock.advance(HOUR / 2 + MINUTE); await minuteJob(); }
   assert.equal(mail.to(ADMIN_EMAIL).filter((m) => m.text.includes(`Subscription ${id}: a change of its plan was cut off`)).length, 1);
   const cancelled = await call("POST", `/v1/subscriptions/${id}/cancel`, { token });

@@ -31,7 +31,7 @@ it("cancelling one of three ends only that one: the others renew for less, and k
   const [first, leaving, last] = ids as [string, string, string];
   const answer = await cancel(token, id, leaving);
   assert.equal(answer.status, 200, answer.text);
-  assert.deepEqual(updates(id), [{ items: [{ id: `sitem_${id}`, units: 2 }], update_behavior: "proration-none" }]);
+  assert.deepEqual(updates(id), [{ items: [{ id: `sitem_${id}`, price_id: creem().sub(id).priceId, units: 2 }], update_behavior: "proration-none" }]);
   assert.deepEqual(cancels(), [], "the subscription isn't cancelled");
   matches(answer.json, { status: "active", sandboxes: [{ id: first, endsAt: null }, { id: leaving, state: "starting", endsAt: new Date(periodEnd).toISOString() }, { id: last, endsAt: null }] });
   // Asked again, as after a lost answer: as it is.
@@ -155,12 +155,69 @@ it("a plan change after it is for the others only, and the one cancelled keeps i
   assert.equal((await overview()).liveUnits, 5);
 });
 
-for (const [answer, ends] of [["refused", false], ["dropped", false], ["lost", true]] as const) {
+it("the stand-in refuses an item without a price or product just as Creem does", async () => {
+  const { id } = await batch("missing@example.com", 2);
+  const response = await fetch(`${creem().base}/v1/subscriptions/${id}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": creem().apiKey },
+    body: JSON.stringify({ items: [{ id: `sitem_${id}`, units: 1 }], update_behavior: "proration-none" }),
+  });
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "Bad Request", message: ["Could not find product or price"] });
+  assert.equal(creem().sub(id).units, 2);
+});
+
+it("without an item price the update uses the current product even if Kuvo still knows the previous one", async () => {
+  const { token, id, ids } = await batch("fallback@example.com", 2);
+  const sub = creem().sub(id);
+  sub.priceId = null;
+  sub.productId = PRODUCT_IDS.starter_yearly!;
+  assert.equal((await cancel(token, id, ids[1]!)).status, 200);
+  assert.deepEqual(updates(id), [{ items: [{ id: `sitem_${id}`, product_id: sub.productId, units: 1 }], update_behavior: "proration-none" }]);
+});
+
+it("a refused cancellation cannot count a pre-existing shortfall as its own change", async () => {
+  const { token, id, ids } = await batch("shortfall@example.com", 2);
+  creem().sub(id).units = 1;
+  creem().changeAnswers = ["refused"];
+  assert.equal((await cancel(token, id, ids[0]!)).status, 409);
+  assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => s.endsAt), [null, null]);
+  assert.equal(db().get("SELECT 1 FROM subscription_changes WHERE subscription_id = ?", id), undefined);
+});
+
+it("a price refused after the read leaves both sandboxes renewing and a retry uses the new price", async () => {
+  const { token, id, ids, periodEnd } = await batch("price@example.com", 2);
+  const sub = creem().sub(id);
+  const before = sub.priceId;
+  const read = creem().slowNextRead();
+  const first = cancel(token, id, ids[1]!);
+  await read.received;
+  sub.priceId = "pprice_current";
+  read.release();
+  const refused = await first;
+  assert.deepEqual([refused.status, refused.json.error], [404, "not_found"]);
+  assert.equal(sub.units, 2);
+  assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => s.endsAt), [null, null]);
+  assert.equal(db().get("SELECT 1 FROM subscription_changes WHERE subscription_id = ?", id), undefined);
+  const again = await cancel(token, id, ids[1]!);
+  assert.equal(again.status, 200, again.text);
+  assert.deepEqual(again.json.sandboxes.map((s: any) => s.endsAt), [null, new Date(periodEnd).toISOString()]);
+  assert.equal(sub.units, 1);
+  assert.deepEqual(updates(id).map(body => body!.items[0].price_id), [before, sub.priceId]);
+});
+
+for (const [answer, ends] of [["refused", false], ["limited", false], ["dropped", false], ["lost", true]] as const) {
   it(`Creem's answer to it is ${answer}: ${ends ? "it counts as done" : "all of them go on, and it can be asked again"}`, async () => {
     const { token, id, ids } = await batch(`${answer}@example.com`, 2);
     creem().changeAnswers = [answer];
     const asked = await cancel(token, id, ids[0]!);
-    assert.equal(asked.status, ends ? 200 : 503, asked.text);
+    if (answer === "refused") assert.deepEqual([asked.status, asked.json.error], [409, "subscription_change_refused"]);
+    else if (!ends) assert.deepEqual([asked.status, asked.json.error], [503, "payments_unavailable"]);
+    else assert.equal(asked.status, 200, asked.text);
+    if (answer === "refused") {
+      assert.equal(creem().sub(id).units, 2);
+      assert.equal(db().get("SELECT 1 FROM subscription_changes WHERE subscription_id = ?", id), undefined);
+    }
     assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => s.endsAt !== null), [ends, false]);
     assert.equal((await cancel(token, id, ids[0]!)).status, 200);
     assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => s.endsAt !== null), [true, false]);

@@ -181,9 +181,14 @@ Installed boxes read these answers and drop fields they don't know, so add field
   another billing period always goes through. A change is written down (`subscription_changes`) before Creem
   is asked: after a lost answer or a restart the subscription is read back, and what Creem has decides
   whether it's done, whether the plan waiting before it is put back, and whether its units are let go.
-  One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
-  (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
-  renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
+  Cancelling one sandbox of several lowers Creem's `units` with nothing charged or refunded.
+  The [seat update](https://docs.creem.io/features/seat-based-billing) sends the item's current
+  `price_id` from a fresh subscription read, or its current `product_id` if the price is absent.
+  The sandbox runs until the end paid for when cancellation was requested (`sandboxes.ends_at`),
+  even when confirmation comes after a renewal. If Creem bills fewer than still run, the owner is alerted.
+  A definitive refusal leaves the sandbox renewing and clears the pending quantity change.
+  A missing product or price returns `not_found` (404) on cancellation. Other permanent refusals
+  of subscription changes return `subscription_change_refused` (409). A subscription
   cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
   at the end of the paid period and retries hourly. While a renewal is unconfirmed
   or payment is being retried, compute stops at the paid boundary and the disk stays.
