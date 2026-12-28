@@ -354,6 +354,7 @@ vault.holder-conditional
 vault.import
 vault.list
 vault.pause-setup
+vault.rebuild
 vault.request-key
 vault.request-save
 vault.run

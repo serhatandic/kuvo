@@ -411,6 +411,11 @@
       "area": "box",
       "description": "Rename a computer; any member takes it, and the main saves the setup's accepted name."
     },
+    "POST kuvo/vault/rebuild": {
+      "relayBytes": 4096,
+      "area": "vault",
+      "description": "Local app only. Check recovery against the signed list and count unavailable items. Only confirm=true sets the damaged files aside and rebuilds the records."
+    },
     "POST kuvo/vault/export": {
       "relayBytes": 409600,
       "area": "vault",

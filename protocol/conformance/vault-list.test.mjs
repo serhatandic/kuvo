@@ -180,6 +180,7 @@ test("a computer whose Vault database is damaged removes nothing on another, and
     const added = await other.ask("POST", `${VAULT}/items`, { kind: "login", name: last, sites: ["example.test"], values: { password: secret(last) } }, app, 60_000);
     // (A damaged main takes nothing, and that's said.)
     assert.equal(added.status, n ? 200 : 409, added.text);
+    if (!n) assert.match(added.json.message, /Studio/);
     if (n) many.push(last);
     for (let look = 0; look < 10; look++) {
       const now = (await listed(other)).map(item => item.name);

@@ -774,6 +774,14 @@ impl Fleet {
             if status == 200 {
                 Ok(message)
             } else {
+                let message = if message == super::TAMPERED {
+                    let view = self.peers.view();
+                    let name = view.roster.members.iter().find(|peer| peer.key == key)
+                        .map_or("the other computer", |peer| peer.name.as_str());
+                    format!("The Vault on {name} was damaged.")
+                } else {
+                    message
+                };
                 Err(Error::refused(status, message))
             }
         }

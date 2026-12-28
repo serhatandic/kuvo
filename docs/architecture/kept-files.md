@@ -129,6 +129,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/keychain.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `box/vault/activity.jsonl` | by lines | 1 MB | Its oldest half goes |
 | `box/vault/lists/*.db` | by rows | — | Its list is over |
+| `box/vault/rebuilding.db` | by rows | — | A confirmed Vault rebuild finishes |
+| `box/vault/damaged*/` | by others | — | A later start keeps the newest and any that could still hold a password |
+| `box/vault/setting-aside/` | by others | — | A confirmed Vault rebuild finishes |
 | `box/vault/**` | one each | 4 MB | Its item is deleted |
 | `box/keys/**` | one each | 64 KB | The computer leaves the setup |
 | `box/bot-keys/**` | one each | 64 KB | Its bot is deleted, and 30 days in the trash are over |
@@ -427,6 +430,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/vault/vault.db` | `head` | Kuvo's folder: there's one |
 | `box/vault/vault.db` | `pending` | The change is made |
 | `box/vault/lists/*.db` | `*` | Its list is whole, or a newer one takes its place |
+| `box/vault/rebuilding.db` | `*` | The rebuild is published |
 | `data/opencode-migration/kept*.db` | `*` | Never: it's what today's database lacks |
 | `search-index/conversations.sqlite` | `*` | Its conversation is deleted |
 | `search-index/sandbox-*.sqlite` | `receipt` | Kuvo's folder: there's one |

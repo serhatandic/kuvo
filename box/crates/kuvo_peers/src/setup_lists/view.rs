@@ -30,7 +30,7 @@ const SETUP_VALUES: [&str; 10] = [SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_START
 /// ever read it of another. Releases up to 0.8.0-beta.60 read only 300 names of a computer's list
 /// and take a longer one as cut (#5590): without these, a box's list fits. (`vault.system-key`,
 /// since e48ba2af2, is read nowhere, and since #5573 a vault's key may be in a private file.)
-pub(super) const NOT_TOLD: [&str; 2] = ["vault.system-key", "work-queue.start-empty"];
+pub(super) const NOT_TOLD: [&str; 3] = ["vault.system-key", "work-queue.start-empty", "vault.rebuild"];
 /// What the releases that read only 300 names (up to 0.8.0-beta.60) know and look for in another
 /// computer's list, told before everything newer. The list has long outgrown 300: told by name
 /// alone, their part ended before `typed.delivery`, and a message held there waited for good.

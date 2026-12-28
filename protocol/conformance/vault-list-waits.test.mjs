@@ -109,6 +109,69 @@ test("the main computer changes in the middle of an import, and every login is t
   }
 });
 
+test("a damaged Vault is set aside on one computer and its matching passwords reopen", { timeout: LONG }, async t => {
+  const fixture = await bench(t);
+  let [studio, desk] = await joined(fixture);
+  const one = studio.computer;
+  await add(studio, "Mail");
+  await add(studio, "Shop");
+  await has(desk, ["Mail", "Shop"], "the signed list never came");
+  await desk.process.stop();
+  const removed = await studio.ask("DELETE", `kuvo/computers/${desk.key}`, { wipe: false }, { "x-kuvo-from": "mac" }, 60_000);
+  assert.equal(removed.status, 200, removed.text);
+  await studio.process.stop();
+  const folder = path.join(one.home, "box/vault");
+  const file = path.join(folder, "vault.db");
+  fs.writeFileSync(file, "damaged fixture");
+  studio = await starts(one);
+  const rebuild = confirm => studio.ask("POST", VAULT + "/rebuild", { confirm }, app);
+  const preview = await rebuild(false);
+  assert.equal(preview.status, 200, preview.text);
+  assert.deepEqual(preview.json, { rebuilt: false, unavailable: 0 });
+  assert.equal(fs.readFileSync(file, "utf8"), "damaged fixture");
+  const result = await rebuild(true);
+  assert.equal(result.status, 200, result.text);
+  assert.equal(result.json.unavailable, 0);
+  assert.ok(await same(studio, "Mail"));
+  assert.ok(await same(studio, "Shop"));
+});
+
+for (const mixed of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN])) {
+  const from = mixed ? path.basename(mixed) : "a current main";
+  test(`a damaged Vault is set aside only on confirmation and shared copies return from ${from}`, { timeout: LONG }, async t => {
+    const fixture = await bench(t);
+    // A released main is already paired, so no public setup code service is involved.
+    const peers = mixed ? { ...fixture, computer: name => fixture.computer(name, name === "Studio" ? boxBinary(mixed) : undefined) } : fixture;
+    let [main, desk] = await joined(peers);
+    const mail = await add(main, "Mail");
+    await has(desk, ["Mail"], "the copy never came");
+    const asked = await desk.ask("POST", VAULT + "/grants", { item: mail.id, who: { bot: "bot_fixture1" }, how: "ask" }, app, 60_000);
+    assert.equal(asked.status, 200, asked.text);
+    await desk.process.stop();
+    const folder = path.join(desk.computer.home, "box/vault");
+    const file = path.join(folder, "vault.db");
+    const damage = Buffer.from("damaged fixture");
+    fs.writeFileSync(file, damage);
+    desk = await starts(desk.computer);
+    const rebuild = confirm => desk.ask("POST", VAULT + "/rebuild", { confirm }, app);
+    const preview = await rebuild(false);
+    assert.equal(preview.status, 200, preview.text);
+    assert.equal(preview.json.rebuilt, false);
+    assert.ok(!fs.existsSync(path.join(folder, "damaged")));
+    assert.deepEqual(fs.readFileSync(file), damage);
+    const answer = await rebuild(true);
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(fs.readFileSync(path.join(folder, "damaged", "vault.db")), damage);
+    await has(desk, ["Mail"], "the copy did not come back");
+    assert.ok(await same(desk, "Mail"));
+    assert.ok((await desk.ask("GET", VAULT + "/grants", undefined, app)).json.grants
+      .some(row => row.item === mail.id && row.who.bot === "bot_fixture1" && row.how === "ask"));
+    assert.equal((await rebuild(true)).status, 409);
+    await add(desk, "Shop");
+    await has(main, ["Mail", "Shop"], "the rebuilt computer could not save");
+  });
+}
+
 for (const older of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN])) {
   const from = older ? path.basename(older) : "a current computer";
   test(`a Vault permission in flight from ${from} belongs only to the password it was given for`, { timeout: LONG }, async t => {

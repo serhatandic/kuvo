@@ -887,3 +887,32 @@ The local app can check eligibility at `POST kuvo/work-queue/start-empty` with
 Only the sole computer in the setup can accept it. It rechecks for a missing
 database and an empty inventory under the writer lock, then clears the existing
 missing flag in the database. The receipt stays in place. No format change.
+
+### Rebuilding the Vault's local records
+
+`POST kuvo/vault/rebuild` is local to the app and requires an unlocked Vault
+and a complete current signed list. Both the preview with `confirm: false` and the
+confirmed rebuild return `unavailable`, a count of distinct items that cannot
+be opened locally at that point. It includes unmatched local value IDs and
+missing copies due here, including those that can still arrive from a peer.
+The local Mac helper lists IDs only via the proof-protected `/vault/ids` call.
+
+Only `confirm: true` publishes a replacement. Its signed heads are checked and
+flushed in `box/vault/rebuilding.db` first. The database and SQLite side files
+move together via `box/vault/setting-aside/` to `box/vault/damaged/` (numbered
+on later rebuilds). A new pair of signed heads uses the existing redo protocol
+above the remembered generations. Local pauses still apply. A sole computer,
+or the named keeper of a local-only item, can match its value by authenticated
+ID, exact fields and SSH public key. When the signed revision is still waiting
+in a sealed change, only settling that change can install the password. A
+different authenticated local revision stays without the list’s permissions
+so a restored main can still receive it. Shared copies with no local proof
+of revision return through ordinary requests.
+Only the signed list can supply permissions for matched items. Unlisted local
+items with intact metadata return without permissions. Rebuilding leaves all
+values in place, including those it cannot match.
+
+A later start keeps the newest archive and retires older ones only if SQLite
+can verify the current schema version, integrity and an empty pending table.
+Unreadable copies, nonempty journals and unknown files stay with the Vault.
+The sealed pending change can be the last place a password exists.
