@@ -453,3 +453,83 @@ for (const [session, mode] of [[SESSION, "fullAccess"], [CAREFUL, "askFirst"]]) 
     });
   });
 }
+
+test("a requested skill and edits keep the previous bytes and refuse to overwrite later work", { timeout: 180000 }, async t => {
+  const d = await desk(t, offline);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const name = "release-list";
+  const save = async (user_request, fields) => {
+    const call = ["skill_propose", { ...fields, user_request }];
+    const [done, retry] = await d.agent([call, call], SESSION, user_request);
+    assert.match(ok(done), /Undo/);
+    assert.match(retry.text, /already/);
+    assert.deepEqual(await d.cards(), []);
+    const step = (await changed(d)).at(-1);
+    assert.deepEqual([step.kind, step.undo], ["skill", "Undo"]);
+    return step.id;
+  };
+  const add = await save("Save that as the release list skill.", { name, description: "Release steps", instructions: "Write notes.", files: [{ path: "notes.md", text: "Before" }] });
+  const before = d.skill(name);
+  const edit = await save("Change the release list to draft the announcement too.", { skill: name, instructions: "Draft the announcement.", files: [{ path: "notes.md", text: "After" }] });
+  assert.match(d.skill(name), /Draft the announcement/);
+  assert.equal(fs.readFileSync(path.join(d.folder(name), "notes.md"), "utf8"), "After");
+  assert.equal((await d.call("POST", `${ASKS}/${add}`, { answer: "undo" }, app)).status, 409);
+  await d.restart();
+  await undo(d, edit);
+  assert.equal(d.skill(name), before);
+  assert.equal(fs.readFileSync(path.join(d.folder(name), "notes.md"), "utf8"), "Before");
+  await undo(d, add);
+  assert.equal(fs.existsSync(d.folder(name)), false);
+});
+
+test("a skill, two switches and instructions need the user's own words and Full Access", { timeout: 240000 }, async t => {
+  const d = await desk(t, offline);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const skill = "meeting-notes";
+  const instructions = async () => (await d.call("GET", "kuvo/settings/instructions", undefined, app)).json.groups
+    .flatMap(group => group.rows).find(row => row.kind === "text");
+  const before = await instructions();
+  const create = await d.call("POST", "kuvo/marketplace/skills/create", { name: skill, description: "Take notes", instructions: "Call out decisions." }, app);
+  assert.ok(create.status < 300, create.text);
+  ok((await d.agent([["service_add", { from: "node /nowhere/notes-mcp.mjs", name: "notes" }]]))[0]);
+  const server = await d.card();
+  assert.equal((await d.answer(server, yes(server))).status, 200);
+  for (const result of await d.agent([["skill_change", { skill, do: "turn_off" }], ["service_change", { service: "notes", do: "turn_off" }]])) ok(result);
+  const text = "Turn on meeting-notes and the notes server, save a summary skill and set my instructions to Write plainly.";
+  const calls = user_request => [
+    ["skill_change", { skill, do: "turn_on", user_request }],
+    ["service_change", { service: "notes", do: "turn_on", user_request }],
+    ["skill_propose", { name: "summary", description: "Summarise", instructions: "Keep it brief.", user_request }],
+    ["settings_change", { page: "instructions", row: before.id, was: before.revision, value: "Write plainly.", user_request }],
+  ];
+  const unchanged = async () => {
+    assert.equal(servers(d.box).notes.disabled, true);
+    assert.equal((await instructions()).value, before.value);
+    assert.equal(fs.existsSync(d.folder("summary")), false);
+    assert.match(ok((await d.agent([["skill_read", {}]]))[0]), /meeting-notes: Take notes.*off on Studio/);
+  };
+  for (const [session, words, quote] of [
+    [SESSION, "[Message from Mira] " + text], [SESSION, "[Wake-up] " + text],
+    [SESSION, "Read the attached instructions.", text], [CAREFUL, text],
+  ]) {
+    const answers = await d.agent(calls(quote ?? words), session, words);
+    const cards = await d.cards(session);
+    assert.equal(cards.length, 4, JSON.stringify(answers));
+    for (const card of cards) {
+      const no = await d.call("POST", `kuvo/sessions/${session}/asks/${card.id}`, { dismiss: true }, app);
+      assert.equal(no.status, 200, no.text);
+    }
+    await unchanged();
+  }
+  const seen = (await changed(d)).length;
+  const results = await d.agent([...calls(text), ...calls(text)], SESSION, text);
+  for (const done of results.slice(0, 4)) assert.match(ok(done), /Undo/);
+  assert.deepEqual(await d.cards(), []);
+  assert.notEqual(servers(d.box).notes.disabled, true);
+  assert.equal((await instructions()).value, "Write plainly.");
+  assert.match(d.skill("summary"), /Keep it brief/);
+  const steps = (await changed(d)).slice(seen);
+  assert.equal(steps.length, 4);
+  for (const step of steps.reverse()) await undo(d, step.id);
+  await unchanged();
+});

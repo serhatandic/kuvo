@@ -1,5 +1,5 @@
 //! The person's skills, for any agent: read them (`skill_read`), and propose a new one or a change
-//! (`skill_propose`). Proposing saves nothing: the person does, on the card it puts in the chat.
+//! (`skill_propose`). Requested, reversible changes share the switches' line and Undo.
 //! And what else Marketplace does with a skill or a service, when they ask an agent for it: each
 //! asks them on a card, or is done at once with its Undo in the chat.
 
@@ -22,7 +22,7 @@ impl Work {
         }
     }
 
-    pub(super) async fn skill_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn skill_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, requested: bool) -> Said {
         let Some((proposals, skills)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(asker) = asker(caller) else {
             return refused("Only a conversation on this computer can propose a skill here.");
@@ -31,6 +31,10 @@ impl Work {
             Ok(draft) => draft,
             Err(why) => return refused(why),
         };
+        if requested && !proposals.open_with(&asker.session, draft.kind).iter().any(|old| old.key == draft.key) {
+            let came = skills.save_requested(draft).await;
+            return self.marketplace_result(asker, came, false).await;
+        }
         match proposals.propose(asker, draft).await {
             Ok(made) => said(format!(
                 "Asked the user, on a card in this conversation{}. Nothing is saved yet: they can change the text, then add it or not. You get their answer as a message, so go on or end your turn; don't wait or write the skill's files yourself. If they leave it for three days it ends, and no message comes. If they don't see the card, they need to open this conversation in an up-to-date Kuvo.",
@@ -49,19 +53,24 @@ impl Work {
     }
 
     /// `skill_add`, `skill_change`, `service_add` and `service_change`.
-    pub(super) async fn marketplace_tool(&self, tool: &str, caller: Option<&Caller>, args: &Map<String, Value>, access: Option<kuvo_services::tool_access::ToolAccess>) -> Said {
+    pub(super) async fn marketplace_tool(&self, tool: &str, caller: Option<&Caller>, args: &Map<String, Value>, access: Option<kuvo_services::tool_access::ToolAccess>, requested: bool) -> Said {
         let services = tool.starts_with("service");
-        let Some((proposals, marketplace)) = &self.proposing else { return refused(if services { NO_SERVICES } else { NOT_HERE }) };
+        let Some((_, marketplace)) = &self.proposing else { return refused(if services { NO_SERVICES } else { NOT_HERE }) };
         // (Before anything is done: the person sees it, or its card, in the conversation that asked.)
         let Some(asker) = asker(caller) else {
             return refused("Only a conversation the user reads can do this, on the computer it runs on. A subagent says in its result what should be done, so the conversation it works for does it.");
         };
         let came = match tool {
             "skill_add" => marketplace.add_skills(args, access.expect("skill source")).await,
-            "skill_change" => marketplace.change_skill(args, access.expect("skill source")).await,
+            "skill_change" => marketplace.change_skill(args, access.expect("skill source"), requested).await,
             "service_add" => marketplace.add_service(args, access.expect("service source")).await,
-            _ => marketplace.change_service(args).await,
+            _ => marketplace.change_service(args, requested).await,
         };
+        self.marketplace_result(asker, came, services).await
+    }
+
+    async fn marketplace_result(&self, asker: Asker, came: Result<Came, String>, services: bool) -> Said {
+        let Some((proposals, marketplace)) = &self.proposing else { return refused(NOT_HERE) };
         match came {
             Ok(Came::Said(words)) => said(words),
             Ok(Came::Ask(draft)) => match proposals.propose(asker, draft).await {

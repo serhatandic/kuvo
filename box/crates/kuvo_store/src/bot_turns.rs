@@ -410,7 +410,7 @@ fn asks(part: &Value) -> bool {
             | "vault_ask" | "browser_ask_code" | "browser_ask_user" | "make_project" | "skill_propose" | "bot_propose"
             | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change" | "move_session"
             | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem" | "mac_ask"
-    ) && (!matches!(name.as_str(), "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem" | "mac_ask") || answered(ON_A_CARD))
+    ) && (!matches!(name.as_str(), "bot_propose" | "skill_propose" | "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem" | "mac_ask") || answered(ON_A_CARD))
         && (name != "use_limit_reset" || part["state"]["input"]["withdraw"] != true)
         && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
 }

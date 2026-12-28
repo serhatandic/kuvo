@@ -1,8 +1,9 @@
 //! The person's bots, for any agent (the family of `skill_read` and `skill_propose`): read them
 //! (`bot_read`), propose a new one (`bot_propose`) or a deletion (`bot_delete`), and change or pause
-//! one (`bot_change`). A change happens at once and its step carries an Undo. Making and deleting
-//! only write a proposal: `BotProposals::apply` does them, and only the person's answer on the
-//! card reaches it, in every approval mode.
+//! one (`bot_change`). Requested local creations and job replacements can use the
+//! same Undo as edits. Deletion still takes the person's answer on a card.
+
+mod created;
 
 use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
@@ -417,7 +418,7 @@ impl Work {
         said(if rows.is_empty() { "The user has no bots yet.".to_owned() } else { rows.join("\n") })
     }
 
-    pub(super) async fn bot_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn bot_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>) -> Said {
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can propose a bot here.") };
         let suggest = match text(args, "suggest") {
@@ -521,6 +522,13 @@ impl Work {
             payload,
         };
         if let Some(why) = suggest { return self.suggest(caller, proposals, why, draft).await; }
+        if let Some(request) = request
+            && before.is_none() && renamed.is_empty()
+            && members(&draft.payload).iter().all(|one| one["computer"].is_null())
+            && serde_json::to_vec_pretty(&draft.payload).is_ok_and(|bytes| bytes.len() <= 768 * 1024)
+        {
+            return self.create_requested(caller, proposals, request, draft).await;
+        }
         // (Making the plan took a while: the person may have answered the one before meanwhile.)
         let made = match &before {
             Some(before) => proposals.propose_instead(asker(caller), draft, before).await,
@@ -633,7 +641,7 @@ impl Work {
                 asked.insert(field.into(), kept);
             }
         }
-        for not_there in ["computer", "replaces", "why", "bots"] {
+        for not_there in ["computer", "replaces", "why", "bots", "user_request"] {
             asked.remove(not_there);
         }
         // (Computers ask each other with the name it had first.)
@@ -659,29 +667,17 @@ impl Work {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
-        let Named { title, declined, declined_words } = not_deleted(&found.name);
-        let draft = Draft {
-            kind: KIND,
-            key: format!("delete:{}", found.id),
-            title,
-            declined,
-            declined_words,
-            quiet: false,
-            reason: text(args, "why").map(str::to_owned),
-            payload: json!({ "do": "delete", "bot": found.id }),
-        };
+        let draft = created::deletion(&found.id, &found.name, text(args, "why").map(str::to_owned));
         match proposals.propose(asker(caller), draft).await {
             Ok(_) => said("Asked the user, on a card in this conversation. It isn't deleted until they say so there. You get their answer as a message, so go on or end your turn. If they see no card, their Kuvo is older: they can delete it from its menu under Bots."),
             Err(why) => refused(why),
         }
     }
 
-    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, requested: bool) -> Said {
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can change a bot here.") };
-        if !self.list.engine().can_change_job(&caller.session).await {
-            return refused("Only the user can change a bot: ask them, and change it when they answer.");
-        }
+        let may_change = self.list.engine().can_change_job(&caller.session).await;
         let found = match self.bot_named(text(args, "bot"), Some(caller)) {
             Ok(found) => found,
             Err(why) => return refused(why),
@@ -697,6 +693,7 @@ impl Work {
         given.remove("session");
         // Only the card here needs the reason, even when the bot lives elsewhere.
         given.remove("why");
+        given.remove("user_request");
         given.insert("bot".into(), json!(found.id));
         given.insert("asks".into(), json!(true));
         // (Who changed it, for a person who's editing the same. An older computer ignores it.)
@@ -704,7 +701,15 @@ impl Work {
         if caller.bot.is_some() {
             given.insert("by".into(), json!(caller.name));
         }
-        let done = match self.bots_do(found.there.as_ref(), Some(caller), "change", given).await {
+        let change = if found.there.is_none() {
+            let direct = requested && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id));
+            self.list.change_by_agent(&found.id, &given, may_change, direct).await.map_err(|(_, why)| Failed::sure(why))
+        } else if may_change {
+            self.bots_do(found.there.as_ref(), Some(caller), "change", given).await
+        } else {
+            return refused("Only the user can change a bot: ask them, and change it when they answer.");
+        };
+        let done = match change {
             Ok(done) => done,
             Err(Failed { why, .. }) => return refused(match &found.there {
                 Some(_) => format!("{why} The user can also change it on its page."),
@@ -1399,12 +1404,20 @@ impl ProposalKind for BotProposals {
         })
     }
 
+    fn confirm_undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Vec<Draft>, Refusal>> {
+        Box::pin(self.0.check_created(payload))
+    }
+
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
+        if payload["do"] == "created" { return Box::pin(self.0.undo_created(payload)); }
         Box::pin(self.0.undo_change(payload))
     }
 
     fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async move {
+            if payload["do"] == "created" {
+                return Err(Refusal::new(StatusCode::CONFLICT, "Use Undo on the creation line to remove a bot and its chat."));
+            }
             let mut wanted = payload.clone();
             if !back {
                 wanted["was"] = payload["now"].clone();
@@ -1436,6 +1449,13 @@ impl ProposalKind for BotProposals {
     }
 
     fn past(&self, payload: &Value) -> Option<String> {
+        if payload["do"] == "created" {
+            let all = self.0.all_bots();
+            return payload["members"].as_array().filter(|members| members.iter().all(|one|
+                !all.iter().any(|row| row["id"] == one["plan"]["id"])
+                && one["plan"]["id"].as_str().is_some_and(|id| matches!(self.0.bots.join(id).try_exists(), Ok(false)))
+            )).map(|_| GONE.to_owned());
+        }
         self.0.change_past(payload)
     }
 }

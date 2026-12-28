@@ -213,10 +213,10 @@ page's own code, and are judged by the box in every permission mode:
 - **Signing in and keys** never pass through the conversation. The card leads to Marketplace (`goes`)
   and ends by itself once the service works on the computer whose agent asked
   (`ProposalKind::settled`, looked at whenever Marketplace changes).
-- **Turning off** asks where the service has a sign-in of its own, as another session may be using it;
-  it stays signed in. Others go off at once, with Undo. A shared integration goes off on the computer
-  whose agent was asked.
-- **Turning on and removing** ask.
+- **Switches** keep the sign-in. A verified request here (`kuvo_services::direct`) can turn an
+  installed service off or on with Undo. Otherwise turning on or switching off a service with a
+  sign-in still asks. Other services go off at once as before. A shared integration switches on
+  the computer whose agent was asked. Removal and new sign-ins always ask.
 - A computer that's off holds its card (`holds`) until it's back. One whose Kuvo is older than
   `turn-off-local` says it needs a newer version.
 

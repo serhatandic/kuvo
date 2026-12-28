@@ -229,6 +229,7 @@ impl Work {
         args: &Map<String, Value>,
         session: Option<&str>,
         caller: Option<&Caller>,
+        requested: bool,
     ) -> Said {
         let Some(session) = session else {
             return refused("This needs a conversation of its own.");
@@ -255,7 +256,7 @@ impl Work {
             for (field, given) in [("add", args.get("add")), ("passage", args.get("passage")), ("replacement", args.get("replacement")), ("summary", args.get("summary").or(args.get("job")))] {
                 if let Some(given) = given { change.insert(field.into(), given.clone()); }
             }
-            return self.bot_change_tool(caller, &change).await;
+            return self.bot_change_tool(caller, &change, requested).await;
         }
         let job = match (clear, line, details) {
             (true, ..) => json!({ "line": "", "details": "" }),
@@ -269,6 +270,6 @@ impl Work {
             }
         };
         change.insert("job".into(), job);
-        self.bot_change_tool(caller, &change).await
+        self.bot_change_tool(caller, &change, requested).await
     }
 }

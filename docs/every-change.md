@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- In Full Access, ask for a bot or a team, a new job, a skill or a reversible setting or switch. When Kuvo can verify your request and undo the change, you see what changed with **Undo** in the chat and can skip the confirmation card.
+
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.

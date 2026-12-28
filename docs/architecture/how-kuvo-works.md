@@ -57,10 +57,23 @@ it's kept whole, and the settings page asks for less at the next change.
   and box drawing declarations, and the pinned website guide. Every native Kuvo MCP server
   offers `kuvo_help`; it searches these offline and returns allowlisted local setup facts.
   It doesn't open a view or make changes. See [the help corpus](../../box/help/README.md).
+- **A request in chat.** For a change that would otherwise ask, `kuvo_services::direct` checks the
+  live conversation, its effective Full Access and the tool's rules, including project Blocks.
+  Never refuses and Ask keeps the card. The tool must have a live step here to carry Undo.
+  Its optional `user_request` must equal the latest words the person typed this turn, including a
+  steer. Kuvo leaves out pasted and quoted text. It checks its own author and delivery marks.
+  Wake-ups, watches, letters, jobs starting, answers passed on, old messages, missing evidence and
+  text from a page or file don't count. Moves also require the person to have started the turn.
+  This checks the words' origin. The agent still has to understand the request and ask in plain
+  words if unsure. Only the kind knows whether it can restore what was there. The same proposal
+  records keep the line and Undo. A suggestion, an outside source, sending a report, spending a
+  reset or losing data or a sign-in still needs the person.
 - **Settings for agents:** `settings_read` and `settings_change` go through the same page and the
   same change as a click (`box/crates/kuvo_services/src/settings/by_agents.rs`). Each row and
-  action is marked beside its page (`MARKS`): an agent does it, it asks the person on a card, or
-  it's never an agent's. A skill's or an MCP server's row names the tool that does it instead
+  action is marked beside its page (`MARKS`). Alongside the existing immediate, card and person-only
+  rows, `Mark::Requested` lets verified requests change instructions, default folders, suggestion
+  settings, usage caps and keep-awake values here with Undo. Warnings, missing previous values,
+  other computers and permission changes still ask. A skill's or an MCP server's row names the tool that does it instead
   (`Mark::Elsewhere`): `skill_add`, `skill_change`, `service_add` and `service_change`, which do what
   Marketplace's buttons do (`skills.md`, `marketplace-sign-in.md`). One without a mark asks. The box judges the mark in every permission mode,
   and no setting changes one. A new row that an agent may change by itself is the user's to decide.

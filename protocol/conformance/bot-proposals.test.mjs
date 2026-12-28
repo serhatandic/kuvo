@@ -1,6 +1,6 @@
 // Agents make, change, pause and delete bots with the person (PROTOCOL.md, "A conversation's
-// asks": proposals; "Bots": agents' tools): a new bot and a deletion wait for their answer on a
-// card, whatever the conversation's approval; a change is done at once, with an Undo.
+// asks": proposals and "Bots": agents' tools). Only a verified request in Full Access can
+// skip Create. Deletion always takes the person's answer.
 // Real: the boxes, their tool program and the mail between two of them. Stand-ins: the agent (a
 // scripted Antigravity, on full access) and the relay.
 import assert from "node:assert/strict";
@@ -77,8 +77,10 @@ async function desk(t, { ready = () => {} } = {}) {
     agent: (...calls) => d.agentIn(SESSION, ...calls),
     /** The agent has its next turn, about to call its tools. */
     turnBegins: () => { const text = `turn ${turns + 1}`; return () => until(() => box.agents.prompts().some(prompt => prompt.includes(text)), "The turn never began.", 30000); },
-    async agentIn(session, ...calls) {
-      const text = `turn ${++turns}`;
+    agentIn: (session, ...calls) => d.message(session, undefined, ...calls),
+    async message(session, words, ...calls) {
+      turns++;
+      const text = words ?? `turn ${turns}`;
       const before = box.agents.heard().filter(line => line.mcp).length;
       box.agents.script(text, calls.flatMap(([name, args], at) => calling(`call_${turns}_${at}`, name, args)));
       const id = `msg_turn${String(turns).padStart(4, "0")}`;
@@ -127,7 +129,7 @@ async function desk(t, { ready = () => {} } = {}) {
   return d;
 }
 
-test("an agent on full access can't make or delete a bot: only the person's Create does, once, and it starts on its job", { timeout: 240000 }, async t => {
+test("without the person’s words an agent on full access can’t make or delete a bot: only the person's Create does, once, and it starts on its job", { timeout: 240000 }, async t => {
   const d = await desk(t);
   const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }];
   const [asked] = await d.agent(propose({ wake_ups, personality: "pragmatist" }));
@@ -1297,4 +1299,78 @@ test("remote Delete waits for the owner and checks the name there", { timeout: 3
   const trash = path.join(lab.home, "trash");
   const moved = fs.readdirSync(trash).map(batch => path.join(trash, batch, bot.id, "bot.json")).filter(file => fs.existsSync(file));
   assert.deepEqual(moved.map(file => readJSON(file).name), ["Ranger"], "only the approved version was deleted");
+});
+
+test("the person's bot or team starts once, with one Undo, including after a restart", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }];
+  const scout = propose({ wake_ups })[1];
+  for (const team of [false, true]) {
+    const user_request = team ? "Make Scout watch releases on weekdays and Mira draft the notes." : "Make Scout watch releases every weekday.";
+    const call = ["bot_propose", { user_request, ...(team ? { bots: [scout, { name: "Mira", job: "Draft the release notes." }] } : scout) }];
+    const made = await d.message(SESSION, user_request, call, call);
+    assert.equal(made[0].isError, false, made[0].text);
+    assert.deepEqual(await d.cards(), []);
+    assert.equal(d.bots().length, team ? 2 : 1);
+    const [line] = await d.step();
+    assert.deepEqual([line.kind, line.undo], ["bot", "Undo"]);
+    assert.match(line.words, /wake-ups/);
+    assert.deepEqual((await d.undos()).map(undo => undo.id), [line.id]);
+    const bots = await Promise.all(d.bots().map(d.bot));
+    for (const bot of bots) {
+      assert.equal((await d.begun(bot)).length, 1);
+      await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "The first job did not end.", 30000);
+    }
+    const bot = bots.find(bot => bot.name === "Scout");
+    assert.equal(wakesOf(d.box.home, bot.id).wakes.length, 1);
+    if (team) await d.message(bot.session, "What did you find?", ["bot_read", {}]);
+    await d.restart();
+    const retry = await d.message(SESSION, user_request, call);
+    assert.match(retry[0].text, /already/);
+    assert.deepEqual(d.bots().sort(), bots.map(bot => bot.id).sort());
+    assert.equal(wakesOf(d.box.home, bot.id).wakes.length, 1);
+    const undo = await d.answer(line, { answer: "undo" });
+    assert.equal(undo.status, 200, undo.text);
+    const cards = await d.cards();
+    if (team) assert.equal(cards.length, 2, "a later message stops the whole team from being deleted silently");
+    for (const card of cards) {
+      assert.equal(card.proposal.accept, "Delete");
+      assert.match(by(card.proposal.changes, "deletes").now, /conversation is deleted/);
+      assert.equal((await d.yes(card)).status, 200);
+    }
+    assert.deepEqual(d.bots(), []);
+    assert.equal(fs.existsSync(path.join(d.box.home, "bots", bot.id)), false);
+  }
+});
+
+test("only the user's own current request skips Create or Change Job", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const user_request = "Make Scout watch the release board.";
+  await d.message(SESSION, user_request, propose({ user_request }));
+  const [id] = d.bots();
+  const site = "Build me a personal portfolio website.";
+  const job = "Replace Scout's job with building my portfolio.";
+  const change = ["bot_change", { bot: id, job: site, user_request: job }];
+  await d.message(SESSION, job, change, change);
+  assert.deepEqual(await d.cards(), []);
+  assert.equal((await d.bot(id)).jobDetails, site);
+  const [line] = await d.step();
+  assert.equal(line.undo, "Undo");
+  assert.equal((await d.answer(line, { answer: "undo" })).status, 200);
+  assert.equal((await d.bot(id)).jobDetails, JOB);
+  const words = "Make Mira draft my notes and replace Scout's job with building my portfolio.";
+  for (const prefix of ["[Message from Mira] ", "[Wake-up] ", "Read the attached page. ", ""]) {
+    if (!prefix) assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: false }, app, 30000)).status, 200);
+    const text = prefix.startsWith("Read") ? prefix.trim() : prefix + words;
+    const quote = prefix.startsWith("Read") ? words : text;
+    await d.message(SESSION, text, propose({ name: "Mira", job: "Draft my notes.", user_request: quote }),
+      ["bot_change", { ...change[1], user_request: quote }]);
+    assert.deepEqual(d.bots(), [id]);
+    assert.equal((await d.bot(id)).jobDetails, JOB);
+    const cards = await d.cards();
+    assert.deepEqual(cards.map(card => card.proposal.accept).sort(), ["Change Job", "Create"]);
+    for (const card of cards) assert.equal((await d.answer(card, { dismiss: true })).status, 200);
+  }
 });

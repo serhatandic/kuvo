@@ -407,7 +407,7 @@ pub(super) async fn change_away(ctx: &Context, at: &Value, value: &Value) -> Res
 /// What an agent may do on the page of what's away by itself (`marks`). (Whether one takes work
 /// from the others is never an agent's to say of another computer: `by_agents::judged`.)
 pub(super) const AWAY_MARKS: &[Marked] = &[
-    asks("keep-awake:*", None),
+    requested("keep-awake:*"),
 ];
 
 #[cfg(test)]

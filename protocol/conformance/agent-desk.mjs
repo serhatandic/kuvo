@@ -42,8 +42,9 @@ export async function desk(t, env = {}) {
       await desk.start();
     },
     /** One turn in which the agent runs these tools through its own tool server, and what each said. */
-    async agent(calls, session = SESSION) {
-      const text = `turn ${++turns}.`;
+    async agent(calls, session = SESSION, message) {
+      turns++;
+      const text = message ?? `turn ${turns}.`;
       const before = box.agents.heard().filter(line => line.mcp).length;
       box.agents.script(text, calls.flatMap(([name, args], at) => {
         // (A connected service's are called as they are.)
@@ -68,6 +69,7 @@ export async function desk(t, env = {}) {
         const rows = await box.agents.rows(record, session);
         return rows.slice(rows.findIndex(row => row.id === id)).some(row => row.type === "idle");
       }, "The turn never ended.", 30000);
+      if (message) box.agents.forget(text);
       return said;
     },
     rows: () => box.agents.rows(record, SESSION),

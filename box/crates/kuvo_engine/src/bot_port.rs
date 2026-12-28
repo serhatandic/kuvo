@@ -548,7 +548,7 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text), "person": person } });
+        let parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text), "person": person, "jobStart": person } });
         let prompt = crate::AgentPrompt {
             id: message.to_owned(),
             text: text.to_owned(),

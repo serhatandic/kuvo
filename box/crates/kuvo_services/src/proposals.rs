@@ -68,6 +68,11 @@ pub trait ProposalKind: Send + Sync {
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// An Undo that would now take other work with it needs the person's
+    /// decision about that work. The original line stays until they decide.
+    fn confirm_undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Vec<Draft>, Refusal>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// Takes it back as its message goes (`back`), or does it again as that comes back. None: it was
     /// that way already, so nothing was done. Where someone else changed it since, it's refused. What
     /// taking it back answers is given (`left`) to doing it again.
@@ -641,6 +646,16 @@ impl Proposals {
     /// Keeps what was done at once (`run/proposals/und_<id>.json`), and says it as the agent's step
     /// carries it, with its `undo`.
     pub fn done_at_once(&self, asker: Asker, done: AtOnce) -> Result<Value, String> {
+        self.keep_step(asker, done, None).map(|(step, _)| step)
+    }
+
+    /// Keep Undo before starting work. Retrying a request, including after a
+    /// restart, gets the very same plan and Undo. Only the returned plan runs.
+    pub fn plan_once(&self, asker: Asker, done: AtOnce, key: &str) -> Result<(Value, Value), String> {
+        self.keep_step(asker, done, Some(key))
+    }
+
+    fn keep_step(&self, asker: Asker, done: AtOnce, key: Option<&str>) -> Result<(Value, Value), String> {
         let tail = random("");
         let record = Record {
             version: VERSION,
@@ -649,7 +664,7 @@ impl Proposals {
             session: asker.session,
             at: u64::try_from(now_ms()).unwrap_or_default(),
             kind: done.kind.into(),
-            key: String::new(),
+            key: key.unwrap_or_default().into(),
             title: done.title,
             declined: String::new(),
             declined_words: String::new(),
@@ -667,11 +682,16 @@ impl Proposals {
         if let Some(open) = done.open { shown["open"] = json!(open); }
         let _writing = self.0.writing.lock().expect("proposals");
         let old = u64::try_from(now_ms() - REOPEN_FOR).unwrap_or_default();
-        for (file, _) in self.undos().into_iter().filter(|(_, kept)| kept.at < old) {
-            let _ = std::fs::remove_file(file);
+        for (file, kept) in self.undos() {
+            if kept.at < old {
+                let _ = std::fs::remove_file(file);
+            } else if key.is_some() && kept.kind == record.kind && kept.session == record.session && kept.key == record.key {
+                shown["at"] = json!(kept.at);
+                return Ok((kept_card(&kept, &view, shown), kept.payload));
+            }
         }
         self.keep(&format!("und_{tail}.json"), &record).map_err(|error| format!("Couldn't keep how to undo it: {error}"))?;
-        Ok(kept_card(&record, &view, shown))
+        Ok((kept_card(&record, &view, shown), record.payload))
     }
 
     /// The action the person saw on the step. A repeated dismissal is still a dismissal.
@@ -706,6 +726,14 @@ impl Proposals {
                     }
                 }
                 proposals.changed();
+                return Ok(());
+            }
+            let confirm = kind.confirm_undo(&record.payload).await?;
+            if !confirm.is_empty() {
+                for draft in confirm {
+                    let asker = Asker { session: record.session.clone(), bot: record.bot.clone(), name: record.name.clone() };
+                    proposals.propose(asker, draft).await.map_err(|why| Refusal::new(StatusCode::CONFLICT, why))?;
+                }
                 return Ok(());
             }
             let done = kind.undo(&record.payload).await?;

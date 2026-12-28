@@ -525,8 +525,8 @@ pub async fn act_account(
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub(super) const USAGE_MARKS: &[Marked] = &[
     does("underTenPercent", None),
-    asks("cap-default-*", None),
-    asks("cap-account-*", None),
+    requested("cap-default-*"),
+    requested("cap-account-*"),
 ];
 
 #[cfg(test)]

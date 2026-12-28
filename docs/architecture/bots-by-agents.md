@@ -4,9 +4,20 @@ Any agent can read the person's bots (`bot_read`), propose a new one (`bot_propo
 one (`bot_change`) and ask to delete one (`bot_delete`). The tools are in
 `kuvo_work::work::agent_tools::bots`, what they do to a bot in `kuvo_work::bots::by_agents`.
 
-**Making and deleting are the person's.** Both tools only write a proposal (`skills.md`, "Proposed in
-a chat"). What makes or deletes is `BotProposals::apply`, reached only from the person's answer to
-the card, and that route refuses agents in every approval mode. `POST kuvo/bots` and
+**Making a bot or team.** A clear request for a new bot and its job can start it here with
+Undo. The conversation checks the person's words and permissions (`kuvo_services::direct`,
+[how Kuvo works](how-kuvo-works.md)). A suggestion stays an offer. Without that check, when
+revising an open proposal or when a member runs elsewhere, the person still decides on a card.
+Deleting a bot with `bot_delete` always asks. Only the person's answer can apply a card.
+
+**Undo on the creation line.** `Proposals::plan_once` keeps the local plans before making anything,
+keyed by conversation, message and names. Retries take those ids, the same wake-ups and the same
+first messages. The line says the chat and wake-ups go too. If any member has worked, been written
+to or edited, or its state is uncertain, Undo brings up the usual Delete cards for the team before
+anything goes. The check runs again under the bot's edit lock. Rewinding a conversation leaves
+these bots in place. The person can remove them explicitly.
+
+`POST kuvo/bots` and
 `DELETE kuvo/bots/:id` take only the person's app and paired devices, so a command an agent runs
 can't go around the card. `PATCH kuvo/bots/:id` and `POST kuvo/wakes/:session/pause` take only them
 too: an agent changes or pauses a bot with `bot_change`, so there's always an Undo. (That tells callers apart by what they say they are. A program that says
@@ -49,7 +60,7 @@ name: with `bots.make.unnamed` the box calls it after its first words (`kuvo_pro
 that name in `bot.json` (`provisionalName`), and asks it to name itself with `bot_change` for as long as
 it's still called that. A box without it is sent the same first-words name by the app.
 
-**A team is one card.** `bot_propose` takes several `bots`, kept as `members` of one proposal, each with
+**When a team needs a card, it gets one for the whole team.** `bot_propose` takes several `bots`, kept as `members` of one proposal, each with
 its own plan, id and look, and shown as a row each. A rename reserves its old row before new names
 are matched. The team keeps its own creation key, separate from a deletion of any member.
 The person may leave some out (`out`). Create makes
@@ -73,12 +84,12 @@ nothing is shown.
 `bot_change` all say so, and what a model makes of those words is measured, not guessed: after changing
 any of them, run `scripts/measure-bot-jobs.mjs` on a few models and compare it with `--ref main`.
 
-**Another job in place of a bot's own asks first** (`bots/another_job.rs`). It's another one when less
+**Replacing a bot’s job** (`bots/another_job.rs`). It's another one when less
 than half of the old job's words still stand in the new one beside a word they stood beside, or when it's cleared.
 The computer the bot is on decides, however the change was given (whole, a passage, a line), and holds
 it against the job the person last had a say in too (`jobAgreed`), so a job can't be swapped in small
-steps. Nothing is changed then: its answer carries `asks`, the asker's computer puts up a card, and the
-yes is `replace`, for the job the card showed and no other. A bot without a job takes its first at once.
+steps. A verified request here changes it with the usual Undo for a job. Otherwise the answer carries
+`asks`, the asker's computer puts up a card, and the yes is `replace` for the job the card showed. A bot without a job takes its first at once.
 An owner without `bots.job-asks` puts any job in place, so its bots' jobs aren't changed from another computer.
 
 **Chief's role isn't its job.** The role is Kuvo's (`bots/primary.rs`): always in what Chief is told, in

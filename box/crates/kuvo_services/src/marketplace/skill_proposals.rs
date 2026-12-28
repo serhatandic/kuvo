@@ -10,6 +10,9 @@ use kuvo_server::Refusal;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "written.rs"]
+mod written;
+
 pub const KIND: &str = "skill";
 /// The most text a proposal takes: its card carries all of it.
 const PROPOSED_BYTES: usize = 256 * 1024;
@@ -301,6 +304,17 @@ pub struct SkillProposals(pub Arc<MarketplaceService>);
 impl ProposalKind for SkillProposals {
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
+            if let Some(written) = payload.get("written") {
+                self.0.rewind_skill(payload, true, None).await.map_err(refusal)?;
+                let name = str_at(written, "name");
+                let added = written["before"].is_null();
+                let did = if added { format!("removed the skill {name}") } else { format!("restored the previous version of {name}") };
+                return Ok(Done {
+                    line: format!("You {did}."), told: format!("The user {did}."),
+                    words: if added { "Removed" } else { "Previous version restored" }.into(),
+                    open: (!added).then(|| format!("skill:{name}")), ..Done::default()
+                });
+            }
             let act = Act::of(payload).and_then(Result::ok).ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "This can't be undone any more."))?;
             self.0.undo_act(&act).await.map_err(refusal)
         })
@@ -308,12 +322,16 @@ impl ProposalKind for SkillProposals {
 
     fn with_message<'a>(&'a self, payload: &'a Value, back: bool, left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async move {
+            if payload.get("written").is_some() {
+                return self.0.rewind_skill(payload, back, left).await.map_err(refusal);
+            }
             let act = Act::of(payload).and_then(Result::ok).ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "This can't be undone any more."))?;
             self.0.act_with_message(&act, back, left).await.map_err(refusal)
         })
     }
 
     fn past(&self, payload: &Value) -> Option<String> {
+        if payload.get("written").is_some() { return written::past(&self.0, payload); }
         self.0.act_past(&Act::of(payload)?.ok()?)
     }
 
