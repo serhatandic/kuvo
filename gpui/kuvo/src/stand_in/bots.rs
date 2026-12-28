@@ -25,6 +25,28 @@ const MOST_PINS: usize = 9;
 const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
 const SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
 const FACES: &[&str] = &["calm", "happy", "sleepy", "wink", "curious", "bright"];
+const MATERIALS: &[&str] = &["flat", "plush", "sticker", "matrix"];
+
+/// Every look in `value` that names no material gets one, by its colour.
+pub fn mix_materials(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(mix_materials),
+        Value::Object(fields) => {
+            if let (Some(color), true, false) = (fields.get("color").and_then(Value::as_str), fields.contains_key("face"), fields.contains_key("material")) {
+                let material = match color {
+                    "sky" | "violet" | "amber" => "plush",
+                    "coral" | "pink" => "sticker",
+                    "lime" | "indigo" | "teal" => "matrix",
+                    _ => return,
+                };
+                fields.insert("material".into(), material.into());
+            } else {
+                fields.values_mut().for_each(mix_materials);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// The stand-in's bots.
 #[derive(Default)]
@@ -54,6 +76,9 @@ pub struct Bots {
     pub page_queue: Option<Value>,
     /// What a bot can be set to can't be read.
     pub offers_fail: bool,
+    /// It's from before a bot's material could be picked.
+    pub no_materials: bool,
+    pub mixed_materials: bool,
     /// COMPAT(2027-06-22): it lists a bot's work whole, as a box from before `work=short`, with the
     /// bots it takes work from.
     pub lists_work_whole: bool,
@@ -221,6 +246,8 @@ impl Bots {
             pending: Vec::new(),
             page_queue: None,
             offers_fail: false,
+            no_materials: false,
+            mixed_materials: false,
             lists_work_whole: false,
             says_who_hands_work: false,
             unsealed: false,
@@ -486,6 +513,9 @@ impl Bots {
             ("GET", ["kuvo", "bots", "templates"]) if self.offers_fail => (503, json!({ "message": "Not now." })),
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
+                if self.no_materials && let Some(looks) = offered["looks"].as_object_mut() {
+                    looks.remove("materials");
+                }
                 if let Some(edited) = &self.edited_personality
                     && let Some(custom) = offered["personalities"].as_array_mut().and_then(|options| options.iter_mut().find(|option| option["id"] == edited["id"]))
                 {
@@ -751,6 +781,14 @@ impl Bots {
                 // (Done above: it's its model's variant.)
                 "effort" => {}
                 "model" if change.contains_key("effort") => {}
+                // (A look that names no material leaves it, and flat colour is none.)
+                "look" => {
+                    let material = value.get("material").or(bot["look"].get("material")).filter(|material| **material != json!("flat")).cloned();
+                    bot["look"] = json!({ "color": value["color"], "shape": value["shape"], "face": value["face"] });
+                    if let Some(material) = material {
+                        bot["look"]["material"] = material;
+                    }
+                }
                 "jobLine" => bot["job"] = value.clone(),
                 "job" => {
                     bot["job"] = value["line"].clone();
@@ -920,7 +958,7 @@ fn templates(projects: &[(String, String)], market: &super::marketplace::Market)
     json!({
         "templates": templates,
         "personalities": personalities(),
-        "looks": { "colors": COLORS, "shapes": SHAPES, "faces": FACES },
+        "looks": { "colors": COLORS, "shapes": SHAPES, "faces": FACES, "materials": MATERIALS },
         "startingModel": { "mac": starting() },
         "projects": projects.iter().map(|(directory, name)| json!({ "directory": directory, "name": name })).collect::<Vec<_>>(),
     })

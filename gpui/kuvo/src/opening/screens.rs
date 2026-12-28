@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn what_came_along_is_counted_only_where_there_is_some() {
-        let bots = |count: usize| (0..count).map(|ix| (format!("bot_{ix}"), SharedString::from("Mira"), Look { color: "sky".into(), shape: "round".into(), face: "calm".into() })).collect::<Vec<_>>();
+        let bots = |count: usize| (0..count).map(|ix| (format!("bot_{ix}"), SharedString::from("Mira"), Look { color: "sky".into(), shape: "round".into(), face: "calm".into(), material: None })).collect::<Vec<_>>();
         let words = |bots: Vec<_>, sessions, projects| Came { bots, sessions, projects }.words();
         assert_eq!(words(bots(6), 214, 9), "6 bots, 214 sessions and 9 projects came along.");
         assert_eq!(words(bots(1), 0, 1), "1 bot and 1 project came along.");

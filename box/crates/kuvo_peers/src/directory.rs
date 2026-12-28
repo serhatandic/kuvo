@@ -194,13 +194,19 @@ impl AnnouncedAgent {
     }
 }
 
-/// A bot's look: its colour, shape and face, each one of the words a bot can have.
+/// A bot's look: its colour, shape and face, each one of the words a bot can have, and what it's
+/// made of. None is flat colour. A material this version doesn't know is passed on as it was told.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Look {
     pub color: String,
     pub shape: String,
     pub face: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
+
+/// The material that is none: a look that names it goes back to flat colour.
+pub const FLAT: &str = "flat";
 
 const COLORS: &[&str] = &[
     "mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite",
@@ -221,7 +227,24 @@ impl Look {
                         .as_str()
                         .is_some_and(|word| words.contains(&word))
                 })
+                && Self::material_fits(given)
         })
+    }
+
+    /// Whether what `look` is made of can be one, if it names any: a short word, also one only a
+    /// newer version knows.
+    pub fn material_fits(look: &serde_json::Value) -> bool {
+        look.get("material").is_none_or(|material| material.as_str().is_some_and(is_material))
+    }
+
+    /// The look in a bot's `bot.json`, with its material in it. That is kept beside `look`:
+    /// versions before materials write `look` anew with only its other three parts.
+    pub fn kept(look: Option<&serde_json::Value>, material: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+        let mut look = look?.clone();
+        if let (Some(parts), Some(material)) = (look.as_object_mut(), material.filter(|it| it.as_str().is_some_and(is_material))) {
+            parts.insert("material".into(), material.clone());
+        }
+        Some(look)
     }
 
     /// A look as it was told: each part one of the words, else the plain one.
@@ -239,8 +262,17 @@ impl Look {
             color: part("color", COLORS, "graphite"),
             shape: part("shape", SHAPES, "round"),
             face: part("face", FACES, "calm"),
+            material: given
+                .get("material")
+                .and_then(serde_json::Value::as_str)
+                .filter(|word| is_material(word) && *word != FLAT)
+                .map(str::to_owned),
         })
     }
+}
+
+fn is_material(word: &str) -> bool {
+    (1..=24).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Text told of an agent, kept up to `most` characters; none when it's empty or not text.
@@ -1109,7 +1141,8 @@ mod tests {
             Some(Look {
                 color: "sky".into(),
                 shape: "round".into(),
-                face: "wink".into()
+                face: "wink".into(),
+                material: None
             })
         );
         assert_eq!(far.about.as_ref().map(|about| about.len()), Some(500));
@@ -1122,6 +1155,24 @@ mod tests {
         let unsaid =
             Announcement::received(json!({ "at": 5, "trash": "bin", "list": [] }), &peer, 9);
         assert_eq!(unsaid.expect("taken").trash, None);
+    }
+
+    #[test]
+    fn what_a_bot_is_made_of_goes_on_as_told_and_flat_costs_no_bytes() {
+        let plain = json!({ "color": "sky", "shape": "gem", "face": "wink" });
+        let of = |material: serde_json::Value| {
+            let mut look = plain.clone();
+            look["material"] = material;
+            json!(Look::of(&look).unwrap())
+        };
+        // (One a newer version has goes on too: a computer between the two loses nothing.)
+        for word in ["plush", "glass"] {
+            assert_eq!(of(json!(word)), json!({ "color": "sky", "shape": "gem", "face": "wink", "material": word }));
+        }
+        for none in [json!("flat"), json!(null), json!(7), json!("Not a word")] {
+            assert_eq!(of(none), plain);
+        }
+        assert_eq!(json!(Look::of(&plain).unwrap()), plain);
     }
 
     #[test]

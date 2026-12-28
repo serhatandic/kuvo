@@ -12,6 +12,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Keeping Insights open uses less data when another computer records new calls.
 - When you move work between computers, the others use less data to follow its progress.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
+- Search and + on top of the sidebar are larger, on a soft fill instead of an outline, and the magnifying glass is redrawn everywhere.
+- The bots and group chats pinned on top of the sidebar are larger and line up with the list under them: the first with its faces, the third with the end of its rows.
+- A bot can be made of plush, be a sticker or be a small display (Matrix), with the color, shape and face it has. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. Every bot stays flat until you do.
 - When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
 - While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.
 - When the same lines change on both computers, your agent combines them in a separate folder. If you edit a file while the agent works, Kuvo keeps your edit and offers Try Again. You can undo the combined changes.

@@ -189,7 +189,7 @@ fn move_stopped() -> Screen {
 /// What a move brought.
 fn came(count: usize) -> Came {
     let bots = [("Mira", "sky", "blob", "calm"), ("Release", "coral", "round", "bright"), ("Docs", "green", "square", "sleepy"), ("Night Watch", "violet", "round", "calm"), ("Support", "amber", "blob", "bright"), ("Foreman", "teal", "square", "calm"), ("Inbox", "sky", "round", "calm"), ("Garden", "coral", "round", "calm")];
-    let bots = bots.iter().take(count).enumerate().map(|(ix, (name, color, shape, face))| (format!("bot_{ix}"), (*name).into(), Look { color: (*color).into(), shape: (*shape).into(), face: (*face).into() }));
+    let bots = bots.iter().take(count).enumerate().map(|(ix, (name, color, shape, face))| (format!("bot_{ix}"), (*name).into(), Look { color: (*color).into(), shape: (*shape).into(), face: (*face).into(), material: None }));
     Came { bots: bots.collect(), sessions: 214, projects: 9 }
 }
 

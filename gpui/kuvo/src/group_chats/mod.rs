@@ -8,7 +8,7 @@ use gpui::{
 use kuvo_box::{BoxClient, Result, group_chats::*};
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Button, ButtonSize, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
-    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
+    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Material, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -348,6 +348,7 @@ fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
         color: look.color.clone(),
         shape: look.shape.clone(),
         face: look.face.clone(),
+        material: look.material.clone(),
     })
 }
 fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
@@ -377,7 +378,7 @@ fn bot_face(bot: &str, look: Option<kuvo_box::areas::Look>, size: Pixels) -> Any
 /// Whose working line it is: the one speaking, or nobody's.
 fn worker(p: Option<&Person>) -> Worker {
     match p.map(|p| (p, bot_look(p))) {
-        Some((_, Some(look))) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.into() },
+        Some((_, Some(look))) => Worker::Bot { shape: Shape::of(&look.shape), material: Material::of(look.material.as_deref()), color: look.color.into() },
         Some((p, None)) => Worker::Agent(p.provider.clone().unwrap_or_default().into()),
         None => Worker::Agent("".into()),
     }

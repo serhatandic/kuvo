@@ -348,12 +348,12 @@ fn read_one(bots: &Bots, asked: Asked) -> Result<Plan, (Option<Source>, String)>
 fn pick_look(bots: &Bots, existing: Option<&str>, id: &str) -> Value {
     if let Some(existing) = existing
         && let Some(here) = BotHere::read(bots.bots_folder(), existing)
-        && let Some(look) = here.described.get("look")
+        && let Some(look) = here.look()
         && look.get("color").and_then(Value::as_str).is_some()
         && look.get("shape").and_then(Value::as_str).is_some()
         && look.get("face").and_then(Value::as_str).is_some()
     {
-        return super::make::bot_look(look);
+        return look;
     }
     const DEFAULT_COLORS: &[&str] = &[
         "mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime",

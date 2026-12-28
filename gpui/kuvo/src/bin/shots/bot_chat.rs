@@ -332,6 +332,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
             });
             let stand_in = StandIn::at(Replies::Never, NOW);
+            super::mix_materials(&stand_in);
             if matches!(state, "card" | "own-turn-card") {
                 stand_in.set_asks("ses_mira", vec![question()]);
             }

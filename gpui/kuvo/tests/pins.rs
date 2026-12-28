@@ -220,6 +220,40 @@ fn a_face_alone_stands_in_the_middle_and_moves_once_as_another_comes_or_goes(cx:
     assert_eq!(bounds(cx, "pin-bot_mira").unwrap(), beside);
 }
 
+/// The first face begins where the list's faces do, the third ends where its rows' words do, the
+/// second is halfway, and each name is under its own face.
+#[gpui::test]
+fn pinned_faces_line_up_with_the_rows_at_every_width(cx: &mut TestAppContext) {
+    let stand_in = with_pins(&["bot_mira", "bot_release", "bot_wren", "group_chat_grplaunch", "bot_scout"]);
+    let (_, cx) = open(cx, stand_in.clone());
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(0.5);
+    let mut sizes = Vec::new();
+    // The usual width, the widest and the narrowest with rows.
+    for by in [0., 400., -224.] {
+        if by != 0. { drag_sidebar(cx, by) }
+        let (row, face) = (bounds(cx, "bot-bot_docs").unwrap(), bounds(cx, "bot-bot_docs-avatar").unwrap());
+        let pin = |cx: &mut VisualTestContext, id: &str| ["", "-face", "-name"].map(|part| bounds(cx, &format!("pin-{id}{part}")).unwrap());
+        let [first, second, third] = ["bot_mira", "bot_release", "bot_wren"].map(|id| pin(cx, id));
+        assert!(near(first[1].left(), face.left()), "{first:?} over {face:?}");
+        assert!(near(third[1].right(), row.right() - px(8.)), "{third:?} over {row:?}");
+        assert!(near(second[1].center().x, row.center().x), "{second:?} over {row:?}");
+        // One that's selected starts and ends where a selected row does.
+        assert!(near(first[0].left(), row.left()) && near(third[0].right(), row.right()));
+        for [cell, face, name] in [first, second, third] {
+            assert!(near(face.center().x, cell.center().x) && near(name.center().x, face.center().x));
+            assert!(name.left() >= cell.left() && name.right() <= cell.right() && name.bottom() <= cell.bottom());
+            assert_eq!((face.size.width, cell.size.height), (first[1].size.width, first[0].size.height));
+        }
+        assert!(first[0].right() < second[0].left() && second[0].right() < third[0].left());
+        // The next three stand under them.
+        let [fourth, fifth] = ["group_chat_grplaunch", "bot_scout"].map(|id| pin(cx, id));
+        assert_eq!((fourth[1].left(), fifth[1].left()), (first[1].left(), second[1].left()));
+        assert!(fourth[0].top() > first[0].bottom());
+        sizes.push((f32::from(row.size.width), f32::from(first[1].size.width)));
+    }
+    assert_eq!(sizes, [(263., 68.), (423., 68.), (199., 49.)]);
+}
+
 #[gpui::test]
 fn dragging_pins_a_row_moves_a_face_and_unpins_it(cx: &mut TestAppContext) {
     let stand_in = with_pins(&["bot_mira", "bot_release", "bot_wren"]);
@@ -355,6 +389,7 @@ fn a_pin_that_could_not_be_saved_goes_back_and_says_why_until_dismissed(cx: &mut
     stand_in.change_bots(|bots| bots.pins_down = false);
     menu(cx, "bot-bot_docs");
     click(cx, "menu-item-Pin");
+    settle(cx);
     assert_eq!(pinned(cx), ["bot_mira", "bot_docs"]);
 }
 
@@ -377,6 +412,7 @@ fn pinned_while_the_main_computer_is_away_is_said_once_until_it_has_caught_up(cx
     menu(cx, "bot-bot_docs");
     click(cx, "menu-item-Pin");
     assert!(!shown(cx, "toast-Pinned here. Your other computers follow when lab is back."), "said already");
+    settle(cx);
     assert_eq!(pinned(cx), ["bot_mira", "bot_docs"]);
 
     // It caught up; now it's there, but its Kuvo is older.

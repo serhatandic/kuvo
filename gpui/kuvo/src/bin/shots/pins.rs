@@ -10,11 +10,11 @@ const HOUR: f64 = 3_600_000.0;
 
 /// The middle of the pinned face at `place` (from 0), and of the first row under one row of faces.
 fn face(place: usize) -> Point<Pixels> {
-    point(px(97. + 85. * (place % 3) as f32), px(130. + 98. * (place / 3) as f32))
+    point(px(50. + 89.5 * (place % 3) as f32), px(130. + 108. * (place / 3) as f32))
 }
 
 fn row(place: usize) -> Point<Pixels> {
-    point(px(160.), px(222. + 58. * place as f32))
+    point(px(160.), px(232. + 58. * place as f32))
 }
 
 pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
@@ -48,6 +48,10 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
         "one" => pin(&["bot_mira"]),
         "two" | "dragging" | "row-menu" => pin(&["bot_mira", "bot_inbox"]),
         "nine" | "narrow" => pin(&["bot_mira", "bot_inbox", "bot_docs", "group_chat_search", "bot_release", "bot_ops", "bot_wren", "bot_scout"]),
+        "five" | "smallest" | "widest" => {
+            stand_in.add_bot("bot_long", "Quarterly Infrastructure Reliability Watcher", json!({ "color": "sky", "shape": "bloom", "face": "calm" }));
+            pin(&["bot_mira", "bot_inbox", "group_chat_search", "bot_docs", "bot_long"]);
+        }
         "same-name" => {
             stand_in.add_bot("bot_wren_here", "Wren", json!({ "color": "sky", "shape": "bloom", "face": "calm" }));
             pin(&["bot_wren_here", "bot_wren", "bot_mira"]);
@@ -92,6 +96,7 @@ pub fn then(slug: &str, any: AnyWindowHandle, cx: &mut HeadlessAppContext) -> an
     let up = |position, button| PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 });
     let steps = match slug.trim_start_matches("pins-") {
         "pointer" | "unheard" => vec![to(face(0), None)],
+        "selected" => vec![down(face(0), MouseButton::Left), up(face(0), MouseButton::Left)],
         "row-menu" => vec![down(row(0), MouseButton::Right), up(row(0), MouseButton::Right)],
         "face-menu" => vec![down(face(1), MouseButton::Right), up(face(1), MouseButton::Right)],
         "alone-dragging" => {

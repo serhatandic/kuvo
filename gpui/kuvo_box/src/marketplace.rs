@@ -1415,7 +1415,7 @@ mod tests {
             assert_eq!(row.look, details.item.look);
             row.look
         };
-        assert_eq!(read(Some(look)), Some(Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() }));
+        assert_eq!(read(Some(look)), Some(Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into(), material: None }));
         assert_eq!(read(None), None, "an older box, or a bot without one");
         assert_eq!(read(Some(Value::Null)), None);
         assert_eq!(read(Some(json!("striped"))), None, "one this can't read is none, not the bot");

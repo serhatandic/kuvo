@@ -27,7 +27,7 @@ use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_box::bot_words::{Mark, MarkKind, Row};
 use kuvo_box::bots::Elsewhere;
 use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
-use kuvo_ui::bot::{Gaze, Manner, Motion, Pose, Shape, State, paint_bot, seed_of};
+use kuvo_ui::bot::{Gaze, Manner, Material, Motion, Pace, Pose, Shape, State, Wears, paint_bot, seed_of};
 use crate::dots::Dot;
 
 /// How a bot is drawn for what the box says of it.
@@ -261,6 +261,9 @@ pub enum Sight {
 struct Living {
     motion: Motion,
     gaze: Gaze,
+    /// How long it has moved (s): what fur and light stir with. It stands while the bot rests, so
+    /// neither jumps when it moves again.
+    clock: f32,
     last: Option<Instant>,
     /// Only a read acknowledgement may wait for a reaction, never new work or a question.
     pending: Option<State>,
@@ -274,6 +277,9 @@ impl Living {
         }
         let dt = self.last.map_or(0., |last| now.saturating_duration_since(last).as_secs_f32());
         self.last = Some(now);
+        if !reduced {
+            self.clock += dt.min(0.1);
+        }
         self.motion.set_reduced(reduced);
         self.motion.step(dt);
         if reduced { self.gaze.settle() } else { self.gaze.step(dt) }
@@ -385,7 +391,7 @@ impl Creature {
             let mut motion = Motion::settled_in(self.seed, &self.face, told.state, manner);
             motion.held_for(told.held(now));
             motion.point(self.pointed);
-            let mut living = Living { motion, gaze: Gaze::default(), last: None, pending: None };
+            let mut living = Living { motion, gaze: Gaze::default(), clock: 0., last: None, pending: None };
             if manner == Manner::Lively {
                 living.look(self.sight);
                 living.gaze.settle();
@@ -675,7 +681,7 @@ pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyEleme
                         let creature = faces.creatures.entry(id.clone()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(&id, &look.face))));
                         (creature.clone(), told)
                     };
-                    let (pose, wait) = {
+                    let (pose, clock, wait) = {
                         let mut creature = creature.borrow_mut();
                         creature.set_face(&look.face);
                         creature.viewers.insert(view);
@@ -683,9 +689,9 @@ pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyEleme
                         let mut pose = living.pose(side);
                         pose.scale *= 1. - near * 0.5;
                         pose.squint *= 1. - near;
-                        (pose, living.wait(side))
+                        (pose, living.clock, living.wait(side))
                     };
-                    paint_bot(bounds, Shape::of(&look.shape), &look.color, &pose, &tone, window);
+                    paint_bot(&id, bounds, wears(&look), &pose, Pace { clock, next: wait }, None, &tone, window, cx);
                     if wait == 0. {
                         ask_frame(view, window, cx);
                     } else if wait.is_finite() {
@@ -703,17 +709,46 @@ pub fn still_bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
     still_avatar(id, look, State::Idle, size)
 }
 
+/// One part of a look, as it's picked.
+#[derive(Clone, Copy, Debug)]
+pub enum LookPart<'a> {
+    Color(&'a str),
+    Shape(&'a str),
+    Material(&'a str),
+}
+
+impl LookPart<'_> {
+    pub fn put(self, look: &mut Look) {
+        match self {
+            LookPart::Color(color) => look.color = color.to_owned(),
+            LookPart::Shape(shape) => look.shape = shape.to_owned(),
+            LookPart::Material(material) => look.material = Some(material.to_owned()),
+        }
+    }
+}
+
+/// Whether `look` is made of `material`: of flat colour where it names none.
+pub fn is_made_of(look: &Look, material: &str) -> bool {
+    look.material.as_deref().unwrap_or(Material::Flat.name()) == material
+}
+
+/// All of a look that isn't its face, as it's painted.
+pub fn wears(look: &Look) -> Wears<'_> {
+    Wears { shape: Shape::of(&look.shape), color: &look.color, material: Material::of(look.material.as_deref()) }
+}
+
 /// A settled avatar with no frame or motion scheduling.
 pub fn still_avatar(id: &str, look: &Look, state: State, size: Pixels) -> AnyElement {
     let size_pt = f32::from(size);
     let mut pose = Motion::settled_in(seed_of(id), &look.face, state, Manner::at(size_pt)).pose(size_pt);
     pose.still = true;
-    let shape = Shape::of(&look.shape);
-    let color = look.color.clone();
+    // (Beside a live copy of the same bot, it's a picture of its own.)
+    let (key, look) = (format!("still:{id}:{}", state.slug()), look.clone());
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            paint_bot(bounds, shape, &color, &pose, &cx.theme().colors.art.bot, window);
+            let tone = cx.theme().colors.art.bot;
+            paint_bot(&key, bounds, wears(&look), &pose, Pace::STILL, None, &tone, window, cx);
         },
     )
     .size(size)

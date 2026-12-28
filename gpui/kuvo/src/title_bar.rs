@@ -179,7 +179,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, s
                     .border_color(c.border)
                     .pr(space::S2)
                     .child(div().flex_1()))
-                .children(column_buttons),
+                .child(div().flex().flex_none().items_center().gap(space::S2).children(column_buttons)),
         )
         .child(
             div()

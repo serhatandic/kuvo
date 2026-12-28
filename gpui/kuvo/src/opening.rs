@@ -55,7 +55,7 @@ use screens::Screens;
 const CHIEF: &str = "opening:chief";
 
 fn look() -> Look {
-    Look { color: "indigo".into(), shape: "round".into(), face: "bright".into() }
+    Look { color: "indigo".into(), shape: "round".into(), face: "bright".into(), material: None }
 }
 
 /// How long he sleeps on at most while nobody knows what's on this computer: whoever had Kuvo

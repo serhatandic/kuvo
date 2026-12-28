@@ -1,7 +1,7 @@
 use gpui::{AnyElement, App, AssetSource as _, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, canvas, div, prelude::FluentBuilder as _, px, svg};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
-    bot::{Manner, Motion, Shape, State, paint_bot},
+    bot::{Manner, Material, Motion, Shape, State, Wears, paint_bot},
     row::{NavRow, SectionHeader},
     small::{count_badge, status_words},
     theme::{radius, space},
@@ -101,7 +101,10 @@ fn beside_a_bot(cx: &App) -> impl IntoElement {
     let logos = kuvo_ui::icon::Assets.list("marks/").unwrap_or_default().into_iter().filter(|path| path.ends_with(".svg"));
     let bot = || {
         let pose = Motion::settled_in(1, "calm", State::Idle, Manner::Calm).pose(24.);
-        canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, Shape::Round, "coral", &pose, &cx.theme().colors.art.bot, window)).size(px(24.)).into_any_element()
+        canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            let tone = cx.theme().colors.art.bot;
+            paint_bot("coral", bounds, Wears { shape: Shape::Round, color: "coral", material: Material::Flat }, &pose, kuvo_ui::bot::Pace::STILL, None, &tone, window, cx)
+        }).size(px(24.)).into_any_element()
     };
     let faces = logos.enumerate().flat_map(|(ix, path)| {
         // (Its names live as long as the app: the gallery has the only list of them.)

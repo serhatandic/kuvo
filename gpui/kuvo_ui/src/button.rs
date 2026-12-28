@@ -32,6 +32,9 @@ pub enum ButtonStyle {
     /// A row's action: outlined and clear at rest, filled under the pointer. Off, only its words
     /// and edge fade.
     Outlined,
+    /// A round button that stands by itself over a list (Search and + on top of the sidebar): a
+    /// soft fill with a hairline inside it, a step deeper while its menu is open.
+    Soft,
     /// A row's action that takes something away: red words and a red-tinted edge, clear at rest
     /// and washed red under the pointer. The strong red is its confirmation's
     /// ([`ButtonStyle::Destructive`]).
@@ -263,6 +266,15 @@ impl Button {
 
     pub fn outlined(self) -> Self {
         self.style(ButtonStyle::Outlined)
+    }
+
+    pub fn soft(self) -> Self {
+        self.style(ButtonStyle::Soft)
+    }
+
+    /// Its menu is open: one that has a fill at rest shows it.
+    pub(crate) fn menu_open(self, open: bool) -> Self {
+        if open && self.style == ButtonStyle::Soft { self.selected(true) } else { self }
     }
 
     pub fn removal(self) -> Self {
@@ -561,6 +573,7 @@ impl RenderOnce for Button {
                 text: c.text,
                 border: Some(c.border_strong),
             },
+            ButtonStyle::Soft => Look { fill: Some(soft_fill(c, self.selected)), hover: c.hover, pressed: c.pressed, text: c.text, border: None },
             ButtonStyle::Removal => Look { fill: None, hover: c.removal.hover, pressed: c.removal.pressed, text: c.danger, border: Some(c.removal.edge) },
             ButtonStyle::Ghost => Look {
                 fill: self.selected.then_some(c.selected),
@@ -588,7 +601,7 @@ impl RenderOnce for Button {
             Some(text) => Look { text, ..look },
             None => look,
         };
-        let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Outlined | ButtonStyle::Ghost);
+        let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Outlined | ButtonStyle::Soft | ButtonStyle::Ghost);
         // (An outlined one that's off fades only its words and edge, never the whole of it.)
         let soft_off = self.disabled && matches!(self.style, ButtonStyle::Outlined | ButtonStyle::Removal);
         let look = if soft_off { Look { fill: None, text: c.text_faint, border: Some(c.border), ..look } } else { look };
@@ -596,7 +609,7 @@ impl RenderOnce for Button {
         let rounding = if self.pill { radius::PILL } else { radius::NAV };
         let ring = c.focus_ring;
         let accent = c.accent;
-        let gap = c.surface;
+        let gap = if self.style == ButtonStyle::Soft { c.sidebar } else { c.surface };
         let on_fill = matches!(self.style, ButtonStyle::Primary | ButtonStyle::Accent | ButtonStyle::Destructive).then_some(look.text);
         // A ghost button's icons are drawn as the rows' are: the icon grey at rest,
         // a step up when it's on (its wash says so), never the text's near-black.
@@ -687,7 +700,8 @@ impl RenderOnce for Button {
         // take it over without moving anything.
         button = button
             .border_1()
-            .border_color(look.border.unwrap_or(gpui::transparent_black()));
+            .border_color(look.border.unwrap_or(gpui::transparent_black()))
+            .when(self.style == ButtonStyle::Soft, |button| button.shadow(hairline(c.selected)));
 
         // Washes sit on top of the fill for outlined and ghost buttons; filled buttons change
         // their fill instead.
@@ -903,6 +917,18 @@ pub fn line_focus<S: Styled>(style: S, accent: Hsla, hover_fill: Hsla) -> S {
     }])
 }
 
+/// A [`ButtonStyle::Soft`] button's fill, as a selected row's is on the sidebar; a step deeper while
+/// its menu is `open`. (Opaque: a wash over a clear one wouldn't show.)
+fn soft_fill(c: &crate::theme::Colors, open: bool) -> Hsla {
+    let rest = blend(c.sidebar, c.selected);
+    if open { blend(rest, c.pressed) } else { rest }
+}
+
+/// Half a point inside an edge.
+fn hairline(color: Hsla) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow { color, offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(0.5), inset: true }]
+}
+
 /// A focus ring 2 px out from the edge, with the surface colour in between.
 pub fn offset_focus_ring(gap: Hsla, ring: Hsla) -> Vec<gpui::BoxShadow> {
     let spread = |px_: f32, color| gpui::BoxShadow {
@@ -924,7 +950,22 @@ fn blend(base: Hsla, wash: Hsla) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::keys_off_the_mac;
+    use super::{blend, keys_off_the_mac, soft_fill};
+    use crate::theme::{BUILT_IN, Theme};
+
+    /// On every theme, a soft button is told from the sidebar, and pointed at, pressed or with its
+    /// menu open from itself at rest.
+    #[test]
+    fn a_soft_buttons_every_state_has_its_own_fill() {
+        for theme in BUILT_IN.iter().map(|theme| Theme::named(theme.id, theme.appearance)) {
+            let c = &theme.colors;
+            let rest = soft_fill(c, false);
+            let far = |a: gpui::Hsla, b: gpui::Hsla| (a.to_rgb().g - b.to_rgb().g).abs() * 255.;
+            assert!(far(rest, c.sidebar) > 10., "{}", far(rest, c.sidebar));
+            let (hovered, pressed) = (blend(rest, c.hover), blend(rest, c.pressed));
+            assert!(far(hovered, rest) > 3. && far(pressed, hovered) > 6. && far(soft_fill(c, true), hovered) > 6., "{} {}", far(hovered, rest), far(pressed, hovered));
+        }
+    }
 
     /// Off a Mac, keys are said as Windows and Linux keyboards name them, and the words around
     /// them stay as they are (#5081: "⌘⇧L switches" once read "Ctrl+Shift+Follow System…").

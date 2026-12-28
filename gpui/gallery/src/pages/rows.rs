@@ -275,13 +275,17 @@ fn sidebar(cx: &App) -> impl IntoElement {
 
 /// Faces pinned on top of the sidebar, a row under them, one that stands there alone, and the same in the narrow sidebar.
 fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
-    use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, bot_lines, bot_row, narrow_face, pin_place, pinned_faces, place_face};
+    use kuvo_ui::row::{NARROW_FACE, PinnedFace, PinnedFaces, bot_lines, bot_row, narrow_face, pin_place};
     let c = cx.theme().colors.clone();
     let face = |size| kuvo_ui::AvatarFrame::blank(size).into_any_element();
     let focus: Vec<_> = (0..8).map(|_| cx.focus_handle()).collect();
+    // (As wide as the rows are in the frames under it.)
+    let faces = PinnedFaces::new(px(280.) - space::S2 * 2. - px(2.));
+    let size = faces.face();
     let cell = |at: usize, name: &str, mark: Option<gpui::Hsla>, beside: Option<&str>, selected: bool, quiet: bool| PinnedFace {
         selector: format!("pinned-{name}-{at}-{selected}"),
-        face: face(PINNED_FACE),
+        face: face(size),
+        size,
         mark: mark.map(|color| status_dot(color).into_any_element()),
         name: name.into(),
         beside: beside.map(str::to_owned),
@@ -296,17 +300,18 @@ fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
         .gap(space::S6)
         .child(
             div().w(px(280.)).flex_none().p(space::S2).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
-                .child(pinned_faces()
-                    .child(cell(0, "Chief", Some(c.success), None, false, false))
-                    .child(cell(1, "Mira", Some(c.warning), Some("Studio"), true, false))
-                    .child(cell(2, "Mira", None, Some("lab"), false, true))
-                    .child(cell(3, "Release notes and changelog", Some(c.accent), None, false, false))
-                    .child(pin_place("Drop to pin", cx)))
+                .child(faces.draw().children([
+                    cell(0, "Chief", Some(c.success), None, false, false).into_any_element(),
+                    cell(1, "Mira", Some(c.warning), Some("Studio"), true, false).into_any_element(),
+                    cell(2, "Mira", None, Some("lab"), false, true).into_any_element(),
+                    cell(3, "Release notes and changelog", Some(c.accent), None, false, false).into_any_element(),
+                    pin_place("Drop to pin", size, cx).into_any_element(),
+                ].into_iter().enumerate().map(|(at, face)| faces.place(face, at, false, None))))
                 .child(bot_row("gallery-bot-row".into(), face(px(40.)), bot_lines("Wren".into(), Some(("gallery-bot-computer".into(), "lab")), line, None, false, cx), false, &focus[4], "Wren, lab".into(), cx)),
         )
         .child(
             div().w(px(280.)).flex_none().p(space::S2).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
-                .child(pinned_faces().child(place_face(cell(7, "Chief", Some(c.success), None, false, false).into_any_element(), true, None))),
+                .child(faces.draw().child(faces.place(cell(7, "Chief", Some(c.success), None, false, false).into_any_element(), 0, true, None))),
         )
         .child(
             div().w(px(64.)).flex_none().py(space::S2).flex().flex_col().items_center().gap(space::S0_5).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)

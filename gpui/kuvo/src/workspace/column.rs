@@ -59,6 +59,9 @@ impl Workspace {
     fn list_column(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let narrow = self.layout.compact;
+        let beside = if narrow { space::S1 } else { space::S2 };
+        // (Its own right edge is a line.)
+        let wide = width - beside * 2. - px(1.);
         let bots = self.area_view(Area::Bots).cloned();
         if let Some(view) = &bots {
             let marked = match self.area {
@@ -72,7 +75,7 @@ impl Workspace {
                 PopoverAnchor::Row(key) if crate::group_chats::reference(key).is_some() => Some((key.clone(), popover.view())),
                 _ => None,
             });
-            view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, marked, popover }, cx));
+            view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, wide, marked, popover }, cx));
         }
         let walks = self.marks_walked(&self.list_focus, window, cx);
         let sessions = if narrow { Vec::new() } else { sidebar::rows(self, walks, cx) };
@@ -93,7 +96,7 @@ impl Workspace {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
-            .px(if narrow { space::S1 } else { space::S2 })
+            .px(beside)
             .pt(space::S2)
             .pb(space::S3)
             .map(|list| Self::walks(list, cx))
@@ -119,8 +122,7 @@ impl Workspace {
     pub(crate) fn column_buttons(&self, plain: bool, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let waits = self.sidebar_shown() && self.waiting_out_of_sight();
         let search = Button::icon_only("open-search", IconName::Search, "Search")
-            .map(|button| if plain { button.ghost() } else { button.outlined().pill() })
-            .size(ButtonSize::Row)
+            .map(|button| if plain { button.ghost().size(ButtonSize::Row) } else { button.soft().pill().icon_size(IconSize::Medium) })
             .tooltip(if waits { "Search · A session is waiting on you" } else { "Search" })
             .when(waits, |button| button.accessible_name("Search, a session is waiting on you").dot(cx.theme().colors.warning))
             .on_click(cx.listener(|this, _, window, cx| {

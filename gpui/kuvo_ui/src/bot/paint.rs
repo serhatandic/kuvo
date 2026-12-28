@@ -2,6 +2,7 @@
 //! one. Everything is filled paths; GPUI only clips to rectangles, so nothing here clips.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 use gpui::{Background, Bounds, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 
@@ -136,25 +137,60 @@ impl Eye {
     }
 }
 
-/// Paints a bot of `shape` and `color` (the box's names) in `pose`, filling a square `bounds`.
-pub fn paint_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, tone: &BotTone, window: &mut Window) {
-    paint_profile_bot_cutout(bounds, shape, color, pose, None, tone, window);
-}
-
-/// Group photos can separate overlapping silhouettes with a halo.
-pub fn paint_profile_bot_cutout(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>, tone: &BotTone, window: &mut Window) {
+/// Paints a bot in flat colour, filling a square `bounds`. Group photos can separate overlapping
+/// silhouettes with a halo.
+pub(super) fn paint_flat(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>, tone: &BotTone, window: &mut Window) {
     draw_bot(bounds, shape, color, pose, cutout, tone, |points, ink| fill(window, points, ink));
 }
 
-fn draw_bot(
-    bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>,
-    tone: &BotTone, mut draw: impl FnMut(&[Point<Pixels>], Hsla),
-) {
-    let size = f32::from(bounds.size.width);
-    let paint = body(shape, color, tone, pose.color).opacity(pose.alpha);
-    let mut paths = Vec::with_capacity(3);
-    let frame = Frame::new(bounds, pose);
-    let mut push = |points, color| paths.push((points, color));
+/// Only that halo.
+pub(super) fn paint_ring(bounds: Bounds<Pixels>, shape: Shape, pose: &Pose, background: Hsla, halo: f32, window: &mut Window) {
+    if halo > 0. {
+        fill(window, &Placed::new(bounds, shape, pose).ring(shape, halo), background);
+    }
+}
+
+/// What a pose is made of, in the body's own units: the body (first), the symbol's other parts and
+/// the sparks. Each material draws the same ones.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Part {
+    pub form: Form,
+    pub at: (f32, f32),
+    pub scale: f32,
+    /// Its own turn, about its middle.
+    pub turn: f32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    Body,
+    /// The upper part of the "!".
+    Stem,
+    /// It flies straight up, however the body stands.
+    Spark,
+}
+
+impl Form {
+    pub fn outline(self, shape: Shape) -> &'static [(f32, f32)] {
+        static STEM: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+        static SPARK: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+        match self {
+            Form::Body => shape.outline(),
+            Form::Stem => STEM.get_or_init(|| (0..32).map(|i| {
+                let (s, c) = (TAU * i as f32 / 32.).sin_cos();
+                ((0.14 - 0.03 * s) * c, 0.14 * s + if i < 16 { 0.35 } else { -0.35 })
+            }).collect()),
+            Form::Spark => SPARK.get_or_init(|| (0..16).map(|i| {
+                let (s, c) = (TAU * i as f32 / 16.).sin_cos();
+                (c, s)
+            }).collect()),
+        }
+    }
+}
+
+pub(super) fn parts(pose: &Pose, size: f32) -> Vec<Part> {
+    let mut parts = Vec::with_capacity(3);
     let g = pose.glyph_amt;
     let dots = g * pose.dots;
     let alert = g - dots;
@@ -170,12 +206,13 @@ fn draw_bot(
     };
     let boost = 1. + 0.5 * ((134. - size) / 90.).clamp(0., 1.);
     let (pop, lift, opacity) = pulse(1);
-    let scale = 1. - g + dots * 0.2 * boost * pop + alert * 0.14;
-    let center = (0., dots * lift * boost + alert * 0.54);
-    let body_point = |(x, y): (f32, f32)| frame.map((center.0 + x * scale, center.1 + y * scale));
-    let body: Vec<_> = shape.outline().iter().copied().map(body_point).collect();
-    let fade = lerp(1., opacity, dots);
-    push(body, paint.opacity(fade));
+    parts.push(Part {
+        form: Form::Body,
+        at: (0., dots * lift * boost + alert * 0.54),
+        scale: 1. - g + dots * 0.2 * boost * pop + alert * 0.14,
+        turn: 0.,
+        opacity: lerp(1., opacity, dots),
+    });
 
     if dots > 0.001 {
         for (i, side, delay) in [(0, -1., 0.), (2, 1., 0.12)] {
@@ -185,31 +222,19 @@ fn draw_bot(
             let grow = 1. - remaining.powi(3);
             let (pop, lift, opacity) = pulse(i);
             let r = 0.2 * grow * pop;
-            let points: Vec<_> = shape.outline().iter().map(|&(x, y)| {
-                frame.map((boost * (0.54 * side * spread + r * x), boost * (lift * dots + r * y)))
-            }).collect();
-            push(points, paint.opacity(grow * opacity));
+            parts.push(Part { form: Form::Body, at: (boost * 0.54 * side * spread, boost * lift * dots), scale: boost * r, turn: 0., opacity: grow * opacity });
         }
     }
     if alert > 0.001 {
         let t = pose.alert_t;
         let shake = if pose.still { 0. } else { 2.2_f32.to_radians() * (42. * t).sin() * (-5.5 * t).exp() };
-        let (sin, cos) = shake.sin_cos();
         let grow = (alert * 1.2).min(1.);
         let drop = 0.6 * (1. - 1.1 * alert).max(0.).powi(3);
-        let stem: Vec<_> = (0..32).map(|i| {
-            let angle = TAU * i as f32 / 32.;
-            let (s, c) = angle.sin_cos();
-            let x = (0.14 - 0.03 * s) * c;
-            let y = 0.14 * s + if i < 16 { 0.35 } else { -0.35 };
-            frame.map((grow * (x * cos - y * sin), grow * (x * sin + y * cos) - 0.26 - drop))
-        }).collect();
-        push(stem, paint.opacity(grow));
+        parts.push(Part { form: Form::Stem, at: (0., -0.26 - drop), scale: grow, turn: shake, opacity: grow });
     }
 
     // Done's sparks: a fan of small dots thrown up off the body, shrinking as they go.
     if pose.burst > 0. {
-        let level = Frame { spin: (0., 1.), lean: (0., 1.), ..frame };
         let b = pose.burst;
         // Ease the space for the sparks back out before the last one
         // disappears, so the face returns to full size without a jump.
@@ -218,30 +243,75 @@ fn draw_bot(
             let a = -PI / 2. + (k as f32 - 3.) * 0.42;
             let d = 1. + 0.6 * out * pose.reach;
             let r = 0.085 * (b * 12.).min(1.) * (1. - b).powf(0.7) * if k % 2 == 0 { 1. } else { 0.75 };
-            let at = (d * a.cos(), 0.15 + d * a.sin());
-            let dots: Vec<Point<Pixels>> = (0..16)
-                .map(|i| {
-                    let t = TAU * i as f32 / 16.;
-                    level.map((at.0 + r * t.cos(), at.1 + r * t.sin()))
-                })
-                .collect();
-            push(dots, paint);
+            parts.push(Part { form: Form::Spark, at: (d * a.cos(), 0.15 + d * a.sin()), scale: r, turn: 0., opacity: 1. });
+        }
+    }
+    parts
+}
+
+/// A pose placed in its slot: each part's way from its own units to the window.
+pub(super) struct Placed {
+    pub parts: Vec<Part>,
+    frame: Frame,
+    fit: Fit,
+}
+
+impl Placed {
+    pub fn new(bounds: Bounds<Pixels>, shape: Shape, pose: &Pose) -> Self {
+        let parts = parts(pose, f32::from(bounds.size.width));
+        let mut placed = Placed { parts, frame: Frame::new(bounds, pose), fit: Fit { center: bounds.center(), scale: 1. } };
+        let points: Vec<_> = placed.parts.iter().flat_map(|part| part.form.outline(shape).iter().map(|&p| placed.unfitted(part, p))).collect();
+        placed.fit = Fit::new(bounds, pose, points.iter());
+        placed
+    }
+
+    fn unfitted(&self, part: &Part, (x, y): (f32, f32)) -> Point<Pixels> {
+        let (sin, cos) = part.turn.sin_cos();
+        let at = (part.at.0 + part.scale * (x * cos - y * sin), part.at.1 + part.scale * (x * sin + y * cos));
+        match part.form {
+            Form::Spark => Frame { spin: (0., 1.), lean: (0., 1.), ..self.frame }.map(at),
+            _ => self.frame.map(at),
         }
     }
 
-    let fit = Fit::new(bounds, pose, paths.iter().flat_map(|(path, _)| path));
+    pub fn map(&self, part: &Part, p: (f32, f32)) -> Point<Pixels> {
+        self.fit.map(self.unfitted(part, p))
+    }
+
+    /// How a part stands in the window, in points: how much wider and taller than its outline, and
+    /// how far it's turned. Its middle is where [`map`](Self::map) puts 0.
+    pub fn stands(&self, part: &Part) -> (f32, f32, f32) {
+        let k = self.frame.r * self.fit.scale * part.scale;
+        let turn = match part.form {
+            Form::Spark => 0.,
+            _ => self.frame.lean.0.atan2(self.frame.lean.1) + self.frame.spin.0.atan2(self.frame.spin.1) + part.turn,
+        };
+        (k * self.frame.sx, k * self.frame.sy, turn)
+    }
+
+    /// The body's edge, `halo` points further out.
+    pub fn ring(&self, shape: Shape, halo: f32) -> Vec<Point<Pixels>> {
+        let body = &self.parts[0];
+        shape.outline().iter().map(|&p| self.fit.map(self.unfitted(body, p) * (1. + halo / self.frame.r))).collect()
+    }
+}
+
+pub(super) fn draw_bot(
+    bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>,
+    tone: &BotTone, mut draw: impl FnMut(&[Point<Pixels>], Hsla),
+) {
+    let size = f32::from(bounds.size.width);
+    let paint = body(shape, color, tone, pose.color).opacity(pose.alpha);
+    let placed = Placed::new(bounds, shape, pose);
     if let Some((background, halo)) = cutout.filter(|(_, h)| *h > 0.) {
-        let ring: Vec<_> = paths[0].0.iter().map(|p| fit.map(*p * (1. + halo / frame.r))).collect();
-        draw(&ring, background);
+        draw(&placed.ring(shape, halo), background);
     }
-    for (mut path, color) in paths {
-        for point in &mut path {
-            *point = fit.map(*point);
-        }
-        draw(&path, color);
+    for part in &placed.parts {
+        let points: Vec<_> = part.form.outline(shape).iter().map(|&p| placed.map(part, p)).collect();
+        draw(&points, paint.opacity(part.opacity));
     }
-    eyes(shape, color, pose, size, |points| {
-        let points: Vec<_> = points.into_iter().map(|p| fit.map(body_point(p))).collect();
+    eyes(shape, color, pose, size, |points, _| {
+        let points: Vec<_> = points.into_iter().map(|p| placed.map(&placed.parts[0], p)).collect();
         draw(&points, tone.eye.opacity(pose.alpha));
     });
 }
@@ -302,7 +372,9 @@ fn span(shape: Shape, top: f32, bottom: f32) -> (f32, f32) {
     (left, right)
 }
 
-pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: impl FnMut(Vec<(f32, f32)>)) {
+/// Hands on each eye's outline on the body (from its left corner along the upper lid, and back along
+/// the lower one), and the angle it's turned to.
+pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: impl FnMut(Vec<(f32, f32)>, f32)) {
     let visible = (1. - 2. * pose.glyph_amt).max(0.);
     if visible <= 0.001 { return }
     let optical = 1. + 0.16 * ((44. - size) / 28.).clamp(0., 1.);
@@ -310,7 +382,8 @@ pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: 
     let min = (1.4 / radius(size)).max(0.065) * visible;
     let (angle, dx, dy) = shape.gaze(color);
     let home = 1. - pose.focused;
-    let (sin, cos) = (home * angle + pose.gaze_angle).sin_cos();
+    let angle = home * angle + pose.gaze_angle;
+    let (sin, cos) = angle.sin_cos();
     let shift = pose.gx + home * dx;
     let cy = pose.gy + home * (dy + 0.05);
     let base = (0.254f32 / 0.81).asin();
@@ -349,7 +422,7 @@ pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: 
                     *x = *x * shrink + offset;
                     *y *= shrink;
                 }
-                draw(eye);
+                draw(eye, angle);
             }
             break;
         }
@@ -359,7 +432,6 @@ pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: 
 
 impl Shape {
     fn eye_span(self, y: f32) -> (f32, f32) {
-        use std::sync::OnceLock;
         const STRIPS: usize = 256;
         static SPANS: OnceLock<[Vec<(f32, f32)>; 8]> = OnceLock::new();
         let spans = SPANS.get_or_init(|| Shape::ALL.map(|shape| {
@@ -431,7 +503,7 @@ mod tests {
         for shape in Shape::ALL {
             for size in [14., 16., 18., 22., 36., 40., 56., 96.] {
                 let check = |pose: Pose| {
-                    eyes(shape, if shape == Shape::Round { "indigo" } else { "sky" }, &pose, size, |eye| {
+                    eyes(shape, if shape == Shape::Round { "indigo" } else { "sky" }, &pose, size, |eye, _| {
                         for point in eye {
                             assert!(inside(shape.outline(), point), "{shape:?} {size} {point:?} {pose:?}");
                         }

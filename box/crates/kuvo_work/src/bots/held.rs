@@ -47,6 +47,7 @@ pub const HELD_FEATURE: &str = "bots.held";
 /// held with them waits for a computer that doesn't yet, which would drop them.
 const EFFORT_FEATURE: &str = "bots.effort";
 const JOB_FIELDS_FEATURE: &str = "bots.job-fields";
+const MATERIAL_FEATURE: &str = "bots.material";
 const SUBMITTER_FEATURE: &str = "data.queued-device-authority";
 const SUBMITTER_REVOKED: &str =
     "The submitting device no longer has access. Check the record before sending again.";
@@ -1722,6 +1723,11 @@ fn missing_feature(
     {
         return Some("separate Job and Instructions changes");
     }
+    if change.get("look").and_then(|look| look.get("material")).and_then(Value::as_str).is_some_and(|material| material != kuvo_peers::directory::FLAT)
+        && !takes(MATERIAL_FEATURE)
+    {
+        return Some("a material");
+    }
     None
 }
 
@@ -1779,8 +1785,16 @@ pub(super) fn elsewhere_said(
             .map(|edit| &edit["change"]["look"])
             .filter(|look| kuvo_peers::directory::Look::fits(Some(look)))
         {
-            said["look"] =
-                json!({ "color": look["color"], "shape": look["shape"], "face": look["face"] });
+            // (A change from an app before materials leaves what the bot is made of.)
+            let was = said["look"]["material"].take();
+            let mut left = super::make::bot_look(look);
+            match look.get("material").and_then(Value::as_str) {
+                Some(kuvo_peers::directory::FLAT) => {}
+                Some(material) => left["material"] = json!(material),
+                None if was.is_string() => left["material"] = was,
+                None => {}
+            }
+            said["look"] = left;
         }
     };
     let marks = |said: &mut Value, id: &str| {

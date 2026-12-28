@@ -828,6 +828,28 @@ fn title_bar_button_and_command_b_hide_and_show_the_column(cx: &mut TestAppConte
     assert!(bounds(cx, "area-sidebar").is_some());
 }
 
+/// Search and + end the bar over the column where its rows end, the + as deep as pressed while its
+/// menu is open; with the column hidden, Search stands by itself at the same size.
+#[gpui::test]
+fn search_and_new_end_where_the_rows_do(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    for delta in [0., -64.] {
+        if delta != 0. { drag_sidebar(cx, delta) }
+        let (search, new) = (bounds(cx, "open-search").unwrap(), bounds(cx, "new-menu").unwrap());
+        assert_eq!((search.size, new.size), (gpui::size(px(32.), px(32.)), gpui::size(px(32.), px(32.))));
+        assert_eq!((new.left() - search.right(), new.right()), (px(8.), bounds(cx, "area-sidebar").unwrap().right() - px(9.)));
+        assert_eq!(search.center().y, bounds(cx, "toggle-sidebar").unwrap().center().y);
+    }
+    click(cx, "new-menu");
+    assert!(bounds(cx, "menu").is_some());
+    assert_eq!(bounds(cx, "new-menu").unwrap().size.width, px(32.));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "toggle-sidebar");
+    assert_eq!(bounds(cx, "open-search").unwrap().size.width, px(32.));
+    assert!(bounds(cx, "new-menu").is_none());
+}
+
 /// The column and its button are on every page, and the button hides and shows it there. Search and +
 /// go with it to the page's side of the bar, never away.
 #[gpui::test]

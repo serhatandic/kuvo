@@ -4,12 +4,14 @@
 //!
 //! When it nods and where it looks are the box's (`activity.line`); this only draws it.
 
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px};
+use gpui::{App, Bounds, PathBuilder, Pixels, Point, Window, point, px};
 
-use super::look::{Shape, body};
+use super::look::body;
+use super::material::Drawing;
 use super::motion::{Pose, Spring};
 use super::paint::{eyes, radius};
-use crate::theme::BotTone;
+use super::picture::{Pace, Wears, paint_made};
+use crate::theme::ActiveTheme;
 
 /// Where it looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -110,6 +112,8 @@ pub struct Face {
     /// How far its eyes are where this face always looks.
     home: Spring,
     pub nod: Nod,
+    /// How long it has moved (s).
+    clock: f32,
 }
 
 impl Face {
@@ -121,6 +125,7 @@ impl Face {
             color: Spring::new(1., 9., 1.),
             home: Spring::new(0., 15., 1.),
             nod: Nod::default(),
+            clock: 0.,
         };
         face.aim();
         face.snap();
@@ -151,6 +156,9 @@ impl Face {
     }
 
     pub fn step(&mut self, dt: f32) {
+        if self.moves() {
+            self.clock += dt.min(0.1);
+        }
         // (Longer than any change: what it became while nobody looked.)
         if dt > 0.5 {
             self.snap();
@@ -172,12 +180,22 @@ impl Face {
         self.nod.moves() || self.turns()
     }
 
-    /// Paints it filling a square `bounds`, in the bot's `color`. A nod reaches a little under it.
-    pub fn paint(&self, bounds: Bounds<Pixels>, shape: Shape, color: &str, tone: &BotTone, window: &mut Window) {
+    /// Paints it filling a square `bounds`. A nod reaches a little under it.
+    pub fn paint(&self, bounds: Bounds<Pixels>, wears: Wears<'_>, window: &mut Window, cx: &mut App) {
+        let Wears { shape, color, material } = wears;
+        let tone = &cx.theme().colors.art.bot.clone();
+        let nod = self.nod.depth();
+        let [x, y, lean, open, eye] = self.eyes.map(|spring| spring.x);
+        let pose = Pose { gx: x, gy: y + nod * 0.3, gaze_angle: lean, open: [open; 2], scale: eye, focused: 1. - self.home.x, color: self.color.x.clamp(0., 1.), ..Pose::rest() };
+        let pace = Pace { clock: self.clock, next: if self.moves() { 0. } else { f32::INFINITY } };
+        let (down, squash) = (nod * 0.13, (1. + nod * 0.02, 1. - nod * 0.05));
+        let made = paint_made("face", bounds, wears, pace, window, cx, |side, scale| Drawing::face(shape, color, material, &pose, down, squash, side, scale, tone), |_| ());
+        if made {
+            return;
+        }
         let size = f32::from(bounds.size.width);
         let (center, r) = (bounds.center(), radius(size));
-        let nod = self.nod.depth();
-        let place = |(x, y): (f32, f32)| -> Point<Pixels> { center + point(px(x * r), px((y + nod * 0.13) * r)) };
+        let place = |(x, y): (f32, f32)| -> Point<Pixels> { center + point(px(x * r), px((y + down) * r)) };
         let fill = |points: &[(f32, f32)], ink: gpui::Hsla, window: &mut Window| {
             let mut path = PathBuilder::fill();
             path.move_to(place(points[0]));
@@ -187,11 +205,9 @@ impl Face {
                 window.paint_path(path, ink);
             }
         };
-        let outline: Vec<(f32, f32)> = shape.outline().iter().map(|(x, y)| (x * (1. + nod * 0.02), y * (1. - nod * 0.05))).collect();
-        fill(&outline, body(shape, color, tone, self.color.x.clamp(0., 1.)), window);
-        let [x, y, lean, open, eye] = self.eyes.map(|spring| spring.x);
-        let pose = Pose { gx: x, gy: y + nod * 0.3, gaze_angle: lean, open: [open; 2], scale: eye, focused: 1. - self.home.x, ..Pose::rest() };
-        eyes(shape, color, &pose, size, |points| fill(&points, tone.eye, window));
+        let outline: Vec<(f32, f32)> = shape.outline().iter().map(|(x, y)| (x * squash.0, y * squash.1)).collect();
+        fill(&outline, body(shape, color, tone, pose.color), window);
+        eyes(shape, color, &pose, size, |points, _| fill(&points, tone.eye, window));
     }
 }
 

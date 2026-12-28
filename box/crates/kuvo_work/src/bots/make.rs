@@ -14,6 +14,7 @@ use std::{
 };
 
 use kuvo_engine::{BotEngine, NoteEdits};
+use kuvo_peers::directory::FLAT;
 use kuvo_services::marketplace::{catalog::CatalogStore, routes::MarketplaceService};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
@@ -62,6 +63,16 @@ pub(crate) fn bot_model(model: &Value) -> Option<Value> {
 /// A look as a bot keeps it: its own three fields.
 pub fn bot_look(look: &Value) -> Value {
     json!({"color": look["color"], "shape": look["shape"], "face": look["face"]})
+}
+
+/// Keeps what `look` is made of beside a bot's look (`Look::kept`). One that doesn't say, from an
+/// app before materials, leaves it as it was.
+pub(super) fn keep_material(described: &mut Map<String, Value>, look: &Value) {
+    match look.get("material").and_then(Value::as_str) {
+        None => {}
+        Some(FLAT) => drop(described.remove("material")),
+        Some(material) => drop(described.insert("material".into(), json!(material))),
+    }
 }
 
 /// A new bot's id: `bot_` and ten letters and digits.
@@ -365,7 +376,7 @@ impl Bots {
             None => None,
         };
         let look = if kit.looks.fits(given.get("look")) {
-            bot_look(&given["look"])
+            given["look"].clone()
         } else {
             json!({
                 "color": pick(&kit.looks.colors),
@@ -659,7 +670,8 @@ impl Bots {
             described.insert("jobProjected".into(), described["offlineJob"].clone());
         }
         described.insert("kuvo".into(), json!(DESCRIPTION));
-        described.insert("look".into(), look.clone());
+        described.insert("look".into(), bot_look(look));
+        keep_material(&mut described, look);
         described.insert("model".into(), model.clone());
         described.insert("name".into(), json!(name));
         if provisional {

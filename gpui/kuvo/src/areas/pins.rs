@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{Div, KeyBinding, Stateful, WeakEntity, actions};
 use kuvo_box::bots::{PINS, Pins};
-use kuvo_ui::row::{NARROW_FACE, pin_place};
+use kuvo_ui::row::{NARROW_FACE, PinnedFaces, pin_place};
 use kuvo_ui::{IconName, Notice, TOAST_STAYS, Toast, Tone, menu::PopoverMenuHandle};
 
 use super::bot_list::{Entry, Listing};
@@ -343,7 +343,7 @@ impl AreaView {
         }
         let accent = cx.theme().colors.accent;
         let taken = move |window: &Window| (window.mouse_position() - from).magnitude() >= f64::from(TAKEN);
-        Some(div().id("pin-slot").debug_selector(|| "pin-slot".into()).rounded(radius::POPOVER)
+        Some(div().id("pin-slot").debug_selector(|| "pin-slot".into()).grid().grid_cols(1).rounded(radius::POPOVER)
             .drag_over::<Drag>(move |slot, _, window, _| if taken(window) { slot.bg(accent.opacity(0.12)) } else { slot })
             .on_drop(cx.listener(move |this, drag: &Drag, window, cx| {
                 if taken(window) {
@@ -352,7 +352,7 @@ impl AreaView {
                 // (Let go: the place closes either way.)
                 cx.notify();
             }))
-            .child(pin_place("Drop to pin", cx))
+            .child(pin_place("Drop to pin", PinnedFaces::new(self.in_column.wide).face(), cx))
             .into_any_element())
     }
 

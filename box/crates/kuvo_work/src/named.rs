@@ -28,6 +28,7 @@ impl BotFace {
             color: "graphite".into(),
             shape: "round".into(),
             face: "calm".into(),
+            material: None,
         });
         Self { id, look }
     }
@@ -56,7 +57,7 @@ pub fn directory(
     bots.sort_by(|a, b| created(a).cmp(&created(b)).then_with(|| a.name().cmp(b.name())));
     for bot in bots {
         known.insert(bot.session.clone());
-        let look = bot.described.get("look").and_then(|look| serde_json::from_value(look.clone()).ok());
+        let look = bot.look().and_then(|look| serde_json::from_value(look).ok());
         agents.push(Agent {
             bot: Some(BotFace::new(bot.id.clone(), look)),
             session: bot.session.clone(),

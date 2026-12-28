@@ -91,8 +91,9 @@ impl LibraryService {
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         {
             desc.name = val.get("name").and_then(Value::as_str).map(str::to_owned);
-            desc.look = val.get("look").and_then(Value::as_object).map(|look| {
-                ["color", "shape", "face"].into_iter()
+            let look = kuvo_peers::directory::Look::kept(val.get("look"), val.get("material"));
+            desc.look = look.as_ref().and_then(Value::as_object).map(|look| {
+                ["color", "shape", "face", "material"].into_iter()
                     .filter_map(|k| Some((k.to_owned(), Value::String(look.get(k)?.as_str()?.to_owned()))))
                     .collect()
             });

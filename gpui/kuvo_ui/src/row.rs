@@ -482,22 +482,22 @@ fn pressed_with_a_face(selector: String, selected: bool, focus: &FocusHandle, sa
         .focus_visible(move |row| row.shadow(crate::button::focus_ring(ring)))
 }
 
-/// A pinned face, before its name ([`PinnedFace`]).
-pub const PINNED_FACE: Pixels = px(52.);
+/// A pinned face where there's room for three ([`PinnedFaces::face`]).
+pub const PINNED_FACE: Pixels = px(68.);
 /// A face in the narrow sidebar ([`narrow_face`]).
 pub const NARROW_FACE: Pixels = px(32.);
-const PINNED_HEIGHT: Pixels = px(96.);
 /// The disc a face's mark sits in, cut out of its lower right corner.
 const MARK_DISC: Pixels = px(18.);
 
 /// A face with its mark at the lower right, on a disc of what's behind the face, so it's cut out of
 /// it rather than laid over it.
-fn marked_face(face: AnyElement, mark: Option<AnyElement>, behind: Hsla) -> Div {
+/// `out`: how far the disc reaches past the face's own square.
+fn marked_face(face: AnyElement, mark: Option<AnyElement>, out: Pixels, behind: Hsla) -> Div {
     div().relative().flex_none().child(face).children(mark.map(|mark| {
         div()
             .absolute()
-            .right(px(-3.))
-            .bottom(px(-3.))
+            .right(-out)
+            .bottom(-out)
             .size(MARK_DISC)
             .rounded(radius::PILL)
             .bg(behind)
@@ -509,11 +509,12 @@ fn marked_face(face: AnyElement, mark: Option<AnyElement>, behind: Hsla) -> Div 
 }
 
 /// A bot or a group chat pinned on top of the sidebar: its face with its mark, and its name under
-/// it on up to two lines. Three stand side by side ([`pinned_faces`]), every one the same height.
+/// it on up to two lines. Three stand side by side ([`PinnedFaces`]), every one the same height.
 pub struct PinnedFace {
     pub selector: String,
-    /// Drawn at [`PINNED_FACE`].
+    /// Drawn `size` large ([`PinnedFaces::face`]).
     pub face: AnyElement,
+    pub size: Pixels,
     pub mark: Option<AnyElement>,
     pub name: String,
     /// Its computer, where another pinned one has the same name.
@@ -532,7 +533,9 @@ impl PinnedFace {
         let c = &cx.theme().colors;
         let behind = if self.selected { c.sidebar.blend(c.selected) } else { c.sidebar };
         let color = |color: Hsla| ensure_minimum_contrast(color, behind, APCA_MUTED);
+        let face = format!("{}-face", self.selector);
         let name = div()
+            .debug_selector({ let name = format!("{}-name", self.selector); move || name })
             .w_full()
             .flex()
             .flex_col()
@@ -546,14 +549,14 @@ impl PinnedFace {
             .flex_col()
             .flex_grow(1.)
             .min_w_0()
-            .min_h(PINNED_HEIGHT)
+            .min_h(pinned_height(self.size))
             .gap(space::S1_5)
-            .px(space::S0_5)
-            .pt(px(10.))
+            .pt(space::S2)
             .pb(space::S2)
             .rounded(radius::POPOVER)
             .active(move |cell| cell.bg(pressed))
-            .child(marked_face(self.face, self.mark, behind))
+            // (On a round face's edge, and never past the rows' own.)
+            .child(marked_face(self.face, self.mark, (MARK_DISC / 2. - self.size * 0.12).max(px(0.)), behind).debug_selector(move || face))
             .child(name)
             .children(self.progress.map(|progress| {
                 div().absolute().left(space::S3).right(space::S3).bottom(space::S0_5).child(crate::Meter::new(progress).thin())
@@ -561,29 +564,66 @@ impl PinnedFace {
     }
 }
 
-/// The pinned faces, three across however many there are.
-pub fn pinned_faces() -> Div {
-    div().w_full().grid().grid_cols(3).gap(space::S0_5).mb(space::S1_5)
+/// A pinned face `size` large with one line of name, and what's around them.
+fn pinned_height(size: Pixels) -> Pixels {
+    size + px(38.)
 }
 
 /// How long a face takes to the middle as it's left alone, or back from it.
 pub const LONE_FACE_MOVES: std::time::Duration = crate::motion::MotionDuration::Slow.duration();
 
-/// One of the [`pinned_faces`], in the middle while it stands there `alone`. `from`: it's just
-/// come from that many places to the right (or, less than none, to the left), and moves from there.
-pub fn place_face(face: AnyElement, alone: bool, from: Option<f32>) -> AnyElement {
-    let cell = div().grid().grid_cols(1).min_w_0().when(alone, |cell| cell.col_start(2)).child(face);
-    let Some(from) = from else { return cell.into_any_element() };
-    cell.with_animation(("lone-face", usize::from(alone)), Animation::new(LONE_FACE_MOVES).with_easing(gpui::ease_out_quint()), move |cell, progress| {
-        cell.relative().left(relative(from * (1. - progress)))
-    }).into_any_element()
+/// Where the pinned faces stand on top of a list of [`bot_row`]s, three across however many there
+/// are: the first begins where the rows' faces do, the third ends where the rows' words do, and
+/// the second is halfway. Each has as much around it as a row has at its ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinnedFaces {
+    wide: Pixels,
 }
 
-/// Where what's being dragged gets pinned, in a face's place.
-pub fn pin_place(words: impl Into<SharedString>, cx: &App) -> Div {
+impl PinnedFaces {
+    /// `wide`: how wide the list's rows are.
+    pub fn new(wide: Pixels) -> Self {
+        Self { wide }
+    }
+
+    /// How large each face is: [`PINNED_FACE`], or what a narrower list has room for.
+    pub fn face(self) -> Pixels {
+        ((self.wide - space::S0_5 * 2.) / 3. - space::S2 * 2.).floor().clamp(NARROW_FACE, PINNED_FACE)
+    }
+
+    fn cell(self) -> Pixels {
+        self.face() + space::S2 * 2.
+    }
+
+    pub fn draw(self) -> Div {
+        div().w_full().grid().grid_cols(3).gap_y(space::S0_5).mb(space::S1_5)
+    }
+
+    /// `face` in its place, `at` from 0: in the middle while it stands there `alone`. `from`: it's
+    /// just come from that many places to the right (or, less than none, to the left), and moves
+    /// from there.
+    pub fn place(self, face: AnyElement, at: usize, alone: bool, from: Option<f32>) -> AnyElement {
+        let place = div().flex().min_w_0().map(|place| match at % 3 {
+            _ if alone => place.col_start(2).justify_center(),
+            0 => place.justify_start(),
+            1 => place.justify_center(),
+            _ => place.justify_end(),
+        });
+        let place = place.child(div().grid().grid_cols(1).flex_none().w(self.cell()).child(face));
+        let Some(from) = from else { return place.into_any_element() };
+        let away = (self.wide - self.cell()) / 2. * from;
+        place.with_animation(("lone-face", usize::from(alone)), Animation::new(LONE_FACE_MOVES).with_easing(gpui::ease_out_quint()), move |place, progress| {
+            place.relative().left(away * (1. - progress))
+        }).into_any_element()
+    }
+}
+
+/// Where what's being dragged gets pinned, in the place of a face `size` large.
+pub fn pin_place(words: impl Into<SharedString>, size: Pixels, cx: &App) -> Div {
     let c = &cx.theme().colors;
     div()
-        .min_h(PINNED_HEIGHT)
+        .w_full()
+        .min_h(pinned_height(size))
         .flex()
         .items_center()
         .justify_center()
@@ -608,7 +648,7 @@ pub fn narrow_face(selector: String, face: AnyElement, mark: Option<AnyElement>,
         .w(px(48.))
         .h(px(46.))
         .rounded(radius::POPOVER)
-        .child(marked_face(face, mark, behind))
+        .child(marked_face(face, mark, px(3.), behind))
 }
 
 /// The two lines beside a face. Keep room for both the name and what's beside it (a bot's

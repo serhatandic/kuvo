@@ -28,6 +28,7 @@ use kuvo_box::models::Offered;
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::{TextField, TextFieldEvent};
 
+use crate::bot_face::LookPart;
 use crate::areas::{Reading, reading};
 use crate::dots::Dot;
 use crate::time;
@@ -1103,7 +1104,7 @@ impl BotsView {
     /// The first look the box offers, for a bot it gave none.
     fn first_look(&self) -> Option<Look> {
         let looks = &self.templates()?.looks;
-        Some(Look { color: looks.colors.first()?.clone(), shape: looks.shapes.first()?.clone(), face: looks.faces.first()?.clone() })
+        Some(Look { color: looks.colors.first()?.clone(), shape: looks.shapes.first()?.clone(), face: looks.faces.first()?.clone(), material: None })
     }
 
     /// Whether a change is on its way for this row of the bot shown.
@@ -1610,18 +1611,13 @@ impl BotsView {
         }
     }
 
-    /// Picks a colour or a shape in the look's sheet.
-    pub fn pick_look(&mut self, color: Option<&str>, shape: Option<&str>, cx: &mut Context<Self>) {
+    /// Picks a colour, a shape or a material in the look's sheet.
+    pub fn pick_look(&mut self, part: LookPart<'_>, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
         if let Some(Sheet::Look { look, .. }) = &mut self.editor {
-            if let Some(color) = color {
-                look.color = color.to_owned();
-            }
-            if let Some(shape) = shape {
-                look.shape = shape.to_owned();
-            }
+            part.put(look);
             cx.notify();
         }
     }

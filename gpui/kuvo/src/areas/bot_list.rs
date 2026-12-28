@@ -4,7 +4,7 @@
 
 use std::cmp::Reverse;
 
-use kuvo_ui::row::{LONE_FACE_MOVES, NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_faces, place_face};
+use kuvo_ui::row::{LONE_FACE_MOVES, NARROW_FACE, PinnedFace, PinnedFaces, narrow_face};
 use kuvo_ui::{LoadingRows, RowShape};
 
 use super::*;
@@ -441,14 +441,15 @@ impl AreaView {
         self.alive(entry, row, focus, false, cx)
     }
 
-    fn pinned_face(&self, entry: &Entry, twin: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn pinned_face(&self, entry: &Entry, size: Pixels, twin: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let focus = crate::bot_face::focus_of(&entry.key, cx);
         let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
         let still = self.is_moving(entry, cx);
         let cell = PinnedFace {
             selector: format!("pin-{}", entry.id),
-            face: self.draw_face(entry, PINNED_FACE, still, cx),
+            face: self.draw_face(entry, size, still, cx),
+            size,
             mark: self.corner(entry, behind, cx),
             name: entry.name.clone(),
             beside: entry.computer.clone().filter(|_| twin),
@@ -609,25 +610,27 @@ impl AreaView {
             Pinned::Entry(entry) => Some(entry.name.as_str()),
             Pinned::Coming(_) => None,
         }).collect();
+        let faces = PinnedFaces::new(self.in_column.wide);
+        let size = faces.face();
         let mut cells = Vec::new();
         let on_top: Vec<String> = listing.pinned.iter().map(|pinned| pinned.id().to_owned()).chain(place.as_ref().map(|_| String::new())).collect();
         let alone = on_top.len() == 1;
         let moves = self.lone_face_moves(on_top, cx);
         for pinned in &listing.pinned {
             cells.push(match pinned {
-                Pinned::Entry(entry) => self.pinned_face(entry, names.iter().filter(|name| **name == entry.name).count() > 1, cx),
+                Pinned::Entry(entry) => self.pinned_face(entry, size, names.iter().filter(|name| **name == entry.name).count() > 1, cx),
                 Pinned::Coming(coming) => {
                     let focus = crate::bot_face::focus_of(&coming.id, cx);
                     let cell = PinnedFace {
                         selector: format!("pin-coming-{}", coming.id),
-                        face: kuvo_ui::AvatarFrame::blank(PINNED_FACE).into_any_element(),
+                        face: kuvo_ui::AvatarFrame::blank(size).into_any_element(), size,
                         mark: None, name: String::new(), beside: None, selected: false, quiet: true, progress: None, said: coming.said(),
                     }.draw(&focus, cx).tooltip(coming.tip());
                     self.unlisted(&coming.id, cell, cx)
                 }
             });
         }
-        let cells = cells.into_iter().enumerate().map(|(at, face)| place_face(face, alone, moves.filter(|(moving, _)| *moving == at).map(|(_, from)| from)));
-        Some(pinned_faces().debug_selector(|| "pins".into()).children(cells).children(place).into_any_element())
+        let cells = cells.into_iter().chain(place).enumerate().map(|(at, face)| faces.place(face, at, alone, moves.filter(|(moving, _)| *moving == at).map(|(_, from)| from)));
+        Some(faces.draw().debug_selector(|| "pins".into()).children(cells).into_any_element())
     }
 }

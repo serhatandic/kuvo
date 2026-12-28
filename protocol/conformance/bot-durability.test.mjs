@@ -549,3 +549,28 @@ test("a bot's page opens once it has replied, and with thousands of sessions",{t
   const changed=await ask("PATCH",`kuvo/bots/${id}`,{name:"Scout Two"});
   assert.equal(changed.status,200,changed.text);
 });
+
+test("what a bot is made of is kept beside its look, through edits by an app that doesn't know it",opts,async t=>{
+  const {here,id,folder}=await bot(t,"material"), file=path.join(folder,"bot.json");
+  let running=here.start(), ask=here.connect(await running.ready());
+  const patch=async look=>{ const said=await ask("PATCH",`kuvo/bots/${id}`,{look},headers); assert.equal(said.status,200,said.text); return said.json.bot.look; };
+  const listed=async()=>(await ask("GET","kuvo/bots")).json.bots.find(each=>each.id===id).look;
+  const plain={color:"sky",shape:"gem",face:"wink"};
+  // One from before materials: said as it was, and only looking at it gives it none.
+  assert.deepEqual(await listed(),plain);
+  assert.equal((await ask("GET",`kuvo/bots/${id}/page`,undefined,headers)).status,200);
+  assert.deepEqual([readJSON(file).look,"material" in readJSON(file)],[plain,false]);
+  assert.deepEqual((await ask("GET","kuvo/bots/templates")).json.looks.materials,["flat","plush","sticker","matrix"]);
+  // `look` itself keeps the three parts a version before materials reads and writes.
+  assert.deepEqual(await patch({...plain,material:"plush"}),{...plain,material:"plush"});
+  assert.deepEqual([readJSON(file).look,readJSON(file).material],[plain,"plush"]);
+  assert.deepEqual(await patch({...plain,color:"coral"}),{...plain,color:"coral",material:"plush"},"an older app changes only the colour");
+  // One only a newer version knows is kept as it is.
+  assert.deepEqual(await patch({...plain,material:"glass"}),{...plain,material:"glass"});
+  for (const material of ["", "Not A Word", 7, "x".repeat(25)]) assert.equal((await ask("PATCH",`kuvo/bots/${id}`,{look:{...plain,material}},headers)).status,400);
+  await running.stop();
+  running=here.start(); ask=here.connect(await running.ready());
+  assert.deepEqual(await listed(),{...plain,material:"glass"});
+  assert.deepEqual(await patch({...plain,material:"flat"}),plain);
+  assert.equal("material" in readJSON(file),false);
+});

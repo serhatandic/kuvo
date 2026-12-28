@@ -2516,6 +2516,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "column-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-help", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
+    Screen { slug: "column-search-pointer", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::settings) },
     Screen { slug: "column-queue", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::queue) },
     Screen { slug: "column-queue-smallest", width: 720., height: 480., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::queue) },
@@ -2526,6 +2527,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pins-one", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-nine", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-three", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-five", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-selected", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-smallest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-widest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-row-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-face-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
@@ -2816,6 +2822,7 @@ fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "contrast-menu-highlighted" => &["new-menu", "key:down"],
+        "column-search-pointer" => &["over:open-search"],
         "column-more" => &["column-more"],
         "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
@@ -3360,6 +3367,7 @@ fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 
 /// New Bot in the state `slug` is named after.
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::bot_face::LookPart;
     const TYPED: &str = "Every Monday at 9, tell me what changed in our repositories";
     let (slug, devbox) = NEW_BOT.with(|shot| shot.borrow().clone()).expect("set up");
     let state = slug.trim_start_matches("bot-new").trim_start_matches("-narrow").trim_start_matches('-');
@@ -3373,15 +3381,22 @@ fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
         name.update(cx, |field, cx| field.set_text(name_said.to_owned(), cx));
         composer.read(cx).field().clone().update(cx, |field, cx| field.set_text(words.to_owned(), cx));
     };
-    new.update(cx, |new, cx| new.pick_look(Some("mint"), Some("loaf"), cx));
+    new.update(cx, |new, cx| {
+        new.pick_look(LookPart::Color("mint"), cx);
+        new.pick_look(LookPart::Shape("loaf"), cx);
+    });
     match state {
         "looks" => new.update(cx, |new, cx| {
-            new.pick_look(Some("coral"), Some("bloom"), cx);
+            new.pick_look(LookPart::Color("coral"), cx);
+            new.pick_look(LookPart::Shape("bloom"), cx);
             new.open_looks(window, cx);
         }),
         "named" => {
             composer.update(cx, |composer, cx| composer.pick_computer(Some("key_devbox".into()), cx));
-            new.update(cx, |new, cx| new.pick_look(Some("sky"), Some("round"), cx));
+            new.update(cx, |new, cx| {
+                new.pick_look(LookPart::Color("sky"), cx);
+                new.pick_look(LookPart::Shape("round"), cx);
+            });
             say("Mira", TYPED, cx);
         }
         "model-picker" => {
@@ -7097,6 +7112,13 @@ macro_rules! setup_screens {
     }};
 }
 
+/// With `SHOTS_MATERIALS`, the bots are made of each material in turn.
+fn mix_materials(stand_in: &StandIn) {
+    if std::env::var_os("SHOTS_MATERIALS").is_some() {
+        stand_in.mix_materials();
+    }
+}
+
 fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
     SCREENS.iter().chain(project_starts::SCREENS).chain(reasons::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
 }
@@ -7227,8 +7249,8 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" => 420.,
-                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" | "pins-widest" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" | "pins-smallest" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" | "queue-item-long-title-narrow" => 440.,
@@ -7248,6 +7270,7 @@ fn main() -> anyhow::Result<()> {
                     project_starts::fill(&stand_in.peer_box("key_devbox").unwrap());
                 }
             }
+            mix_materials(&stand_in);
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
             // (Kept to print on into the running-output screens' command.)
@@ -8668,7 +8691,7 @@ fn main() -> anyhow::Result<()> {
                     ("bot_docs", "violet", "gem", "calm"),
                 ] {
                     let _ = client.change_bot(id, &kuvo_box::bots::BotChange {
-                        look: Some(kuvo_box::areas::Look { color: color.into(), shape: shape.into(), face: face.into() }),
+                        look: Some(kuvo_box::areas::Look { color: color.into(), shape: shape.into(), face: face.into(), material: None }),
                         ..Default::default()
                     });
                 }
@@ -9725,8 +9748,15 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
-                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(*pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
+                // ("over:": only pointed at.)
+                let (pressed, over) = pressed.strip_prefix("over:").map_or((*pressed, false), |name| (name, true));
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
                 cx.update_window(any, |_, window, cx| {
+                    if over {
+                        mouse(window, cx, PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                        return;
+                    }
                     mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                     mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
                     window.refresh();
