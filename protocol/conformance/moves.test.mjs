@@ -6102,7 +6102,7 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
-for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "delete", "onward Git"]) {
+for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine stop", "delete", "onward Git"]) {
   test("a project comes home with Undo and Put Back in a " + mode, {timeout:165000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("trip-home"),there=await computer("trip-away");
@@ -6189,14 +6189,83 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
     }
     assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),text);
     const own=text.replace("five","FIVE");
-    if(mode==="conflict") {
-      write(path.join(directory,"page"),"changed at home");
+    if(mode==="conflict" || mode.startsWith("combine ")) {
+      const page=path.join(directory,"page");
+      write(page,"changed at home");
       write(path.join(copy,"other"),"clean work");
+      const words="Combine the project files";
+      const steps=[{until:"finish-combine"},{combinePage:true},
+        {update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Combined the page."}}}];
+      const restart=mode==="combine restart",stop=mode==="combine stop";
+      const retry=mode==="combine retry" || restart || stop;
+      let resident=source;
+      const prompts=()=>here.agents.prompts().filter(text=>text.includes(words));
+      here.agents.script(words,restart||stop?["hang"]:retry?[{error:{code:-32603,message:"Could not combine this page."}}]:steps);
       await tripLeg(there,target,id,origin,true);
-      const waiting=await openTrip(source,id,"landing");
-      assert.equal(waiting.state,"waits",JSON.stringify(waiting));
-      assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"changed at home");
+      const state=expected=>until(async()=>{
+        const row=await openTrip(resident,id,"landing");
+        return row.state===expected && row;
+      },()=>from.log()+"\n"+to.log(),20000);
+      if(restart||stop){
+        await state("combining");
+        await until(()=>prompts().length===1,()=>from.log(),15000);
+        if(stop){
+          const stopped=await request(resident,"POST","kuvo/sessions/"+id+"/stop",{});
+          assert.equal(stopped.status,200,stopped.text);
+        }else{
+          await from.stop();
+          resident=await here.start().ready();
+        }
+      }
+      if(retry){
+        const waiting=await state("waits");
+        assert.deepEqual(waiting.actions.map(a=>a.id),["retry","undo"]);
+        assert.match(waiting.why,/try again/i);
+        assert.equal(prompts().length,1);
+        assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
+        assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
+        if(stop){
+          assert.match(waiting.why,/stopped/i);
+          const action="kuvo/landings/"+waiting.id+"/action";
+          const separate=await request(resident,"POST",action,{action:"separateFolder"});
+          assert.equal(separate.status,409,separate.text);
+          const undo=await request(resident,"POST",action,{action:"undo"});
+          assert.equal(undo.status,200,undo.text);
+          assert.equal(undo.json.landing.state,"undone");
+          assert.ok(!fs.existsSync(path.join(directory,"other")));
+          assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
+          assert.equal(prompts().length,1);
+          return;
+        }
+        here.agents.script(words,steps);
+        const r=await request(resident,"POST","kuvo/landings/"+waiting.id+"/action",{action:"retry"});
+        assert.equal(r.status,200,r.text);
+      }
+      const active=await state("combining");
+      assert.deepEqual(active.actions,[]);
+      // A repeated click while the first prompt is in flight must join that turn.
+      const again=await request(resident,"POST","kuvo/landings/"+active.id+"/action",{action:"retry"});
+      assert.equal(again.status,200,again.text);
+      assert.equal(again.json.landing.state,"combining");
+      await until(()=>prompts().length===(retry?2:1),()=>from.log(),15000);
+      assert.match(prompts().at(-1),/before/);
+      assert.match(prompts().at(-1),/away/);
+      assert.match(prompts().at(-1),/page/);
+      assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
       assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
+      if(!retry) write(page,"another home edit");
+      here.agents.go("finish-combine");
+      const result=await state("landed");
+      assert.deepEqual(result.combined,["page"]);
+      assert.equal(fs.readFileSync(page,"utf8"),(retry?"changed at home":"another home edit")+" and away");
+      const undo=await request(resident,"POST","kuvo/landings/"+result.id+"/action",{action:"undo"});
+      assert.equal(undo.status,200,undo.text);
+      assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
+      assert.ok(!fs.existsSync(path.join(directory,"other")));
+      const redo=await request(resident,"POST","kuvo/landings/"+result.id+"/action",{action:"putBack"});
+      assert.equal(redo.status,200,redo.text);
+      assert.equal(fs.readFileSync(page,"utf8"),(retry?"changed at home":"another home edit")+" and away");
+      assert.equal(prompts().length,retry?2:1);
       return;
     }
     write(path.join(directory,"page"),own);

@@ -175,6 +175,10 @@ async fn disk(
 }
 
 impl ProjectTrips for Placements {
+    fn activated(&self, id: &str) {
+        self.combine(id)
+    }
+
     fn check_source(&self, trip: &ProjectTrip) -> io::Result<()> {
         let at = root(&self.home, &trip.id)?;
         let row = record(&at)?;

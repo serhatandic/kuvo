@@ -106,6 +106,9 @@ pub(super) struct State {
 pub(super) enum Resolution {
     #[default]
     Pending,
+    Combining {
+        started: bool,
+    },
     Wait(String),
     Released,
     Accepted,
@@ -127,7 +130,11 @@ impl State {
     pub fn read(journal: &Path) -> io::Result<Option<Self>> {
         let state: Option<Self> = files::read_json(&journal.join("state.json"))?;
         if state.as_ref().is_some_and(|s| {
-            s.version != 2 || matches!(s.result, Resolution::Accepted) && s.phase != Phase::Done
+            s.version != 2
+                || matches!(
+                    s.result,
+                    Resolution::Accepted | Resolution::Combining { .. }
+                ) && s.phase != Phase::Done
         }) {
             return Err(damaged());
         }

@@ -1,5 +1,6 @@
 //! Only an earlier local departure can name a folder to receive a return.
 //! The owner transfer and the landing have independent durable receipts.
+mod combine;
 pub(super) mod lifetime;
 mod recovery;
 use super::*;
@@ -120,6 +121,7 @@ fn outcome(at: &Path) -> io::Result<Outcome> {
     let s = journal(at)?;
     let (state, why) = match s.result {
         Resolution::Pending => ("landing", None),
+        Resolution::Combining { .. } => ("combining", None),
         Resolution::Released => return Err(damaged()),
         Resolution::Wait(why) => ("waits", Some(why)),
         Resolution::Accepted if s.action == Action::Undo => ("undone", None),
@@ -288,11 +290,19 @@ fn marker(home: &Path, kept: &Record) -> PathBuf {
     home.join("run/trips")
         .join(format!("latest-{}", kept.identity))
 }
-fn guard(home: &Path, kept: &Record) -> io::Result<kuvo_store::locks::FileLock> {
+fn guard_path(home: &Path, kept: &Record) -> io::Result<PathBuf> {
     if !pack::valid_id(&kept.identity) {
         return Err(damaged());
     }
-    try_file_lock(&marker(home, kept).with_extension("lock"))
+    Ok(marker(home, kept).with_extension("lock"))
+}
+fn guard(home: &Path, kept: &Record) -> io::Result<kuvo_store::locks::FileLock> {
+    try_file_lock(&guard_path(home, kept)?)
+}
+// An action can see a new card while its writer is still syncing the
+// record. These two writers run off the async threads and can wait for it.
+fn write_guard(home: &Path, kept: &Record) -> io::Result<kuvo_store::locks::FileLock> {
+    kuvo_store::locks::file_lock_within(&guard_path(home, kept)?, Duration::from_secs(2))
 }
 fn pending(home: &Path, id: &str) -> io::Result<bool> {
     let (at, _, kept, landing) = job(home, id)?;
@@ -316,12 +326,12 @@ fn previous(home: &Path, kept: &Record, id: &str) -> io::Result<()> {
 /// Re-enter the durable step, including the interval between a completed
 /// checkout and accepting its comparison point. Never replay a completed edit.
 fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
-    let state = journal(&root(home, id)?)?;
-    if matches!(action, "arrive" | "resume") && state.result.complete() {
+    if matches!(action, "arrive" | "resume") && journal(&root(home, id)?)?.result.complete() {
         return Ok(Value::Null);
     }
     let (at, base, kept, landing) = job(home, id)?;
-    let _guard = guard(home, &kept)?;
+    let _guard = write_guard(home, &kept)?;
+    let state = journal(&at)?;
     let marker = marker(home, &kept);
     let current = files::read(&marker)?;
     if matches!(state.result, Resolution::Released) {
@@ -331,7 +341,7 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         return Err(damaged());
     }
     let done = matches!(state.result, Resolution::Accepted);
-    if matches!(state.result, Resolution::Separate { .. }) {
+    if matches!(state.result, Resolution::Separate { .. } | Resolution::Combining { .. }) {
         return shown(home, id);
     }
     if current.as_deref() != Some(id.as_bytes()) {
@@ -383,7 +393,7 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
             if state.action == Action::Land {
                 remember(&at, &returned(&base, id))?;
                 if !report.conflicts.is_empty() {
-                    return Ok(Resolution::Wait("You both changed the same lines. Both versions are safe.".into()));
+                    return Ok(Resolution::Combining { started: false });
                 }
             }
             Ok(Resolution::Accepted)
@@ -424,10 +434,18 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
         "waits" => {
             ("Your changes are safe.".into(), "Kuvo couldn’t bring them together yet.".into(), "retry", "Try Again")
         }
+        "combining" => {
+            let conflicts = report.conflicts.len();
+            if conflicts == 1 {
+                ("You both changed one file.".into(), "The agent is combining it.".into(), "", "")
+            } else {
+                (format!("You both changed {conflicts} files."), "The agent is combining them.".into(), "", "")
+            }
+        }
         "separate" => ("Files saved separately.".into(), "The session is in its new folder.".into(), "", ""),
         "landing" => ("Bringing the session home…".into(), format!("Updating {name}."), "", ""),
         "landed" => {
-            let words = if report.kept_index && report.uncommitted {
+            let mut words = if report.kept_index && report.uncommitted {
                 format!("{count} {files} changed in {name}. Your branch and staged files stayed as they were.")
             } else if report.kept_index {
                 format!("{count} {files} changed in {name}. Your staged files stayed as they were.")
@@ -438,6 +456,11 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
             } else {
                 format!("{count} {files} changed in {name}.")
             };
+            if !report.combined.is_empty() {
+                let n = report.combined.len();
+                let noun = if n == 1 { "file" } else { "files" };
+                words.push_str(&format!(" The agent combined {n} {noun} with yours."));
+            }
             (
                 if cfg!(target_os = "macos") { "Back on This Mac." } else { "Back on This PC." }.to_string(),
                 words,
@@ -634,6 +657,9 @@ impl Placements {
             blocking(move || land(&home, &key, &how, &from)).await?
         };
         self.told.send_modify(|n| *n = n.wrapping_add(1));
+        if matches!(action, "retry" | "resume") && reply["state"] == "combining" {
+            self.combine(id);
+        }
         if matches!(action, "undo" | "putBack" | "resume" | "retry") {
             self.notify_sessions(id, &row).await;
         }

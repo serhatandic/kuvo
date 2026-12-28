@@ -170,6 +170,13 @@ async function play(sessionId, id, steps, earlier) {
     if (step.own) { own = step.own; continue; }
     if (state.cancelled) break;
     if (step === "hang") { await new Promise((resolve) => (state.stop = resolve)); break; }
+    if (step.combinePage) {
+      // Only the fixture's own scratch project is writable here.
+      const page = path.join(process.env.HOME, "website", "page");
+      const current = fs.readFileSync(page, "utf8");
+      fs.writeFileSync(page, current + " and away");
+      continue;
+    }
     if (step.until) { await wait(step.until); continue; }
     if (step.left) { state.left = true; await Promise.race([wait(step.left), new Promise((resolve) => (state.stop = resolve))]); state.left = false; continue; }
     if (step.usage) { state.usage = step.usage; continue; }

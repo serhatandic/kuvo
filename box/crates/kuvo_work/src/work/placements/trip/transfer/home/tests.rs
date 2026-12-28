@@ -262,6 +262,34 @@ fn accepted_does_not_depend_on_the_latest_undo_marker() -> io::Result<()> {
     assert!(t.run("undo").is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_missing_agent_waits_for_retry_after_the_switch() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let page = t.folder.join("page");
+    fs::write(&page, "home")?;
+    assert_eq!(t.run("arrive")?["state"], "combining");
+    assert_eq!(t.run("arrive")?["state"], "combining");
+    // No engine is attached. Ownership must still switch, leaving
+    // only the files waiting for the person to retry.
+    let mut updates = t.places.told.subscribe();
+    t.places.activated(BACK);
+    tokio::time::timeout(Duration::from_secs(5), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let waiting = shown(t.temp.path(), BACK)?;
+    assert_eq!(waiting["state"], "waits");
+    assert_eq!(waiting["actions"][0]["id"], "retry");
+    assert_eq!(waiting["actions"][1]["id"], "undo");
+    assert!(waiting["why"].as_str().unwrap().contains("Sign in"));
+    assert_eq!(fs::read(&page)?, b"home");
+    assert_eq!(fs::read(t.at.join("landing/before/page"))?, b"before");
+    assert_eq!(fs::read(t.at.join("landing/away/page"))?, b"away");
+    assert!(t.places.landing_held(SESSION));
+    assert_eq!(t.run("retry")?["state"], "combining");
+    Ok(())
+}
 #[tokio::test]
 async fn a_reserved_separate_folder_survives_a_remount() -> io::Result<()> {
     let t = Trip::new(false)?;
