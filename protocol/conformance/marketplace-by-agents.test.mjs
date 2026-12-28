@@ -544,7 +544,7 @@ test("a skill, two switches and instructions need the user's own words and Full 
   await unchanged();
 });
 
-test("Undo cannot enable a different service or skill under the same name", { timeout: 180000 }, async t => {
+test("Undo refuses a replacement server but follows the same skill through a text edit", { timeout: 180000 }, async t => {
   const d = await desk(t, offline);
   assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
   const accept = async call => {
@@ -575,6 +575,7 @@ test("Undo cannot enable a different service or skill under the same name", { ti
   const oldSkill = (await changed(d)).at(-1);
   const user_request = "Change the release steps to read the changelog.";
   ok((await d.agent([["skill_propose", { skill: name, instructions: "Read the changelog.", user_request }]], SESSION, user_request))[0]);
-  await blocked(oldSkill);
-  assert.match(ok((await d.agent([["skill_read", {}]]))[0]), /release-steps: Review a release.*off on Studio/);
+  await undo(d, oldSkill.id);
+  assert.match(d.skill(name), /Read the changelog/);
+  assert.doesNotMatch(ok((await d.agent([["skill_read", {}]]))[0]), /release-steps: Review a release.*off on Studio/);
 });

@@ -306,11 +306,14 @@ impl MarketplaceService {
             if !self.peers.computers(&self.computer_name).iter().any(|other| other.here && other.key == computer) { return None; }
             let SettingsRead::Ok(settings) = self.config.read_settings() else { return None };
             let mut config = settings.get("mcp")?.get("servers")?.get(server)?.clone();
-            config.as_object_mut()?.remove("disabled");
+            let fields = config.as_object_mut()?;
+            for field in ["disabled", "title", "icon", "logo", "description"] { fields.remove(field); }
             config
         } else {
             let app = self.require_app(id).ok()?;
-            json!([app, self.installations.removed_here(&app)])
+            // Same identity as InstallationsStore::local_choice. A title,
+            // icon or description update leaves that installation in place.
+            json!([app.id, app.url, app.installation, self.installations.removed_here(&app)])
         };
         Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes()))
     }

@@ -254,18 +254,20 @@ impl MarketplaceService {
         })
     }
 
-    /// A name can be reused. A restored copy of precisely the same
-    /// skill can still be switched back, a different package cannot.
+    /// Follow the installed skill through edits and updates. A different
+    /// source or a newly restored installation under that name is distinct.
     fn switch_revision(&self, name: &str, state: &Installations, folders: &[FolderSkill], builtins: &[BuiltinOffer]) -> Option<String> {
         if !self.files_on_this_box(name) && let Some(skill) = state.skills.iter().find(|s| s.name == name) {
-            return Some(skill_revision(skill));
+            let source = skill.source.as_ref().map(|s| (&s.repository, &s.path));
+            let restored = state.removed_skills.iter().flatten().rev()
+                .find(|r| r.name == name && r.restored == Some(true)).map(|r| &r.key);
+            let identity = json!(["managed", name, skill.origin, source, restored]);
+            return Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes()));
         }
         if let Some(folder) = folders.iter().find(|s| s.id == name) {
-            let files = local_skill(&folder.folder).ok()?.files;
-            return Some(super::own_skills::package_digest(&files));
+            return Some(folder_rev(&folder.folder, name));
         }
-        let builtin = builtins.iter().find(|s| s.skill.id == name)?;
-        Some(sha256_hex(kuvo_wire::json::canonical(&json!([builtin.skill, builtin.text])).as_bytes()))
+        builtins.iter().any(|s| s.skill.id == name).then(|| builtin_rev(name))
     }
 
     /// `skill_change`: an existing skill can be turned back on with a verified request.

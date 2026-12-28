@@ -216,7 +216,9 @@ page's own code, and are judged by the box in every permission mode:
 - **Switches** keep the sign-in. A verified request here (`kuvo_services::direct`) can turn an
   installed service off or on with Undo. Otherwise turning on or switching off a service with a
   sign-in still asks. Other services go off at once as before. A shared integration switches on
-  the computer whose agent was asked. Removal and new sign-ins always ask.
+  the computer whose agent was asked. Undo follows the installed service through changes to
+  its title or icon. A replacement endpoint, installation or local command invalidates it.
+  Removal and new sign-ins always ask.
 - A computer that's off holds its card (`holds`) until it's back. One whose Kuvo is older than
   `turn-off-local` says it needs a newer version.
 

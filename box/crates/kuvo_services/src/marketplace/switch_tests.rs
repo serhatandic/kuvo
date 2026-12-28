@@ -422,6 +422,13 @@ async fn requested_switches_and_their_undos_leave_the_sign_in_alone() {
         assert_eq!(three.kept("Desk").await.as_deref(), Some(SECRET));
         assert!(matches!(desk.change_service(args.as_object().unwrap(), true).await.unwrap(), Came::Said(_)));
     }
+    // A label edit doesn't install a different service.
+    let renamed = desk.installations.save(|mut state| {
+        let app = state.apps.iter_mut().find(|a| a.id == "token-example").unwrap();
+        app.title = "Renamed example".into();
+        Ok(state)
+    }).await;
+    assert!(matches!(renamed, SaveOutcome::Saved { .. }));
     for (payload, off) in steps.iter().rev().zip([true, false]) {
         desk.undo_service_change(payload).await.unwrap();
         assert_eq!(given(three.root.path(), "Desk", "token-example").is_null(), off);
