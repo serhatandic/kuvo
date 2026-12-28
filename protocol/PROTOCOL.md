@@ -1737,7 +1737,7 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   shows none.
 - `unasked` is there (true) while a bot is at work by itself: something other than the person
   started its turn, and they haven't written or answered a card in it. Nothing in the chat is on its
-  way to them then, so a client draws the line as a quiet one: without the bot's face, and first why it
+  way to them then, so a client draws the line as a quiet one: small and grey, the bot's face still, and first why it
   works (`why`: "Working for Mira", "Woken by “Morning numbers”"; "Working on its own" without one),
   then the words of `line`. It comes once the turn has lasted 2 seconds, stays for 1 at least, and gives
   its place to the usual line as soon as something of the person's is on its way. `why` is the box's,
