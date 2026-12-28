@@ -2686,16 +2686,6 @@
       "area": "projects",
       "description": "An action on a placement on the computer named (this one or another): retry, cancel, or copy_env with copy (whether the project's .env-style files go with it; kept on the computer the project is on)."
     },
-    "POST kuvo/projects/bring-back": {
-      "relayBytes": 2048000,
-      "area": "projects",
-      "description": "Bring what was done to a project on another computer (from: that computer, directory: its folder there) back to the computer it came from, on a new branch; asked on any of your computers. The working folder there is never changed."
-    },
-    "GET kuvo/projects/bring-back/:id": {
-      "relayBytes": 2048000,
-      "area": "projects",
-      "description": "Where a bring-back stands, and the branch it made."
-    },
     "GET kuvo/projects/startable": {
       "relayBytes": 2048000,
       "area": "projects",

@@ -1,5 +1,4 @@
-//! A project from another of your computers put on this one (any two of them), and what was done
-//! there brought back. See docs/architecture/sandboxes-boat.md.
+//! A project from another of your computers put on this one.
 //!
 //! The computer it's put on keeps the placement: cloned from the project's remote where it can,
 //! else copied from the computer it's on. A client asks the box it's connected to, which passes an
@@ -9,7 +8,7 @@ use super::{Answers, Route};
 use serde_json::{Value, json};
 use std::error::Error;
 
-/// What a placement or a bring-back says of itself, in the box's words.
+/// What a placement says of itself, in the box's words.
 fn shown() -> Value {
     json!({"object": {
         "tone": "string", "words": "string", "short": "string", "card": "bool",
@@ -32,9 +31,6 @@ fn standing() -> serde_json::Map<String, Value> {
         // code: clone_failed | copy_failed | project_gone
         "error": error(),
         "env": {"object": {"found": {"list": "string"}, "copied": "bool", "asked": "bool", "shown": maybe(shown())}},
-        "changes": maybe(json!({"object": {"commits": "number", "files": "number"}})),
-        // Null when there's nothing to say: ready with nothing changed there, or with its changes
-        // brought back already.
         "shown": maybe(shown()),
     });
     fields.as_object().cloned().unwrap_or_default()
@@ -61,22 +57,7 @@ fn placement() -> Value {
     json!({"object": fields})
 }
 
-fn bring_back() -> Value {
-    json!({"object": {
-        "id": "string",
-        // fetching | applying | done | failed
-        "state": "string",
-        "branch": maybe(json!("string")),
-        "commits": "number",
-        "files": "number",
-        // code: computer_away | not_a_repository | copy_failed
-        "error": error(),
-        "shown": shown(),
-    }})
-}
-
-/// A session's project on the computer it runs on, as its page tells it: the placement's
-/// standing there, and the last bring-back of it to this computer.
+/// The outcome of a session bringing its project home.
 fn landing()->Value{
     json!({"object":{
         "id":"string","state":"string","files?":"number","commits?":"number",
@@ -93,7 +74,6 @@ fn session_project() -> Value {
     fields.insert("from?".into(),json!("string"));
     fields.insert("directory".into(),maybe(json!("string")));
     fields.insert("placement?".into(),json!("string"));
-    fields.insert("bringBack?".into(),maybe(bring_back()));
     fields.insert("home?".into(),json!({"object":{"computer":"string","name":"string","trip":"string"}}));
     fields.insert("landing?".into(),landing());
     maybe(json!({"object":fields}))
@@ -103,7 +83,6 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let message = json!({"object": {"message": "string"}});
     let one = json!({"object": {"placement": placement()}});
     let all = json!({"object": {"placements": {"list": placement()}}});
-    let back = json!({"object": {"bringBack": bring_back()}});
     for route in [
         json!({"route":"POST kuvo/landings/:id/action","feature":"moves",
             "body":{"object":{"action":"string"}},"answers":{"200":{"object":{"landing":landing()}},"409":message}}),
@@ -118,11 +97,6 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         json!({"route": "POST kuvo/projects/placements/:id/action", "feature": "projects.place",
             "body": {"object": {"computer": "string", "action": "string", "copy?": "bool"}},
             "answers": {"200": {"object": {"placement": maybe(placement())}}, "400": message, "404": message, "409": message, "503": message}}),
-        json!({"route": "POST kuvo/projects/bring-back", "feature": "projects.bringBack",
-            "body": {"object": {"from": "string", "directory": "string"}},
-            "answers": {"202": back, "400": message, "404": message, "409": message, "503": message}}),
-        json!({"route": "GET kuvo/projects/bring-back/:id", "feature": "projects.bringBack",
-            "answers": {"200": back, "404": message}}),
         // The projects a session can be started in on `?computer=<key>`: its own (`start`: its folder
         // there), then this computer's it has none of yet (`start`: `{from, source, remote?}`,
         // put there as the session starts). `placed`: one put there from another computer.

@@ -681,15 +681,10 @@ pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
     }
 }
 
-// Peer-only, temporary capabilities: the installed move worker is not attached yet.
+// While a move worker starts, peers wait for its capabilities before deciding this computer is older.
 pub(crate) const STARTING: &str = "moves.starting";
 pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 /// A computer that takes a conversation's side chats with it (`kuvo.sideOf`) as part of its move.
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
-/// Kept private to the two-resident fixtures until a trip can come home.
-pub fn project_moves() -> bool {
-    cfg!(debug_assertions)
-        && std::env::var_os("KUVO_TEST_PROJECT_MOVES").is_some_and(|switch| switch == "1")
-}
-
-pub const PROJECT_MOVES: &str = "moves.projects";
+/// Project sessions travel with their folder and can return to it.
+pub const PROJECTS: &str = "moves.projects";

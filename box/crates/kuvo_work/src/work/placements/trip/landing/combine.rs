@@ -66,7 +66,7 @@ fn regular(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
 
 fn contents(file: fs::File, name: &str) -> io::Result<Vec<u8>> {
     let meta = file.metadata()?;
-    pack::Budget::Copy.check(meta.len())?;
+    pack::check_size(meta.len())?;
     let mut bytes = Vec::new();
     file.take(meta.len() + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != meta.len() {

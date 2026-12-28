@@ -59,7 +59,6 @@ pub(super) fn advertised(
     features.push(kuvo_peers::at_computer::FEATURE);
     features.push(kuvo_peers::project_link::FEATURE);
     features.push(kuvo_work::work::placements::STARTABLE);
-    features.push(kuvo_work::work::placements::bring_back::FEATURE);
     features.extend_from_slice(&["browser.data", "browser.data.never"]);
     features.extend_from_slice(kuvo_services::files::FEATURES);
     features.extend_from_slice(kuvo_services::git::FEATURES);
@@ -84,7 +83,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_work::asks::FEATURES);
     features.extend_from_slice(kuvo_work::accounts::FEATURES);
     // Exercise the two independent move capabilities with a real receiving resident.
-    if cfg!(debug_assertions) && kuvo_peers::moves::project_moves()
+    if cfg!(debug_assertions)
         && std::env::var_os("KUVO_TEST_NO_SIGN_IN_WAITS").is_some()
     {
         features.retain(|feature| *feature != "sign-in.waits");
@@ -293,10 +292,7 @@ pub(super) fn advertised(
         "work-queue.badge",
     ]);
     // move protocol (kuvo_peers/moves/listing.rs and transfer).
-    if kuvo_peers::moves::project_moves() {
-        features.push(kuvo_peers::moves::PROJECT_MOVES);
-    }
-    features.extend(["moves", "moves.check", "moves.two-computers"]);
+    features.extend(["moves", "moves.check", "moves.two-computers", kuvo_peers::moves::PROJECTS]);
     // vault routes and service (kuvo_services/vault).
     features.extend(["vault", "vault.same", "vault.system-key", "vault.copies", kuvo_setup::VAULT_LIST_FEATURE, "vault.browser-fill", "vault.browser-asks", "vault.browser-password-prompts", "vault.ssh-keys"]);
     features.extend(["vault.activity-merged", "vault.pause-setup", "vault.grants-default", "vault.holder-changes", "vault.holder-conditional"]);

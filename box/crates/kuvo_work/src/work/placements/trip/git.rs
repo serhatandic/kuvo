@@ -214,7 +214,7 @@ impl<'a> Git<'a> {
                 .parse::<u64>()
                 .map_err(|_| damaged())?;
             size = size.checked_add(len).ok_or_else(pack::too_big)?;
-            pack::Budget::Copy.check(size)?;
+            pack::check_size(size)?;
             if files.len() >= pack::MAX_ENTRIES {
                 return Err(pack::too_many());
             }

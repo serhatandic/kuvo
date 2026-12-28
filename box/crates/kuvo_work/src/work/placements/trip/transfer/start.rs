@@ -14,9 +14,6 @@ struct Start {
 
 impl Placements {
     pub(in crate::work::placements) fn first_folder(&self, from: &str, id: &str) -> Option<String> {
-        if !kuvo_peers::moves::project_moves() {
-            return None;
-        }
         let key = decode_exact(from)?;
         let view = link(self).ok()?.reader().view();
         if view.project_trips(&key) == Some(false) {
@@ -235,7 +232,7 @@ impl Placements {
                 files::write_new(&path, &serde_json::to_vec(&row)?)?;
             }
             let archive = self
-                .pull_into(link, key, &at.join("pull"), &pack, pack::Budget::Copy, |n, total| {
+                .pull_into(link, key, &at.join("pull"), &pack, |n, total| {
                     self.progress(&p.id, n, total)
                 })
                 .await

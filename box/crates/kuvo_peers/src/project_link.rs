@@ -25,6 +25,12 @@ use crate::{
 
 /// A computer that takes a project from another and gives its own.
 pub const FEATURE: &str = "projects.place";
+
+/// COMPAT(2027-03-11): a beta copy has no snapshot to return to.
+pub fn older_copy(computer: &str) -> String {
+    format!("This copy was made by an older version. Its files stay on {computer}.")
+}
+
 /// The mail field the link's questions and answers go in.
 const FIELD: &str = "projectLink";
 /// The most of a pack one answer carries: its base64 fits one mail with room to spare.

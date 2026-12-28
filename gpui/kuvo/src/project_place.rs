@@ -110,7 +110,7 @@ impl ProjectPlace {
         self.refused = None;
         let client = self.nearest.clone();
         let action = action.to_owned();
-        let ask = move || if action == "bring_back" { client.bring_back(&project) } else { client.placement_action(&project, &action, copy) };
+        let ask = move || client.placement_action(&project, &action, copy);
         if !self.live {
             let done = ask();
             self.answered(done, cx);
@@ -138,7 +138,7 @@ pub fn new(nearest: BoxClient, live: bool, cx: &mut App) -> Entity<ProjectPlace>
 }
 
 /// What's said over the composer: its lines, and its cards over it. Each found by its id
-/// (`project-place`, `project-env`, `project-bring-back`), its action as `{id}-action`, the `.env`
+/// (`project-place`, `project-env`), its action as `{id}-action`, the `.env`
 /// box as `project-env-copy`.
 pub fn said(place: &Entity<ProjectPlace>, cx: &App) -> (Vec<Said>, Vec<AnyElement>) {
     let shown = place.read(cx);
@@ -152,11 +152,10 @@ pub fn said(place: &Entity<ProjectPlace>, cx: &App) -> (Vec<Said>, Vec<AnyElemen
             cards.push(env_card(place, said, shown.ticked.unwrap_or(false), busy, cx));
             continue;
         }
-        // (An older computer still offers its changes as a branch here. A session comes home with
-        // them now, once that computer has updated.)
-        let old = said.action.as_ref().is_some_and(|action| action.id == "bring_back") && shown.nearest.advertises(kuvo_box::moves::PROJECTS);
-        let words = if old { SharedString::from(format!("{}. They can come home once Kuvo is updated there: it updates by itself.", said.words.trim_end_matches('.'))) } else { said.words.clone().into() };
-        let action = said.action.as_ref().filter(|_| !old).map(|action| button(place, id, action, busy));
+        // COMPAT(2027-03-11): ignore a branch action on a page from 105.
+        let words: SharedString = said.words.clone().into();
+        let action = said.action.as_ref().filter(|action| action.id != "bring_back")
+            .map(|action| button(place, id, action, busy));
         let leading = under_way.then(|| spinner(SharedString::from(format!("{id}-spinner")), IconSize::Nav, cx.theme().colors.text_muted));
         if said.card {
             let mut notice = Notice::said(id, tone, words).callout();

@@ -413,7 +413,7 @@ impl View {
         {
             return None;
         }
-        Some(peer.supports(crate::moves::PROJECT_MOVES))
+        Some(peer.supports(crate::moves::PROJECTS))
     }
 
     pub fn advertises(&self, key: &ComputerKey, feature: &str) -> bool {
@@ -720,7 +720,7 @@ impl View {
     /// What this computer offers, as its other computers and its own Computers row judge it:
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
-        let gated: [(&[&'static str], bool); 7] = [
+        let gated: [(&[&'static str], bool); 6] = [
             (&[crate::calls::FEATURE, crate::calls::ASK_TURN, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::JOB_ASKS, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
             (
                 &[
@@ -737,10 +737,6 @@ impl View {
             (
                 &["moves.agents", crate::moves::SIDE_CHATS_MOVE],
                 self.agent_moves,
-            ),
-            (
-                &[crate::moves::PROJECT_MOVES],
-                self.agent_moves && self.transfers && crate::moves::project_moves(),
             ),
             (&["typed.submission-recovery"], self.submission_recovery),
             (

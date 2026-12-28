@@ -3085,6 +3085,15 @@ test("move places preserves the reason a conversation cannot leave on its own", 
   for (const id of ["ses_project", "ses_side", "ses_child", "ses_unknown"]) {
     const places = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
     const begin = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+    if (id === "ses_project") {
+      // It can leave with its files. An older caller cannot send just the conversation.
+      assert.equal(places.status, 200, places.text);
+      assert.equal(places.json.project.name, "website");
+      assert.ok(places.json.places.some(place => place.key === member.key && place.ok));
+      assert.equal(begin.status, 409, begin.text);
+      assert.match(begin.json.message, /can’t move without its files/);
+      continue;
+    }
     assert.equal(places.status, id === "ses_unknown" ? 404 : 409, places.text);
     assert.equal(places.status, begin.status, begin.text);
     assert.deepEqual(places.json, begin.json);
@@ -5376,7 +5385,6 @@ test("a project session goes with a private copy and keeps home untouched", { ti
   const here = await computer("website-home"), there = await computer("website-away");
   const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  for (const place of [here, there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
   const id = "ses_takeAlong", directory = path.join(here.env.HOME, "website");
   fs.mkdirSync(directory);
   write(path.join(directory, "page"), "home");
@@ -5422,7 +5430,6 @@ test("ordinary chats still move in both directions beside beta 105", {
 }, async t => {
   const {computer, relay} = await agentBench(t);
   const here = await computer("new"), there = await computer("old", boxBinary(process.env.KUVO_LEAD_BIN));
-  here.env.KUVO_TEST_PROJECT_MOVES = "1";
   const {main, member} = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   here.agents.seed("ses_to105", {directory:path.join(here.home, "chats")});
@@ -5449,7 +5456,6 @@ test("a project move refuses beta 105 before the copy and 105 leaves the trip da
 },async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("new"), there=await computer("old",boxBinary(process.env.KUVO_LEAD_BIN));
-  here.env.KUVO_TEST_PROJECT_MOVES="1";
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_takeLater", directory=path.join(here.env.HOME,"project");
@@ -5483,10 +5489,75 @@ test("a project move refuses beta 105 before the copy and 105 leaves the trip da
   assert.ok(hasAgentSession(there,oldId));
 });
 
+for (const oldSource of [false, true]) test(
+  "a project copied " + (oldSource ? "from" : "to") + " beta 105 stays there on upgrade",
+  { skip: !process.env.KUVO_LEAD_BIN, timeout: 90000 }, async t => {
+    const { computer, relay } = await agentBench(t);
+    const here = await computer("original"), there = await computer("copy");
+    const { main, member } = seedPeerSetup(here.home, relay.url);
+    seedPeerSetup(there.home, relay.url, 2);
+    const directory = path.join(here.env.HOME, "website");
+    write(path.join(directory, "page"), "original");
+    write(path.join(here.home, "box/projects.json"), JSON.stringify({
+      version: 1, projects: [{ directory, name: "website", id: "prj_web" }]
+    }));
+    there.agents.seed("ses_online", { directory: path.join(there.home, "chats") });
+    const old = boxBinary(process.env.KUVO_LEAD_BIN);
+    const source = here.start(oldSource ? old : undefined);
+    const target = there.start(oldSource ? undefined : old);
+    const [a, b] = await Promise.all([source.ready(), target.ready()]);
+    await readyToMove(b, "ses_online", main);
+    const started = await request(b, "POST", "kuvo/sessions", {
+      project: { from: main.key, source: directory }, model: { providerID: "antigravity", id: "acp-test" }
+    }, { "x-kuvo-from": "app" });
+    assert.equal(started.status, 200, started.text);
+    const id = started.json.session, open = "kuvo/sessions/" + id + "/open?takes=1";
+    let row;
+    await until(async () => {
+      row = (await request(b, "GET", open)).json?.project;
+      assert.notEqual(row?.state, "failed", JSON.stringify(row));
+      return row?.state === "ready";
+    }, () => JSON.stringify(row), 30000);
+    const page = path.join(row.directory, "page");
+    assert.equal(fs.readFileSync(page, "utf8"), "original");
+    write(page, "edited on Lab");
+    const words = "This copy was made by an older version. Its files stay on Lab.";
+    const check = project => {
+      assert.equal(project.shown?.words, words);
+      assert.ok(!project.shown.action && !project.home && !project.bringBack);
+    };
+    // COMPAT(2027-03-11): a 105 app asks its own computer, from either end.
+    const refused = await request(oldSource ? a : b, "POST", "kuvo/projects/bring-back", {
+      from: member.key, directory: row.directory
+    });
+    assert.equal(refused.status, 409, refused.text);
+    assert.equal(refused.json.message, words);
+    if (oldSource) {
+      check(row);
+    } else {
+      let remote;
+      await until(async () => {
+        remote = await request(a, "GET", open + "&computer=" + member.key, undefined, { "x-kuvo-from": "app" });
+        return remote.json?.project?.placement === row.placement;
+      }, () => remote.text + source.log() + target.log(), 12000, 200);
+      check(remote.json.project);
+    }
+    await (oldSource ? source : target).stop();
+    const upgraded = await (oldSource ? here : there).start().ready();
+    const resident = oldSource ? b : upgraded;
+    await readyToMove(resident, "ses_online", main);
+    check((await request(resident, "GET", open)).json.project);
+    assert.equal(fs.readFileSync(page, "utf8"), "edited on Lab");
+    assert.equal(fs.readFileSync(path.join(directory, "page"), "utf8"), "original");
+    const places = await request(resident, "GET", "kuvo/moves/places?kind=chat&id=" + id);
+    assert.equal(places.status, 200, places.text);
+    assert.ok(!places.json.places.find(p => p.key === main.key)?.home);
+  }
+);
+
 test("a project checks the chosen computer before copying and can be cancelled during the check", {timeout:60000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("checking-home"),there=await computer("checking-away");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {main,member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_checkProject",directory=path.join(here.env.HOME,"folder");
@@ -5537,7 +5608,6 @@ test("a project checks the chosen computer before copying and can be cancelled d
 test("canceling a project at the step leaves the conversation and files on the source", {timeout:60000},async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("cancel-home"),there=await computer("cancel-away");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_cancelProject",directory=path.join(here.env.HOME,"folder");
@@ -5584,7 +5654,6 @@ test("canceling a project at the step leaves the conversation and files on the s
 test("a project trip refuses a missing agent before holding anyone, then takes one whole family", {timeout:90000},async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("team-home"),there=await computer("team-away");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_teamLead",other="ses_teamOther",stays="ses_otherAgent";
@@ -5656,7 +5725,6 @@ for (const cancel of [false, true]) test("a project session cut off at the step 
   (cancel ? "at home on Cancel" : "at its destination after restart"), {timeout:90000},async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("step-home"),there=await computer("step-away");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   here.env.KUVO_TEST_SHORT_MOVE_STEP="1";
   here.env.KUVO_TEST_HOLD_TRIP="cut";
   const {member}=seedPeerSetup(here.home,relay.url);
@@ -5708,7 +5776,6 @@ for (const mode of ["beta 105", "disk away", "later landing", "lost return input
   },async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("receiver"),there=await computer("visitor");
-    here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
     const {main,member}=seedPeerSetup(here.home,relay.url);
     seedPeerSetup(there.home,relay.url,2);
     const id="ses_comingHome",side="ses_busySide",next="ses_laterHome";
@@ -5821,7 +5888,6 @@ test("beta 105 can reopen a project sent between two newer computers and keeps u
   const id = "ses_downgrade";
   write(path.join(directory, "page"), "before leaving");
   here.agents.seed(id, { directory });
-  for (const pc of [here,there]) pc.env.KUVO_TEST_PROJECT_MOVES = "1";
   const from = here.start(), to = there.start();
   const [source] = await Promise.all([from.ready(), to.ready()]);
   await readyToMove(source, id, member);
@@ -5861,7 +5927,6 @@ test("a project pause ignores first words and cuts only after the tool finishes"
   const here = await computer("step-source"), there = await computer("step-target");
   const {member} = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  for (const place of [here, there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
   const id = "ses_stepTool", directory = path.join(here.env.HOME, "site");
   write(path.join(directory, "page"), "pending");
   here.agents.seed(id, {directory});
@@ -5905,7 +5970,6 @@ test("one project move owns the whole family after restarts and Cancel in every 
         const here = await computer("family-home"), there = await computer("family-away");
         const {member} = seedPeerSetup(here.home, relay.url);
         seedPeerSetup(there.home, relay.url, 2);
-        for (const place of [here,there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
         here.env.KUVO_TEST_HOLD_TRIP = phase;
         const id = "ses_family", other = "ses_member", side = "ses_side", child = "ses_child";
         const directory = path.join(here.env.HOME, "site");
@@ -6005,7 +6069,6 @@ test("an accepted answer still waiting in the agent line keeps a project at home
   const here = await computer("answer-home"), there = await computer("answer-away");
   const {member} = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  for (const place of [here,there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
   here.env.KUVO_TEST_SHORT_MOVE_STEP = "1";
   const id = "ses_answer", directory = path.join(here.env.HOME, "site");
   write(path.join(directory,"page"),"pending");
@@ -6035,7 +6098,7 @@ for (const cancel of [false, true]) test("a project tells only the side chat the
   const {computer,relay} = await agentBench(t);
   const configure = folder => {
     const root = path.join(folder,"account");
-    return {PATH:standInCodex(root), CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root, KUVO_TEST_PROJECT_MOVES:"1"};
+    return {PATH:standInCodex(root), CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root};
   };
   const here = await computer("commands-home",boxBinary(),configure), there = await computer("commands-away",boxBinary(),configure);
   const {member} = seedPeerSetup(here.home,relay.url);
@@ -6124,7 +6187,6 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
     seedPeerSetup(there.home,relay.url,offline?3:2,count);
     if(third) seedPeerSetup(third.home,relay.url,3,3);
     const origin=offline?member:main;
-    for(const p of [here,there,third].filter(Boolean)) p.env.KUVO_TEST_PROJECT_MOVES="1";
     const id="ses_roundTrip", directory=path.join(here.env.HOME,"website");
     const git=(at,...args)=>{
       const r=spawnSync("git",["-c","user.name=Test","-c","user.email=test@example.invalid",...args],
@@ -6384,7 +6446,6 @@ for (const git of [false,true]) {
     seedPeerSetup(there.home,relay.url,2);
     const directory=path.join(here.env.HOME,"website"),copy=path.join(there.env.HOME,"copy");
     const id="ses_legacyProject", page="one\ntwo\nthree\nfour\nfive\n";
-    for (const p of [here,there]) p.env.KUVO_TEST_PROJECT_MOVES="1";
     const run=(folder,...args)=>{
       const r=spawnSync("git",["-c","user.name=Test","-c","user.email=test@example.invalid",...args],{cwd:folder,env:here.env,encoding:"utf8"});
       assert.equal(r.status,0,r.stderr);
@@ -6433,7 +6494,6 @@ test("a settings path replaced by a tracked link cannot strand the switch", {
 },async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("link-source"),there=await computer("link-target");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {main,member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_linkSettings",directory=path.join(here.env.HOME,"site");
@@ -6480,7 +6540,6 @@ test("a settings path replaced by a tracked link cannot strand the switch", {
 test("a settings yes cannot follow the same names into a replacement folder", {timeout:60000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("question"), there=await computer("destination");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_settingsFolder",directory=path.join(here.env.HOME,"site");
@@ -6510,7 +6569,6 @@ test("a settings yes cannot follow the same names into a replacement folder", {t
 test("a project approval freezes only the listed settings before the step", {timeout:90000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("settings-here"), there=await computer("settings-there");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_settings", directory=path.join(here.env.HOME,"site");
@@ -6557,7 +6615,6 @@ for (const mode of ["undo", "revert here", "revert away", "new session", "combin
   test("a shared visiting copy remembers its last return after "+mode, {timeout:130000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("shared-home"),there=await computer("shared-away");
-    here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
     const {main,member}=seedPeerSetup(here.home,relay.url);
     seedPeerSetup(there.home,relay.url,2);
     const id="ses_firstTrip", next="ses_secondTrip", directory=path.join(here.env.HOME,"site");
@@ -6691,7 +6748,6 @@ for(const tracked of [false,true]){
   test("a new placement starts as a trip "+(tracked?"with Git":"in a plain folder"),{timeout:100000},async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("first-home"), there=await computer("first-away");
-    here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
     const {main}=seedPeerSetup(here.home,relay.url);
     seedPeerSetup(there.home,relay.url,2);
     const id="ses_startedThere", directory=path.join(here.env.HOME,"site");
@@ -6758,7 +6814,6 @@ for(const tracked of [false,true]){
 test("a returning project with a missing disk can continue in a separate folder", {timeout:100000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("disk-home"),there=await computer("disk-away");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {main,member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_external",directory=path.join(here.env.HOME,"drive");
@@ -6803,7 +6858,6 @@ test("a returning project with a missing disk can continue in a separate folder"
 for (const splitAfter of [false,true]) test("two visiting folders of one departure do not undo each other "+(splitAfter?"after Undo":"before returning"), {timeout:150000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("home"),there=await computer("second"),extra=await computer("third");
-  for(const pc of [here,there,extra])pc.env.KUVO_TEST_PROJECT_MOVES="1";
   const {main,member,spare}=seedPeerSetup(here.home,relay.url,1,3);
   seedPeerSetup(there.home,relay.url,2,3);
   seedPeerSetup(extra.home,relay.url,3,3);
@@ -6852,7 +6906,6 @@ for (const splitAfter of [false,true]) test("two visiting folders of one departu
 for (const visiting of [true,false]) test("a replacement folder cannot supply "+(visiting?"a return":"settings under the same names"), {timeout:80000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("stamp-home"), there=await computer("stamp-away");
-  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   const {main,member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_stamp", directory=path.join(here.env.HOME,"site");
@@ -6884,7 +6937,6 @@ for (const visiting of [true,false]) test("a replacement folder cannot supply "+
 test("a failed first copy holds its first message through cancellation and a restart", { timeout: 110000 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("reservation-source"), there = await computer("reservation-visitor");
-  here.env.KUVO_TEST_PROJECT_MOVES = there.env.KUVO_TEST_PROJECT_MOVES = "1";
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const folder = path.join(here.env.HOME, "website");

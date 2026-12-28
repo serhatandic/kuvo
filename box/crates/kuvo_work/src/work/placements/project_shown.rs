@@ -1,11 +1,11 @@
 //! A placement's words, as a client draws them over the conversation that works in it: a line
 //! while it passes by itself, a card (`card`) where the person has something to decide or fix,
 //! nothing where there's nothing to say. `working` is under way (a client draws a spinner);
-//! `attention` needs the person; `done` is finished.
+//! `attention` needs the person.
 
 use serde::Serialize;
 
-use super::model::{BringBack, BringCode, BringState, Changes, FailCode, Placement, State, WaitReason};
+use super::model::{FailCode, Placement, State, WaitReason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -13,7 +13,6 @@ pub enum Tone {
     Quiet,
     Working,
     Attention,
-    Done,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -48,10 +47,6 @@ fn line(tone: Tone, words: String, short: &str, card: bool, action: Option<(&'st
     Shown { tone, words, short: short.into(), card, action: action.map(|(id, label)| Action { id, label: label.into() }) }
 }
 
-fn files(n: u64) -> String {
-    if n == 1 { "1 file".to_owned() } else { format!("{n} files") }
-}
-
 /// Files by name: two at most, then how many more.
 fn named(paths: &[String]) -> String {
     match paths {
@@ -67,9 +62,8 @@ fn reason(message: Option<&str>) -> Option<String> {
     message.map(|message| message.trim().trim_end_matches('.').to_owned()).filter(|message| !message.is_empty())
 }
 
-/// The placement's line or card. `brought_current`: its changes were already brought back, so
-/// there's nothing to offer.
-pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: bool, names: Names<'_>) -> Option<Shown> {
+/// The placement's line or card.
+pub fn shown(placement: &Placement, names: Names<'_>) -> Option<Shown> {
     let Names { here, from } = names;
     let name = &placement.name;
     let percent = placement.progress.and_then(|p| Some(p.done_bytes.min(p.total_bytes?).saturating_mul(100) / p.total_bytes.filter(|t| *t > 0)?));
@@ -128,12 +122,7 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
                 }).collect::<Vec<_>>().join(" ");
                 (words, placed.kept[0].as_str())
             });
-            let Some(changes) = changes.copied().filter(|c| (c.files > 0 || c.commits > 0) && !brought_current) else {
-                return kept.map(|(words, short)| line(Tone::Quiet, words, short, false, whole.then_some(("retry", "Try Again"))));
-            };
-            let mut words = if changes.files > 0 { format!("{here} changed {} in {name}", files(changes.files)) } else { format!("{here} has new commits in {name}") };
-            if let Some((kept, _)) = kept { words.push_str(&format!(". {kept}")); }
-            line(Tone::Quiet, words, "Changed", false, Some(("bring_back", &format!("Bring Changes to {from}"))))
+            return kept.map(|(words, short)| line(Tone::Quiet, words, short, false, whole.then_some(("retry", "Try Again"))));
         }
     })
 }
@@ -172,32 +161,10 @@ pub fn env_shown(placement: &Placement, names: Names<'_>) -> Option<Shown> {
     ))
 }
 
-/// Bringing a placement's changes back to the computer it came from.
-pub fn bring_back_shown(bring: &BringBack, names: Names<'_>) -> Shown {
-    let Names { here, from } = names;
-    match bring.state {
-        BringState::Fetching | BringState::Applying => line(Tone::Working, format!("Bringing the changes to {from}…"), "Bringing…", false, None),
-        BringState::Done => match bring.branch.as_deref() {
-            Some(branch) => line(Tone::Done, format!("Brought to {from}: on the new branch {branch}"), "Brought", false, None),
-            None => line(Tone::Done, format!("Brought to {from}"), "Brought", false, None),
-        },
-        BringState::Failed => {
-            let error = bring.error.as_ref();
-            let why = match error.map(|e| e.code) {
-                Some(BringCode::ComputerAway) => format!("{here} isn’t answering"),
-                Some(BringCode::NotARepository) => format!("the project on {here} isn’t a Git repository"),
-                _ => reason(error.map(|e| e.message.as_str())).unwrap_or_else(|| "the copy stopped".to_owned()),
-            };
-            let short = match error.map(|e| e.code) { Some(BringCode::ComputerAway) => "Away", _ => "Failed" };
-            line(Tone::Attention, format!("Couldn’t bring the changes to {from}: {why}."), short, true, Some(("bring_back", "Try Again")))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work::placements::model::{BringFailure, Env, Failure, Progress, Waiting};
+    use crate::work::placements::model::{Env, Failure, Progress, Waiting};
 
     const NAMES: Names<'static> = Names { here: "Mini", from: "This Mac" };
 
@@ -209,22 +176,22 @@ mod tests {
     fn getting_ready_is_a_working_line_with_how_far_it_got() {
         let mut copying = placement(State::Copying);
         copying.progress = Some(Progress { done_bytes: 45, total_bytes: Some(100) });
-        let said = shown(&copying, None, false, NAMES).unwrap();
+        let said = shown(&copying, NAMES).unwrap();
         assert_eq!((said.tone, said.card, said.action), (Tone::Working, false, None));
         assert_eq!(said.words, "Getting website ready on Mini… 45%");
         copying.progress = Some(Progress { done_bytes: 45, total_bytes: None });
-        assert_eq!(shown(&copying, None, false, NAMES).unwrap().words, "Getting website ready on Mini…", "no share where the whole isn't known");
+        assert_eq!(shown(&copying, NAMES).unwrap().words, "Getting website ready on Mini…", "no share where the whole isn't known");
     }
 
     #[test]
     fn waiting_for_a_key_is_a_card_with_add_ssh_key_and_waiting_for_the_mac_a_line() {
         let mut waiting = placement(State::Waiting);
         waiting.waiting = Some(Waiting { computer: "key_mac".into(), reason: WaitReason::NoKey });
-        let said = shown(&waiting, None, false, NAMES).unwrap();
+        let said = shown(&waiting, NAMES).unwrap();
         assert!(said.card && said.tone == Tone::Working);
         assert_eq!(said.action.map(|a| a.id), Some("add_key"));
         waiting.waiting = Some(Waiting { computer: "key_mac".into(), reason: WaitReason::ComputerAway });
-        let said = shown(&waiting, None, false, NAMES).unwrap();
+        let said = shown(&waiting, NAMES).unwrap();
         assert!(!said.card && said.action.is_none());
         assert_eq!(said.words, "Waiting for This Mac: website is copied from it once it’s back");
     }
@@ -233,30 +200,30 @@ mod tests {
     fn a_failure_is_a_card_with_try_again_saying_why() {
         let mut failed = placement(State::Failed);
         failed.error = Some(Failure { code: FailCode::CloneFailed, message: "Repository not found.".into() });
-        let said = shown(&failed, None, false, NAMES).unwrap();
+        let said = shown(&failed, NAMES).unwrap();
         assert!(said.card && said.tone == Tone::Attention);
         assert_eq!(said.action.map(|a| a.id), Some("retry"));
         assert_eq!(said.words, "Couldn’t get website ready on Mini: Repository not found.");
     }
 
     #[test]
-    fn ready_offers_its_changes_until_they_were_brought_back() {
-        let ready = placement(State::Ready);
-        assert_eq!(shown(&ready, None, false, NAMES), None, "nothing to say");
-        let changes = Changes { commits: 1, files: 3 };
-        let said = shown(&ready, Some(&changes), false, NAMES).unwrap();
-        assert_eq!(said.words, "Mini changed 3 files in website");
-        assert_eq!(said.action.map(|a| (a.id, a.label)), Some(("bring_back", "Bring Changes to This Mac".to_owned())));
-        assert_eq!(shown(&ready, Some(&changes), true, NAMES), None, "brought back already");
+    fn an_older_receipt_survives_a_save_without_offering_its_branch() {
+        let mut old = serde_json::to_value(placement(State::Ready)).unwrap();
+        old["bringBack"] = serde_json::json!({"state":"done", "branch":"earlier"});
+        old["brought"] = serde_json::json!({"files":{"page":"older"}});
+        let copy: Placement = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&copy).unwrap(), old);
+        let told = copy.told(true, &[], NAMES);
+        assert!(told.get("bringBack").is_none() && told.get("brought").is_none());
+        assert!(told["shown"].is_null());
     }
 
     #[test]
-    fn keeping_local_configuration_does_not_hide_other_changes() {
+    fn ready_only_reports_files_that_need_attention() {
         let mut copy = placement(State::Ready);
+        assert_eq!(shown(&copy, NAMES), None);
         copy.behind_reason = Some("local_env".into());
-        assert!(shown(&copy, None, false, NAMES).unwrap().action.is_none());
-        let changes = Changes { files: 1, commits: 0 };
-        assert_eq!(shown(&copy, Some(&changes), false, NAMES).unwrap().action.unwrap().id, "bring_back");
+        assert!(shown(&copy, NAMES).unwrap().action.is_none());
     }
 
     #[test]
@@ -269,11 +236,8 @@ mod tests {
             ("open_files", "website wasn’t updated on Mini: another program has .env open. Close it on Mini, then try again."),
         ] {
             copy.behind_reason = Some(reason.into());
-            let said = shown(&copy, None, false, NAMES).unwrap();
+            let said = shown(&copy, NAMES).unwrap();
             assert_eq!((said.words.as_str(), said.action.map(|a| a.id)), (words, Some("retry")));
-            let changes = Changes { files: 1, commits: 0 };
-            let said = shown(&copy, Some(&changes), false, NAMES).unwrap();
-            assert!(said.words.contains(words) && said.action.unwrap().id == "bring_back");
         }
     }
 
@@ -283,11 +247,6 @@ mod tests {
         out_of_place(&mut shown, "website", "~/.kuvo-code/box/kept-files/plc_1/1", &["lib.rs".into()], NAMES);
         let kept = "lib.rs couldn’t go back in its place in website on Mini. It’s kept in ~/.kuvo-code/box/kept-files/plc_1/1.";
         assert_eq!(shown.unwrap().words, kept);
-        let mut shown = super::shown(&placement(State::Ready), Some(&Changes { commits: 0, files: 1 }), false, NAMES);
-        out_of_place(&mut shown, "website", "/there", &["a".into(), "b".into()], NAMES);
-        let said = shown.unwrap();
-        assert_eq!(said.words, "Mini changed 1 file in website. a and b couldn’t go back in their place in website on Mini. They’re kept in /there.");
-        assert_eq!(said.action.map(|action| action.id), Some("bring_back"));
     }
 
     #[test]
@@ -304,21 +263,5 @@ mod tests {
         copying.env.asked = false;
         copying.state = State::Ready;
         assert_eq!(env_shown(&copying, NAMES), None, "over");
-    }
-
-    #[test]
-    fn a_bring_back_names_its_branch_once_done() {
-        let mut bring: BringBack = serde_json::from_value(serde_json::json!({ "id": "bb_1", "state": "applying", "branch": null, "commits": 1, "files": 3, "error": null })).unwrap();
-        assert_eq!(bring_back_shown(&bring, NAMES).tone, Tone::Working);
-        bring.state = BringState::Done;
-        bring.branch = Some("from-mini/website".into());
-        let said = bring_back_shown(&bring, NAMES);
-        assert_eq!((said.tone, said.card), (Tone::Done, false));
-        assert_eq!(said.words, "Brought to This Mac: on the new branch from-mini/website");
-        bring.state = BringState::Failed;
-        bring.error = Some(BringFailure { code: BringCode::ComputerAway, message: String::new() });
-        let said = bring_back_shown(&bring, NAMES);
-        assert!(said.card);
-        assert_eq!(said.words, "Couldn’t bring the changes to This Mac: Mini isn’t answering.");
     }
 }
