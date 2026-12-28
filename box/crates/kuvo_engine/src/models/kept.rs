@@ -414,19 +414,6 @@ pub(super) fn checked_provider_sign_in(home: &Path) -> Option<bool> {
     Some(signed.iter().any(|id| known.contains_key(id)))
 }
 
-#[cfg(test)]
-#[test]
-fn an_empty_computer_and_an_unreadable_sign_in_have_different_answers() {
-    let home = tempfile::tempdir().unwrap();
-    assert_eq!(checked_provider_sign_in(home.path()), Some(false));
-    let db = database(home.path());
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-    let writer = rusqlite::Connection::open(db).unwrap();
-    assert_eq!(checked_provider_sign_in(home.path()), None);
-    writer.execute_batch("CREATE TABLE credential(id TEXT PRIMARY KEY, integration_id TEXT, active INTEGER);").unwrap();
-    assert_eq!(checked_provider_sign_in(home.path()), Some(false));
-}
-
 /// A model OpenCode offers without asking anything more of it: one that chats with tools, not
 /// retired or early, and (for OpenCode's own provider, with no sign-in) free.
 fn offerable(provider: &str, model: &Known) -> bool {
@@ -526,6 +513,18 @@ fn made(database: &Path, offered: Option<&[(String, String, String)]>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_computer_and_an_unreadable_sign_in_have_different_answers() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(checked_provider_sign_in(home.path()), Some(false));
+        let db = database(home.path());
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let writer = rusqlite::Connection::open(db).unwrap();
+        assert_eq!(checked_provider_sign_in(home.path()), None);
+        writer.execute_batch("CREATE TABLE credential(id TEXT PRIMARY KEY, integration_id TEXT, active INTEGER);").unwrap();
+        assert_eq!(checked_provider_sign_in(home.path()), Some(false));
+    }
 
     /// A database as OpenCode keeps one: its catalog, and sign-ins.
     fn opencode_database(home: &Path, signed_in: &[&str]) {

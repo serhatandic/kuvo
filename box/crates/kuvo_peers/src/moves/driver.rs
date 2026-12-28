@@ -513,9 +513,22 @@ impl Driver {
             ));
         }
         if folder.is_none() && let (Some(port), Some(peer)) = (self.agents.get(), destination) {
-            let sessions: Vec<_> = family().map(str::to_owned).collect();
-            port.sessions.check_waits(&sessions, view.advertises(&peer.key, "sign-in.waits"))
-                .await.map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+            use kuvo_engine::MoveEngineError::UnreadableQueue;
+            let sessions = family().map(str::to_owned).collect();
+            let accepts = view.advertises(&peer.key, "sign-in.waits");
+            if let Err((id, error)) = port.sessions.preflight_waits(sessions, accepts).await {
+                let side = sides.iter().find(|side| Some(&side.id) == id.as_ref());
+                let message = match (error, side) {
+                    (UnreadableQueue(_), Some(side)) => format!(
+                        "{} has a waiting message Kuvo couldn’t read. Check its queue before moving {name}.", side.name
+                    ),
+                    (UnreadableQueue(_), None) => format!(
+                        "A message waiting for {name} couldn’t be read. Check the queue before trying again."
+                    ),
+                    (other, _) => other.to_string(),
+                };
+                return Err(Refusal::new(StatusCode::CONFLICT, message));
+            }
         }
         let scope = self.ownership.scope(&root, None).map_err(|error| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
@@ -635,8 +648,18 @@ impl Driver {
             row.extra.insert("trip".into(), json!(trip));
             // All selected sessions and descendants must pass before freezing settings or pausing.
             let accepts = destination.is_some_and(|peer| view.advertises(&peer.key, "sign-in.waits"));
-            if let Err(error) = row.check_waits(agents, accepts).await {
-                let message = row.failure(error);
+            if let Err((id, error)) = agents.sessions.preflight_waits(row.sessions.clone(), accepts).await {
+                let Some(index) = row.sessions.iter().position(|session| Some(session) == id.as_ref()) else {
+                    return Err(Refusal::new(StatusCode::CONFLICT, error.to_string()));
+                };
+                let message = match error {
+                    kuvo_engine::MoveEngineError::UnreadableQueue(_) => {
+                        let title = if index == 0 { row.display_name() } else { &checks[index - 1].name };
+                        format!("{title} has a waiting message Kuvo couldn’t read. Check its queue before trying again.")
+                    }
+                    other => other.to_string(),
+                };
+                let message = row.session_failure(index, message);
                 return Err(match row.extra.get("failedSession").and_then(Value::as_str) {
                     Some(id) => session_refusal(id, message),
                     None => Refusal::new(StatusCode::CONFLICT, message),

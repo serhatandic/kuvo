@@ -48,8 +48,10 @@ pub struct Need {
 /// A mark distinguishes a replacement sign-in from one that just failed.
 /// It never goes to a client or to another computer.
 pub enum Reading {
-    /// A local account exists, but its status could not be confirmed.
+    /// The chosen account can take a prompt, but its status could not be confirmed.
     Checking(Account),
+    /// The named account is absent and even the agent's installation is unconfirmed.
+    NoSlot,
     Ready(Account, Option<String>),
     Missing(Need),
 }

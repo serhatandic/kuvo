@@ -336,7 +336,6 @@ pub(crate) async fn check(
     // Ask the selected slot again as each waiting message reaches the head.
     let refresh = saved.ordered || saved.held_for_sign_in();
     let reading = engine.sign_in_reading(&model, Some(session), refresh).await;
-    let checked = !matches!(reading, Some(Reading::Checking(_)));
     let identity = if failed_at.is_some() {
         let credential = match &reading {
             Some(Reading::Ready(_, login)) => login.as_deref(),
@@ -347,11 +346,24 @@ pub(crate) async fn check(
         None
     };
     let (need, failed) = match reading {
-        None | Some(Reading::Checking(_))
-            if failed_at.is_none() && (refresh || reading.is_some()) =>
-        {
-            // Without a fresh reading a message waits, but there's no
-            // diagnosis, sign-in action or account name to publish.
+        Some(Reading::Checking(account)) if failed_at.is_none() => {
+            // Let the selected agent try. An inconclusive probe can neither
+            // create a sign-in stop nor overturn a confirmed one.
+            let stop = prior.filter(|s| s.need.account.id == account.id);
+            if let Some(stop) = stop {
+                engine.queues.checked(session, stop.failed.as_ref().map(|_| saved.retried(&account.id).is_some()));
+            }
+            return Ok(stop.is_some());
+        }
+        None if !refresh || failed_at.is_some() => {
+            if prior.is_some() {
+                engine.queues.checked(session, None);
+            }
+            return Ok(saved.held_for_sign_in());
+        }
+        None | Some(Reading::NoSlot) => {
+            // No handler for this account, or no reader to release a saved
+            // wait. Never try a different slot.
             engine.queues.checked(session, None);
             if !saved.is_paused() {
                 engine
@@ -415,12 +427,6 @@ pub(crate) async fn check(
             };
             (need, failed)
         }
-        None => {
-            if prior.is_some() {
-                engine.queues.checked(session, None);
-            }
-            return Ok(saved.held_for_sign_in());
-        }
     };
     // A user's pause owns the queue, including a steer while signed out.
     if saved.is_paused() && !saved.held_for_sign_in() {
@@ -458,7 +464,7 @@ pub(crate) async fn check(
             return Ok(false);
         }
     }
-    engine.queues.checked(session, checked.then_some(false));
+    engine.queues.checked(session, Some(false));
     Ok(true)
 }
 
@@ -652,6 +658,7 @@ impl Engine {
             let model: ModelRef = serde_json::from_value(model.clone()).ok()?;
             return match self.sign_in_reading(&model, Some(session), false).await? {
                 Reading::Missing(_) => Some(saved.need_words(stop)),
+                Reading::Checking(_) if stop.failed.is_some() => Some(saved.need_words(stop)),
                 Reading::Ready(_, identity) if saved.refuses(self, &model, identity.as_deref()).await => {
                     Some(saved.need_words(stop))
                 }

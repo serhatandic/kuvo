@@ -1,6 +1,6 @@
 //! A failed agent probe does not invalidate a previously seen sign-in.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, io, path::Path, time::Duration};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use tokio::{sync::Mutex, time::Instant};
@@ -21,6 +21,26 @@ pub struct AccountStatus {
 pub enum CheckFailure {
     TimedOut,
     Failed(String),
+}
+
+/// A missing file is a normal signed-out state. A file the agent is
+/// rewriting, or one we can't read, says nothing about the login.
+pub(crate) fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some)
+            .map_err(|_| io::Error::other("The agent’s sign-in couldn’t be read.")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+impl From<io::Error> for CheckFailure {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::TimedOut => Self::TimedOut,
+            _ => Self::Failed(error.to_string()),
+        }
+    }
 }
 
 type Answer = Result<AccountStatus, CheckFailure>;
@@ -72,7 +92,10 @@ impl KnownAccount {
                 }
                 if state.active.is_none() {
                     state.serial += 1;
-                    state.active = Some(check().boxed().shared());
+                    // Bound the probe itself so every caller, including a
+                    // prompt waiting for the same check, gets an answer.
+                    let probe = tokio::time::timeout(Duration::from_secs(10), check());
+                    state.active = Some(probe.map(|answer| answer.unwrap_or(Err(CheckFailure::TimedOut))).boxed().shared());
                 }
                 (
                     state.generation,

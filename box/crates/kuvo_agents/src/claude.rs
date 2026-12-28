@@ -670,14 +670,7 @@ impl Agent for Claude {
     }
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         Box::pin(async {
-            let (status, replaced) =
-                self.program
-                    .probe()
-                    .await
-                    .map_err(|error| match error.kind() {
-                        io::ErrorKind::TimedOut => CheckFailure::TimedOut,
-                        _ => CheckFailure::Failed(error.to_string()),
-                    })?;
+            let (status, replaced) = self.program.probe().await?;
             if replaced {
                 self.models.invalidate().await;
             }

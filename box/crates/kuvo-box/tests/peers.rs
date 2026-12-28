@@ -5380,6 +5380,13 @@ async fn work_queue_use_is_shared() {
     }).await.expect("the Work Queue switch reaches the other computer");
 }
 
+#[cfg(feature = "agent-runtime-fixture")]
+async fn expect_unpaused(record: &Value, session: &str) {
+    let (code, queue) = request(record, "GET", &format!("kuvo/sessions/{session}/queue"), None, true).await;
+    assert_eq!(code, 200, "{session}: {queue}");
+    assert_eq!(queue["paused"], false, "The fixture prompt for {session} was held: {queue}");
+}
+
 // Real resident, queue writer and turn lifecycle; only the coding agent's CLI is
 // replaced by the shared adapter stand-in. The item is linked before its prompt.
 #[cfg(feature = "agent-runtime-fixture")]
@@ -5465,6 +5472,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         let prompt = if name == "opt_out" { "Do not use the Work Queue." } else if name == "success" { "finish" } else { "wait for interrupt" };
         let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":format!("msg_queue_{name}"),"text":prompt})), true).await;
         assert_eq!(code, 200, "{reply}");
+        expect_unpaused(&record, &session).await;
         let moves = matches!(name, "todo" | "backlog" | "waiting" | "agent_moved" | "shared" | "manual_review");
         if !matches!(name, "success" | "opt_out") {
             time::timeout(HUNG, async {
@@ -5679,6 +5687,7 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
         }
         let (code, reply) = request(&b, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_memberqueue","text":"wait for interrupt"})), true).await;
         assert_eq!(code, 200, "{reply}");
+        expect_unpaused(&b, session).await;
         loop {
             let (_, reply) = request(&a, "GET", &item, None, true).await;
             if reply["item"]["status"] == "in-progress" { break; }
@@ -6525,8 +6534,9 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
             assert!(*took < Duration::from_secs(8), "answered in {took:?}: {reply}");
         }
         // (A turn's answer is its start; its change to the item is made as it starts.)
-        for (code, reply, _) in &turns {
+        for (session, (code, reply, _)) in agents.iter().zip(&turns) {
             assert_eq!(*code, 200, "{reply}");
+            expect_unpaused(&a, session).await;
         }
         // Made, and the other computer's in the order it sent them.
         let (_, shown) = request(&a, "GET", &item(10), None, true).await;

@@ -46,6 +46,7 @@ pub(super) fn for_home(root: &Path, relay: kuvo_agents::tool_relay::ToolRelay) -
         recovered: Arc::new(tokio::sync::Mutex::new(None)),
         parked: Arc::default(),
         provider: String::new(),
+        signed_in: false,
         relay,
     }))
 }
@@ -57,12 +58,17 @@ struct Fixture {
     recovered: Arc<tokio::sync::Mutex<Option<Controller>>>,
     parked: held::Parked,
     provider: String,
+    signed_in: bool,
     relay: kuvo_agents::tool_relay::ToolRelay,
 }
 
 impl Factory for Fixture {
     fn create(&self, account: &Account, _: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
-        if account.id == "default" {
+        let mut agent = self.clone();
+        agent.provider = account.provider().to_string();
+        // The fixture supplies the agent's own login. An added account starts empty.
+        agent.signed_in = account.id == "default";
+        if agent.signed_in {
             let fixture = self.clone();
             tokio::spawn(async move {
                 if let Err(error) = fixture.wait_and_start().await {
@@ -70,8 +76,6 @@ impl Factory for Fixture {
                 }
             });
         }
-        let mut agent = self.clone();
-        agent.provider = account.provider().to_string();
         Ok(Arc::new(agent))
     }
 }
@@ -82,7 +86,25 @@ impl Agent for Fixture {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<AccountStatus, CheckFailure>> + Send + '_>,
     > {
-        Box::pin(async { Err(CheckFailure::TimedOut) })
+        Box::pin(async {
+            let signed_in = match std::env::var("KUVO_TEST_ACCOUNT_PROBE").as_deref() {
+                Ok("signed out") => false,
+                Ok("timed out") => return Err(CheckFailure::TimedOut),
+                Ok("unsupported") => return Err(CheckFailure::Failed("No status command".into())),
+                Ok("hung") => return std::future::pending().await,
+                _ => self.signed_in,
+            };
+            Ok(AccountStatus {
+                installed: true,
+                signed_in,
+                label: signed_in.then(|| "Fixture".into()),
+                identity: signed_in.then(|| self.provider.clone()),
+                label_describes_method: false,
+                message: None,
+                ended: false,
+                unchecked: false,
+            })
+        })
     }
 
     fn models(&self, _: bool) -> AdapterCall<'_, Models> {

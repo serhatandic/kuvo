@@ -16,6 +16,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Moving a session checks that the folder is still the one you chose. If a new project copy stops, the first message waits for the files before it runs.
 
 - When a project comes home in stages, each session brings only the changes since the last return. If the original disk is missing, you can use a separate folder.
+- If Kuvo can’t check an agent’s sign-in, it sends your message to the chosen agent. If the agent asks you to sign in, later messages wait for you.
+
+- Moving a conversation waits for messages already being saved. If Kuvo can’t read a waiting message, it names the conversation and asks you to check its queue.
+
 - Keeping a large Work Queue open takes less memory, especially with several windows.
 
 - Kuvo uses less memory as it brings older conversations up to date in the background.

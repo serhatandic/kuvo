@@ -201,6 +201,35 @@ for (const via of ["key", "page"]) test("another plan by " + via + " takes over 
 import { result, scriptedClaude } from "./claude.mjs";
 import { seedClaudeAuth } from "./stand-ins/claude-stand-in.mjs";
 
+// The adapters read local sign-in metadata. A partial file isn't evidence of a sign-out.
+for (const [agent, start, files] of [
+  [provider, signedIn => scriptedCodex({ signedIn: signedIn ? "chatgpt" : null }),
+    env => [path.join(env.CODEX_HOME, "auth.json")]],
+  ["claude-code", signedIn => scriptedClaude({ signedIn }),
+    env => ["", ".claude"].map(dir => path.join(env.HOME, dir, ".claude.json"))],
+]) for (const status of ["signed in", "signed out", "unreadable"]) {
+  test(`${agent} checks local sign-in before sending (${status})`, { timeout: 60000 }, async t => {
+    const box = await start(status !== "signed out");
+    t.after(() => box.close());
+    const id = "ses_probe";
+    box.seed(id);
+    if (status === "unreadable") for (const file of files(box.env)) write(file, "{");
+    await box.start();
+    await send(box, id, "Hello");
+    const line = await queue(box, id);
+    if (status === "signed out") {
+      assert.equal(line.needs?.account.id, agent, JSON.stringify(line));
+      assert.deepEqual(line.waiting.map(item => item.text), ["Hello"]);
+      assert.deepEqual(await box.rows(id), []);
+    } else {
+      assert.equal(line.paused, false, JSON.stringify(line));
+      const rows = await box.idles(id);
+      assert.equal(rows.at(-1).outcome, "succeeded", JSON.stringify(rows));
+      assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["Hello"]);
+    }
+  });
+}
+
 const refusal = [
   { type:"assistant", error:"authentication_failed", message:{ id:"auth", role:"assistant", content:[{type:"text", text:"Sign in again."}] } },
   result(["$UUID"], "error_during_execution"),
