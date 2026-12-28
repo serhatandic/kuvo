@@ -204,10 +204,18 @@ impl Store {
             files::remove_tree_synced(&pack).map_err(error)?;
         }
         files::create_private_dirs(&pack).map_err(error)?;
+        // Git writes a temporary pack in its object database, then renames
+        // it to the requested destination. Keep both on Kuvo's volume.
+        let (draft_objects, project_objects) = self.begin(git).await?;
         git.stream(
             &self.project,
             &["pack-objects", "--quiet", path_text(&pack.join("pack"))?],
-            &env,
+            &[
+                ("GIT_OBJECT_DIRECTORY", &draft_objects),
+                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", &project_objects),
+                NO_FETCH[0],
+                NO_FETCH[1],
+            ],
             names.into(),
             Stdio::null(),
         )

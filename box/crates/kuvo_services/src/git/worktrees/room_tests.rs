@@ -922,7 +922,13 @@ async fn a_full_disk_leaves_it_as_it_was() {
     std::fs::write(here.root.join("notes/noise"), noise).unwrap();
     stays(&here, "free space").await;
     std::fs::remove_file(here.root.join("notes/noise")).unwrap();
+    // The project's object database and the saved pack are on different
+    // volumes. Git must be able to publish the pack and read it back.
+    let before = whole(&here.root);
     here.away().await.unwrap();
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
     drop(here);
     drop(disk);
 }
