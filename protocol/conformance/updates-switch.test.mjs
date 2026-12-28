@@ -512,11 +512,11 @@ test("a released independent updater that returns after its main updated switche
     await until(async () => {
       if (!feedChecks) return false;
       try {
-        // A 404 means there is no release in the channel, not a failed check.
+        // Once a release is known, a missing list can't confirm it's current.
         checked = readJSON(path.join(member.home, "run/update.json")).last;
         const answer = await request(readJSON(path.join(member.home, "run/serve.json")), "GET", "kuvo/computers");
         seen = answer.json.computers?.find(row => row.name === "Main");
-        return checked?.result === "current" && checked.version === previous
+        return checked?.result === "failed" && checked.message === "The update list wasn’t found (404)."
           && seen?.reach === "connected" && seen.kuvo === version;
       } catch { return false; }
     }, () => `Feed checks: ${feedChecks}, last check: ${JSON.stringify(checked)}, main: ${JSON.stringify(seen)}\n${diagnostics()}`, 30000);

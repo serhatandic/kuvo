@@ -6328,7 +6328,7 @@ test("a Git trip refuses an oversized new file in build and keeps the session th
   assert.equal(fs.statSync(file).size, 2 ** 32 + 1);
 });
 
-for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
+for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine saved interruption", "combine undo after restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
   test("a project comes home with Undo and Put Back in a " + mode, {timeout:165000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("trip-home"),there=await computer("trip-away");
@@ -6430,10 +6430,20 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       const line=two?"Combine 2 files that changed on both computers":"Combine 1 file that changed on both computers";
       const reply={update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Done."}}};
       const steps=[{until:"finish-combine"},{combinePage:true, picture:picture||mode==="conflict"},reply];
-      const restart=mode==="combine restart", retry=mode==="combine retry", edit=mode==="conflict";
+      const undo=mode==="combine undo after restart", saved=mode==="combine saved interruption" || undo;
+      const restart=mode==="combine restart" || saved, retry=mode==="combine retry", edit=mode==="conflict";
       const empty=mode==="combine empty", link=mode==="combine link";
       let resident=source;
       const prompts=()=>here.agents.prompts().filter(text=>text.includes(words));
+      // The route starts a refresh and returns the last complete queue view.
+      const previousInput=present=>until(async()=>{
+        const queue=await request(resident,"GET","kuvo/sessions/"+id+"/queue?items=1",undefined,desktop);
+        assert.equal(queue.status,200,queue.text);
+        if(!Array.isArray(queue.json.items)) return false;
+        const turn=path.basename(path.dirname(first.result));
+        const item=queue.json.items.find(row=>row.id===turn);
+        return present ? item : !item;
+      },present?"The interrupted combine never appeared in the queue":"The old combine stayed in the queue");
       const folders=()=>{
         const prompt=prompts().at(-1);
         const paths=JSON.parse(prompt.match(/^\{.*"result":.*\}$/gm)?.at(-1)??"null");
@@ -6480,6 +6490,16 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
             assert.equal(stopped.status,200,stopped.text);
           }else{
             await from.stop();
+            if(saved){
+              // Shutdown can save the interruption after the inbox has closed.
+              // Reproduce that write order with the real outstanding input.
+              const file=path.join(here.home,"run/trips",active.id,"landing/state.json");
+              const record=readJSON(file);
+              assert.equal(record.phase,"Done");
+              assert.ok(record.result.Wait || record.result.Combining.turn===path.basename(path.dirname(first.result)));
+              record.result={Wait:"Combining stopped. Try again, or use Undo to take out the changes already here."};
+              write(file,JSON.stringify(record));
+            }
             resident=await here.start().ready();
           }
         }else{
@@ -6496,11 +6516,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         assert.match(waiting.why,/try again/i);
         assert.equal(prompts().length,1);
         if(restart){
-          const turn=path.basename(path.dirname(first.result));
-          const item=await until(async()=>{
-            const queue=await request(resident,"GET","kuvo/sessions/"+id+"/queue?items=1",undefined,desktop);
-            return queue.json?.items?.find(row=>row.id===turn);
-          },"The interrupted combine never appeared in the queue");
+          const item=await previousInput(true);
           assert.equal(item.from,"Kuvo");
           assert.equal(item.words,line);
         }
@@ -6508,11 +6524,12 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
         assert.ok(!fs.existsSync(path.join(directory,"extra")));
         if(two) assert.deepEqual(fs.readFileSync(logo),Buffer.from([0,2]));
-        if(stop||empty||link){
+        if(stop||empty||link||undo){
           if(stop) assert.match(waiting.why,/stopped/i);
           const separate=await request(resident,"POST","kuvo/landings/"+waiting.id+"/action",{action:"separateFolder"});
           assert.equal(separate.status,409,separate.text);
           assert.equal((await act(waiting,"undo")).state,"undone");
+          if(undo) await previousInput(false);
           assert.ok(!fs.existsSync(path.join(directory,"other")));
           assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
           assert.equal(prompts().length,1);
@@ -6526,7 +6543,10 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         const fresh=folders();
         assert.notEqual(fresh.result,first?.result);
         assert.equal(fs.readFileSync(path.join(fresh.here,"page"),"utf8"),edit?"another home edit":"changed at home");
-        if(restart) write(path.join(first.result,"page"),"late answer");
+        if(restart){
+          await previousInput(false);
+          write(path.join(first.result,"page"),"late answer");
+        }
         here.agents.go("retry-combine");
       }
       const result=await state("landed");
