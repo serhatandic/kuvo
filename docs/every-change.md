@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If an approval for a session on another computer expires while Kuvo is closed, the agent hears about it when Kuvo reopens.
 - The card for a bot’s new job says which text is the new job and which is the one it replaces, and a skill’s card says where its instructions start.
 
 - An early payment failure no longer cuts short a paid sandbox month. Scheduling cancellation can’t turn a failed renewal into another paid month.
