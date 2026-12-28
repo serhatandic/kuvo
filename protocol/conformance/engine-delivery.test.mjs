@@ -590,6 +590,7 @@ test("a message sent just before this computer slept goes as soon as it wakes", 
   let waiting;
   try {
     waiting = await send("msg_beforeSleep", "Sent as the lid closed");
+    // Keep the relay offline long enough for a send attempt to miss it before we time recovery.
     await new Promise(done => setTimeout(done, 2000));
   } finally {
     wake();

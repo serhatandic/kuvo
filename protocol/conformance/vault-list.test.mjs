@@ -185,6 +185,7 @@ test("a computer whose Vault database is damaged removes nothing on another, and
       const now = (await listed(other)).map(item => item.name);
       assert.deepEqual(many.filter(name => name !== last && !now.includes(name)), [], "gone from the other");
       assert.ok(await same(other, "First"), "its password");
+      // Keep checking the healthy copy through later sync attempts.
       await delay(1000);
     }
     assert.equal(values(other).length, many.length);
@@ -208,9 +209,11 @@ test("with thousands of logins and a long history, a change sends its row and no
   const carried = counted(fixture, all);
   /** What both sent for it, at most `messages` and `bytes`. */
   const within = async (what, messages, bytes, run) => {
+    // Let traffic from the previous change finish before taking the baseline.
     await new Promise(done => setTimeout(done, 6_000));
     const from = carried();
     const got = await run();
+    // Count delayed copies and acknowledgements against this change too.
     await new Promise(done => setTimeout(done, 8_000));
     const now = carried(), said = { messages: now.messages - from.messages, bytes: now.bytes - from.bytes };
     t.diagnostic(`${what}: ${JSON.stringify(said)}`);

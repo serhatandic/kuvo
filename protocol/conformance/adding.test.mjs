@@ -1268,7 +1268,7 @@ test("a computer that's alone again joins with a code, with its instructions and
   const server = createServer((request, response) => codes.handle(request, response, "127.0.0.1"));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
-  const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) });
+  const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port), KUVO_TEST_RELAY_TRAFFIC: "1" });
   const { computer, leases } = await bench(t);
   const starts = async name => {
     const box = await computer(name, undefined, configure);
@@ -1336,14 +1336,19 @@ test("a computer that's alone again joins with a code, with its instructions and
   const long = `Studio's.\n\n${"a".repeat(19_900)}`;
   await says(studio, long);
   await add(studio, "Studio's mail");
+  const locked = workshop.process;
   await joins(workshop, studio);
   await restarts();
   const whole = `${long}\n\nUse pnpm.\n\nWrite tests.`;
   for (const each of [studio, workshop]) await until(() => text(each) === whole, () => `the instructions are ${text(each)?.slice(-60)}`, 60000);
   await until(() => !("instructionsBrought" in link(workshop)), "it goes on offering its instructions", 30000);
   assert.deepEqual((await listed(studio)).map(item => item.name), ["Studio's mail"]);
-  // (By now Studio has asked it whether there was a list, and nothing else happens as it opens.)
-  await new Promise(resolve => setTimeout(resolve, 15_000));
+  // Studio has no shared list yet. While locked, Workshop can only answer the
+  // catalogue question. Its answer can go out on either side of the restart.
+  const sent = run => /^relay-frame vaultCopies /m.test(run.log());
+  await until(() => sent(studio.process) && (sent(locked) || sent(workshop.process)),
+    "Studio and the locked Workshop never exchanged Vault mail", 15_000);
+  assert.equal((await workshop.ask("GET", VAULT, undefined, from)).json.state.locked, true);
   fs.renameSync(`${lock}-away`, lock);
   await until(async () => (await workshop.ask("GET", VAULT, undefined, from)).json?.state?.locked === false, "its Vault never opened", 30000, 500);
   const all = ["Lab's shop", "Studio's mail", "Workshop's bank"];

@@ -26,6 +26,7 @@ test("an import that waits is kept once, and is still there where the computer i
   let most = 0;
   for (let n = 0; n < 30; n++) {
     most = Math.max(most, fs.readdirSync(path.join(main.computer.home, "box/vault/copy-batches-v1")).length);
+    // Sample the peak number of files across retries while the lease is unavailable.
     await new Promise(done => setTimeout(done, 1000));
   }
   assert.equal(most, 1, "files of one import");

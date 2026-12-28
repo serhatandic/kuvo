@@ -90,6 +90,7 @@ test("a repeating wake-up goes on though nobody can say whether an earlier round
   await until(() => wakesOf(here.home, session).wakes[0].due > Date.now() / 1000, "The next round wasn't saved as sent.");
   setWakes(here.home, session, {wakes: {[often(2)]: "Every day"}});
   await until(() => heard("Every day") === 2, () => `The round after never went.\n${last.log()}`, 30000);
+  // A retry could produce a third delivery after the two expected ones.
   await new Promise(resolve => setTimeout(resolve, 3000));
   assert.equal(heard("Every day"), 2);
 });
@@ -114,6 +115,7 @@ test("the version that brings the database changes and sends nothing on trial, a
   let answered = false;
   const adding = request(record, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added on trial"}, headers, 30000)
     .then(reply => { answered = true; return reply; });
+  // Leave time for the trial to send a wake or change the files before it is confirmed.
   await new Promise(resolve => setTimeout(resolve, 6000));
   assert.deepEqual([heard("Wake once"), fs.existsSync(wake), answered], [0, true, false]);
   fs.rmSync(previous);
@@ -124,6 +126,7 @@ test("the version that brings the database changes and sends nothing on trial, a
   await child.stop();
   setWakes(here.home, session, {wakes: {[now + "-Next01"]: "Due on the next trial"}});
   const later = await trial(next, old);
+  // A late scan must not send the wake before this trial is confirmed either.
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(heard("Due on the next trial"), 0);
   fs.rmSync(previous);

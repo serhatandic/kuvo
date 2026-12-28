@@ -89,6 +89,7 @@ test("two computers agree on membership and a rename travels through the relay",
   await until(() => observed(other.home)?.expires === leases.leaseFor(original.json.setup)?.expires,
     "The member must observe the main's authoritative lease.");
   const calls = leases.calls.length;
+  // A timer can still poll after both computers have the same grant.
   await new Promise(resolve => setTimeout(resolve, 3200));
   assert.equal(leases.calls.length, calls, "A settled pair must not poll the relay between lease deadlines.");
 });
@@ -162,6 +163,7 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   let resident = main.start();
   let ask = main.connect(await resident.ready());
   const setup = (await ask("GET", "kuvo/setup")).json;
+  // Check for a late lease request from the single computer.
   await new Promise(resolve => setTimeout(resolve, 2600));
   assert.equal(leases.calls.length, 0, "an idle single computer does not read or renew a relay lease");
   const app = { "x-kuvo-from": "app" };
@@ -206,6 +208,7 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   const calls = leases.calls.filter(call => call.computer === setup.you.key).length;
   const after = await add(ask, "Solo after removal");
   assert.ok(![...solo, ...newNumbers].includes(after), "a local number must not reuse a granted number");
+  // Watch for a renewal timer left behind after removing the last member.
   await new Promise(resolve => setTimeout(resolve, 2600));
   assert.equal(leases.calls.filter(call => call.computer === setup.you.key).length, calls,
     "The sole remaining main does not renew its relay lease.");

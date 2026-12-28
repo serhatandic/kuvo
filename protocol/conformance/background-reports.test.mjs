@@ -124,6 +124,7 @@ for (const [name, open] of Object.entries(agents)) {
       if (lab.begun) await waits(async () => JSON.stringify((await rows(session)).at(-1)?.content ?? "").includes(lab.begun), "Its turn never began.", 30000);
       await lab.end(task);
       await waits(() => idles(turns + 1), "Its turn never ended.", 30000);
+      // Keep the command running past idle so an early report would reach the lead.
       await new Promise(resolve => setTimeout(resolve, 6000));
       const before = (await told()).length;
       write(over, "");
@@ -135,6 +136,7 @@ for (const [name, open] of Object.entries(agents)) {
     };
     await round(TASK, 0);
     await waits(async () => (await told()).length, "Its report never came.", 45000);
+    // The first report can be followed by a late duplicate.
     await new Promise(resolve => setTimeout(resolve, 8000));
     let heard = await told();
     assert.equal(heard.length, 1, heard.join("\n---\n"));
@@ -147,9 +149,11 @@ for (const [name, open] of Object.entries(agents)) {
     assert.equal(sent.status, 200, sent.text);
     await waits(() => has(lead, BUSY), "The lead never began a turn of its own.", 30000);
     await round(NEXT, 2);
+    // Keep the lead busy while the completed command is reported.
     await new Promise(resolve => setTimeout(resolve, 12000));
     await lab.end(BUSY);
     await waits(async () => (await told()).length > 1, "Its second report never came.", 45000);
+    // Count repeats even after the lead has finished its own turn.
     await new Promise(resolve => setTimeout(resolve, 8000));
     heard = (await told()).slice(1);
     assert.equal(heard.length, 1, heard.join("\n---\n"));

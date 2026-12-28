@@ -98,8 +98,11 @@ if (args[0] === "auth") {
   }
   return;
 }
+const scriptedTurns = ${turns};
+const heard = ${JSON.stringify(path.join(root, "claude-heard.jsonl"))};
+const hear = value => { if (scriptedTurns) fs.appendFileSync(heard, JSON.stringify({ pid: process.pid, ...value }) + "\\n"); };
 if (${!!routineVerdict} && args.includes("--print") && !args.includes("stream-json")) {
-  fs.readFileSync(0);
+  hear({ atNs: String(process.hrtime.bigint()), prompt: fs.readFileSync(0, "utf8") });
   console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: ${JSON.stringify(routineVerdict)} }));
   return;
 }
@@ -120,10 +123,7 @@ const flag = name => args.find(arg => arg.startsWith(name + "="))?.slice(name.le
 const resumed = flag("--resume");
 const forked = ${nativeHistory} && args.includes("--fork-session");
 const native = forked ? require("node:crypto").randomUUID() : resumed ?? flag("--session-id");
-const scriptedTurns = ${turns};
 const scriptFile = ${JSON.stringify(path.join(root, "claude-script.json"))};
-const heard = ${JSON.stringify(path.join(root, "claude-heard.jsonl"))};
-const hear = value => { if (scriptedTurns) fs.appendFileSync(heard, JSON.stringify({ pid: process.pid, ...value }) + "\\n"); };
 // In rewind scenarios the stand-in stores native messages independent of the box's
 // portable rows, and loads precisely the CLI's requested prefix. Tool data stays native.
 const projectHistory = paths.join(credentialHome, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-"));

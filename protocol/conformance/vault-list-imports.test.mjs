@@ -84,10 +84,23 @@ test("a computer that joins with hundreds of logins brings them all, renamed onl
   fixture.leases.seed({ id: setup.id, primary: rows[0].main.key, sign: rows[0].main.sign },
     { [rows[0].main.key]: rows[0].main.sign, [rows[0].member.key]: rows[0].member.sign }, 1);
   const began = Date.now();
-  let all = await Promise.all(computers.map(computer => starts(computer)));
-  await new Promise(done => setTimeout(done, 1500));
-  all[1].process.child.kill("SIGKILL");
-  await all[1].process.exited;
+  // Lab keeps its batch before asking Studio to accept it. Block the reply
+  // until Lab is dead so a fast join cannot finish before the kill.
+  const batches = path.join(computers[1].home, "box/vault/copy-batches-v1");
+  const pending = () => fs.existsSync(batches) && fs.readdirSync(batches).some(name => !name.startsWith("."));
+  assert.ok(!pending(), "Lab still had an import from before joining");
+  const address = row => Buffer.from(row.address, "base64url");
+  const release = fixture.relay.intercept(address(rows[0].main), address(rows[0].member), pending);
+  let all;
+  try {
+    all = await Promise.all(computers.map(computer => starts(computer)));
+    await until(pending, "Lab never saved its import before asking Studio", 30_000);
+    assert.ok(all[1].process.child.kill("SIGKILL"));
+    await all[1].process.exited;
+    assert.ok(pending(), "Lab had no import to recover after the kill");
+  } finally {
+    release();
+  }
   all[1] = await starts(computers[1]);
   const wanted = [...mine, ...theirs.slice(0, 300), "Mine 007 (Lab)"];
   for (const each of all) await has(each, wanted, "not all of them", 90_000);

@@ -310,6 +310,7 @@ test("half a program from before this version, which can't even start, is offere
   write(agy, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   await restart();
   await row("antigravity");
+  // Wait past the second start check. An executable that exits on its own must stay listed.
   await new Promise(done => setTimeout(done, 4000));
   assert.notEqual((await row("antigravity")).state, "notInstalled");
   // Asked for by hand it's settled: that one is none, and its installer runs.
@@ -332,6 +333,7 @@ test("a program the system killed as it was looked at is there again when Kuvo s
     write(agy, `#!/bin/sh\n[ ! -f "${short}" ] || kill -9 $$\necho ${version}\n`, { mode: 0o700 });
     await restart();
     await until(async () => !await there(), "It was never found wanting.", 15000);
+    // A late scan must not put the killed executable back in the list.
     await new Promise(done => setTimeout(done, 700));
     assert.equal(await there(), false, "Still killed.");
     fs.rmSync(short);
@@ -354,6 +356,7 @@ test("a session finds its agent's program again that the system killed as it was
   write(codex, [first, `if (process.argv[2] === "--version" && require("node:fs").existsSync(${JSON.stringify(short)})) process.kill(process.pid, "SIGKILL");`, ...rest].join("\n"), { mode: 0o700 });
   await restart();
   await until(async () => (await row("codex-cli")).state === "notInstalled", "It was never found wanting.", 15000);
+  // Keep the simulated memory pressure through any late version check.
   await new Promise(done => setTimeout(done, 700));
   fs.rmSync(short);
   await box.prompt(id, "Hello");

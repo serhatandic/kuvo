@@ -229,6 +229,7 @@ test("a message for after the turn, and another agent's, leave the card waiting"
   await until(() => it.had("The build is green") === 1, "The letter never reached Codex");
   let over = false;
   it.asked.then(() => { over = true; });
+  // A late callback from the letter must leave the original call open.
   await new Promise(done => setTimeout(done, 1500));
   assert.equal(over, false, "The call ended though the person said nothing to it");
   assert.equal((await asksOf(it.fixture, "vault"))[0].posted ?? false, false);
@@ -255,13 +256,14 @@ async function moving(t, from, to, words = "") {
   let moves = false, moved = false;
   const url = await page(t, req => {
     if (req.url === "/moves") return String(moves);
-    if (req.url === "/inside") { moved = true; return "<title>Inside</title>"; }
+    // A request for /inside can arrive while Chrome still shows the previous origin.
+    if (req.url === "/inside") return `<title>Inside</title><script>addEventListener("load", () => fetch("/loaded"))</script>`;
+    if (req.url === "/loaded") { moved = req.headers.host.split(":")[0] === to; return "ok"; }
     return `<title>Check</title>${words}<script>setInterval(async () => { if (await (await fetch("/moves")).text() === "true") location = "http://${to}:" + location.port + "/inside"; }, 100)</script>`;
   });
   return { url: url.replace("127.0.0.1", from), go: async () => {
     moves = true;
     await until(() => moved, "The page never went on");
-    await new Promise(done => setTimeout(done, 500));
   } };
 }
 const noChrome = !chrome && "Set KUVO_CONFORMANCE_CHROME_BUILD to a Chrome for Testing build.";
@@ -309,6 +311,7 @@ test("a late answer to a Vault request leaves an open browser card alone", { tim
   const reply = await call(it.fixture, "POST", `asks/${ask.id}`, { answer: "reject" });
   assert.equal(reply.status, 200, reply.text);
   await until(() => it.had("[The user answered]") === 1, "The answer never reached Codex", 20000);
+  // Catch a late dismissal of the unrelated browser card after the Vault answer arrives.
   await new Promise(done => setTimeout(done, 1500));
   assert.equal(over, false, "The answer to the Vault took the browser's card away");
   assert.deepEqual((await asksOf(it.fixture, "permission")).map(each => each.id), [card.id]);

@@ -245,6 +245,7 @@ describe("ask notifications", () => {
     await until(async () => (await notices("question")).includes(owned), "It never reached the bell.", 20000);
     assert.deepEqual((await cards(h.bot.session)).map(each => each.shown.in?.session).sort(), [owned, command].sort());
     await until(async () => (await counts()).dock === 4, "It never reached the Dock.", 20000);
+    // A second notification can follow the first Dock update.
     await new Promise(resolve => setTimeout(resolve, 3000));
     assert.deepEqual((await notices("question")).filter(id => id === owned), [owned]);
     assert.deepEqual((await notices("permission")).filter(id => id === command), [command]);
@@ -261,6 +262,7 @@ describe("ask notifications", () => {
     const late = await h.start("Pick a shape", question("shape"));
     await until(() => h.wakes(late).some(line => line.startsWith("[Session asks]")), "The bot never heard it.", 30000);
     h.claude.go("thought-over");
+    // Finishing the previous turn must not pass the question to the person while the bot reads it.
     await new Promise(resolve => setTimeout(resolve, 5000));
     assert.ok(!(await needsYou()).includes(late), "It's still the bot's");
     assert.equal((await cards(late)).length, 1);
@@ -281,6 +283,7 @@ describe("ask notifications", () => {
     h.claude.go("font-was-read");
     await until(async () => (await needsYou()).includes(left), "It never became the user's.", 30000);
     await until(async () => (await notices("question")).includes(left), "It never reached the bell.", 20000);
+    // Keep watching for a duplicate notification after the bot has let go.
     await new Promise(resolve => setTimeout(resolve, 3000));
     assert.deepEqual((await notices("question")).filter(id => id === left), [left]);
     assert.equal((await cards(left)).length, 1);
@@ -535,6 +538,7 @@ describe("a bot and the sessions it starts", () => {
     assert.equal((await tool("send_message", { to: session, text: "Now lint it" })).isError, false);
     await until(() => finished().length >= 2, () => `Its second request was never answered.\n${told()}`, 20000, 100);
     assert.match(finished()[1], /:\nLint is clean\.$/);
+    // A retry must not turn this second report into a third.
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(wakes(session).length, 2, told());
   });
@@ -615,6 +619,7 @@ describe("a bot and the sessions it starts", () => {
     assert.equal(made.isError, false, made.text);
     claude.go("ci-scheduled");
     await claude.idles(session, 1);
+    // Leave time for a premature report while the scheduled wake is still pending.
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.deepEqual(wakes(session), [], `told while its wake-up was due: ${told()}`);
     // Its wake-up comes (Wake Up Now): its turn is the request's, and its finish.
@@ -625,6 +630,7 @@ describe("a bot and the sessions it starts", () => {
     assert.equal((await ask("POST", `${route}/now`, { wake: listed[0].id })).status, 200);
     const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), () => `Its finish never came after its wake-up.\n${told()}`, 20000, 100);
     assert.ok(done.endsWith(`:\nCI runs; I'll look at it in an hour.\n\n${report}`), done);
+    // A late wake must not repeat the combined report.
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(wakes(session).length, 1, told());
 
@@ -651,6 +657,7 @@ describe("a bot and the sessions it starts", () => {
     await until(() => savedTold(claude.home)?.waiting?.[session], "Its finish was never held.", 20000, 100);
     await claude.stop();
     h.listener = listener = await claude.start();
+    // Recovery must not deliver a held report, even after the first idle.
     await new Promise(resolve => setTimeout(resolve, 8000));
     assert.deepEqual(finished(), [], `told after the restart while still held: ${told()}`);
     claude.script("deploy-wake-up", [say(report), result(["$UUID"])]);
@@ -663,10 +670,12 @@ describe("a bot and the sessions it starts", () => {
       () => `Wake Up Now never went: ${sent?.status} ${sent?.text}`, 20000, 250);
     const done = await until(() => finished()[0], () => `Its held finish never came after the restart.\n${told()}`, 30000, 100);
     assert.ok(done.endsWith(`:\nDeploying; I'll check it in an hour.\n\n${report}`), done);
+    // An extra delivery could follow the first report.
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(finished().length, 1, told());
     await claude.stop();
     h.listener = listener = await claude.start();
+    // Catch a duplicate if recovery replays the report delivered before restart.
     await new Promise(resolve => setTimeout(resolve, 8000));
     assert.equal(finished().length, 1, `told again after another restart: ${told()}`);
   });
@@ -1094,6 +1103,7 @@ describe("a session's report, and what it left running", () => {
     assert.ok(finished(session)[0].endsWith(":\nBuilding across the restart.\n\nBuilt across the restart."), told(session));
     await claude.stop();
     h.listener = await claude.start();
+    // Watch through restart for a second completion report.
     await new Promise(resolve => setTimeout(resolve, 18000));
     assert.equal(finished(session).length, 1, told(session));
   });
@@ -1190,6 +1200,7 @@ describe("a bot whose session's ask is answered late", () => {
     assert.equal((await ask("POST", `kuvo/work/asks/${card.id}`, { answer: "deny" })).status, 200);
     const again = await until(() => finished()[1], () => `The turn its late answer began was never told.\n${told()}\n${h.claude.log().split("\n").slice(-20).join("\n")}`, 20000, 100);
     assert.ok(again.endsWith(`:\n${report}`), again);
+    // A repeat of either report can arrive after both have been read.
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(finished().length, 2, told());
   });
@@ -1215,6 +1226,7 @@ describe("a bot that asks before it makes a project", () => {
   };
   /** The tool's answer, which must come without the user's. */
   const asked = async args => {
+    // Measure whether the tool returns while the question remains open.
     const answered = await Promise.race([tool("make_project", args), new Promise(resolve => setTimeout(resolve, 10000, "held"))]);
     assert.notEqual(answered, "held", "the tool held the bot's turn while the question waited");
     assert.equal(answered.isError, false, answered.text);
@@ -1788,8 +1800,16 @@ describe("idle lead gathering across a restart", () => {
     const line = await h.waiting(items => items.filter(i => i.metadata.kuvo.wake).length === 4);
     const ids = line.map(i => i.id).sort();
     await h.claude.crash();
+    // On restart the resident arms a monotonic timer for the time left on the first wake.
+    // The wall clock can move back before the turn is written. Time the request for the
+    // verdict that lets this batch start, on the same monotonic clock in both processes.
+    const first = Math.min(...line.map(i => i.metadata.kuvo.routineAt));
+    const due = process.hrtime.bigint() + BigInt(first - Date.now()) * 1_000_000n;
     h.listener = await h.claude.start();
     await h.ended(2);
+    const check = h.claude.heard().find(m => m.atNs && line.every(i => m.prompt.includes(i.text)));
+    assert.ok(check, "The four wakes never reached the routine check together");
+    assert.ok(BigInt(check.atNs) >= due, "The batch started before the first wake was due");
     await h.claude.stop();
     h.listener = await h.claude.start();
     await h.claude.prompt(h.bot.session, "Continue", { id: "msg_continueLead" });
@@ -1797,7 +1817,7 @@ describe("idle lead gathering across a restart", () => {
     assert.equal(turns.length, 3);
     assert.equal(turns[2].id, "msg_continueLead");
     const batch = turns[1];
-    assert.ok(batch.time.created >= Math.min(...line.map(i => i.metadata.kuvo.routineAt)));
+    assert.ok(Number.isSafeInteger(batch.time.created) && batch.time.created > 0);
     assert.equal(batch.metadata.kuvo.routineApproved, true);
     assert.deepEqual([batch.id, ...batch.metadata.kuvo.routineAliases].sort(), ids);
     assert.deepEqual(h.pending(), []);

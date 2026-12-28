@@ -18,6 +18,7 @@ const own = t => bench(t, { agents: true, relay: data => realRelay({ data }) });
 test("a computer alone says nothing to the relay", { timeout: 180000, skip }, async t => {
   const { computer, relay } = await own(t);
   const box = await computer("Studio"), record = await box.start().ready();
+  // Count late connection attempts both after startup and after the app starts listening.
   await delay(30000);
   // With the app open on it too.
   const line = await openLine(record, "?watch=" + Buffer.from(JSON.stringify({ sessions: "kuvo/setup/sessions/list/events", computers: "kuvo/computers/events", limits: "kuvo/agents/api/kuvo/limits/events" })).toString("base64url"), "kuvo/line", app, 120000);
@@ -73,6 +74,7 @@ test("two computers stay within what they may say at rest and while one follows 
   let heard = "";
   (async () => { try { for await (const event of line.frames()) heard += JSON.stringify(event); } catch { /* closed */ } })();
   await until(() => heard.includes("server.connected"), "the conversation was never followed", 20000);
+  // Let the initial snapshots finish before measuring the cost of keeping the follow open.
   await delay(5000);
   await within("a quiet conversation followed", 60, { messages: 18, requests: 1, bytes: 9_000 });
 
