@@ -1282,30 +1282,45 @@ fn a_child_starts_with_the_default_broken_pipe_signal() {
     child.wait().unwrap();
 }
 
-/// A shell kept running with `args` after its script, so its argument list is exactly known.
 #[cfg(unix)]
-fn waiting_shell(args: &[&str]) -> std::process::Child {
-    std::process::Command::new("/bin/sh")
-        .args(["-c", "read -r line", "sh"])
+const WAIT_FOR_INPUT: &str = "printf R; read -r line";
+
+/// The shell itself must have started before asking the kernel for its arguments.
+/// Keep its input open so it stays in that program until the test is done.
+#[cfg(unix)]
+fn waiting_shell(arg0: &str, args: &[&str]) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sh")
+        .arg0(arg0)
+        .args(["-c", WAIT_FOR_INPUT])
         .args(args)
-        .stdin(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .env_clear()
+        .env("TEST", "not an argument")
         .spawn()
-        .unwrap()
+        .unwrap();
+    let mut ready = [0];
+    child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"R");
+    child
 }
 
 #[cfg(unix)]
 #[test]
 fn a_process_is_known_by_its_arguments_not_by_text_that_looks_like_them() {
-    let mut real = waiting_shell(&["/k/bin/kuvo-link.js", "update"]);
+    let mut real = waiting_shell("/bin/sh", &["sh", "/k/bin/kuvo-link.js", "update"]);
     // As `ps` prints it, this one says "kuvo-link.js update" too, and "kuvo-link" inside a word.
-    let mut alike = waiting_shell(&["echo /k/bin/kuvo-link.js update", "kuvo-linker"]);
+    let mut alike = waiting_shell("/bin/sh", &["sh", "echo /k/bin/kuvo-link.js update", "kuvo-linker"]);
     let line = ProcessIdentity::read(alike.id()).unwrap().unwrap().command_line().unwrap().unwrap();
     assert_eq!(
         line.args(),
         [
             "/bin/sh",
             "-c",
-            "read -r line",
+            WAIT_FOR_INPUT,
             "sh",
             "echo /k/bin/kuvo-link.js update",
             "kuvo-linker"
@@ -1342,17 +1357,7 @@ fn a_process_whose_identity_cant_be_confirmed_is_not_taken_for_gone() {
 #[cfg(unix)]
 #[test]
 fn the_programs_empty_first_argument_does_not_shift_the_rest_of_its_arguments() {
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("/bin/sh")
-        .arg0("")
-        .args(["-c", "read -r line", "", "keep"])
-        .stdin(Stdio::piped())
-        .env_clear()
-        .env("TEST", "not an argument")
-        .spawn()
-        .unwrap();
+    let mut child = waiting_shell("", &["", "keep"]);
     let line = ProcessIdentity::read(child.id())
         .unwrap()
         .unwrap()
@@ -1361,6 +1366,6 @@ fn the_programs_empty_first_argument_does_not_shift_the_rest_of_its_arguments() 
     child.wait().unwrap();
     assert_eq!(
         line.unwrap().unwrap().args(),
-        ["", "-c", "read -r line", "", "keep"]
+        ["", "-c", WAIT_FOR_INPUT, "", "keep"]
     );
 }

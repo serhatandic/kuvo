@@ -1042,7 +1042,7 @@ async fn late_task_end_scenario(root: PathBuf) {
     if stop {
         assert!(runs.interrupt(SESSION.into()).await.unwrap());
     } else {
-        fs::write(root.join("finish-late-native"), "done").unwrap();
+        kuvo_store::files::write_atomic(&root.join("finish-late-native"), b"done").unwrap();
     }
     assert_eq!(ended(&mut events).await, stop);
     assert!(
@@ -1072,10 +1072,16 @@ async fn late_task_end_scenario(root: PathBuf) {
     let journal = root
         .join("run/agents/hold")
         .join(format!("{}.journal", before.id));
+    let mut files = kuvo_os::watch::FileSet::new(Default::default());
+    files.set_files(vec![journal.clone()]);
+    // A journal entry is written in two parts, the frame and its newline.
+    // Don't race adoption against the frame being appended.
     while !fs::read_to_string(&journal)
-        .is_ok_and(|text| text.contains("late fixture task completed"))
+        .unwrap()
+        .split_inclusive('\n')
+        .any(|line| line.ends_with('\n') && line.contains("late fixture task completed"))
     {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        files.changed().await;
     }
     let (runtime, agents, runs) = open_resident(&root).await;
     let store = runtime.sessions();
@@ -1083,17 +1089,19 @@ async fn late_task_end_scenario(root: PathBuf) {
     let after = holder(&runtime).await;
     assert_eq!((before.pid, before.child), (after.pid, after.child));
     assert_ne!(before.generation, after.generation);
+    files.set_files(vec![journal.with_extension("json")]);
     while holder(&runtime)
         .await
         .meta
         .get("claudeTasks")
         .is_some_and(|tasks| tasks["live"].as_array().is_some_and(|ids| !ids.is_empty()))
     {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        files.changed().await;
     }
     // A second continuation would hold the work until its own turn ended.
+    let mut work = store.background().changes();
     while store.background().work(false).contains_key(SESSION) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        work.changed().await.unwrap();
     }
     while let Ok(event) = events.try_recv() {
         assert!(
@@ -1141,6 +1149,7 @@ async fn native_after_merge_scenario(root: PathBuf) {
         inbox::{Delivery, InboxEvent, Input},
         session_store::MessageOrder,
     };
+    const FIRST: &str = "wait for a check that joins a message";
     const QUESTION: &str = "ordinary question after the check";
     let (runtime, agents, runs) = resident_fixture(&root).await;
     let store = runtime.sessions();
@@ -1178,7 +1187,7 @@ async fn native_after_merge_scenario(root: PathBuf) {
         .await
         .unwrap();
     };
-    ask("msg_merge00000001", "wait for a check that joins a message").await;
+    ask("msg_merge00000001", FIRST).await;
     ended(&mut events, &mut seen).await;
     fs::write(root.join("end-check"), "go").unwrap();
     // The verdict and the deferred notice each have a gathering window. Advance
@@ -1242,17 +1251,22 @@ async fn native_after_merge_scenario(root: PathBuf) {
         "Claude Code's own turn was interrupted"
     );
     // What Claude Code was sent, each once: the first message, and the one with the notice.
-    let sent: Vec<_> = fs::read_dir(root.join(".claude/projects/fixture-project"))
-        .unwrap()
-        .flat_map(|file| {
-            fs::read_to_string(file.unwrap().path())
-                .unwrap()
-                .lines()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut sent = Vec::new();
+    for file in fs::read_dir(root.join(".claude/projects/fixture-project")).unwrap() {
+        for line in fs::read_to_string(file.unwrap().path()).unwrap().lines() {
+            sent.push(serde_json::from_str::<Value>(line).unwrap());
+        }
+    }
     assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().all(|row| row["uuid"].is_string()), "{sent:?}");
+    assert_ne!(sent[0]["uuid"], sent[1]["uuid"], "{sent:?}");
+    assert!(sent.iter().any(|row| row["text"] == FIRST), "{sent:?}");
+    assert!(
+        sent.iter().any(|row| row["text"].as_str().is_some_and(|text| {
+            text.starts_with(QUESTION) && text.contains("the joined check passed")
+        })),
+        "{sent:?}"
+    );
 
     let rows = store
         .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
@@ -2399,13 +2413,19 @@ fn claude_wire_fixture() {
         fs::create_dir_all(&folder).unwrap();
         folder.join(format!("{native}.jsonl"))
     };
-    let took = |uuid: &Value| {
+    let took = |input: &Value| {
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&transcript)
             .unwrap();
-        writeln!(file, "{}", json!({"type":"user","uuid":uuid})).unwrap();
+        // Keep the thread and the words alongside the ID. A stray send,
+        // including one to another thread, must be identifiable on failure.
+        let row = json!({
+            "type": "user", "uuid": input["uuid"], "sessionId": native,
+            "pid": std::process::id(), "text": input["message"]["content"][0]["text"],
+        });
+        writeln!(file, "{row}").unwrap();
     };
     let ask = json!({
         "type":"control_request","request_id":"approval","request":{
@@ -2455,9 +2475,9 @@ fn claude_wire_fixture() {
                     .unwrap();
                 }
                 if late_task && message["request"]["subtype"] == "interrupt" {
-                    fs::write(
-                        PathBuf::from(env::var_os("HOME").unwrap()).join("finish-late-native"),
-                        "stopped",
+                    kuvo_store::files::write_atomic(
+                        &PathBuf::from(env::var_os("HOME").unwrap()).join("finish-late-native"),
+                        b"stopped",
                     )
                     .unwrap();
                 }
@@ -2472,7 +2492,7 @@ fn claude_wire_fixture() {
             Some("user") if message["priority"] == "next" => {
                 if let Some(first) = quiet.take() {
                     result(vec![first]);
-                    took(&message["uuid"]);
+                    took(&message);
                     emit(json!({"type":"assistant","message":{"id":"tests","model":"haiku","content":[
                         {"type":"tool_use","id":"long-call","name":"Bash","input":{"command":"make test"}}]}}));
                     let uuid = message["uuid"].clone();
@@ -2486,27 +2506,27 @@ fn claude_wire_fixture() {
                 } else if let Some(first) = slow.as_ref() {
                     if let Some(steered) = steered.take() {
                         took(&steered);
-                        took(&message["uuid"]);
+                        took(&message);
                         assistant("slow-next", "Both steers answered");
-                        result(vec![steered, message["uuid"].clone()]);
+                        result(vec![steered["uuid"].clone(), message["uuid"].clone()]);
                         slow = None;
                     } else {
-                        steered = Some(message["uuid"].clone());
+                        steered = Some(message);
                         emit(json!({"type":"result","subtype":"success","is_error":false,
                             "user_message_uuids":[first], "modelUsage":{"haiku":{"contextWindow":120000}}}));
                     }
                 } else if message["message"]["content"][0]["text"] == "withdraw" {
                     emit(json!({"type":"control_cancel_request", "request_id":"approval"}));
                     open = false;
-                    took(&message["uuid"]);
+                    took(&message);
                     result(vec![message["uuid"].clone()]);
                 } else {
                     assert!(steered.is_none(), "a message reached the CLI twice");
-                    steered = Some(message["uuid"].clone());
+                    steered = Some(message);
                 }
             }
             Some("user") => {
-                took(&message["uuid"]);
+                took(&message);
                 let text = message["message"]["content"][0]["text"].as_str().unwrap();
                 match text {
                     "wait for a check that joins a message" => {
@@ -2566,34 +2586,7 @@ fn claude_wire_fixture() {
                         );
                         assistant("late-waiting", "Waiting for the task.");
                         result(vec![message["uuid"].clone()]);
-                        std::thread::spawn(|| {
-                            wait_for_file("start-late-native");
-                            emit(
-                                json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"late-task"}),
-                            );
-                            assistant("late-native", "the result is handled");
-                            wait_for_file("finish-late-native");
-                            let stopped = fs::read_to_string(
-                                PathBuf::from(env::var_os("HOME").unwrap())
-                                    .join("finish-late-native"),
-                            )
-                            .unwrap()
-                                == "stopped";
-                            if stopped {
-                                emit(
-                                    json!({"type":"result","subtype":"error_during_execution","is_error":true}),
-                                );
-                            } else {
-                                result(Vec::new());
-                            }
-                            wait_for_file("end-late-task");
-                            emit(
-                                json!({"type":"system","subtype":"task_notification","task_id":"late-task","tool_use_id":"late-call","status":"completed","summary":"late fixture task completed"}),
-                            );
-                            emit(
-                                json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
-                            );
-                        });
+                        std::thread::spawn(late_task_fixture);
                     }
                     notification if notification.contains("late fixture task completed") => {
                         fs::write(
@@ -2999,11 +2992,46 @@ fn claude_wire_fixture() {
                 let steered = steered.take().unwrap();
                 took(&steered);
                 assistant("second", "second message answered");
-                result(vec![steered]);
+                result(vec![steered["uuid"].clone()]);
             }
             _ => panic!("unexpected fixture input"),
         }
     }
+}
+
+// The controller, holder and new resident set the pace. A detached worker
+// timing out on its own would silently drop the remaining protocol frames.
+#[tokio::main(flavor = "current_thread")]
+async fn late_task_fixture() {
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let gate = async |name: &str| {
+        let path = home.join(name);
+        let mut files = kuvo_os::watch::FileSet::new(Default::default());
+        files.set_files(vec![path.clone()]);
+        loop {
+            if let Some(bytes) = kuvo_store::files::read(&path).unwrap() {
+                break String::from_utf8(bytes).unwrap();
+            }
+            files.changed().await;
+        }
+    };
+    gate("start-late-native").await;
+    emit(
+        json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"late-task"}),
+    );
+    assistant("late-native", "the result is handled");
+    match gate("finish-late-native").await.as_str() {
+        "stopped" => emit(json!({"type":"result","subtype":"error_during_execution","is_error":true})),
+        "done" => result(Vec::new()),
+        other => panic!("unexpected end of native turn: {other:?}"),
+    }
+    gate("end-late-task").await;
+    emit(
+        json!({"type":"system","subtype":"task_notification","task_id":"late-task","tool_use_id":"late-call","status":"completed","summary":"late fixture task completed"}),
+    );
+    emit(
+        json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+    );
 }
 
 fn wait_for_file(name: &str) {
