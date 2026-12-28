@@ -1986,7 +1986,8 @@ async fn a_tool_move_adds_one_stable_message_only_to_the_departing_copy() {
         source.rows.lock().unwrap().push(json!({"type":"user","text":"old","id":format!("msg_{i}")}));
     }
     let sessions: Vec<_> = std::iter::once(SESSION.to_owned()).chain((0..2000).map(|n|format!("ses_{n}"))).collect();
-    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", turn:Some("msg_turn"), then:Some("Finish the report") };
+    let turns = json!({(SESSION):"msg_turn"});
+    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", turns:Some(&turns), then:Some("Finish the report") };
     let snapshot = || super::pack_move(&engine, super::Target(&source), &sessions, Some(next));
     let sent = snapshot().await.unwrap();
     assert_eq!(sent, snapshot().await.unwrap());

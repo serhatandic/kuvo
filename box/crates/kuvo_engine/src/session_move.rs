@@ -881,7 +881,7 @@ pub struct MoveNext<'a> {
     pub movement: &'a str,
     pub at: u64,
     pub destination: &'a str,
-    pub turn: Option<&'a str>,
+    pub turns: Option<&'a Value>,
     pub then: Option<&'a str>,
 }
 

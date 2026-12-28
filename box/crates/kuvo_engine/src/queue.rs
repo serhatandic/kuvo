@@ -1800,7 +1800,7 @@ impl Queue {
     /// Only edit the snapshot. If the move fails, a cut resumes locally
     /// with its original instruction and a completed turn stays quiet.
     fn going_on(&mut self, session: &str, next: crate::MoveNext<'_>) {
-        let cut = next.turn.map(|turn| move_message_id(session, turn));
+        let cut = next.turns.and_then(|turns| turns[session].as_str()).map(|turn| move_message_id(session, turn));
         let interrupted = self.waiting.iter_mut().find(|row| Some(&row.id) == cut.as_ref());
         if interrupted.is_none() && next.then.is_none() { return; }
         let work = next.then.unwrap_or("Continue the work you were doing from where you stopped.");
@@ -1851,7 +1851,10 @@ pub(crate) async fn pack_move(
         if !state.is_paused() && !entries.is_empty() {
             return Err(MoveEngineError::WaitingQueue);
         }
-        if index == 0 && let Some(next) = next {
+        if let Some(mut next) = next {
+            // The explicit job belongs only to the root. Each side or
+            // companion still gets its own cut and destination, if any.
+            if index != 0 { next.then = None; }
             state.going_on(session, next);
         }
         if !state.is_paused() && state.waiting.is_empty() {

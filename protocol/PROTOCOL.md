@@ -1046,7 +1046,23 @@ when `ok` is true, or `why` and `note` when false. Both computers must be connec
 the transfer. If the destination is a rented computer on standby, the source wakes it
 and waits for it to answer before starting the move.
 
+For a bot, a place can also have `companions` when the source knows the sessions it started
+there and the destination advertises `moves.tools`. Its `count` includes the `stayingCount`
+that cannot go. Show `staying` rows by `title` and `why` (each has an `id`). A long list is
+bounded, so show the remaining count too. The optional `settings` rows name an `id`, `title`
+and all `files` the person may choose for that project session. Leave these unchecked.
+
+To take the sessions, send `takeSessions` equal to that place’s `companions.revision` on
+`POST kuvo/moves`. Omit it to move the bot alone. Optional `takeSettings` lists only session
+ids whose named settings were explicitly selected. A changed selection gets 409 before any
+move begins. Look again and let the person choose again. The tool accepts `take_sessions`
+as a boolean and obtains the revision itself. Its optional `user_request` quotes the whole
+current message and stays local. With an outstanding settings choice it still asks on a card.
+
 After the request the client can go away. The boxes finish one move at a time by peer mail.
+A batch uses one destination wake and checks the bot first. Each session has its own move
+and receipt. A session that cannot go stays on the source. The bot moves last with a summary
+in its conversation and in the originating receipt’s `note`.
 
 1. `check`: the destination says whether it can run the item. Nothing is held yet.
 2. The source holds the item, lets it settle (a minute at most) and packs it (1 GB at most).

@@ -277,7 +277,7 @@ impl Work {
                         receipts::Operation::of(&work.messages, &headers, &given, name)?
                             .filter(|_| !reads)
                     };
-                    let args = given["arguments"].as_object().cloned().unwrap_or_default();
+                    let mut args = given["arguments"].as_object().cloned().unwrap_or_default();
                     let session = given["session"].as_str().filter(|id| session_id(id));
                     let claimed = match &operation {
                         Some(operation) => Some(operation.claim(&work.in_hand).await?),
@@ -317,7 +317,12 @@ impl Work {
                         }
                     };
                     let active = match (name, session) {
-                        ("move_session" | "start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "watch_for_change" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
+                        ("move_session", Some(session)) if args.contains_key("user_request") => {
+                            let active = work.list.engine().active_tool_soon(session, name, &Value::Object(args.clone()), &cancel).await;
+                            if active.as_ref().is_none_or(|step| step.session != session || step.root != session) { args.remove("user_request"); }
+                            active
+                        }
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "watch_for_change" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };

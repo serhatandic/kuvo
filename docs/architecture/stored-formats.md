@@ -412,6 +412,16 @@ Reading a model's context window for display does not publish a session header. 
 recent hints can wait for a turn's outcome. An agent's own measurement wins, and a different
 conversation or model cannot inherit the hint.
 
+### Sessions taken with a bot
+
+The source stages `run/moves/<move>/companions.json` once, as a v1 additive object with
+the bot conversation id, selected items, reasons to stay and approved settings names and
+identities. It contains no settings contents. The parent move journal’s optional `selection`
+identifies the list, `cursor` and `child` name the current ordinary move, and `taken` and
+`stayed` are its partial result. A changed or unknown selection stops the batch. The source
+removes the file with the move’s staging directory. Only the short `companions` result
+goes in the bot bundle and destination journal.
+
 ### The messages' database
 
 The session's `agent.json` can keep `missedPrompts`, the IDs of messages still owed in full. The optional `promptReceipts` entries group native attempts by turn. Each names the agent, the native thread and message ID when known, the carried message IDs and a phase (`prepared`, `handed` or `proven`). They survive replacement of a native Undo checkpoint. Undo drops entries with their turns and restores only the carried messages that remain. The optional `thread` and `ifAbsent` fields in `starts` identify the native conversation and what to do if the agent has no receipt. If the original start already left the queue, each outstanding request sent with a continuation waits under its own ID. Its `starts.carrier` names the original turn. Only a receipt for that continuation's native message can settle the group. Retry is the default. A stopped request can go with the next prompt (`carry`), and an uncertain write waits for the person (`wait`). Older versions ignore the additions, so a conversation that moves to another computer takes `starts` along only where a retry is allowed. A steer's optional `steerReceipt.missed` says its agent never read it, saved before its transcript row.

@@ -861,6 +861,14 @@ adds 14 bytes for `direct` in the uncompressed manifest. The next step rides in 
 step at 640 bytes before compression, with 2,001 sessions and 3,000 older messages. Replaying
 the same move or combining it with an interrupted turn adds no second message.
 
+For a bot, the destination-specific choice is a count and a 43-character revision. The
+3,000-session case in `moves::batch` bounds it at 120 bytes with no exceptions. Names and
+reasons for those staying, and optional settings choices, each have an 8 KiB budget. Sending
+the choice back adds 61 bytes for `takeSessions` plus only the settings ids selected by the
+person, if any. The session list stays on the source. The usual moves carry each conversation
+once, and only the bot bundle includes the result (up to 8 KiB of words about sessions left
+behind plus a short count). There is no batch status poll between the participating computers.
+
 ## Watching a move between two other computers
 
 The move scenario in `moves.test.mjs` uses three residents and twenty active
