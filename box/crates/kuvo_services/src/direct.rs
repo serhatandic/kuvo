@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use kuvo_agents::permissions::{Decision, NOT_ALLOWED, Resources};
-use kuvo_engine::Engine;
-use kuvo_store::{bot_turns, message_origin, own_tools, session_rules::Approval};
+use kuvo_engine::{Engine, turn_origin};
+use kuvo_store::{bot_turns, own_tools, session_rules::Approval};
 use serde_json::Value;
 
 /// Refuse a Never, keep the card on Ask or doubt. Only the tool's reversible
@@ -43,6 +43,9 @@ pub async fn request(
     // actually joined it. If its beginning can't be established, ask.
     let Ok(rows) = source.recent(session, 64).await else { return Ok(None) };
     let Some(id) = quoted(&rows, &turn, quote) else { return Ok(None) };
+    if tool == "move_session" && !rows.iter().any(|row| row["id"] == turn && written(row).is_some()) {
+        return Ok(None);
+    }
     Ok((source.current_turn(session).await.ok().flatten().as_deref() == Some(&turn)).then(|| id.to_owned()))
 }
 
@@ -51,18 +54,20 @@ fn quoted<'a>(rows: &'a [Value], turn: &str, quote: &str) -> Option<&'a str> {
     let live = &rows[..=start];
     if live.iter().any(|row| row["type"] == "idle") { return None; }
     let row = live.iter().find(|row| row["type"] == "user")?;
-    let marks = &row["metadata"]["kuvo"];
     // Match the whole message. A substring could leave out a “don't”, or
     // match a fragment of a completely different instruction.
-    if !bot_turns::yours(row) || message_origin::persons_mark(row.get("metadata")) != Some(true)
-        || marks["steerPending"] == true || marks["withNext"] == true || marks["goesOn"] == true
-        || ["notice", "note", "questionAnswer", "proposal", "wake", "groupChatGrant", "groupChatTask", "groupResult"]
-            .iter().any(|key| !marks[*key].is_null())
-        || row["text"].as_str()?.trim() != quote
+    if written(row)? != quote { return None; }
+    row["id"].as_str().filter(|id| !id.is_empty())
+}
+
+fn written(row: &Value) -> Option<String> {
+    let marks = &row["metadata"]["kuvo"];
+    if !bot_turns::yours(row) || marks["steerPending"] == true || marks["withNext"] == true
+        || marks["goesOn"] == true || !marks["notice"].is_null() || !marks["proposal"].is_null()
     {
         return None;
     }
-    row["id"].as_str().filter(|id| !id.is_empty())
+    turn_origin::typed(row)
 }
 
 #[cfg(test)]
@@ -88,6 +93,7 @@ mod tests {
             json!({}), json!({"person":false}), json!({"person":true,"note":{}}),
             json!({"person":true,"wake":{}}), json!({"person":true,"questionAnswer":{}}),
             json!({"person":true,"steerPending":true}), json!({"person":true,"goesOn":true}),
+            json!({"person":true,"parts":{"pasted":[{"start":0,"end":ask.len()}]}}),
         ] {
             steer["metadata"]["kuvo"] = marks;
             assert_eq!(quoted(&[steer.clone(), row.clone()], "msg_1", ask), None);
