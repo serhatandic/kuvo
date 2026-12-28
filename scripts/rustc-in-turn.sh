@@ -7,18 +7,24 @@
 #
 #   KUVO_BIG_TURNS   the folder of the turns' locks
 set -eu
+# The compiler's strip (rust-objcopy) finds the toolchain's LLVM only with its lib folder named, and
+# macOS drops DYLD_ variables on the way through sh and lockf. Without it the programs keep their
+# symbols, and Cargo only warns.
+KUVO_RUSTC_LIB=$(dirname "$1")/../lib
+export KUVO_RUSTC_LIB
 case " $* " in
     *" --crate-name kuvo_protocol "* | *" --crate-name kuvo_engine "* | *" --crate-name kuvo_agents "* | \
         *" --crate-name kuvo_peers "* | *" --crate-name kuvo_setup "* | *" --crate-name kuvo_services "* | \
         *" --crate-name kuvo_work "* | *" --crate-name kuvo_box "*) ;;
-    *) exec "$@" ;;
+    *) export DYLD_LIBRARY_PATH="$KUVO_RUSTC_LIB"; exec "$@" ;;
 esac
 while :; do
     turn=1
     while [ "$turn" -le "${KUVO_BIG_CRATES:-2}" ]; do
         # (lockf answers 75 when another has the turn. rustc never does.)
         status=0
-        lockf -k -s -t 0 "${KUVO_BIG_TURNS:?}/$turn" "$@" || status=$?
+        lockf -k -s -t 0 "${KUVO_BIG_TURNS:?}/$turn" \
+            /bin/sh -c 'export DYLD_LIBRARY_PATH="$KUVO_RUSTC_LIB"; exec "$@"' sh "$@" || status=$?
         [ "$status" = 75 ] || exit "$status"
         turn=$((turn + 1))
     done
