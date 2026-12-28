@@ -1788,8 +1788,16 @@ describe("idle lead gathering across a restart", () => {
     const line = await h.waiting(items => items.filter(i => i.metadata.kuvo.wake).length === 4);
     const ids = line.map(i => i.id).sort();
     await h.claude.crash();
+    // On restart the resident arms a monotonic timer for the time left on the first wake.
+    // The wall clock can move back before the turn is written. Time the request for the
+    // verdict that lets this batch start, on the same monotonic clock in both processes.
+    const first = Math.min(...line.map(i => i.metadata.kuvo.routineAt));
+    const due = process.hrtime.bigint() + BigInt(first - Date.now()) * 1_000_000n;
     h.listener = await h.claude.start();
     await h.ended(2);
+    const check = h.claude.heard().find(m => m.atNs && line.every(i => m.prompt.includes(i.text)));
+    assert.ok(check, "The four wakes never reached the routine check together");
+    assert.ok(BigInt(check.atNs) >= due, "The batch started before the first wake was due");
     await h.claude.stop();
     h.listener = await h.claude.start();
     await h.claude.prompt(h.bot.session, "Continue", { id: "msg_continueLead" });
@@ -1797,7 +1805,7 @@ describe("idle lead gathering across a restart", () => {
     assert.equal(turns.length, 3);
     assert.equal(turns[2].id, "msg_continueLead");
     const batch = turns[1];
-    assert.ok(batch.time.created >= Math.min(...line.map(i => i.metadata.kuvo.routineAt)));
+    assert.ok(Number.isSafeInteger(batch.time.created) && batch.time.created > 0);
     assert.equal(batch.metadata.kuvo.routineApproved, true);
     assert.deepEqual([batch.id, ...batch.metadata.kuvo.routineAliases].sort(), ids);
     assert.deepEqual(h.pending(), []);
