@@ -1042,7 +1042,7 @@ async fn late_task_end_scenario(root: PathBuf) {
     if stop {
         assert!(runs.interrupt(SESSION.into()).await.unwrap());
     } else {
-        fs::write(root.join("finish-late-native"), "done").unwrap();
+        kuvo_store::files::write_atomic(&root.join("finish-late-native"), b"done").unwrap();
     }
     assert_eq!(ended(&mut events).await, stop);
     assert!(
@@ -1072,10 +1072,16 @@ async fn late_task_end_scenario(root: PathBuf) {
     let journal = root
         .join("run/agents/hold")
         .join(format!("{}.journal", before.id));
+    let mut files = kuvo_os::watch::FileSet::new(Default::default());
+    files.set_files(vec![journal.clone()]);
+    // A journal entry is written in two parts, the frame and its newline.
+    // Don't race adoption against the frame being appended.
     while !fs::read_to_string(&journal)
-        .is_ok_and(|text| text.contains("late fixture task completed"))
+        .unwrap()
+        .split_inclusive('\n')
+        .any(|line| line.ends_with('\n') && line.contains("late fixture task completed"))
     {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        files.changed().await;
     }
     let (runtime, agents, runs) = open_resident(&root).await;
     let store = runtime.sessions();
@@ -1083,17 +1089,19 @@ async fn late_task_end_scenario(root: PathBuf) {
     let after = holder(&runtime).await;
     assert_eq!((before.pid, before.child), (after.pid, after.child));
     assert_ne!(before.generation, after.generation);
+    files.set_files(vec![journal.with_extension("json")]);
     while holder(&runtime)
         .await
         .meta
         .get("claudeTasks")
         .is_some_and(|tasks| tasks["live"].as_array().is_some_and(|ids| !ids.is_empty()))
     {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        files.changed().await;
     }
     // A second continuation would hold the work until its own turn ended.
+    let mut work = store.background().changes();
     while store.background().work(false).contains_key(SESSION) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        work.changed().await.unwrap();
     }
     while let Ok(event) = events.try_recv() {
         assert!(
@@ -2467,9 +2475,9 @@ fn claude_wire_fixture() {
                     .unwrap();
                 }
                 if late_task && message["request"]["subtype"] == "interrupt" {
-                    fs::write(
-                        PathBuf::from(env::var_os("HOME").unwrap()).join("finish-late-native"),
-                        "stopped",
+                    kuvo_store::files::write_atomic(
+                        &PathBuf::from(env::var_os("HOME").unwrap()).join("finish-late-native"),
+                        b"stopped",
                     )
                     .unwrap();
                 }
@@ -2578,34 +2586,7 @@ fn claude_wire_fixture() {
                         );
                         assistant("late-waiting", "Waiting for the task.");
                         result(vec![message["uuid"].clone()]);
-                        std::thread::spawn(|| {
-                            wait_for_file("start-late-native");
-                            emit(
-                                json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"late-task"}),
-                            );
-                            assistant("late-native", "the result is handled");
-                            wait_for_file("finish-late-native");
-                            let stopped = fs::read_to_string(
-                                PathBuf::from(env::var_os("HOME").unwrap())
-                                    .join("finish-late-native"),
-                            )
-                            .unwrap()
-                                == "stopped";
-                            if stopped {
-                                emit(
-                                    json!({"type":"result","subtype":"error_during_execution","is_error":true}),
-                                );
-                            } else {
-                                result(Vec::new());
-                            }
-                            wait_for_file("end-late-task");
-                            emit(
-                                json!({"type":"system","subtype":"task_notification","task_id":"late-task","tool_use_id":"late-call","status":"completed","summary":"late fixture task completed"}),
-                            );
-                            emit(
-                                json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
-                            );
-                        });
+                        std::thread::spawn(late_task_fixture);
                     }
                     notification if notification.contains("late fixture task completed") => {
                         fs::write(
@@ -3016,6 +2997,41 @@ fn claude_wire_fixture() {
             _ => panic!("unexpected fixture input"),
         }
     }
+}
+
+// The controller, holder and new resident set the pace. A detached worker
+// timing out on its own would silently drop the remaining protocol frames.
+#[tokio::main(flavor = "current_thread")]
+async fn late_task_fixture() {
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let gate = async |name: &str| {
+        let path = home.join(name);
+        let mut files = kuvo_os::watch::FileSet::new(Default::default());
+        files.set_files(vec![path.clone()]);
+        loop {
+            if let Some(bytes) = kuvo_store::files::read(&path).unwrap() {
+                break String::from_utf8(bytes).unwrap();
+            }
+            files.changed().await;
+        }
+    };
+    gate("start-late-native").await;
+    emit(
+        json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"late-task"}),
+    );
+    assistant("late-native", "the result is handled");
+    match gate("finish-late-native").await.as_str() {
+        "stopped" => emit(json!({"type":"result","subtype":"error_during_execution","is_error":true})),
+        "done" => result(Vec::new()),
+        other => panic!("unexpected end of native turn: {other:?}"),
+    }
+    gate("end-late-task").await;
+    emit(
+        json!({"type":"system","subtype":"task_notification","task_id":"late-task","tool_use_id":"late-call","status":"completed","summary":"late fixture task completed"}),
+    );
+    emit(
+        json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+    );
 }
 
 fn wait_for_file(name: &str) {
