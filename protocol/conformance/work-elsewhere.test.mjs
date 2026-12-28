@@ -436,11 +436,13 @@ test("a lead on another computer hears its session's report here once, as the bu
     .filter(text => text.includes("[Session finished]") && text.includes("(address ses_build)"));
   const why = () => `Studio's lead heard: ${JSON.stringify(studio.agents.prompts()).slice(-1500)}\nLab:\n${runFiles(lab.home)}`;
   await until(() => keptRows(lab.home, "ses_build").at(-1)?.type === "idle", why, 60000, 250);
+  // An idle session must not be reported as finished while its build is still running.
   await new Promise(resolve => setTimeout(resolve, 8000));
   assert.deepEqual(news(), [], "told while its build ran");
   write(path.join(lab.env.HOME, "lab-built"), "");
   const final = await until(() => news()[0], why, 60000, 250);
   assert.match(withoutPersonLine(final), /:\nBuilding on Lab\.\n\nBuilt on Lab\.$/);
+  // The report of the build and the report of its turn must not arrive separately.
   await new Promise(resolve => setTimeout(resolve, 8000));
   assert.equal(news().length, 1, why());
 });
