@@ -75,6 +75,9 @@ impl Placements {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                     Err(e) => {
                         let _ = resolve(&at, Resolution::Wait(e.to_string()));
+                        if let Ok(row) = record(&at) {
+                            places.release(row.sessions);
+                        }
                         places.told.send_modify(|n| *n = n.wrapping_add(1));
                         return;
                     }
@@ -88,10 +91,11 @@ impl Placements {
                 ) {
                     let _ = resolve(&at, Resolution::Wait(why.to_string()));
                 }
-            } else if let Ok(row) = record(&at) {
-                places.release(row.sessions);
             }
             drop(lock);
+            if let Ok(row) = record(&at) {
+                places.release(row.sessions);
+            }
             places.told.send_modify(|n| *n = n.wrapping_add(1));
         });
     }
@@ -109,21 +113,28 @@ impl Placements {
             return Err(changed_home());
         }
         inputs(&base, &at)?;
-        let Some((Action::Land, report, true)) = landing.report()? else {
+        if journal(&at)?.action != Action::Land {
             return Err(stopped());
-        };
-        if report.conflicts.is_empty() {
-            return resolve(&at, Resolution::Accepted);
         }
-        let engine = self.engine.get().ok_or_else(unavailable_model)?;
-        let source = engine.agent_source().ok_or_else(unavailable_model)?;
-        let message = engine.letter_id().map_err(|_| stopped())?;
-        let turn = message.clone();
+        let engine = self.engine.get().cloned();
         let (landing, attempt) = blocking(move || {
-            let attempt = landing.attempt(&turn)?;
+            let attempt = landing.offer(|| {
+                engine
+                    .as_ref()
+                    .ok_or_else(unavailable_model)?
+                    .letter_id()
+                    .map_err(|_| stopped())
+            })?;
             Ok((landing, attempt))
         })
         .await?;
+        let Some(attempt) = attempt else {
+            return resolve(&at, Resolution::Accepted);
+        };
+        let engine = self.engine.get().ok_or_else(unavailable_model)?;
+        let source = engine.agent_source().ok_or_else(unavailable_model)?;
+        let message = attempt.turn.clone();
+        let names = attempt.names();
         let paths = &attempt.folder;
         let text = format!(
             "Combine the project files that changed on both computers. Keep work from both sides. \
@@ -134,7 +145,7 @@ impl Placements {
              combine a file, leave it out and tell the person. Leave the project and inputs untouched. \
              Kuvo will apply your results. Do not commit.",
             json!({"before":paths.join("before"),"here":paths.join("here"),"away":paths.join("away"),"result":paths.join("result")}),
-            serde_json::to_string(&report.conflicts)?
+            serde_json::to_string(&names)?
         );
         if text.len() > 128 * 1024 {
             return Err(io::Error::other(
@@ -153,7 +164,7 @@ impl Placements {
                 turn: message.clone(),
             },
         )?;
-        let count = report.conflicts.len();
+        let count = names.len();
         let noun = if count == 1 { "file" } else { "files" };
         let line = format!("Combine {count} {noun} that changed on both computers");
         let kuvo = json!({ "person": false, "note": { "from": "Kuvo", "line": line } });

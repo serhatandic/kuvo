@@ -347,21 +347,143 @@ fn combine_only_uses_named_regular_results_and_rechecks_omissions() {
 #[test]
 fn combine_never_offers_newly_private_settings_to_an_agent() {
     let t = Trip::new(true, |home| {
-        put(home, ".env", Some(b"template"));
-        git(home, &["add", "-f", ".env"]);
+        for name in [".env", ".env.local"] {
+            put(home, name, Some(b"template"));
+            git(home, &["add", "-f", name]);
+        }
         git(home, &["commit", "-qm", "template"]);
     });
-    put(&t.away, ".env", Some(b"away"));
-    put(&t.home, ".env", Some(b"mine"));
-    assert_eq!(t.land().conflicts, [".env"]);
+    for name in [".env", ".env.local"] {
+        put(&t.away, name, Some(b"away"));
+        put(&t.home, name, Some(b"mine"));
+    }
+    assert_eq!(t.land().conflicts, [".env", ".env.local"]);
+    // Intent to add names a path in the index but stages no contents.
+    git(&t.home, &["rm", "--cached", "-f", ".env.local"]);
+    git(&t.home, &["add", "-N", "-f", ".env.local"]);
+    put(&t.home, ".env.local", Some(b"private"));
     let first = t.job.attempt("msg_first").unwrap();
+    assert!(!first.folder.join("here/.env.local").exists());
+    assert_eq!(first.names(), [".env"]);
     put(&first.folder.join("result"), ".env", Some(b"both"));
     git(&t.home, &["rm", "--cached", "-f", ".env"]);
-    assert!(t.job.combined(first).is_err());
+    assert_eq!(t.job.combined(first).unwrap().left, [".env.local", ".env"]);
     put(&t.home, ".env", Some(b"local settings"));
-    assert!(t.job.attempt("msg_again").is_err());
+    assert!(t.job.offer(|| panic!("no inputs")).unwrap().is_none());
     assert!(!t.job.journal.join("combine/msg_again/here/.env").exists());
     assert_eq!(fs::read(t.home.join(".env")).unwrap(), b"local settings");
+}
+
+#[test]
+fn combine_checks_current_exclusions_before_sharing_and_publishing() {
+    let t = Trip::new(true, |home| {
+        for name in ["config.local.json", "later", "last"] {
+            put(home, name, Some(b"old"));
+        }
+    });
+    for name in ["config.local.json", "later", "last", "page"] {
+        put(&t.home, name, Some(b"here"));
+        put(&t.away, name, Some(b"away"));
+    }
+    assert_eq!(t.land().conflicts.len(), 4);
+    put(
+        &t.home,
+        ".git/info/exclude",
+        Some(b"config.local.json\npage\n"),
+    );
+    put(&t.home, "config.local.json", Some(b"private"));
+    let attempt = t.job.attempt("msg_again").unwrap();
+    assert!(!attempt.folder.join("here/config.local.json").exists());
+    // An ignore pattern does not hide a tracked file.
+    assert_eq!(fs::read(attempt.folder.join("here/page")).unwrap(), b"here");
+    for name in ["config.local.json", "later", "last", "page"] {
+        put(&attempt.folder.join("result"), name, Some(b"combined"));
+    }
+    // Even a choice to keep the home version must be rechecked on replay.
+    put(&attempt.folder.join("result"), "last", Some(b"here"));
+    put(&t.home, ".gitignore", Some(b"later\n"));
+    put(&t.home, "later", Some(b"also private"));
+    t.job.prepare_combination(attempt).unwrap();
+    put(&t.home, ".gitignore", Some(b"later\nlast\n"));
+    let report = t.job.finish().unwrap();
+    assert_eq!(report.combined, ["page"]);
+    assert_eq!(report.left.len(), 3);
+    for name in ["config.local.json", "later", "last"] {
+        assert!(report.left.iter().any(|s| s == name));
+        assert_eq!(
+            fs::read(t.job.journal.join("away").join(name)).unwrap(),
+            b"away"
+        );
+    }
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"combined");
+    assert_eq!(
+        fs::read(t.home.join("config.local.json")).unwrap(),
+        b"private"
+    );
+    assert_eq!(fs::read(t.home.join("later")).unwrap(), b"also private");
+    assert_eq!(fs::read(t.home.join("last")).unwrap(), b"here");
+}
+
+#[test]
+fn combine_rechecks_exclusions_while_preparing_the_attempt() {
+    let t = Trip::new(true, |home| put(home, "settings", Some(b"old")));
+    for name in ["page", "settings"] {
+        put(&t.home, name, Some(b"mine"));
+        put(&t.away, name, Some(b"theirs"));
+    }
+    assert_eq!(t.land().conflicts, ["page", "settings"]);
+    let attempt = t
+        .job
+        .offer(|| {
+            put(&t.home, ".gitignore", Some(b"settings\n"));
+            put(&t.home, "settings", Some(b"private"));
+            Ok("msg_first".into())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.names(), ["page"]);
+    assert!(!attempt.folder.join("here/settings").exists());
+}
+
+#[test]
+fn combine_retry_remembers_a_move_even_if_another_file_changed() {
+    let t = Trip::new(false, |home| put(home, "second", Some(b"old")));
+    for name in ["page", "second"] {
+        put(&t.home, name, Some(b"home"));
+        put(&t.away, name, Some(b"away"));
+    }
+    assert_eq!(t.land().conflicts, ["page", "second"]);
+    let first = t.job.attempt("msg_first").unwrap();
+    fs::rename(t.home.join("second"), t.home.join("moved")).unwrap();
+    put(&t.home, "page", Some(b"edited"));
+    assert!(t.job.combined(first).is_err());
+    put(&t.home, "second", Some(b"unrelated"));
+    let retry = t.job.attempt("msg_retry").unwrap();
+    assert!(!retry.folder.join("here/second").exists());
+    put(&retry.folder.join("result"), "page", Some(b"combined"));
+    assert_eq!(t.job.combined(retry).unwrap().left, ["second"]);
+    assert_eq!(fs::read(t.home.join("second")).unwrap(), b"unrelated");
+}
+
+#[test]
+fn combine_leaves_a_missing_file_and_a_replacement_directory_alone() {
+    let t = Trip::new(false, |home| put(home, "other", Some(b"old")));
+    for name in ["page", "other"] {
+        put(&t.home, name, Some(b"home"));
+        put(&t.away, name, Some(b"away"));
+    }
+    assert_eq!(t.land().conflicts.len(), 2);
+    fs::rename(t.home.join("other"), t.home.join("moved")).unwrap();
+    let attempt = t.job.attempt("msg_one").unwrap();
+    assert!(!attempt.folder.join("here/other").exists());
+    put(&attempt.folder.join("result"), "page", Some(b"both"));
+    fs::remove_file(t.home.join("page")).unwrap();
+    fs::create_dir(t.home.join("page")).unwrap();
+    let report = t.job.combined(attempt).unwrap();
+    assert_eq!(report.left, ["other", "page"]);
+    assert!(report.combined.is_empty());
+    assert!(t.home.join("page").is_dir());
+    assert_eq!(fs::read(t.home.join("moved")).unwrap(), b"home");
 }
 
 #[test]

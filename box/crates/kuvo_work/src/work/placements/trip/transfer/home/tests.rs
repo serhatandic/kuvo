@@ -305,8 +305,10 @@ async fn a_missing_agent_waits_for_retry_after_the_switch() -> io::Result<()> {
     assert_eq!(fs::read(&page)?, b"home");
     assert_eq!(fs::read(t.at.join("landing/before/page"))?, b"before");
     assert_eq!(fs::read(t.at.join("landing/away/page"))?, b"away");
-    assert!(t.places.landing_held(SESSION));
+    assert!(!t.places.landing_held(SESSION));
+    previous(t.temp.path(), &record(&t.base)?, "mov_next")?;
     assert_eq!(t.run("retry")?["state"], "combining");
+    assert!(t.places.landing_held(SESSION));
     // A reader that saw the previous turn can still be checking its lock.
     let probe = try_file_lock(&t.at.join("combine.lock"))?;
     t.places.activated(BACK);
@@ -319,6 +321,35 @@ async fn a_missing_agent_waits_for_retry_after_the_switch() -> io::Result<()> {
     let retried = shown(t.temp.path(), BACK)?;
     assert_eq!(retried["state"], "waits");
     assert_eq!(retried["why"], waiting["why"]);
+    assert!(!t.places.landing_held(SESSION));
+    fs::remove_file(&page)?;
+    t.run("retry")?;
+    t.places.activated(BACK);
+    tokio::time::timeout(Duration::from_secs(5), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let skipped = shown(t.temp.path(), BACK)?;
+    assert_eq!(skipped["state"], "landed");
+    assert_eq!(skipped["left"], json!(["page"]));
+    assert!(!page.exists());
+    Ok(())
+}
+
+#[test]
+fn a_replaced_combine_wait_keeps_the_away_copy_for_the_undo_week() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    fs::write(t.folder.join("page"), "home")?;
+    t.run("arrive")?;
+    resolve(&t.at, Resolution::Wait("Stopped.".into()))?;
+    let old = record(&t.at)?;
+    let latest = marker(t.temp.path(), &record(&t.base)?);
+    files::write_atomic(&latest, b"mov_next")?;
+    assert!(t.run("retry").is_err());
+    assert!(!t.places.expire_trip(BACK, &old, now() + 10)?);
+    assert_eq!(fs::read(t.at.join("landing/away/page"))?, b"away");
+    assert!(t.places.expire_trip(BACK, &old, now() + WEEK + 10)?);
+    assert_eq!(fs::read(latest)?, b"mov_next");
     Ok(())
 }
 #[tokio::test]

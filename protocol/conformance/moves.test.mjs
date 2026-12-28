@@ -6553,7 +6553,7 @@ test("a project approval freezes only the listed settings before the step", {tim
   assert.ok(!from.log().includes(secret)&&!to.log().includes(secret));
 });
 
-for (const mode of ["undo", "revert here", "revert away", "new session", ...(process.platform === "win32" ? [] : ["later exclusion"])]) {
+for (const mode of ["undo", "revert here", "revert away", "new session", "combine rename", "combine unavailable", ...(process.platform === "win32" ? [] : ["later exclusion"])]) {
   test("a shared visiting copy remembers its last return after "+mode, {timeout:130000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("shared-home"),there=await computer("shared-away");
@@ -6561,9 +6561,14 @@ for (const mode of ["undo", "revert here", "revert away", "new session", ...(pro
     const {main,member}=seedPeerSetup(here.home,relay.url);
     seedPeerSetup(there.home,relay.url,2);
     const id="ses_firstTrip", next="ses_secondTrip", directory=path.join(here.env.HOME,"site");
-    const page=path.join(directory,"page");
+    const combine=mode.startsWith("combine ");
+    const name=combine?"src/page":"page";
+    const page=path.join(directory,name);
     write(page,"original");
+    if(combine) write(path.join(directory,"src/added"),"existing");
     here.agents.seed(id,{directory});
+    const side="ses_waitingSide";
+    if(mode==="combine unavailable") here.agents.seed(side,{directory,metadata:{kuvo:{sideOf:id}}});
     if(mode!=="new session")here.agents.seed(next,{directory});
     const src=here.start(), dest=there.start();
     const [home,away]=await Promise.all([src.ready(),dest.ready()]);
@@ -6579,9 +6584,77 @@ for (const mode of ["undo", "revert here", "revert away", "new session", ...(pro
       there.agents.seed(next,{directory:folder});
       visitor=await there.start().ready();
     }else await openTrip(away,next,"home");
-    write(path.join(folder,"page"),"night");
-    write(path.join(folder,"added"),"new");
+    write(path.join(folder,name),"night");
+    write(path.join(folder,combine?"src/added":"added"),"new");
+    if(combine){
+      write(page,"home");
+      here.agents.script("Combine the project files",[{until:"fail-combine"},{error:{code:-32603,message:"Model unavailable"}}]);
+    }
     await tripLeg(there,visitor,id,main,true);
+    if(combine){
+      const turns=()=>here.agents.inputs().filter(text=>text.includes("Combine the project files"));
+      await until(()=>turns().length===1,"The combine never started");
+      const rename=mode==="combine rename";
+      const message={id:"msg_whenFree",text:"Continue working on something else"};
+      if(rename) fs.renameSync(path.join(directory,"src"),path.join(directory,"moved"));
+      const route="kuvo/sessions/"+(rename?id:side)+"/queue";
+      const queued=await request(home,"POST",route+"/add",message);
+      assert.equal(queued.status,200,queued.text);
+      assert.equal(queued.json.waits,true,queued.text);
+      here.agents.go("fail-combine");
+      const waiting=await until(async()=>{
+        const card=await openTrip(home,id,"landing");
+        return card.state==="waits"&&card;
+      },"No retry offered after the agent failed");
+      assert.deepEqual(waiting.actions.map(a=>a.id),["retry","undo"]);
+      const saved=path.join(here.home,"run/trips",waiting.id,"landing/away",name);
+      if(rename){
+        const action=how=>request(home,"POST","kuvo/landings/"+waiting.id+"/action",{action:how});
+        assert.equal((await action("undo")).status,409);
+        // A failed turn may have paused its own queue. Resume must work even after Undo was declined.
+        let queue;
+        const heard=()=>here.agents.inputs().some(text=>text.includes(message.text));
+        await until(async()=>{
+          queue=await request(home,"GET",route+"?items=1");
+          return queue.json?.paused||heard();
+        },()=>queue.text+" "+JSON.stringify(here.agents.inputs())+src.log());
+        if(queue.json.paused){
+          const resumed=await request(home,"POST",route+"/resume",{});
+          assert.equal(resumed.status,200,resumed.text);
+          await until(heard,"The session is still held");
+        }
+        assert.equal((await action("retry")).status,200);
+        const done=await until(async()=>{
+          const card=await openTrip(home,id,"landing");
+          return card.state!=="combining"&&card;
+        },"The rename left the return stuck");
+        assert.equal(done.state,"landed",JSON.stringify(done));
+        assert.deepEqual(done.left,[name]);
+        assert.match(done.words,/src\/page.*stayed as it was here/);
+        assert.equal(fs.readFileSync(path.join(directory,"moved/page"),"utf8"),"home");
+        assert.ok(!fs.existsSync(page));
+      }else{
+        const words="Continue without combining";
+        const sent=await request(home,"POST","kuvo/sessions/"+id+"/send",{id:"msg_afterFailedCombine",words},agentHeaders);
+        assert.equal(sent.status,200,sent.text);
+        for(const line of [message.text,words]){
+          await until(()=>here.agents.inputs().some(text=>text.includes(line)),
+            ()=>line+" never reached the agent. "+sent.text+src.log());
+        }
+        write(path.join(folder,"src/next"),"next");
+        await tripLeg(there,visitor,next,main,true);
+        const second=await openTrip(home,next,"landing");
+        assert.equal(second.state,"landed",JSON.stringify(second));
+        assert.equal(fs.readFileSync(path.join(directory,"src/next"),"utf8"),"next");
+        assert.equal(fs.readFileSync(page,"utf8"),"home");
+        const old=await request(home,"GET","kuvo/sessions/"+id+"/open?takes=1");
+        assert.equal(old.status,200,old.text);
+        assert.ok(!old.json.landing,old.text);
+      }
+      assert.equal(turns().length,1,JSON.stringify(turns()));
+      assert.equal(fs.readFileSync(saved,"utf8"),"night");
+      return;
+    }
     const first=await openTrip(home,id,"landing");
     assert.equal(first.state,"landed");
     assert.equal(fs.readFileSync(page,"utf8"),"night");

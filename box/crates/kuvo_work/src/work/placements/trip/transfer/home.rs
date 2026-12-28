@@ -55,7 +55,7 @@ struct Outcome {
     at: u64,
     state: &'static str,
     why: Option<String>,
-    can_separate: bool,
+    phase: Phase,
 }
 const WEEK: u64 = 7 * 86400;
 
@@ -137,11 +137,13 @@ fn outcome(at: &Path) -> io::Result<Outcome> {
         Resolution::Separate { ready: true, .. } => ("separate", None),
         Resolution::Separate { .. } => ("waits", Some("Finish putting the session in its new folder.".into())),
     };
-    Ok(Outcome { at: s.at, state, why, can_separate: s.phase == Phase::Prepared })
+    Ok(Outcome { at: s.at, state, why, phase: s.phase })
 }
 fn resolve(at: &Path, result: Resolution) -> io::Result<()> {
     let mut s = journal(at)?;
-    if matches!(result, Resolution::Accepted | Resolution::Released) && s.at == 0 {
+    if matches!(result, Resolution::ToCombine)
+        || matches!(result, Resolution::Accepted | Resolution::Released) && (s.at == 0 || s.action == Action::Land)
+    {
         s.at = now();
     }
     s.result = result;
@@ -313,9 +315,14 @@ fn write_guard(home: &Path, kept: &Record) -> io::Result<kuvo_store::locks::File
     kuvo_store::locks::file_lock_within(&guard_path(home, kept)?, Duration::from_secs(2))
 }
 fn pending(home: &Path, id: &str) -> io::Result<bool> {
-    let (at, _, kept, landing) = job(home, id)?;
+    let (at, base, kept, landing) = job(home, id)?;
     let s = journal(&at)?;
     if s.result.complete() || !at.join("admitted").is_file() {
+        return Ok(false);
+    }
+    // The clean checkout and its comparison point are already durable.
+    // Waiting for an optional retry must not hold this family or the next return.
+    if s.phase == Phase::Done && matches!(s.result, Resolution::Wait(_)) && returned(&base, id).is_file() {
         return Ok(false);
     }
     landing.verify(s.action, &kept.identity)?;
@@ -434,7 +441,7 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
     let counted = report.is_some();
     let report = report.unwrap_or_default();
     let current = files::read(&marker(home, &kept))?;
-    if state.state != "waits" && current.as_deref() != Some(id.as_bytes()) {
+    if (state.state != "waits" || state.phase == Phase::Done) && current.as_deref() != Some(id.as_bytes()) {
         return Err(damaged());
     }
     let name = kept.folder.file_name().and_then(|n| n.to_str()).unwrap_or("the project");
@@ -506,7 +513,7 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
         }
     }
     if state.state == "waits" {
-        let alternative = if state.can_separate {
+        let alternative = if state.phase == Phase::Prepared {
             json!({"id":"separateFolder","label":"Use a Separate Folder"})
         } else {
             json!({"id":"undo","label":"Undo"})
@@ -634,7 +641,7 @@ impl Placements {
             if matches!(state.state, "landed" | "undone") && now().saturating_sub(state.at) >= WEEK {
                 return None;
             }
-            if state.state != "waits"
+            if (state.state != "waits" || state.phase == Phase::Done)
                 && let Ok((_, _, original, _)) = job(&self.home, &id)
                 && files::read_text(&marker(&self.home, &original)).ok().flatten().as_ref() != Some(&id)
             {
