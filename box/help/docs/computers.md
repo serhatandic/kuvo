@@ -24,7 +24,7 @@ Once a computer has joined, it appears in **Settings**, and its sessions and bot
 
 ## Move work between computers
 
-Chats without a project and bots with their own folders can [move between computers](/docs/sessions/#move-a-chat-or-bot-to-another-computer) once their background work has stopped. Both computers need to be connected. If you move to a rented computer on standby, Kuvo wakes it first. For project work, start a new session in the project on the other computer.
+Chats without a project and bots with their own folders can [move between computers](/docs/sessions/#move-a-chat-or-bot-to-another-computer) once their background work has stopped. Both computers need to be connected. If you move to a rented computer on standby, Kuvo wakes it first. A session in a project can [go to another computer](/docs/sessions/#take-a-session-to-another-computer) with the project’s files, also while it works.
 
 ## Sandbox
 

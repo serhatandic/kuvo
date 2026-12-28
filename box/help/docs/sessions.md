@@ -69,9 +69,23 @@ Pick **Worktree** before the first message, and the session works in its own cop
 
 Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or sooner when the disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and all of it comes back when the session goes on. Only installed packages and build output don't. One that's in use is never touched. To see what your worktrees take, put one away yourself or choose where new ones go, open **Settings**, pick the computer, then **Storage**.
 
+## Take a session to another computer
+
+A session in a project can go on while your laptop is closed. Under the message field, pick another of your computers in **Runs on**, then click **Take Along**. It works between any two of them, also while the agent is working.
+
+- **What goes:** the conversation with its side chats, the messages that wait, and the project’s files as they are, with your uncommitted changes. Installed packages and build output stay, and the agent installs what it needs there. Settings files like `.env` go only if you tick them.
+- **Other sessions:** if more of them are working in the same folder, you can take them along too.
+- **When you can leave:** the agent finishes its current step first. Keep the computer open until Kuvo says you can close it. If the agent isn’t signed in on the other computer, you sign in before anything goes.
+
+While it’s away, the session stays where it was in the sidebar, with the computer’s name beside it. Your files at home stay as you left them. A session never comes home by itself.
+
+To bring it home, pick your own computer in **Runs on**. The changes land in your project folder, uncommitted. If you changed other lines or files meanwhile, both are kept. If you both changed the same lines, the session’s agent combines them. **Review Changes** shows what came home, and **Undo** takes it out again for a week.
+
+Both computers need Git and Kuvo 0.8.0 or newer. Projects with submodules or Git LFS can’t go yet: Kuvo says so before anything leaves.
+
 ## Move a chat or bot to another computer
 
-You can move a chat you started with **No project**, or a bot with a folder of its own. A session or bot working in a project stays there. To work on the project elsewhere, open or add the project on the other computer and [start a new session](/docs/sessions/#start-a-session) there.
+You can move a chat you started with **No project**, or a bot with a folder of its own. A bot working in a project stays there. A session in a project [takes the project’s files along](/docs/sessions/#take-a-session-to-another-computer).
 
 Both computers need to be connected for the move. If you choose a rented computer on standby, Kuvo wakes it first and waits for it to connect.
 
