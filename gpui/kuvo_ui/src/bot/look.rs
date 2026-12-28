@@ -42,6 +42,34 @@ impl Shape {
     }
 }
 
+/// What a body is made of (the box's `materials`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Material {
+    #[default]
+    Flat,
+    Plush,
+    Sticker,
+    Matrix,
+}
+
+impl Material {
+    pub const ALL: [Material; 4] = [Material::Flat, Material::Plush, Material::Sticker, Material::Matrix];
+
+    /// The material the box names: flat for none, or one this doesn't know.
+    pub fn of(name: Option<&str>) -> Material {
+        Material::ALL.into_iter().find(|material| Some(material.name()) == name).unwrap_or_default()
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Material::Flat => "flat",
+            Material::Plush => "plush",
+            Material::Sticker => "sticker",
+            Material::Matrix => "matrix",
+        }
+    }
+}
+
 /// Artwork in a 100-unit square. The tilt belongs to the contour. Gaze is
 /// positioned independently in the resulting, centred frame.
 struct Artwork {

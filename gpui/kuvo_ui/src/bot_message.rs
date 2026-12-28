@@ -50,11 +50,10 @@ impl MessageFace {
 
 impl RenderOnce for MessageFace {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let body = self.worker.body();
+        let worker = self.worker;
         let paints = move |bounds, _, window: &mut Window, cx: &mut App| {
-            if let Some((shape, color)) = &body {
-                let tone = cx.theme().colors.art.bot;
-                Face::new(Look::Rest).paint(bounds, *shape, color, &tone, window);
+            if let Some(wears) = worker.body() {
+                Face::new(Look::Rest).paint(bounds, wears, window, cx);
             }
         };
         canvas(|_, _, _| (), paints).size(scaled(px(self.size))).flex_none()

@@ -87,7 +87,11 @@ fn look(new: &Entity<NewBotPage>, cx: &mut VisualTestContext) -> Look {
 }
 
 fn json_of(look: &Look) -> Value {
-    json!({ "color": look.color, "shape": look.shape, "face": look.face })
+    let mut value = json!({ "color": look.color, "shape": look.shape, "face": look.face });
+    if let Some(material) = &look.material {
+        value["material"] = json!(material);
+    }
+    value
 }
 
 fn open_bot(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
@@ -145,12 +149,15 @@ fn a_name_a_face_and_a_model_are_yours_to_pick(cx: &mut TestAppContext) {
     click(cx, "new-color-pink");
     click(cx, "new-shape-gem");
     assert_eq!((look(&new, cx).color.as_str(), look(&new, cx).shape.as_str()), ("pink", "gem"));
+    click(cx, "new-material-matrix");
+    assert_eq!(look(&new, cx).material.as_deref(), Some("matrix"));
     press(cx, "escape");
     assert!(!shown(cx, "new-looks-card"));
     // Shuffled: another color and another shape, at once.
     let before = look(&new, cx);
     click(cx, "new-shuffle");
     let face = look(&new, cx);
+    assert_eq!(face.material, before.material, "of what it was made of");
     assert!(face.color != before.color && face.shape != before.shape);
 
     click(cx, "model-chip");

@@ -1,0 +1,13 @@
+[package]
+name = "kuvo_materials"
+description = "The materials a bot's face can be made of, drawn on the CPU into a picture: plush, sticker and matrix"
+edition.workspace = true
+version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+serde_json = "1"

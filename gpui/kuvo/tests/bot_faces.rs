@@ -260,7 +260,7 @@ struct UpClose(&'static str);
 
 impl gpui::Render for UpClose {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let look = kuvo_box::areas::Look { color: "indigo".into(), shape: "round".into(), face: "bright".into() };
+        let look = kuvo_box::areas::Look { color: "indigo".into(), shape: "round".into(), face: "bright".into(), material: None };
         kuvo::bot_face::bot_face(self.0, &look, px(120.))
     }
 }

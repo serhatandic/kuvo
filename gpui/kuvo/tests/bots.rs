@@ -501,6 +501,28 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     click(cx, "sheet-save");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release").last(), Some(&json!({ "look": { "color": "amber", "shape": "gem", "face": "calm" } })));
     assert_eq!(page.read_with(cx, |page, _| page.bot().map(|bot| bot.look.color.clone())), Some("amber".into()));
+    // What it's made of, with the rest as it was; and back to flat colour, which is said too.
+    for (material, kept) in [("plush", Some("plush")), ("flat", None)] {
+        click(cx, "bot-avatar-pencil");
+        click(cx, &format!("look-material-{material}"));
+        click(cx, "sheet-save");
+        assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release").last(), Some(&json!({ "look": { "color": "amber", "shape": "gem", "face": "calm", "material": material } })));
+        assert_eq!(page.read_with(cx, |page, _| page.bot().and_then(|bot| bot.look.material.clone())).as_deref(), kept);
+    }
+}
+
+#[gpui::test]
+fn a_box_with_no_materials_offers_none(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.forget_materials();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    bot(&workspace, cx, "bot_release");
+    click(cx, "bot-avatar-pencil");
+    assert!(shown(cx, "look-shape-gem"));
+    assert!(!shown(cx, "look-material-flat") && !shown(cx, "look-material-plush"));
+    click(cx, "look-color-amber");
+    click(cx, "sheet-save");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release").last(), Some(&json!({ "look": { "color": "amber", "shape": "pebble", "face": "calm" } })));
 }
 
 #[gpui::test]

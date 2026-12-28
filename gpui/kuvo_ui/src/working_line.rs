@@ -17,7 +17,7 @@ use gpui::{
 
 use crate::{
     Disclosure,
-    bot::{Face, Look, Nod, Shape},
+    bot::{Face, Look, Material, Nod, Shape, Wears},
     button::line_focus,
     icon::{mark_color, provider_mark},
     path::text_width,
@@ -28,16 +28,16 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum Worker {
     /// A bot, by its look: its own face.
-    Bot { shape: Shape, color: SharedString },
+    Bot { shape: Shape, color: SharedString, material: Material },
     /// A coding agent or model with no bot, by its provider: its logo, which nods too.
     Agent(SharedString),
 }
 
 impl Worker {
     /// Only a bot has a face. An agent without a known mark leaves its space empty.
-    pub(crate) fn body(&self) -> Option<(Shape, SharedString)> {
+    pub(crate) fn body(&self) -> Option<Wears<'_>> {
         match self {
-            Worker::Bot { shape, color } => Some((*shape, color.clone())),
+            Worker::Bot { shape, color, material } => Some(Wears { shape: *shape, color, material: *material }),
             Worker::Agent(_) => None,
         }
     }
@@ -377,7 +377,8 @@ impl RenderOnce for WorkingLine {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = cx.background_executor().now();
         let reduced = cx.reduce_motion();
-        let body = self.worker.body();
+        let body = self.worker.body().is_some();
+        let worker = self.worker.clone();
         let (look, words, nods) = (self.look, self.words, self.nods);
         let (after, wait) = words.after(now);
         let first = words.clone();
@@ -385,7 +386,7 @@ impl RenderOnce for WorkingLine {
         let (face, dip, came, changed, followed, moves) = line.update(cx, |line, cx| {
             line.step(now);
             line.say(look, words.clone(), nods, after.is_some(), reduced, cx);
-            (line.face.clone(), line.dip.depth(), line.came.clone(), line.changed, line.followed, line.moves(body.is_some()))
+            (line.face.clone(), line.dip.depth(), line.came.clone(), line.changed, line.followed, line.moves(body))
         });
 
         let c = &cx.theme().colors;
@@ -397,7 +398,7 @@ impl RenderOnce for WorkingLine {
         }
         let (square, drawn, gap) = match self.face {
             Some(size) => (size, size, space::S2),
-            None if body.is_some() => (scaled(px(FACE)), scaled(px(FACE)), scaled(px(FACE_GAP))),
+            None if body => (scaled(px(FACE)), scaled(px(FACE)), scaled(px(FACE_GAP))),
             None => (scaled(px(LOGO)), scaled(px(LOGO - 1.)), space::S2),
         };
         let logo = match &self.worker {
@@ -410,7 +411,7 @@ impl RenderOnce for WorkingLine {
         };
         let painted = line.clone();
         let leads = div()
-            .debug_selector(|| if body.is_some() { "working-face".into() } else { "working-agent".into() })
+            .debug_selector(|| if body { "working-face".into() } else { "working-agent".into() })
             .relative().flex_none().size(square).flex().items_center().justify_center().children(logo);
         let leads = leads.child(
             canvas(
@@ -420,9 +421,8 @@ impl RenderOnce for WorkingLine {
                     if !window.content_mask().bounds.intersects(&bounds) {
                         return;
                     }
-                    if let Some((shape, color)) = &body {
-                        let tone = cx.theme().colors.art.bot;
-                        face.paint(bounds, *shape, color, &tone, window);
+                    if let Some(wears) = worker.body() {
+                        face.paint(bounds, wears, window, cx);
                     }
                     again(&painted, moves, wait, window, cx);
                 },
@@ -543,7 +543,7 @@ mod tests {
     }
 
     fn bot() -> Worker {
-        Worker::Bot { shape: Shape::Round, color: "coral".into() }
+        Worker::Bot { shape: Shape::Round, color: "coral".into(), material: Material::Flat }
     }
 
     #[test]

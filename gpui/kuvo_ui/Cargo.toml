@@ -10,6 +10,8 @@ publish.workspace = true
 kuvo_words = { path = "../../box/crates/kuvo_words" }
 zeroize = "1"
 gpui.workspace = true
+kuvo_materials.workspace = true
+image = { version = "0.25", default-features = false }
 kurbo = "0.13"
 anyhow = "1"
 smallvec = "1"

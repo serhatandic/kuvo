@@ -179,8 +179,9 @@ pub enum ComputerRename {
 
 // MARK: Bots
 
-/// A bot's look, as the box sends it: a colour, a shape and a face, by name. One a newer box names
-/// that a client doesn't know is drawn as the client's own fallback (graphite, round), as the Mac's.
+/// A bot's look, as the box sends it: a colour, a shape, a face and what it's made of, by name. One
+/// a newer box names that a client doesn't know is drawn as the client's own fallback (graphite,
+/// round, flat).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Look {
     #[serde(default)]
@@ -189,6 +190,9 @@ pub struct Look {
     pub shape: String,
     #[serde(default)]
     pub face: String,
+    /// None: flat colour.
+    #[serde(default)]
+    pub material: Option<String>,
 }
 
 /// What a bot is doing now, as facts (`bots.now`): how many of its sessions are at work, how many

@@ -3262,6 +3262,13 @@ name = "kuvo_log"
 version = "0.1.0"
 
 [[package]]
+name = "kuvo_materials"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "kuvo_os"
 version = "0.1.0"
 dependencies = [
@@ -3301,7 +3308,9 @@ dependencies = [
  "arboard",
  "clipboard-win",
  "gpui",
+ "image",
  "kurbo",
+ "kuvo_materials",
  "kuvo_words",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",

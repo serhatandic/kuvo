@@ -43,6 +43,9 @@ HEADER
     section GPUI "(Zed, rev dc93abce)" https://github.com/zed-industries/zed/tree/main/crates/gpui \
         "The UI framework of the GPUI client in gpui/. Parts of gpui/kuvo_ui/src/text_field are adapted from its examples/input.rs. Every Rust crate the client builds on, and its license, is listed in gpui/LICENSES-DEPS.md." \
         Licenses/gpui.txt
+    section Bloub "(rev 7f6363e6)" https://github.com/meowsora/bloub \
+        "MIT. How a bot is drawn in plush, as a sticker and as a display: gpui/kuvo_materials, rewritten in Rust from its shaders." \
+        Licenses/bloub.txt
     section option-ext 0.2.0 https://github.com/soc/option-ext \
         "Linked unmodified into the GPUI client through GPUI's font loading (font-kit, dirs). Its source is at the location above and on crates.io (crates.io/crates/option-ext)." \
         Licenses/option-ext.txt

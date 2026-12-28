@@ -23,6 +23,7 @@ use kuvo_ui::{
 };
 
 use super::page::profile_face;
+use crate::bot_face::{LookPart, is_made_of};
 use crate::areas::Reading;
 use crate::composer::{Composer, ComposerEvent, First, Target};
 use crate::entries::COLUMN;
@@ -259,14 +260,15 @@ impl NewBotPage {
         let now = self.look.as_ref().map(|look| (look.color.as_str(), look.shape.as_str()));
         let Some((color, shape)) = kuvo_box::bots::another_look(&looks.colors, &looks.shapes, self.taken.as_deref().unwrap_or_default(), now, seed) else { return };
         let Some(face) = usize::try_from(seed % looks.faces.len().max(1) as u64).ok().and_then(|at| looks.faces.get(at)) else { return };
-        self.look = Some(Look { color, shape, face: face.clone() });
+        // (What it's made of stays: only its color and shape are another.)
+        let material = self.look.take().and_then(|look| look.material);
+        self.look = Some(Look { color, shape, face: face.clone(), material });
         cx.notify();
     }
 
-    pub fn pick_look(&mut self, color: Option<&str>, shape: Option<&str>, cx: &mut Context<Self>) {
+    pub fn pick_look(&mut self, part: LookPart<'_>, cx: &mut Context<Self>) {
         if let Some(look) = self.look.as_mut().filter(|_| !self.making) {
-            look.color = color.unwrap_or(&look.color).to_owned();
-            look.shape = shape.unwrap_or(&look.shape).to_owned();
+            part.put(look);
             cx.notify();
         }
     }
@@ -277,7 +279,7 @@ impl NewBotPage {
         let (all, now) = if colors { (&looks.colors, &look.color) } else { (&looks.shapes, &look.shape) };
         let at = all.iter().position(|each| each == now).unwrap_or_default() as isize;
         let Some(next) = all.get((at + by).rem_euclid(all.len().max(1) as isize) as usize).cloned() else { return };
-        if colors { self.pick_look(Some(&next), None, cx) } else { self.pick_look(None, Some(&next), cx) }
+        if colors { self.pick_look(LookPart::Color(&next), cx) } else { self.pick_look(LookPart::Shape(&next), cx) }
     }
 
     // MARK: What it's told
@@ -580,8 +582,8 @@ impl Render for NewBotPage {
     }
 }
 
-/// Its colors and its shapes (in that color), in a card under its face, which changes as they're
-/// picked. ← and → go through the colors, ↑ and ↓ the shapes.
+/// Its colors, its shapes (in that color) and its materials (on that shape), in a card under its
+/// face, which changes as they're picked. ← and → go through the colors, ↑ and ↓ the shapes.
 struct LookCard {
     page: Entity<NewBotPage>,
     focus: FocusHandle,
@@ -602,8 +604,8 @@ impl LookCard {
         cx.new(|cx| Self { focus: cx.focus_handle(), _page: cx.observe(&page, |_, _, cx| cx.notify()), page })
     }
 
-    fn pick(&self, color: Option<&str>, shape: Option<&str>, cx: &mut Context<Self>) {
-        self.page.update(cx, |page, cx| page.pick_look(color, shape, cx));
+    fn pick(&self, part: LookPart<'_>, cx: &mut Context<Self>) {
+        self.page.update(cx, |page, cx| page.pick_look(part, cx));
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -668,22 +670,30 @@ impl Render for LookCard {
                 .border_2()
                 .border_color(if on { c.text } else { gpui::transparent_black() })
                 .focus_visible(|s| s.border_color(c.accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(&picked), None, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(LookPart::Color(&picked), cx)))
                 .child(div().size(px(18.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &c.art.bot)))
         }).collect();
-        let shapes: Vec<_> = looks.shapes.iter().map(|shape| {
-            let (on, picked) = (*shape == look.shape, shape.clone());
-            choice(format!("new-shape-{shape}"), super::capitalized(shape), on)
+        let face = |id: String, named: &str, on: bool, look: Look| {
+            choice(format!("new-{id}"), super::capitalized(named), on)
                 .size(px(36.))
                 .rounded(radius::NAV)
                 .border_1()
                 .border_color(if on { c.accent } else { gpui::transparent_black() })
                 .when(!on, |d| d.hover(|s| s.bg(c.hover)))
                 .focus_visible(|s| s.border_color(c.accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(None, Some(&picked), cx)))
-                .child(profile_face(&format!("new-shape-face-{shape}"), &Look { shape: shape.clone(), ..look.clone() }, px(22.)))
+                .child(profile_face(&format!("new-face-{id}"), &look, px(22.)))
+        };
+        let shapes: Vec<_> = looks.shapes.iter().map(|shape| {
+            let picked = shape.clone();
+            face(format!("shape-{shape}"), shape, *shape == look.shape, Look { shape: shape.clone(), ..look.clone() })
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(LookPart::Shape(&picked), cx)))
+        }).collect();
+        let materials: Vec<_> = looks.materials.iter().map(|material| {
+            let picked = material.clone();
+            face(format!("material-{material}"), material, is_made_of(&look, material), Look { material: Some(material.clone()), ..look.clone() })
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(LookPart::Material(&picked), cx)))
         }).collect();
         let row = || div().flex().flex_none().items_center().justify_center().gap(space::S1_5);
-        card.child(row().children(colors)).child(row().children(shapes))
+        card.child(row().children(colors)).child(row().children(shapes)).when(!materials.is_empty(), |card| card.child(row().children(materials)))
     }
 }

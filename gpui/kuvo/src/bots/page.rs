@@ -22,6 +22,7 @@ use std::{rc::Rc, sync::Arc};
 
 use super::{Act, BotsView, Control, Item, ProfileField, Row, Sheet, Shown, Tone};
 use crate::model_picker::{Catalog, ModelPicker};
+use crate::bot_face::{LookPart, is_made_of};
 use crate::areas::bot_face;
 
 /// The widest the page's cards grow (Settings' width).
@@ -482,7 +483,7 @@ impl BotsView {
                 .tab_index(0)
                 .focus_visible(|s| s.border_color(c.accent))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_look(Some(&picked), None, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_look(LookPart::Color(&picked), cx)))
                 .tooltip({
                     let named = crate::queue::marks::color_name(color);
                     move |_, cx| kuvo_ui::menu::Tooltip::new(named.clone()).build(cx)
@@ -490,28 +491,45 @@ impl BotsView {
                 .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &tone)))
         });
         let colors: Vec<_> = colors.collect();
+        // One to pick, shown on the bot's own look.
+        let face = |part: &str, named: &str, on: bool, look: Look| {
+            let (selector, tip) = (format!("look-{part}-{named}"), SharedString::from(super::capitalized(named)));
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(gpui::Role::RadioButton)
+                .aria_label(tip.clone())
+                .aria_toggled(on.into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(52.))
+                .rounded(radius::NAV)
+                .border_1()
+                .border_color(if on { c.accent } else { c.border })
+                .bg(c.card)
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(c.accent))
+                .cursor_pointer()
+                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
+                .child(bot_face(&format!("look:{part}:{named}"), &look, px(32.)))
+        };
         let shapes: Vec<_> = looks
             .shapes
             .iter()
             .map(|shape| {
-                let on = *shape == look.shape;
-                let (selector, picked) = (format!("look-shape-{shape}"), shape.clone());
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(52.))
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(if on { c.accent } else { c.border })
-                    .bg(c.card)
-                    .tab_index(0)
-                    .focus_visible(|s| s.border_color(c.accent))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_look(None, Some(&picked), cx)))
-                    .child(bot_face(&format!("look:{shape}"), &Look { color: look.color.clone(), shape: shape.clone(), face: look.face.clone() }, px(32.)))
+                let picked = shape.clone();
+                face("shape", shape, *shape == look.shape, Look { shape: shape.clone(), ..look.clone() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_look(LookPart::Shape(&picked), cx)))
+            })
+            .collect();
+        let materials: Vec<_> = looks
+            .materials
+            .iter()
+            .map(|material| {
+                let picked = material.clone();
+                face("material", material, is_made_of(look, material), Look { material: Some(material.clone()), ..look.clone() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_look(LookPart::Material(&picked), cx)))
             })
             .collect();
         div()
@@ -523,6 +541,9 @@ impl BotsView {
             .child(div().flex().flex_wrap().gap(space::S1).children(colors))
             .child(div().pt(space::S1).child(label("Shape")))
             .child(div().flex().flex_wrap().gap(space::S2).children(shapes))
+            .when(!materials.is_empty(), |d| {
+                d.child(div().pt(space::S1).child(label("Material"))).child(div().flex().flex_wrap().gap(space::S2).children(materials))
+            })
             .into_any_element()
     }
 }
@@ -553,14 +574,14 @@ pub(super) fn model_mark(provider: &str, size: IconSize) -> Option<AnyElement> {
 }
 
 pub(super) fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
-    use kuvo_ui::bot::{Manner, Motion, Shape, State, paint_bot, seed_of};
+    use kuvo_ui::bot::{Manner, Motion, State, paint_bot, seed_of};
     let pose = Motion::settled_in(seed_of(id), &look.face, State::Idle, Manner::at(f32::from(size))).pose(f32::from(size));
-    let shape = Shape::of(&look.shape);
-    let color = look.color.clone();
+    let (key, look) = (format!("profile:{id}"), look.clone());
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            paint_bot(bounds, shape, &color, &pose, &cx.theme().colors.art.bot, window);
+            let tone = cx.theme().colors.art.bot;
+            paint_bot(&key, bounds, crate::bot_face::wears(&look), &pose, kuvo_ui::bot::Pace::STILL, None, &tone, window, cx);
         },
     )
     .size(size)

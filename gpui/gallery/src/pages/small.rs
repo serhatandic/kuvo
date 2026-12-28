@@ -4,7 +4,7 @@ use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, Paren
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
     LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
-    bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
+    bot::{Look, Manner, Material, Motion, Shape, State, Wears, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, count_badge, spinner, words_action},
     theme::{radius, space},
@@ -223,16 +223,24 @@ fn face(id: &'static str, color: &'static str, shape: &'static str, size: Pixels
 
 /// The same face in `state`: calm at a list's size, lively up close.
 fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static str, size: Pixels) -> impl IntoElement {
+    face_of(Material::Flat, state, id, color, shape, size)
+}
+
+/// The same in a material.
+fn face_of(material: Material, state: State, id: &'static str, color: &'static str, shape: &'static str, size: Pixels) -> impl IntoElement {
     let side = f32::from(size);
     let pose = Motion::settled_in(seed_of(id), "calm", state, Manner::at(side)).pose(side);
     let shape = Shape::of(shape);
-    canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
+    canvas(|_, _, _| (), move |bounds, _, window, cx| {
+        let tone = cx.theme().colors.art.bot;
+        paint_bot(id, bounds, Wears { shape, color, material }, &pose, kuvo_ui::bot::Pace::STILL, None, &tone, window, cx)
+    }).size(size)
 }
 
 /// A bot's face beside its words and the actions under them.
 fn bot_message(cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let worker = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
+    let worker = || Worker::Bot { shape: Shape::Round, color: "violet".into(), material: Material::Flat };
     let message = |group: &'static str, time: &'static str, says: &'static str, shown: bool| {
         div().group(group).relative().w(px(320.)).pl(bot_message_inset()).text_role(TextRole::Reading)
             .child(MessageFace::new(worker()).beside(group))
@@ -278,7 +286,7 @@ fn changed() -> AnyElement {
 /// The one line under a conversation while its agent works, in every state: a bot's face, or its
 /// provider's logo with the turn's steps; and the count a finished turn leaves in its place.
 fn working() -> impl IntoElement {
-    let bot = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
+    let bot = || Worker::Bot { shape: Shape::Round, color: "violet".into(), material: Material::Flat };
     let says = |verb: &'static str, object: &'static str, running| LineWords { verb: verb.into(), object: object.into(), running, ..LineWords::default() };
     let long = |words: LineWords, timed: &'static str, seconds| LineWords {
         timed: std::time::Instant::now().checked_sub(Duration::from_secs(seconds)).map(|since| Timed { words: timed.into(), since, from: Duration::from_secs(10) }),
@@ -329,6 +337,21 @@ fn avatars(cx: &App) -> impl IntoElement {
         line()
             .child(label("Faces up close", cx))
             .children(State::ALL.iter().map(|&state| face_in(state, "mira", "violet", "round", px(72.))))
+            .into_any_element(),
+        line()
+            .child(label("Plush", cx))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Plush, state, "mira", "violet", "round", px(72.))))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Plush, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
+            .into_any_element(),
+        line()
+            .child(label("Sticker", cx))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Sticker, state, "mira", "violet", "round", px(72.))))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Sticker, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
+            .into_any_element(),
+        line()
+            .child(label("Matrix", cx))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Matrix, state, "mira", "violet", "round", px(72.))))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Matrix, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
             .into_any_element(),
         line()
             .child(label("Frames", cx))

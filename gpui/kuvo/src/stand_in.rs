@@ -1939,6 +1939,16 @@ impl StandIn {
         self.state().bots.offers_fail = fail;
     }
 
+    /// Its box is from before a bot's material could be picked.
+    pub fn forget_materials(&self) {
+        self.state().bots.no_materials = true;
+    }
+
+    /// Its bots are made of each material in turn, wherever it tells of one (the app's pictures).
+    pub fn mix_materials(&self) {
+        self.state().bots.mixed_materials = true;
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;
@@ -7092,8 +7102,11 @@ impl StandIn {
     fn worded(&self, request: &Request, mut response: Response) -> Response {
         let json = response.content_type.as_deref().is_some_and(|kind| kind.contains("json"));
         if request.method == "GET" && response.status < 300 && json && let Ok(mut value) = serde_json::from_slice::<Value>(&response.body) {
-            let (now, unworded) = { let state = self.state(); (state.made.unwrap_or_else(now_ms), state.bots_unworded) };
+            let (now, unworded, mixed) = { let state = self.state(); (state.made.unwrap_or_else(now_ms), state.bots_unworded, state.bots.mixed_materials) };
             worded::word(request.route(), &mut value, now);
+            if mixed {
+                bots::mix_materials(&mut value);
+            }
             if unworded {
                 worded::unword_bots(request.route(), &mut value);
             }
@@ -7109,9 +7122,12 @@ impl StandIn {
         if status >= 300 {
             return Stream { status, content_type, reader, closer };
         }
-        let (route, now, unworded) = { let state = self.state(); (request.route().to_owned(), state.made.unwrap_or_else(now_ms), state.bots_unworded) };
+        let (route, now, unworded, mixed) = { let state = self.state(); (request.route().to_owned(), state.made.unwrap_or_else(now_ms), state.bots_unworded, state.bots.mixed_materials) };
         let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| {
             worded::word(&route, value, now);
+            if mixed {
+                bots::mix_materials(value);
+            }
             if unworded {
                 worded::unword_bots(&route, value);
             }

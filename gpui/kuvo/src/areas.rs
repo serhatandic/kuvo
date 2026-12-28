@@ -1206,7 +1206,7 @@ const QUEUE_RETRY_MOST: std::time::Duration = std::time::Duration::from_secs(30)
 const BOT_FACE: f32 = 40.;
 
 pub(crate) fn unknown_bot_look() -> Look {
-    Look { color: "graphite".into(), shape: "round".into(), face: "calm".into() }
+    Look { color: "graphite".into(), shape: "round".into(), face: "calm".into(), material: None }
 }
 
 /// A look's colour, by its name (graphite for one this doesn't know).

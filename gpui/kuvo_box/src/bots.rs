@@ -381,6 +381,9 @@ pub struct Looks {
     pub shapes: Vec<String>,
     #[serde(default)]
     pub faces: Vec<String>,
+    /// What a bot can be made of, flat colour first. None from a box that has no choice of it.
+    #[serde(default)]
+    pub materials: Vec<String>,
 }
 
 /// A project a new bot can work in.
@@ -595,7 +598,12 @@ fn outcome_of(request: &Request, response: &Response) -> Result<Outcome> {
 }
 
 fn look_json(look: &Look) -> Value {
-    json!({ "color": look.color, "shape": look.shape, "face": look.face })
+    let mut json = json!({ "color": look.color, "shape": look.shape, "face": look.face });
+    // (A box from before materials has none to say, and is told none.)
+    if let Some(material) = &look.material {
+        json["material"] = material.clone().into();
+    }
+    json
 }
 
 /// What came of a change or a delete.

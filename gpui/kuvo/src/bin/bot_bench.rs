@@ -7,6 +7,9 @@
 //! time of each whole-window draw.
 //!
 //! `cargo run --release -p kuvo --features shots --bin bot_bench`
+//!
+//! With `materials`, the same measure of what bots are made of, flat colour beside each material:
+//! one pinned at work, twelve at work in the list, all at rest, and forty of them.
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
@@ -63,7 +66,138 @@ enum Shows {
     Queue,
 }
 
+/// The processor time this thread has taken: what else the computer does isn't counted.
+fn thread_time() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the clock is one every Unix has, and the time is ours to write.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+    }
+    #[cfg(not(unix))]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64()
+    }
+}
+
+/// What one round of a scenario took.
+#[derive(Clone, Copy)]
+struct Round {
+    frames: f64,
+    pictures: f64,
+    draw: f64,
+    core: f64,
+    first: f64,
+    kept: usize,
+    bytes: usize,
+}
+
+/// The window with bots of each material, the first `pinned` of them on top, `working` at work:
+/// the quickest of its rounds, the materials taking turns. (Each round's work is the same, so what
+/// one took longer is the computer's other work.)
+fn materials() -> anyhow::Result<()> {
+    StandIn::drift_said_only();
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), gpui_platform::current_headless_renderer);
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    const COLORS: [&str; 10] = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
+    const SHAPES: [&str; 8] = ["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
+    // Label, bots, pinned, at work (from the first on), the window's height.
+    let scenarios = [("1 pinned, at work", 1, 1, 1, 820.), ("12 in the list, at work", 12, 0, 12, 1100.), ("12 in the list and 1 pinned, at work", 13, 1, 13, 1100.), ("12 in the list, at rest", 12, 0, 0, 1100.), ("40 in the list, at work", 40, 0, 40, 2700.), ("40 in the list, at rest", 40, 0, 0, 2700.)];
+    const MATERIALS: [&str; 4] = ["flat", "plush", "sticker", "matrix"];
+    const SECONDS: usize = 8;
+    println!("| Scenario | Material | Frames/s | Pictures/s | A draw | One core | Over flat | First draw | Kept |\n|---|---|---|---|---|---|---|---|---|");
+    for (label, count, pinned, working, height) in scenarios {
+        let mut rounds: [Vec<Round>; 4] = Default::default();
+        let many = if count > 13 { 3 } else { 7 };
+        for turn in 0..many * MATERIALS.len() {
+            let which = turn % MATERIALS.len();
+            let material = MATERIALS[which];
+            // (Its bots start anew, so each material's do the same.)
+            cx.update(|cx| *kuvo::bot_face::faces(cx).borrow_mut() = Default::default());
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            let ids: Vec<String> = (0..count).map(|n| format!("bot_made{n:02}")).collect();
+            for (n, id) in ids.iter().enumerate() {
+                stand_in.add_bot(id, &format!("Bot {n}"), json!({ "color": COLORS[n % 10], "shape": SHAPES[n % 8], "face": "calm", "material": material }));
+                let state = if n < working { "working" } else { "idle" };
+                stand_in.set_bot_now(id, json!({ "working": usize::from(n < working), "asking": 0, "state": state, "since": NOW }));
+            }
+            stand_in.change_bots(|bots| {
+                bots.bots.retain(|bot| ids.iter().any(|id| bot["id"] == **id));
+                bots.pins = Some(ids[..pinned].to_vec());
+            });
+            let client = BoxClient::new(stand_in);
+            let window = cx.open_window(size(px(1280.), px(height)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
+            let any: AnyWindowHandle = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.read_at_once(cx);
+                    workspace.show_area(Area::Bots, window, cx);
+                });
+            })?;
+            cx.run_until_parked();
+            let started = thread_time();
+            cx.update_window(any, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            let first = (thread_time() - started) * 1000.;
+            let counted = |cx: &mut HeadlessAppContext| cx.update(|cx| {
+                let faces = kuvo::bot_face::faces(cx);
+                let faces = faces.borrow();
+                faces.frames + faces.wakes
+            });
+            let mut step = |cx: &mut HeadlessAppContext| -> anyhow::Result<Option<f64>> {
+                let before = counted(cx);
+                cx.advance_clock(Duration::from_secs_f64(1. / 60.));
+                cx.run_until_parked();
+                let started = thread_time();
+                cx.update_window(any, |_, window, cx| window.simulate_next_frame(cx))?;
+                cx.run_until_parked();
+                if counted(cx) == before {
+                    return Ok(None);
+                }
+                cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx))?;
+                Ok(Some(thread_time() - started))
+            };
+            for _ in 0..120 {
+                step(&mut cx)?;
+            }
+            let drawn = cx.update(|cx| kuvo_ui::bot::pictures_drawn(cx));
+            let (mut frames, mut draw) = (0., 0.);
+            for _ in 0..60 * SECONDS {
+                if let Some(took) = step(&mut cx)? {
+                    frames += 1.;
+                    draw += took;
+                }
+            }
+            let drawn = cx.update(|cx| kuvo_ui::bot::pictures_drawn(cx)) - drawn;
+            let (kept, bytes) = cx.update(|cx| kuvo_ui::bot::pictures_kept(cx));
+            let seconds = SECONDS as f64;
+            rounds[which].push(Round { frames: frames / seconds, pictures: drawn as f64 / seconds, draw: draw * 1000. / f64::max(frames, 1.), core: draw * 100. / seconds, first, kept, bytes });
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+        let quickest = rounds.map(|rounds| rounds.into_iter().min_by(|a, b| a.core.total_cmp(&b.core)).expect("a round"));
+        for (material, round) in MATERIALS.iter().zip(quickest) {
+            println!("| {label} | {material} | {:.1} | {:.1} | {:.2} ms | {:.2}% | {:+.2} | {:.1} ms | {}, {:.1} MB |",
+                round.frames, round.pictures, round.draw, round.core, round.core - quickest[0].core, round.first, round.kept, round.bytes as f64 / 1e6);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|arg| arg == "materials") {
+        return materials();
+    }
     // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
     StandIn::drift_said_only();
     let text_system = gpui_platform::current_platform(true).text_system();

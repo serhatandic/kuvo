@@ -78,6 +78,7 @@ pub fn bot_face(key: &str, look: Option<&Look>, size: Pixels) -> AnyElement {
                 color: COLORS[(seed as usize) % COLORS.len()].into(),
                 shape: shapes[(seed as usize / 7) % shapes.len()].name().into(),
                 face: "calm".into(),
+                material: None,
             };
             &owned
         }

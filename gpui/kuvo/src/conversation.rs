@@ -27,7 +27,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, MessageFace, StyledType, Tone, TypeSize, Worker,
-    bot::{Look, Shape},
+    bot::{Look, Material, Shape},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionState},
@@ -990,8 +990,8 @@ impl ConversationView {
 
     fn worker(&self, cx: &App) -> Worker {
         match &self.bot {
-            Some(Whose { look: Some(look), .. }) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into() },
-            Some(_) => Worker::Bot { shape: Shape::Round, color: "graphite".into() },
+            Some(Whose { look: Some(look), .. }) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into(), material: Material::of(look.material.as_deref()) },
+            Some(_) => Worker::Bot { shape: Shape::Round, color: "graphite".into(), material: Material::Flat },
             None => Worker::Agent(self.composer.read(cx).working_provider().unwrap_or_default().into()),
         }
     }

@@ -10,8 +10,8 @@
 use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, canvas, div, px};
 use kuvo_box::areas::Look;
 use kuvo_box::group_chats::{GroupChatSummary, Member};
-use kuvo_ui::bot::paint::paint_profile_bot_cutout;
-use kuvo_ui::bot::{Manner, Motion, Shape, State, seed_of};
+use kuvo_ui::bot::{Manner, Motion, State, paint_bot, seed_of};
+use crate::bot_face::wears;
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Icon, IconName, IconSize, icon::Mark, sight,
     theme::{MEDIUM, space},
@@ -183,11 +183,12 @@ fn place_face(group: &str, place: Place, face: Pixels, words: Pixels, at: Div, o
         }
         Place::Face { id, look } => {
             let pose = Motion::settled_in(seed_of(&id), &look.face, State::Idle, Manner::Calm).pose(f32::from(face));
-            let shape = Shape::of(&look.shape);
+            let key = format!("stack:{id}");
             let drawn = |around: Option<Hsla>| {
-                let (color, pose) = (look.color.clone(), pose.clone());
+                let (key, look) = (key.clone(), look.clone());
                 canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                    paint_profile_bot_cutout(bounds, shape, &color, &pose, around.map(|color| (color, gap(face))), &cx.theme().colors.art.bot, window)
+                    let tone = cx.theme().colors.art.bot;
+                    paint_bot(&key, bounds, wears(&look), &pose, kuvo_ui::bot::Pace::STILL, around.map(|color| (color, gap(face))), &tone, window, cx)
                 })
                 .size_full()
             };
@@ -250,7 +251,7 @@ mod tests {
     }
 
     fn sky() -> Look {
-        Look { color: "sky".into(), shape: "round".into(), face: "calm".into() }
+        Look { color: "sky".into(), shape: "round".into(), face: "calm".into(), material: None }
     }
 
     fn ids(places: &[Place]) -> Vec<String> {

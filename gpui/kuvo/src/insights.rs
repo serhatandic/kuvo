@@ -263,7 +263,7 @@ impl InsightsView {
             "insights-refreshing" => self.refreshing = Some(self.query()),
             "insights-narrowed" | "insights-narrowed-narrow" => self.narrowing = vec![Narrow {
                 kind: "bot".into(), id: "bot_foreman".into(), name: "Foreman".into(), provider: None,
-                look: Some(Look { color: "indigo".into(), shape: "squircle".into(), face: "calm".into() }),
+                look: Some(Look { color: "indigo".into(), shape: "squircle".into(), face: "calm".into(), material: None }),
             }],
             _ => {}
         }

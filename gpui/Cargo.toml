@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kuvo_ui", "kuvo_box", "gallery", "kuvo", "windows_setup"]
+members = ["kuvo_materials", "kuvo_ui", "kuvo_box", "gallery", "kuvo", "windows_setup"]
 
 [workspace.package]
 edition = "2024"
@@ -13,4 +13,9 @@ publish = false
 # only the Apache-2.0 crates `gpui` and `gpui_platform` are used, never Zed's GPL code.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "dc93abce2fa6c0bf349d425310db4884aa953467" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "dc93abce2fa6c0bf349d425310db4884aa953467", features = ["font-kit", "runtime_shaders"] }
+kuvo_materials = { path = "kuvo_materials" }
 kuvo_ui = { path = "kuvo_ui" }
+
+# Pictures drawn pixel by pixel: unusably slow unoptimised, in tests too.
+[profile.dev.package.kuvo_materials]
+opt-level = 3
