@@ -79,7 +79,7 @@ fn bring_back() -> Value {
 /// standing there, and the last bring-back of it to this computer.
 fn landing()->Value{
     json!({"object":{
-        "id":"string","state":"string","files":"number","commits":"number",
+        "id":"string","state":"string","files?":"number","commits?":"number",
         "left":{"list":"string"},"beside":{"list":"string"},"combined":{"list":"string"},
         "title":"string","words?":"string","why?":"string","quiet?":"bool",
         "from?":"string","stays?":{"object":{"files":{"list":"string"},"count":"number"}},

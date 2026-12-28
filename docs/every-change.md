@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a project comes home in stages, each session brings only the changes since the last return. If the original disk is missing, you can use a separate folder.
+
 - A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
 
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.

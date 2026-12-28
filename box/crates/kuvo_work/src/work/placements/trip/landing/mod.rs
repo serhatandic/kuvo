@@ -41,6 +41,8 @@ pub struct Report {
     pub combined: Vec<String>,
     pub beside: Vec<String>,
     pub left: Vec<String>,
+    #[serde(default)]
+    pub staged: Vec<String>,
 }
 
 pub struct Landing {
@@ -82,17 +84,49 @@ struct Plan {
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
-enum Phase {
+pub(super) enum Phase {
     Prepared,
     Writing,
     Done,
 }
 
 #[derive(Serialize, Deserialize)]
-struct State {
+pub(super) struct State {
     version: u8,
-    action: Action,
-    phase: Phase,
+    pub action: Action,
+    pub phase: Phase,
+    #[serde(default)]
+    pub at: u64,
+    #[serde(default)]
+    pub result: Resolution,
+    #[serde(default)]
+    pub notify: bool,
+}
+#[derive(Serialize, Deserialize, Default)]
+pub(super) enum Resolution {
+    #[default]
+    Pending,
+    Wait(String),
+    Accepted,
+    Separate {
+        folder: PathBuf,
+        identity: String,
+        ready: bool,
+    },
+}
+impl State {
+    pub fn read(journal: &Path) -> io::Result<Option<Self>> {
+        let state: Option<Self> = files::read_json(&journal.join("state.json"))?;
+        if state.as_ref().is_some_and(|s| {
+            s.version != 2 || matches!(s.result, Resolution::Accepted) && s.phase != Phase::Done
+        }) {
+            return Err(damaged());
+        }
+        Ok(state)
+    }
+    pub fn write(&self, journal: &Path) -> io::Result<()> {
+        files::write_atomic(&journal.join("state.json"), &serde_json::to_vec(self)?)
+    }
 }
 
 /// File numbers and creation time survive remounts. A mount number does not.
@@ -125,21 +159,22 @@ impl Landing {
         }
     }
     fn state(&self) -> io::Result<Option<State>> {
-        let state: Option<State> = files::read_json(&self.journal.join("state.json"))?;
-        if state.as_ref().is_some_and(|s| s.version != 2) {
-            return Err(damaged());
-        }
-        Ok(state)
+        State::read(&self.journal)
     }
     fn record(&self, action: Action, phase: Phase) -> io::Result<()> {
-        files::write_atomic(
-            &self.journal.join("state.json"),
-            &serde_json::to_vec(&State {
-                version: 2,
-                action,
-                phase,
-            })?,
-        )
+        let at = self.state()?.map_or(0, |s| s.at);
+        State {
+            version: 2,
+            action,
+            phase,
+            at,
+            result: Resolution::Pending,
+            notify: phase == Phase::Done && action != Action::Land,
+        }
+        .write(&self.journal)
+    }
+    pub(super) fn verify(&self, action: Action, identity: &str) -> io::Result<()> {
+        self.checked(action, identity).map(drop)
     }
     fn save(&self, p: &Plan) -> io::Result<()> {
         files::write_atomic(
@@ -148,10 +183,13 @@ impl Landing {
         )
     }
     fn plan(&self, action: Action) -> io::Result<Plan> {
+        self.checked(action, &identity(&self.folder)?)
+    }
+    fn checked(&self, action: Action, expected: &str) -> io::Result<Plan> {
         let p: Plan = serde_json::from_reader(fs::File::open(
             self.journal.join(format!("{}.json", action.name())),
         )?)?;
-        if p.action != action || p.project != identity(&self.folder)? {
+        if p.action != action || p.project != expected {
             return Err(changed("The folder"));
         }
         for id in p
@@ -189,7 +227,7 @@ impl Landing {
             git.import(&pack)?;
             return Ok(t.clone());
         }
-        let map = git.plain_map(&snapshot.files, false)?;
+        let map = git.plain_map(&snapshot.files)?;
         let work = git.patch_tree(
             None,
             &map.into_iter().map(|(n, f)| (n, Some(f))).collect(),
@@ -219,23 +257,9 @@ impl Landing {
         let before = self.current(&git, here)?;
         let mut left = here.left.clone();
         left.extend(base.left.iter().cloned());
-        let reduced = self
-            .cache
-            .parent()
-            .is_some_and(|d| d.join("digests").is_file());
         let (old, incoming) = match (&base.git, &away.git) {
-            (None, None) if plain => (
-                git.plain_map(&base.files, true)?,
-                git.plain_map(&away.files, reduced)?,
-            ),
-            (Some(a), Some(c)) if !plain => {
-                let original = if reduced {
-                    base.files.clone()
-                } else {
-                    git.tree(&a.work)?
-                };
-                (original, git.tree(&c.work)?)
-            }
+            (None, None) if plain => (git.plain_map(&base.files)?, git.plain_map(&away.files)?),
+            (Some(a), Some(c)) if !plain => (git.tree(&a.work)?, git.tree(&c.work)?),
             _ => return Err(damaged()),
         };
         let mut p = Plan {

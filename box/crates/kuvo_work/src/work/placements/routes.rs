@@ -40,7 +40,7 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
         async move{
             let id=call.param("id").unwrap_or_default();
             let body=serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
-            let how=body["action"].as_str().filter(|s|matches!(*s,"retry"|"undo"|"putBack"))
+            let how=body["action"].as_str().filter(|s|matches!(*s,"retry"|"undo"|"putBack"|"separateFolder"))
                 .ok_or_else(||refusal(409,"Choose an action for these changes."))?;
             let landing=places.home_action(id,how).await.map_err(|e|refusal(409,e.to_string()))?;
             Ok(RouteReply::json_as_kept::<200>(json!({"landing":landing})))

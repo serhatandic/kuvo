@@ -742,22 +742,31 @@ Older readers ignore it. A legacy copyEnv yes alone grants no trip access.
 The same record can have an origin, with a random return token, the computer,
 the project name and the original trip. Only the local departure supplies the
 real folder and its file identity. For a third computer, original.json is the
-base reconstructed from the differences carried by that pack. outcome.json
-v1 carries the result and its time. A newer or unreadable record cannot
+base reconstructed from the differences carried by that pack. A newer
+or unreadable record cannot
 authorize a landing. The latest- marker for the folder holds the ID for Undo,
 session- points a switched conversation to its trip, quiet acknowledges the
 landing on the next message and retired is the time in seconds when the last session left a copy.
 
-The digests marker records that the original bytes expired. Closed marks
-a retired departure once no sessions need it. A pack may have an inverse
-delta for the original comparison or `from_head` to reconstruct both
-trees from the commit when the destination no longer has the base.
+The original base stays complete while a copy or a copy made from it is
+in use. Both ends link the last accepted return as `accepted-<visitor>.json`
+for that visiting folder. A later exclusion keeps that version. The visitor marker identifies the folder. This is the next comparison
+point even after Undo. The immutable first base still decodes the transfer.
+A closed marker acknowledges that a direct child and its descendants have
+retired. A fresh placement between two capable computers uses the same
+record from the outset. Its listed.json pins the source project ID.
+Older placements remain independent and never authorize landing.
+An onward pack can carry the inverse delta for the original comparison
+or use from_head to reconstruct trees from the commit.
 
 Home prepares a landing in `run/trips/<trip>/landing/`. A v2 `state.json`
 selects `land.json`, `undo.json` or `put-back.json`. Each plan records the
 folder identity, before and after Git trees, branch tips and report. The
 private object store holds home before checkout. Plain folders use a private
-Git directory here too. Only Writing resumes automatically. Git applies the
+Git directory here too. The journal also records the first acceptance time,
+a pending instruction and the result. Restart and Retry resume unfinished
+work. A separate recovery records the new folder and its identity before
+moving the sessions. No other result file can authorize a write. Git applies the
 paths still at their old values and the report names any other edits.
 Before Done the same plan records the observed result and a reverse tree
 that changes only what this checkout installed. Their atomic publication

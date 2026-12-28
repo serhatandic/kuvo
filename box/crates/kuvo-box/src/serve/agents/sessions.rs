@@ -653,6 +653,19 @@ impl AgentSessionSource for Inventory {
         kuvo_agents::session_store::can_move_project(header)
     }
 
+    fn recover_project<'a>(&'a self,id:&'a str,from:&'a str,to:&'a str)->AgentCall<'a,()>{
+        Box::pin(async move{
+            self.taken(id).await?;
+            let runtime=kuvo_agents::runtime::Runtime::for_home(&kuvo_store::home::Home::new(self.home.clone())?);
+            if runtime.held_sessions().await?.contains(id){return Err(io::ErrorKind::WouldBlock.into())}
+            match &self.running {
+                Some(runs)=>runs.place_project(id.into(),to.into(),Vec::new(),Some(from.into())).await?,
+                None=>self.store.place_project(id,to.into(),Vec::new(),Some(from.into())).await?,
+            }.ok_or(io::ErrorKind::NotFound)?;
+            Ok(())
+        })
+    }
+
     fn move_project<'a>(&'a self, id: &'a str, directory: &'a str, folders: Vec<String>)
         -> AgentCall<'a, Option<Map<String, Value>>>
     {

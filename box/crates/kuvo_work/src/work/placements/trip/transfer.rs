@@ -3,6 +3,7 @@
 mod home;
 mod sending;
 mod settings;
+mod start;
 use super::super::{Placements, Pull};
 use super::*;
 use home::Origin;
@@ -80,6 +81,8 @@ fn refused(reason: Unanswered) -> io::Error {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visitor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,12 +165,8 @@ async fn disk(
     link: &Link,
     key: ComputerKey,
     folder: Option<&Path>,
-    origin: Option<&str>,
-) -> io::Result<(Disk, u64, Option<Seed>, bool)> {
-    let mut query = json!({"tripDisk":folder});
-    if let Some(trip) = origin {
-        query["returnTo"] = trip.into();
-    }
+) -> io::Result<(Disk, u64, Option<Seed>)> {
+    let query = json!({"tripDisk":folder});
     let answer = link
         .ask(key, query, Duration::from_secs(5))
         .await
@@ -176,7 +175,6 @@ async fn disk(
         serde_json::from_value(answer["disk"].clone())?,
         answer["room"].as_u64().ok_or_else(damaged)?,
         serde_json::from_value(answer["seed"].clone())?,
-        answer["digests"] == true,
     ))
 }
 
@@ -220,7 +218,13 @@ impl ProjectTrips for Placements {
         Box::pin(async move {
             let row = record(&root(&self.home, id)?)?;
             if row.home {
-                self.home_action(id, "arrive").await?;
+                if let Err(e) = self.home_action(id, "arrive").await {
+                    let at = root(&self.home, id)?;
+                    if home::resumable(&self.home, id, &at) {
+                        return Err(e);
+                    }
+                    self.release(row.sessions.clone());
+                }
             }
             self.show_trip(id, session, &row)?;
             Ok(())
@@ -236,8 +240,11 @@ impl ProjectTrips for Placements {
     fn deleting<'a>(&'a self, folder: &'a Path) -> Answering<'a, io::Result<Option<String>>> {
         Box::pin(self.leaving_files(folder))
     }
+    fn deleted<'a>(&'a self, session: &'a str, folder: &'a Path) -> Answering<'a, io::Result<()>> {
+        Box::pin(self.trip_retired(session, Some(folder)))
+    }
     fn retired<'a>(&'a self, session: &'a str) -> Answering<'a, io::Result<()>> {
-        Box::pin(self.trip_retired(session))
+        Box::pin(self.trip_retired(session, None))
     }
 
     fn inspect<'a>(
@@ -279,11 +286,8 @@ impl ProjectTrips for Placements {
             return Err(damaged());
         }
         if kept.home {
-            let (_, original) = home::original(
-                &self.home,
-                kept.origin.as_ref().ok_or_else(damaged)?,
-                &kept.sessions,
-            )?;
+            let (_, original) =
+                home::original(&self.home, kept.origin.as_ref().ok_or_else(damaged)?)?;
             if original.folder != kept.folder || home::identity(&kept.folder)? != original.identity
             {
                 return Err(damaged());
@@ -302,7 +306,12 @@ impl Placements {
         if folder.starts_with(self.home.join("run/trips")) {
             let (id, _) = self.trip_at(folder).ok_or_else(damaged)?;
             let at = root(&self.home, &id)?;
-            let arrival = read(&at.join("base.json"))?;
+            let last = home::returned(&at, &id);
+            let arrival = read(&if last.try_exists()? {
+                last
+            } else {
+                at.join("base.json")
+            })?;
             shot.carry(folder, cache, &arrival, &at.join("base"))?;
         }
         Ok(shot)
@@ -318,6 +327,17 @@ impl Placements {
     async fn answer_pass(&self, from: ComputerKey, ask: &Value) -> io::Result<Value> {
         if !kuvo_peers::moves::project_moves() {
             return Err(damaged());
+        }
+        if let Some(value) = ask.get("tripStart") {
+            let own = self.clone();
+            let value = value.clone();
+            return blocking(move || own.initial_offer(from, value)).await;
+        }
+        if let Some(id) = ask["tripStarted"].as_str() {
+            return self.admit_start(&encode(&from), id);
+        }
+        if let Some(id) = ask["tripClosed"].as_str() {
+            return self.close_child(&encode(&from), id);
         }
         if ask.get("tripDisk").is_some() {
             let run = self.home.join("run/trips");
@@ -336,12 +356,7 @@ impl Placements {
                     placement: p.id,
                 })
             });
-            let mut answer = json!({"disk":disk,"room":room,"seed":seed});
-            if let Some(id) = ask["returnTo"].as_str()
-                && root(&self.home, id)?.join("digests").try_exists()?
-            {
-                answer["digests"] = true.into();
-            }
+            let answer = json!({"disk":disk,"room":room,"seed":seed});
             return Ok(answer);
         }
         let offer: Offer = serde_json::from_value(ask["tripPack"].clone())?;
@@ -360,8 +375,7 @@ impl Placements {
             if offer.seed.is_some() {
                 return Err(damaged());
             }
-            home::placement::admit(&self.home, &offer, &peer)?;
-            let (_, local) = home::original(&self.home, &origin, &offer.sessions)?;
+            let (_, local) = home::original(&self.home, &origin)?;
             Some(local)
         } else {
             None
@@ -530,7 +544,9 @@ fn receive_copy(
     };
     if offer.pass == 0 {
         let pending = at.join("pending.json");
-        if work.try_exists()? {
+        if work.try_exists()?
+            && !(offer.sessions.is_empty() && !pending.exists() && Placements::empty(&work))
+        {
             let (previous, stamp): (pack::Built, String) = read(&pending)?;
             if previous != offer.pack || home::identity(&work)? != stamp {
                 return Err(damaged());
@@ -568,6 +584,9 @@ fn receive_copy(
         write(&path, &first)?;
         let stamp = home::identity(&new)?;
         write(&pending, &(&offer.pack, &stamp))?;
+        if offer.sessions.is_empty() && work.try_exists()? {
+            fs::remove_dir(&work)?;
+        }
         files::replace_synced(&new, &work)?;
         return Ok(stamp);
     }
@@ -921,9 +940,10 @@ mod tests {
                 let shot = capture(&local, &cache, &Disk::default()).unwrap();
                 let archive = tmp.path().join(format!("out{pass}"));
                 let pack = shot
-                    .pack_from(&local, &cache, prior.as_ref(), &archive, None, false)
+                    .pack_from(&local, &cache, prior.as_ref(), &archive, None)
                     .unwrap();
                 let offer = Offer {
+                    visitor: None,
                     pass,
                     origin: None,
                     seed: None,
@@ -962,6 +982,7 @@ mod tests {
     #[test]
     fn trip_questions_only_name_the_pack_and_the_sessions() {
         let offer = Offer {
+            visitor: None,
             id: format!("mov_{}", "x".repeat(22)),
             seed: None,
             sessions: vec![format!("ses_{}", "x".repeat(32))],
@@ -984,8 +1005,9 @@ mod tests {
         let probe = size(json!({"disk":Disk::default(),"room":1234567890123u64,"seed":null}));
         let request = size(json!({"tripPack":offer}));
         let home = size(offer.origin.as_ref().unwrap().public());
-        let back = size(json!({"tripDisk":null,"returnTo":offer.id}));
+        let back = size(json!({"tripDisk":null}));
         let mut with_files = offer.clone();
+        with_files.visitor = Some(offer.id.clone());
         with_files.stays = Some(LeftBehind {
             left: (0..20)
                 .map(|n| format!("website/links/symlink-{n:04}"))

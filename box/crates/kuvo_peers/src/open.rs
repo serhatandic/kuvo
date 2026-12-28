@@ -165,6 +165,15 @@ pub(crate) async fn open(
         let landing=project.remove("landing");
         if takes {
             project.remove("bringBack");
+            if crate::moves::project_moves() && project.contains_key("placement")
+                && project.get("state").is_some_and(|state|state=="ready") && !project.contains_key("home") {
+                let view=reader.view();
+                let name=project.get("computer").and_then(Value::as_str)
+                    .and_then(kuvo_wire::keys::decode_exact::<32>)
+                    .and_then(|key|view.roster.member(&key).map(|p|p.name.clone()))
+                    .filter(|s|!s.is_empty()).unwrap_or_else(||"this computer".into());
+                project.insert("shown".into(),serde_json::json!({"tone":"quiet","short":"Older copy","words":format!("This copy was made by an older version. Its files stay on {name}."),"card":false}));
+            }
             if project.get("home").is_some(){
                 project.retain(|k,_|matches!(k.as_str(),"home"|"computer"|"directory"));
             }

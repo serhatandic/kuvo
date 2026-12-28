@@ -162,6 +162,7 @@ pub trait ProjectTrips: Send + Sync {
     fn quiet(&self,session:&str);
     fn home(&self,folder:&std::path::Path)->Option<(String,Value)>;
     fn deleting<'a>(&'a self,folder:&'a std::path::Path)->futures_util::future::BoxFuture<'a,io::Result<Option<String>>>;
+    fn deleted<'a>(&'a self,session:&'a str,_folder:&'a std::path::Path)->futures_util::future::BoxFuture<'a,io::Result<()>>{self.retired(session)}
     fn retired<'a>(&'a self,session:&'a str)->futures_util::future::BoxFuture<'a,io::Result<()>>;
     fn inspect<'a>(
         &'a self,

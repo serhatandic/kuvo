@@ -58,12 +58,10 @@ impl<'a> Git<'a> {
         })
     }
 
-    /// Convert plain-folder content addresses in one process. A base whose
-    /// contents expired can still be compared using the original digest.
+    /// Convert plain-folder content addresses in one process.
     pub(super) fn plain_map(
         &self,
         files: &BTreeMap<String, File>,
-        aged: bool,
     ) -> io::Result<BTreeMap<String, File>> {
         let cache = self.scratch.as_ref().ok_or_else(damaged)?.0;
         let mut map = BTreeMap::new();
@@ -74,10 +72,6 @@ impl<'a> Git<'a> {
                 return Err(damaged());
             }
             let path = cache.join(&file.digest);
-            if aged && !path.try_exists()? {
-                map.insert(name.clone(), file.clone());
-                continue;
-            }
             if !pack::verified(&path, &file.digest)? {
                 return Err(damaged());
             }

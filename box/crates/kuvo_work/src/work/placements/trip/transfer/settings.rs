@@ -310,6 +310,14 @@ pub(super) fn settle(
             return Err(damaged());
         }
         if row.source {
+            if row.home {
+                let (visitor, origin) = home::visit(home, &row.folder).ok_or_else(damaged)?;
+                if row.origin.as_ref() != Some(&origin) {
+                    return Err(damaged());
+                }
+                let dest = root(home, &visitor)?;
+                home::remember(&at, &home::returned(&dest, &visitor))?;
+            }
             let choice: Choice = read(&at.join("choice.json"))?;
             if !choice.remember.is_empty() {
                 let _ = kuvo_services::git::change_projects(home, |projects| {

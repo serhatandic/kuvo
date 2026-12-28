@@ -1,0 +1,267 @@
+//! The first session in a project on another computer has no turn to
+//! interrupt. Its placement needs one final pass and the same trip base.
+use super::*;
+use crate::work::placements::model::{How, Placed, Placement, State};
+
+#[derive(Serialize, Deserialize)]
+struct Start {
+    id: String,
+    directory: String,
+    disk: Disk,
+}
+
+impl Placements {
+    pub(in crate::work::placements) fn first_folder(&self, from: &str, id: &str) -> Option<String> {
+        if !kuvo_peers::moves::project_moves() {
+            return None;
+        }
+        let key = decode_exact(from)?;
+        let view = link(self).ok()?.reader().view();
+        if !view.advertises(&key, kuvo_peers::moves::PROJECT_MOVES) {
+            return None;
+        }
+        Some(
+            root(&self.home, &id.replacen("plc_", "mov_", 1))
+                .ok()?
+                .join("work")
+                .to_str()?
+                .to_owned(),
+        )
+    }
+    pub(in crate::work::placements) fn visiting(&self, p: &Placement) -> bool {
+        p.directory
+            .as_deref()
+            .is_some_and(|s| Path::new(s).starts_with(self.home.join("run/trips")))
+    }
+    pub(super) fn initial_offer(&self, from: ComputerKey, ask: Value) -> io::Result<Value> {
+        let Start {
+            id,
+            directory,
+            disk,
+        } = serde_json::from_value(ask)?;
+        let at = root(&self.home, &id)?;
+        let (folder, entry) = source::listed(&self.home, &directory).ok_or_else(changed)?;
+        let trip = ProjectTrip {
+            id: id.clone(),
+            folder: folder.clone(),
+            home: false,
+            env: Some(false),
+            sessions: vec![],
+            peer: encode(&from),
+        };
+        files::create_private_dirs(&at)?;
+        let _request = try_file_lock(&at.join(".start"))?;
+        if at.with_extension("json").exists() {
+            let old = record(&at)?;
+            if !old.source
+                || old.peer != trip.peer
+                || old.folder != folder
+                || !old.sessions.is_empty()
+                || old.identity != home::identity(&folder)?
+            {
+                return Err(damaged());
+            }
+        }
+        if !at.join("choice.json").try_exists()? {
+            self.freeze(&trip, None)?;
+        }
+        let sent = self.build_pass(&trip, true, 0, &disk, None)?;
+        let mut kept = record(&at)?;
+        let (_, current) = source::listed(&self.home, &directory).ok_or_else(changed)?;
+        if current.get("id") != entry.get("id") || home::identity(&folder)? != kept.identity {
+            return Err(changed());
+        }
+        if !kept.ready {
+            write(&at.join("listed.json"), &entry.get("id"))?;
+            kept.ready = true;
+            write(&at.with_extension("json"), &kept)?;
+        }
+        Ok(json!({"origin":kept.origin,"pack":sent.pack,"space":sent.space}))
+    }
+    pub(super) fn admit_start(&self, peer: &str, id: &str) -> io::Result<Value> {
+        let at = root(&self.home, id)?;
+        let row = record(&at)?;
+        if !row.source
+            || row.peer != peer
+            || !row.sessions.is_empty()
+            || !row.ready
+            || !at.join("listed.json").is_file()
+        {
+            return Err(damaged());
+        }
+        check(&at, &row)?;
+        self.settle(peer, id, true, None)?;
+        Ok(json!(true))
+    }
+    pub(in crate::work::placements) async fn start_visit(&self, p: &Placement) -> io::Result<()> {
+        let link = link(self)?;
+        let key = decode_exact(&p.from).ok_or_else(damaged)?;
+        let id = p.id.replacen("plc_", "mov_", 1);
+        let at = root(&self.home, &id)?;
+        let dest = at.join("work");
+        if p.directory.as_deref().map(Path::new) != Some(&dest) {
+            return Err(damaged());
+        }
+        files::create_private_dirs(&at)?;
+        let _start = try_file_lock(&at.join(".start"))?;
+        let path = at.with_extension("json");
+        if !path.exists() || !record(&at)?.ready {
+            self.step(&p.id, |p| p.state = State::Copying);
+            let disk = Disk::here(&at)?;
+            let request = Start {
+                id: id.clone(),
+                directory: p.source.clone(),
+                disk,
+            };
+            let answer = link
+                .ask(key, json!({"tripStart":request}), Duration::from_secs(600))
+                .await
+                .map_err(refused)?;
+            let pack: pack::Built = serde_json::from_value(answer["pack"].clone())?;
+            if !pack::valid_id(&pack.id)
+                || answer["space"].as_u64().ok_or_else(damaged)?
+                    > kuvo_os::platform::available_space(&at)?.saturating_sub(64 << 20)
+            {
+                return Err(io::Error::other("Check the free space for this project."));
+            }
+            let origin: Origin = serde_json::from_value(answer["origin"].clone())?;
+            if origin.computer != p.from || origin.trip != id || origin.directory != p.source {
+                return Err(damaged());
+            }
+            let row = Record {
+                version: 1,
+                peer: p.from.clone(),
+                origin: Some(origin.clone()),
+                identity: String::new(),
+                from: origin.name.clone(),
+                stays: None,
+                created: now(),
+                folder: dest.clone(),
+                source: false,
+                home: false,
+                ready: false,
+                sessions: vec![],
+            };
+            if path.exists() {
+                let old = record(&at)?;
+                if old.origin != row.origin
+                    || old.source
+                    || old.folder != dest
+                    || old.peer != row.peer
+                {
+                    return Err(damaged());
+                }
+            } else {
+                files::write_new(&path, &serde_json::to_vec(&row)?)?;
+            }
+            let archive = self
+                .pull_into(
+                    link,
+                    key,
+                    &at.join("pull"),
+                    &pack,
+                    pack::Budget::Copy,
+                    |n, total| self.progress(&p.id, n, total),
+                )
+                .await
+                .map_err(|e| match e {
+                    Pull::Failed(s) => io::Error::other(s),
+                    _ => unavailable(),
+                })?;
+            if !self.begin_write(&p.id) {
+                return Err(unavailable());
+            }
+            let offer = Offer {
+                visitor: None,
+                origin: Some(origin),
+                id: id.clone(),
+                pack,
+                last: true,
+                pass: 0,
+                seed: None,
+                sessions: vec![],
+                stays: None,
+            };
+            let local = at.clone();
+            blocking(move || {
+                let _lock = try_file_lock(&local.join(".transfer"))?;
+                let mut row = row;
+                row.identity = receive_copy(&local, &offer, &archive, None)?;
+                row.ready = true;
+                write(&local.with_extension("json"), &row)?;
+                files::remove_tree_synced(&local.join("pull"))
+            })
+            .await?;
+        }
+        let row = record(&at)?;
+        if row.folder != dest
+            || row.source
+            || row.peer != p.from
+            || row.identity != home::identity(&dest)?
+        {
+            return Err(damaged());
+        }
+        if !at.join("admitted").exists() {
+            if link
+                .ask(key, json!({"tripStarted":id}), Duration::from_secs(15))
+                .await
+                .map_err(refused)?
+                != true
+            {
+                return Err(damaged());
+            }
+            files::write_new(&at.join("admitted"), &[])?;
+        }
+        let shot: Snapshot = read(&at.join("base.json"))?;
+        let placed = Placed {
+            head: shot.git.and_then(|g| g.head),
+            ..Default::default()
+        };
+        self.git_finished(&p.id, placed, false, Some(How::Copy));
+        Ok(())
+    }
+}
+fn changed() -> io::Error {
+    io::Error::other("This project isn’t listed on its original computer any more.")
+}
+pub(super) fn check(at: &Path, row: &Record) -> io::Result<()> {
+    if row.sessions.is_empty() {
+        let id: Option<Value> = read(&at.join("listed.json"))?;
+        let (_, entry) = source::listed(
+            at.parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .ok_or_else(damaged)?,
+            row.folder.to_str().ok_or_else(damaged)?,
+        )
+        .ok_or_else(changed)?;
+        if entry.get("id") != id.as_ref() {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_two_participants_exchange_the_start() {
+        let id = format!("mov_{}", "a".repeat(16));
+        let start = json!({"tripStart":Start{id:id.clone(),directory:"/Users/example/Projects/website".into(),disk:Disk::default()}});
+        let offer = json!({"origin":Origin::example(),"pack":{"id":"a".repeat(64),"size":1073741824u64},"space":6500000000u64});
+        let sizes = [
+            start,
+            offer,
+            json!({"tripStarted":id}),
+            json!({"tripClosed":id}),
+            json!(true),
+        ]
+        .map(|v| serde_json::to_vec(&v).unwrap().len());
+        eprintln!(
+            "Start on another computer (2500 files, 1001 commits), offer, admitted, retired, ack: {sizes:?}"
+        );
+        assert!(
+            sizes[0] < 250 && sizes[1] < 520 && sizes[2] < 48 && sizes[3] < 48 && sizes[4] == 4
+        );
+    }
+}

@@ -365,6 +365,7 @@ impl Placements {
     /// now go (as the box starts, too).
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
         if self.engine.set(engine).is_err() { return; }
+        if kuvo_peers::moves::project_moves(){self.resume_returns();}
         for placement in self.all().into_iter().filter(|p| !p.holds()) {
             self.release(placement.sessions);
         }
@@ -514,6 +515,12 @@ impl Placements {
     pub async fn session_project(&self, session: &str, local: bool) -> Option<Value> {
         if let Some(project)=self.trip_view(session){return Some(project);}
         let placement = self.all().into_iter().find(|p| p.sessions.iter().any(|s| s == session))?;
+        if self.visiting(&placement) && placement.state==State::Ready {
+            let folder=placement.directory.as_deref()?;
+            let (_,origin)=kuvo_engine::ProjectTrips::home(self,Path::new(folder))?;
+            let here=self.link.get()?.reader().view().roster.here?;
+            return Some(json!({"computer":encode(&here),"directory":folder,"home":origin}));
+        }
         let told = self.told_one(&placement.id, local).await?;
         let here = self.link.get().and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
         let mut project = serde_json::Map::new();
@@ -523,9 +530,6 @@ impl Placements {
         project.insert("computer".into(), json!(here.unwrap_or_else(|| "here".into())));
         project.insert("placement".into(), json!(placement.id));
         project.insert("from".into(), json!(placement.from));
-        if kuvo_peers::moves::project_moves() && let Some(dir)=&placement.directory && let Some(home)=self.placed_home(Path::new(dir)){
-            project.insert("home".into(),home);
-        }
         project.insert("bringBack".into(), self.placement_bring_told(&placement));
         Some(Value::Object(project))
     }
@@ -559,7 +563,9 @@ impl Placements {
     /// [`Placements::place`], for a computer known to be one of the setup's.
     fn place_member(&self, from: &str, source: &str, remote: Option<String>) -> Placement {
         let remote = remote.filter(|remote| kuvo_services::git::remote::cloneable(remote));
-        let existing = self.all().into_iter().find(|p| p.from == from && p.source == source);
+        let existing = self.all().into_iter().find(|p| p.from == from && p.source == source &&
+            (!self.visiting(p) || p.directory.as_deref().is_some_and(|d|Path::new(d).is_dir())));
+        if let Some(p)=&existing && self.visiting(p) && p.state==State::Ready{return p.clone()}
         let placement = match existing {
             Some(placement) => self.update(&placement.id, |p| {
                 if remote.is_some() { p.remote = remote.clone(); }
@@ -567,9 +573,11 @@ impl Placements {
             }).unwrap_or(placement),
             None => {
                 let name = Path::new(source).file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+                let id=placement_id();
+                let directory=self.first_folder(from,&id);
                 let placement = Placement {
-                    id: placement_id(), from: from.to_owned(), source: source.to_owned(), source_id: None, name, remote,
-                    directory: None, how: None, state: State::Checking, progress: None, waiting: None,
+                    id, from: from.to_owned(), source: source.to_owned(), source_id: None, name, remote,
+                    directory, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
                     error: None, placed: None, env_only: false, pulling: None, sessions: Vec::new(),
                     bringing: None, brought: None, bring_back: None,
@@ -710,6 +718,13 @@ impl Placements {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
         if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
+        if self.visiting(&placement){
+            if !self.reachable(&placement.from){self.wait_away(id);return;}
+            if let Err(e)=self.start_visit(&placement).await{
+                if !self.reachable(&placement.from){self.wait_away(id);}else{self.copy_failed(id,e.to_string());}
+            }
+            return;
+        }
         if self.recovered(&placement, &cancel).await { return; }
         let asked = self.ask_facts(&placement).await;
         self.work_with(id, asked, cancel).await;
@@ -1644,6 +1659,7 @@ impl Placements {
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
         if ask.get("tripDisk").is_some()
             || ask.get("tripPack").is_some()
+            || ask.get("tripClosed").is_some() || ask.get("tripStart").is_some() || ask.get("tripStarted").is_some()
         {
             return self
                 .trip_answer(from, &ask)

@@ -78,20 +78,14 @@ impl Placements {
             }
         }
         loop {
-            let original = self.trip_at(&t.folder);
-            let (disk, room, seed, digests) = disk(
+            let (disk, room, seed) = disk(
                 link,
                 key,
                 (pass == 0 && !t.home).then_some(t.folder.as_path()),
-                original
-                    .as_ref()
-                    .filter(|_| pass == 0 && t.home)
-                    .map(|(_, o)| o.trip.as_str()),
             )
             .await?;
             let (places, trip) = (self.clone(), t.clone());
-            let sent = blocking(move || places.build_pass(&trip, last, pass, &disk, seed, digests))
-                .await?;
+            let sent = blocking(move || places.build_pass(&trip, last, pass, &disk, seed)).await?;
             if sent.space > room {
                 return Err(io::Error::other(format!(
                     "The other computer has {} MB free. The project needs {} MB.",
@@ -101,6 +95,12 @@ impl Placements {
             }
             let mut kept = record(&at)?;
             let offer = Offer {
+                visitor: if last && t.home {
+                    let (id, origin) = self.trip_at(&t.folder).ok_or_else(damaged)?;
+                    (id != origin.trip).then_some(id)
+                } else {
+                    None
+                },
                 origin: kept.origin.clone(),
                 stays: (last && t.home && sent.left.left_count > 0).then(|| sent.left.clone()),
                 seed: sent.seed,
@@ -119,10 +119,6 @@ impl Placements {
             }
             settings::Choice::check(&at, &t.folder)?;
             if last {
-                if !kept.ready && kept.origin.as_ref().is_some_and(|o| o.trip == t.id) {
-                    let (folder, at) = (t.folder.clone(), at.clone());
-                    blocking(move || home::lifetime::reduce(&folder, &at, 1 << 30)).await?;
-                }
                 kept.ready = true;
                 write(&at.with_extension("json"), &kept)?;
                 return Ok(sent.left);
@@ -146,7 +142,6 @@ impl Placements {
         pass: u32,
         disk: &Disk,
         mut seed: Option<Seed>,
-        digests: bool,
     ) -> io::Result<Pass> {
         let at = root(&self.home, &t.id)?;
         files::create_private_dirs(&at)?;
@@ -197,7 +192,14 @@ impl Placements {
                 return Ok(pass);
             }
         }
-        let cache = at.join("base");
+        // A shared copy can send more than one return. Keep sent objects in
+        // its own store so the next return can still carry omitted entries.
+        let cache = if t.home {
+            let (id, _) = self.trip_at(&t.folder).ok_or_else(damaged)?;
+            root(&self.home, &id)?.join("base")
+        } else {
+            at.join("base")
+        };
         if pass != 0 {
             seed = None;
         }
@@ -230,23 +232,23 @@ impl Placements {
                 if pass == 0 { None } else { prior.as_ref() },
             )?
         };
-        let onward = if last
-            && self
-                .origin_at(&t.folder)
-                .is_some_and(|o| !t.home || o.placement.is_some())
-        {
+        // The transport seed is not evidence that home still has any object.
+        // Keep one complete private history, extending it by each pass.
+        let visiting = self.trip_at(&t.folder).is_some();
+        if !visiting {
+            retain_base(
+                &t.folder,
+                &cache,
+                &shot,
+                prior.as_ref().filter(|_| pass > 0),
+            )?;
+        }
+        let onward = if last && visiting && !t.home {
             Some(self.comparison(&t.folder)?)
         } else {
             None
         };
-        let built = shot.pack_from(
-            &t.folder,
-            &cache,
-            prior.as_ref(),
-            &making,
-            onward.as_ref(),
-            digests,
-        )?;
+        let built = shot.pack_from(&t.folder, &cache, prior.as_ref(), &making, onward.as_ref())?;
         let dest = pack::pack_path(&self.home, &built.id);
         files::create_private_dirs(dest.parent().ok_or_else(damaged)?)?;
         files::replace_synced(&making, &dest)?;
@@ -278,4 +280,30 @@ impl Placements {
         write(&receipt, &sent)?;
         Ok(sent)
     }
+}
+
+pub(super) fn retain_base(
+    folder: &Path,
+    cache: &Path,
+    shot: &Snapshot,
+    prior: Option<&Snapshot>,
+) -> io::Result<()> {
+    let room = kuvo_os::platform::available_space(cache)?.saturating_sub(64 << 20);
+    if let Some(trees) = &shot.git {
+        let git = Git::scratch(folder, cache)?;
+        let path = git.index_path()?.with_file_name("keep-history");
+        git.send(trees, prior.and_then(|p| p.git.as_ref()), &path)?;
+        let bytes = fs::metadata(&path)?.len();
+        if bytes.saturating_mul(2) > room {
+            return Err(io::Error::other(
+                "Free some space on this computer to keep the project safe while it’s away.",
+            ));
+        }
+        git.import(&path)?;
+    } else if room == 0 {
+        return Err(io::Error::other(
+            "Free some space on this computer before taking the project along.",
+        ));
+    }
+    Ok(())
 }

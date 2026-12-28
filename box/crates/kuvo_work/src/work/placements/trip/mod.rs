@@ -477,7 +477,7 @@ impl Snapshot {
         prior: Option<&Self>,
         into: &Path,
     ) -> io::Result<pack::Built> {
-        self.pack_from(folder, cache, prior, into, None, false)
+        self.pack_from(folder, cache, prior, into, None)
     }
     pub fn pack_from(
         &self,
@@ -486,7 +486,6 @@ impl Snapshot {
         prior: Option<&Self>,
         into: &Path,
         original: Option<&Self>,
-        digests: bool,
     ) -> io::Result<pack::Built> {
         let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(cache)?;
         let bundle = stage.path().join("objects");
@@ -503,23 +502,8 @@ impl Snapshot {
         if let Some(trees) = &self.git {
             let have = prior.and_then(|p| p.git.as_ref());
             let git = Git::scratch(folder, cache)?;
-            let mut changes = git.delta(trees, if digests { None } else { have })?;
-            changes.from_head |= digests;
-            let committed = if digests {
-                have.and_then(|s| s.head.as_ref()).map(|id| Trees {
-                    head: Some(id.clone()),
-                    index: id.clone(),
-                    work: id.clone(),
-                    branch: None,
-                })
-            } else {
-                None
-            };
-            manifest.bundle = git.send_changes(
-                &changes,
-                if digests { committed.as_ref() } else { have },
-                &bundle,
-            )?;
+            let changes = git.delta(trees, have)?;
+            manifest.bundle = git.send_changes(&changes, have, &bundle)?;
             manifest.remote = changes
                 .setup
                 .as_ref()

@@ -154,7 +154,6 @@ fn a_second_pack_contains_only_the_difference() {
             Some(&second),
             &root.path().join("onward"),
             Some(&first),
-            false,
         )
         .unwrap();
     eprintln!(

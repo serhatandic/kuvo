@@ -104,19 +104,7 @@ impl Landing {
             };
         }
         if away.index != base.index {
-            // A reduced base can lose staged-only blobs. When home
-            // keeps its own index, preserve every distinct incoming stage.
-            let old = if !take
-                && self
-                    .cache
-                    .parent()
-                    .is_some_and(|d| d.join("digests").is_file())
-                && git.run(&["cat-file", "-e", &base.index]).is_err()
-            {
-                Map::new()
-            } else {
-                git.tree(&base.index)?
-            };
+            let old = git.tree(&base.index)?;
             let incoming = git.tree(&away.index)?;
             let changed = old
                 .keys()
@@ -139,6 +127,7 @@ impl Landing {
                         && work.get(name) != Some(file)
                     {
                         self.copy_side(git, "staged", name, file)?;
+                        p.report.staged.push(name.clone());
                     }
                 }
             }
@@ -244,6 +233,7 @@ impl Landing {
                 && (work.get(n) != Some(file) || p.report.left.contains(n))
             {
                 self.copy_side(git, "staged", n, file)?;
+                p.report.staged.push(n.clone());
             }
         }
         Ok(false)

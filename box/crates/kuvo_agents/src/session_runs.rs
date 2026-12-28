@@ -108,7 +108,7 @@ enum Command {
     RentalBusy { reply: Reply<bool> },
     ActiveTurns { reply: Reply<BTreeSet<String>> },
     RentalRevoke { reply: Reply<Vec<String>> },
-    MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
+    MoveProject { session: String, arrival:Option<String>, directory: String, folders: Vec<String>, reply: Reply<Value> },
     ToolAskSink {
         session: String,
         child: Option<String>,
@@ -1535,7 +1535,12 @@ impl SessionRuns {
     pub async fn move_project(&self, session: String, directory: String, folders: Vec<String>)
         -> io::Result<Option<serde_json::Map<String, Value>>>
     {
-        self.call(|reply| Command::MoveProject { session, directory, folders, reply }).await
+        self.place_project(session,directory,folders,None).await
+    }
+    pub async fn place_project(&self,session:String,directory:String,folders:Vec<String>,arrival:Option<String>)
+        -> io::Result<Option<serde_json::Map<String, Value>>>
+    {
+        self.call(|reply| Command::MoveProject { session, arrival, directory, folders, reply }).await
             .map(|value| value.as_object().cloned())
     }
 
@@ -2516,7 +2521,7 @@ impl Service {
                     let _ = reply.send(result);
                 });
             }
-            Command::MoveProject { session, directory, folders, reply } => {
+            Command::MoveProject { session, arrival, directory, folders, reply } => {
                 let closing = state.closing;
                 let conversation = state.conversation(&session);
                 if closing || conversation.retired || !matches!(conversation.doing, Doing::Idle)
@@ -2548,7 +2553,7 @@ impl Service {
                         for entry in roster.all() {
                             entry.agent.close_thread(&session).await?;
                         }
-                        store.move_project(&session, directory, folders).await
+                        store.place_project(&session, directory, folders,arrival).await
                             .map(|header| header.map(Value::Object).unwrap_or(Value::Null))
                     }.await;
                     (session, FileOperation::MovedProject, result, reply)

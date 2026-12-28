@@ -532,6 +532,10 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// Move the saved conversation to a project here, without changing its ID or transcript.
+    fn recover_project<'a>(&'a self,_id:&'a str,_from:&'a str,_to:&'a str)->AgentCall<'a,()>{
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     fn move_project<'a>(
         &'a self,
         _id: &'a str,

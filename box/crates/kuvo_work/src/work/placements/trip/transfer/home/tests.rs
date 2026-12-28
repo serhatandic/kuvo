@@ -1,0 +1,218 @@
+use super::*;
+use crate::work::placements::{
+    WorkSettings,
+    trip::tests::{git, repo},
+};
+const BACK: &str = "mov_back";
+const SESSION: &str = "ses_home";
+pub(super) struct Trip {
+    pub(super) temp: tempfile::TempDir,
+    pub(super) folder: PathBuf,
+    pub(super) places: Placements,
+    pub(super) at: PathBuf,
+    pub(super) base: PathBuf,
+}
+impl Trip {
+    pub(super) fn new(tracked: bool) -> io::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let h = temp.path();
+        let places = Placements::new(h, WorkSettings::new(h, &h.join("account"), false));
+        let folder = if tracked {
+            repo(h)
+        } else {
+            let d = h.join("plain");
+            fs::create_dir(&d)?;
+            d
+        };
+        fs::write(folder.join("page"), "before")?;
+        let mut origin = Origin::example();
+        origin.directory = folder.to_str().unwrap().to_owned();
+        let base = root(h, &origin.trip)?;
+        let at = root(h, BACK)?;
+        files::create_private_dirs(&base)?;
+        files::create_private_dirs(&at)?;
+        files::write_new(&at.join("visitor"), origin.trip.as_bytes())?;
+        let cache = base.join("base");
+        let before = capture(&folder, &cache, &Disk::default())?;
+        sending::retain_base(&folder, &cache, &before, None)?;
+        let mut row = Record {
+            origin: Some(origin),
+            identity: identity(&folder)?,
+            from: "Lab".into(),
+            stays: None,
+            version: 1,
+            peer: encode(&[1; 32]),
+            sessions: vec![SESSION.into()],
+            folder: folder.clone(),
+            source: true,
+            created: now(),
+            ready: true,
+            home: false,
+        };
+        write(&base.with_extension("json"), &row)?;
+        write(&base.join("base.json"), &before)?;
+        row.source = false;
+        row.home = true;
+        write(&at.with_extension("json"), &row)?;
+        files::write_new(&at.join("admitted"), &[])?;
+        fs::write(folder.join("page"), "away")?;
+        if tracked {
+            fs::write(folder.join("staged"), "saved draft")?;
+            git(&folder, &["add", "staged"]);
+            fs::remove_file(folder.join("staged"))?;
+        }
+        let incoming = capture(&folder, &cache, &Disk::default())?;
+        write(&at.join("base.json"), &incoming)?;
+        fs::write(folder.join("page"), "before")?;
+        if tracked {
+            git(&folder, &["rm", "--cached", "staged"]);
+            fs::write(folder.join("mine"), "mine")?;
+            git(&folder, &["add", "mine"]);
+        }
+        let here = capture(&folder, &cache, &Disk::default())?;
+        Landing::new(&folder, &cache, &at.join("landing")).prepare(
+            &before,
+            &here,
+            &incoming,
+            Action::Land,
+            "Lab",
+        )?;
+        places.show_trip(BACK, SESSION, &row)?;
+        Ok(Self {
+            temp,
+            places,
+            folder,
+            at,
+            base,
+        })
+    }
+    fn run(&self, action: &str) -> io::Result<Value> {
+        land(self.temp.path(), BACK, action, "Lab")
+    }
+}
+#[test]
+fn interrupted_retry_can_complete() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let saved = t.temp.path().join("missing");
+    fs::rename(&t.folder, &saved)?;
+    assert_eq!(t.run("arrive")?["state"], "waits");
+    fs::rename(saved, &t.folder)?;
+    resolve(&t.at, Resolution::Pending)?;
+    assert_eq!(t.run("retry")?["state"], "landed");
+    assert_eq!(fs::read(t.folder.join("page"))?, b"away");
+    assert!(!t.places.landing_held(SESSION));
+    Ok(())
+}
+#[test]
+fn missing_disk_keeps_both_ways_forward() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    fs::rename(&t.folder, t.temp.path().join("missing"))?;
+    let reply = t.run("arrive")?;
+    assert!(reply.get("files").is_none());
+    assert_eq!(reply["actions"][1]["id"], "separateFolder");
+    Ok(())
+}
+#[test]
+fn broken_pointers_do_not_authorize_writes_or_hold_other_work() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let row = record(&t.base)?;
+    files::write_atomic(&marker(t.temp.path(), &row), BACK.as_bytes())?;
+    fs::remove_file(t.at.join("landing/state.json"))?;
+    assert!(!t.places.landing_held(SESSION));
+    previous(t.temp.path(), &row, "mov_next")?;
+    assert!(t.run("retry").is_err());
+    fs::remove_file(t.at.with_extension("json"))?;
+    assert!(!t.places.landing_held(SESSION));
+    assert_eq!(fs::read(t.folder.join("page"))?, b"before");
+    Ok(())
+}
+#[test]
+fn staged_only_files_are_named_alongside_their_folder() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let reply = t.run("arrive")?;
+    assert_eq!(
+        fs::read(t.at.join("landing/staged/staged"))?,
+        b"saved draft"
+    );
+    assert!(
+        reply["words"]
+            .as_str()
+            .is_some_and(|s| s.contains("landing/staged")),
+        "{reply}"
+    );
+    Ok(())
+}
+#[test]
+fn retirement_reuses_the_recorded_time() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    row.home = false;
+    files::write_new(&t.at.join("retired"), b"123")?;
+    for _ in 0..2 {
+        retire_copy(t.temp.path(), BACK, &row)?;
+    }
+    assert_eq!(
+        fs::read(t.temp.path().join("trash/123000-trip-mov_back/work/page"))?,
+        b"before"
+    );
+    Ok(())
+}
+#[test]
+fn expiry_never_prunes_a_live_base() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let r = record(&t.base)?;
+    let id = &r.origin.as_ref().unwrap().trip;
+    fs::remove_file(t.at.with_extension("json"))?;
+    assert!(!t.places.expire_trip(id, &r, now() + 91 * 86400)?);
+    let before: Snapshot = read(&t.base.join("base.json"))?;
+    assert!(
+        Git::plain(&t.folder, &t.base.join("base"))?
+            .tree(&before.git.unwrap().work)?
+            .contains_key("page")
+    );
+    Ok(())
+}
+
+#[test]
+fn close_is_for_one_copy_and_waits_for_undo() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let mut row = record(&t.base)?;
+    row.sessions.push("ses_second".into());
+    write(&t.base.with_extension("json"), &row)?;
+    let id = &row.origin.as_ref().unwrap().trip;
+    assert_eq!(t.run("arrive")?["state"], "landed");
+    assert!(t.places.close_child("another", id).is_err());
+    assert!(!t.places.expire_trip(id, &row, now() + 100 * WEEK)?);
+    for _ in 0..2 {
+        t.places.close_child(&row.peer, id)?;
+    }
+    assert!(!t.places.expire_trip(id, &row, now() + 10)?);
+    let back = record(&t.at)?;
+    assert!(!t.places.expire_trip(BACK, &back, now() + 10)?);
+    assert!(t.places.expire_trip(BACK, &back, now() + WEEK + 10)?);
+    fs::remove_file(t.at.with_extension("json"))?;
+    assert!(t.places.expire_trip(id, &row, now() + WEEK + 10)?);
+    Ok(())
+}
+#[test]
+fn a_removed_start_or_a_different_project_never_authorizes_a_return() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let mut row = record(&t.base)?;
+    row.sessions.clear();
+    write(&t.base.with_extension("json"), &row)?;
+    write(&t.base.join("listed.json"), &"prj_old")?;
+    let list = t.temp.path().join("box/projects.json");
+    files::create_private_dirs(list.parent().unwrap())?;
+    for id in [None, Some("prj_new")] {
+        let projects = id
+            .map(|id| json!({"directory":t.folder,"name":"website","id":id}))
+            .into_iter()
+            .collect::<Vec<_>>();
+        write(&list, &json!({"version":1,"projects":projects}))?;
+        assert_eq!(t.run("arrive")?["state"], "waits");
+        assert_eq!(fs::read(t.folder.join("page"))?, b"before");
+    }
+    Ok(())
+}
