@@ -463,6 +463,7 @@ impl Bots {
                 return no(400, "That isn’t a look a bot can have.");
             }
             changed.insert("look".into(), bot_look(&given["look"]));
+            super::make::keep_material(&mut changed, &given["look"]);
         }
         if given.contains_key("personality") {
             let wanted = &given["personality"];
@@ -674,7 +675,7 @@ impl Bots {
         let looks = ["color", "shape", "face"].iter().any(|part| {
             changed.get("look").and_then(|look| look.get(part))
                 != described.get("look").and_then(|look| look.get(part))
-        });
+        }) || changed.get("material") != described.get("material");
         if retold || switched || looks || limits_changed {
             if renamed || switched || looks || personality_changed {
                 changed.insert("updated".into(), json!(stamp()));

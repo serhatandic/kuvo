@@ -163,6 +163,7 @@ pub(super) fn advertised(
         "bots.events",
         "bots.job",
         "bots.job-fields",
+        "bots.material",
         "bots.now",
         "bots.peer-activity",
         "bots.wake-ups",

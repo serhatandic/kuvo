@@ -1031,6 +1031,11 @@ With `bots.memory.remove`, `DELETE kuvo/bots/:id/memory` puts a note in its comp
 `POST …/memory/restore` puts it back, by an ID the client chose when it removed it.
 With `bots.job-base`, a job is saved the same way: `PATCH kuvo/bots/:id` takes `jobBase`, the job
 `jobDetails` was written from, and its 409 has both versions and who changed it.
+With `bots.material`, a bot's `look` may have a `material`, one of `looks.materials` in
+`kuvo/bots/templates` (`flat` first; without the list, offer none). A look without one is flat colour, and so is a
+word a client doesn't know: draw it flat and leave it as it is. A changed `look` that names no `material`
+keeps the bot's; `flat` takes it away. A change to a bot on a computer without `bots.material` that names
+another waits until that computer is updated.
 With `work=short` the page carries only the work it shows, and the older sessions are read a page at
 a time.
 
@@ -1280,7 +1285,7 @@ for details; `changed`, different from what the card said before: mark it until 
 `first`, how many of its lines to show, with all of them a press away. A bot's changed job also has
 `marked`, all of it line by line: `{kind, text}` with `same`, `added` or `removed`, or `{kind: "changed",
 runs: [{t, text}]}` with `t` a space, `+` or `-`. A `bot` proposal has the bot's
-`look` (`{color, shape, face}`). For a new one, `when` says when it works and each `wake:<n>` has in
+`look` (`{color, shape, face, material?}`, as everywhere a bot has one). For a new one, `when` says when it works and each `wake:<n>` has in
 `now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
 `kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
 `stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the

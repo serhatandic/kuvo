@@ -201,8 +201,8 @@ pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
     value.insert("id".into(), json!(here.id));
     value.insert("session".into(), json!(here.session));
     value.insert("name".into(), json!(here.listed_name()));
-    match described.get("look") {
-        Some(look) => value.insert("look".into(), look.clone()),
+    match here.look() {
+        Some(look) => value.insert("look".into(), look),
         // (The plain look, for one that never got its own.)
         None => value.insert("look".into(), json!({"color": "graphite", "shape": "round", "face": "calm"})),
     };

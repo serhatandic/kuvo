@@ -36,7 +36,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let person = json!({"object":{
         "member":member,"name":"string","computer":computer,"model?":"string",
         "conversation?":"string","job?":"string","provider?":"string",
-        "look?":{"object":{"color":"string","shape":"string","face":"string"}}
+        "look?":{"object":{"color":"string","shape":"string","face":"string","material?":"string"}}
     }});
     let candidates = json!({"object":{
         "computers":{"list":computer},"candidates":{"list":{"object":{

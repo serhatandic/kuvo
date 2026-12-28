@@ -50,6 +50,7 @@ bots.job-fields
 bots.make
 bots.make.job
 bots.make.unnamed
+bots.material
 bots.memory
 bots.memory.remove
 bots.now

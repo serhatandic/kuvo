@@ -93,7 +93,7 @@ async fn needing(bots: &Bots) -> Vec<Needing> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let look = bot.described.get("look").cloned();
+        let look = bot.look();
         found.push((id, name, look, bot.folder, kept));
     }
     let keys: Vec<String> = found

@@ -120,6 +120,48 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
   await until(async () => (await listed(main)).held?.length === 0, "Studio still held the delete.", 60000, 500);
 });
 
+test("another computer sees what a bot is made of and changes it, now or once an older one is updated", { timeout: 240000, skip }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio", other);
+  const lab = await computer("Lab");
+  bot(studio, "bot_far1", "Far");
+  const file = path.join(studio.home, "bots", "bot_far1", "bot.json");
+  const plain = { color: "sky", shape: "gem", face: "wink" };
+  const studioBox = studio.start();
+  const studioAsk = studio.connect(await studioBox.ready());
+  const setup = await studioAsk("GET", "kuvo/setup");
+  const invite = await studioAsk("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const labBox = lab.start();
+  const ask = asApp(lab.connect(await labBox.ready()));
+  const far = async () => (await listed(ask)).elsewhere?.find(each => each.id === "bot_far1");
+  await until(async () => (await far())?.look, "Lab never listed Studio's bot.", 90000, 500);
+  assert.deepEqual((await far()).look, plain);
+  const takes = (await studioAsk("GET", "kuvo/info")).json.features.includes("bots.material");
+  const made = await ask("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, material: "plush" } });
+  assert.ok([200, 202].includes(made.status), made.text);
+  assert.deepEqual((await until(async () => { const now = await far(); return now.look.material && now; }, "The material never showed.", 60000, 250)).look, { ...plain, material: "plush" });
+  if (takes) {
+    await until(() => readJSON(file).material === "plush", "Studio never kept the material.", 60000, 250);
+    await until(async () => (await listed(ask)).held.length === 0, "Lab still held the change.", 60000, 250);
+  } else {
+    // (An older one would drop it without a word: the change waits for its update, and says so.)
+    const [held] = (await listed(ask)).held;
+    assert.match(held.waits, /Studio needs an update before it takes a material/);
+    assert.deepEqual(readJSON(file).look, plain);
+  }
+  // Written as an older Kuvo edits a bot: `look` anew, the rest as it stands.
+  if (takes) {
+    const old = await studioAsk("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, color: "coral" } }, { "x-kuvo-from": "app" });
+    assert.equal(old.status, 200, old.text);
+    await until(async () => (await far()).look.color === "coral", "Lab never heard the new colour.", 60000, 250);
+    assert.equal((await far()).look.material, "plush");
+  }
+});
+
 async function heldPair(t, second = false) {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const studio = await computer("Studio");

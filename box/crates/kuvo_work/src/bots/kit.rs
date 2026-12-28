@@ -64,6 +64,8 @@ pub struct Looks {
     pub colors: Vec<String>,
     pub shapes: Vec<String>,
     pub faces: Vec<String>,
+    /// What a bot can be made of, flat colour first. (None in an older release's words.)
+    pub materials: Vec<String>,
 }
 
 impl Looks {
@@ -77,11 +79,15 @@ impl Looks {
                 .and_then(Value::as_str)
                 .is_some_and(|value| list.iter().any(|each| each == value))
         };
-        has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face")
+        has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face") && kuvo_peers::directory::Look::material_fits(look)
     }
 
     pub(super) fn value(&self) -> Value {
-        json!({"colors": self.colors, "shapes": self.shapes, "faces": self.faces})
+        let mut said = json!({"colors": self.colors, "shapes": self.shapes, "faces": self.faces});
+        if !self.materials.is_empty() {
+            said["materials"] = json!(self.materials);
+        }
+        said
     }
 }
 
@@ -260,6 +266,7 @@ impl Kit {
                 colors: strings(&looks["colors"]),
                 shapes: strings(&looks["shapes"]),
                 faces: strings(&looks["faces"]),
+                materials: strings(&looks["materials"]),
             },
             instructions: words_here(words["instructions"].as_array()?, &here, place),
             job_none: text(&words["job"]["none"]),

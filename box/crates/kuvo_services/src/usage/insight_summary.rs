@@ -770,6 +770,9 @@ impl Service {
                 }) {
                     row["look"] =
                         json!({"color":look["color"],"shape":look["shape"],"face":look["face"]});
+                    if look["material"].is_string() {
+                        row["look"]["material"] = look["material"].clone();
+                    }
                 }
                 if overseen > 0 {
                     row["note"] = json!(format!(
