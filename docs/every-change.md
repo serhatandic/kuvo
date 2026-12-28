@@ -10,6 +10,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
+- In Full Access, ask for a bot or a team, a new job, a skill or a reversible setting or switch. You can ask for a bot or a new job on another of your computers too. Kuvo waits for that computer to confirm the change. When Kuvo can verify your request and undo the change, you see a line with **Undo** in the chat. After reading the web or a connected service, Kuvo still asks before saving instructions, skills or new bot jobs. Raising or removing a usage cap always asks.
+
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.

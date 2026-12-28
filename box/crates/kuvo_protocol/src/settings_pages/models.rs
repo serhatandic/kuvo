@@ -241,7 +241,11 @@ pub fn page(facts: &Facts) -> Value {
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
-pub const MARKS: &[super::marks::Marked] = &[super::marks::does(SUBAGENTS.id, None), super::marks::does(SUBAGENT_LEVEL.id, None)];
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does(SUBAGENTS.id, None), super::marks::does(SUBAGENT_LEVEL.id, None),
+    super::marks::requested(SUGGESTIONS.id), super::marks::requested(SUGGESTION_LEVEL.id),
+    super::marks::requested(BOTS),
+];
 
 #[cfg(test)]
 mod tests {

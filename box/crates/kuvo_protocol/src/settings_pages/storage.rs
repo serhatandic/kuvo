@@ -509,7 +509,7 @@ pub fn page(read: &Read) -> Value {
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub const MARKS: &[super::marks::Marked] = &[
     super::marks::does("deleted-downloads", Some("undo")),
-    super::marks::asks("worktrees-folder", None),
+    super::marks::requested("worktrees-folder"),
     super::marks::asks("worktrees-done", Some("put-away")),
     super::marks::asks("worktrees-in-use", Some("put-away")),
     super::marks::asks("worktrees-alone", Some("put-back")),

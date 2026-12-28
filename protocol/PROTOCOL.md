@@ -1351,6 +1351,13 @@ as a new message and wakes the agent, and the old one stays without `change`. A 
 can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, answer}]`: a line that
 shows the message `answer`.
 
+For a verified request to create a bot or replace a job, a live owner with `bots.requested`
+accepts a `bots` call with `do: "requested"`, a request UUID and an action. Only `make` and `job`
+carry `input`. The conversation's computer vouches for the user's words and the check for outside
+steps. A repeated `result` asks what happened by request id. The owner checks a creation before
+Undo (`check`, then `remove` if safe) and restores a job from its own receipt (`undo` or `redo`).
+The asking computer shows the usual line only after confirmation. An older owner keeps the card.
+
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
 carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo, at}` for each thing it
 changed: draw each as a line with its title and `words`, and its `changes` under it. One with `marked` is

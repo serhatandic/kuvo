@@ -1,12 +1,13 @@
 //! What an agent may do with a setting (its `settings_change` tool). Each page's rows and actions
 //! are marked beside their definition; one without a mark asks the person. The box judges it from
-//! the row alone: never from what the agent says, who it says asked, or its session's approval
-//! mode. A mark never goes to a client, and no route or setting changes one.
+//! the row. Only Requested values also depend on a verified request in Full Access. A mark never goes to a client, and no route or setting changes one.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     /// Done at once, and said in the chat: easy to put back, and harmless.
     Does,
+    /// A reversible value. Only a verified request from the person skips the card.
+    Requested,
     /// Done once the person says so on a card: it adds something agents use, deletes, gives agents
     /// more power, or interrupts work.
     Asks,
@@ -26,6 +27,9 @@ pub struct Marked {
 
 pub const fn does(row: &'static str, action: Option<&'static str>) -> Marked {
     Marked { row, action, mark: Mark::Does }
+}
+pub const fn requested(row: &'static str) -> Marked {
+    Marked { row, action: None, mark: Mark::Requested }
 }
 pub const fn asks(row: &'static str, action: Option<&'static str>) -> Marked {
     Marked { row, action, mark: Mark::Asks }
@@ -60,9 +64,10 @@ pub fn mark(marks: &[Marked], row: &str, action: Option<&str>) -> Mark {
         .map(|marked| marked.mark)
         .max_by_key(|mark| match mark {
             Mark::Does => 0,
-            Mark::Asks => 1,
-            Mark::Elsewhere(_) => 2,
-            Mark::Never(_) => 3,
+            Mark::Requested => 1,
+            Mark::Asks => 2,
+            Mark::Elsewhere(_) => 3,
+            Mark::Never(_) => 4,
         })
         .unwrap_or(Mark::Asks)
 }

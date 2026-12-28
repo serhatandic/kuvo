@@ -244,6 +244,7 @@ impl Work {
                     ));
                 }
                 let whole = matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
+                    || given["arguments"]["user_request"].is_string() && matches!(name, "bot_propose" | "bot_change" | "set_job" | "skill_propose" | "skill_change" | "service_change" | "settings_change")
                     || name == "start_session" && given["arguments"]["worktree"] == true;
                 let headers = call.request.headers;
                 let cancel = call.cancel;
@@ -277,7 +278,7 @@ impl Work {
                         receipts::Operation::of(&work.messages, &headers, &given, name)?
                             .filter(|_| !reads)
                     };
-                    let args = given["arguments"].as_object().cloned().unwrap_or_default();
+                    let mut args = given["arguments"].as_object().cloned().unwrap_or_default();
                     let session = given["session"].as_str().filter(|id| session_id(id));
                     let claimed = match &operation {
                         Some(operation) => Some(operation.claim(&work.in_hand).await?),
@@ -317,6 +318,14 @@ impl Work {
                         }
                     };
                     let active = match (name, session) {
+                        (_, Some(session)) if args.get("user_request").is_some_and(Value::is_string) => {
+                            let active = work.list.engine().active_tool_soon(session, name, &Value::Object(args.clone()), &cancel).await;
+                            // No line to carry Undo, or the step belongs to a child.
+                            if !active.as_ref().is_some_and(|step| step.call.is_some() && step.session == session && step.root == session) {
+                                args.remove("user_request");
+                            }
+                            active
+                        }
                         ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "watch_for_change" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
@@ -549,6 +558,16 @@ impl Work {
         }
         let engine = self.list.engine().bot_engine();
         let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
+        // A subagent's tools run on behalf of its root. It can't quote a request
+        // from that other conversation as one made to it.
+        let mut indirect;
+        let args = if args.contains_key("user_request") && caller.as_ref().is_some_and(|c| Some(c.session.as_str()) != session) {
+            indirect = args.clone();
+            indirect.remove("user_request");
+            &indirect
+        } else {
+            args
+        };
         // A group chat's seat (from an earlier release) is refused here, once, for every tool
         // it may not use.
         if let Some(why) = caller
@@ -566,14 +585,27 @@ impl Work {
         {
             return Ok(refused("Couldn't verify which conversation is doing this work."));
         }
-        if name == "set_job" && let Some(caller) = &caller
+        if name == "set_job" && !args.contains_key("user_request") && let Some(caller) = &caller
             && !self.list.engine().can_change_job(&caller.session).await {
             return Ok(refused("Only the user can change your job: ask them, and change it when they answer."));
         }
         let here = self.own_name_here();
+        // No permission bit comes from tool arguments. Only the verified message
+        // id reaches a reversible operation, and its quote never goes to a peer.
+        let request = match (&caller, args.get("user_request").and_then(Value::as_str)) {
+            (Some(caller), Some(quote)) if matches!(name, "bot_propose" | "bot_change" | "set_job" | "skill_propose" | "skill_change" | "service_change" | "settings_change") => {
+                match kuvo_services::direct::request(self.list.engine(), &self.home, self.settings.is_mac(),
+                    &caller.session, &caller.data, name, Some(quote), args.get("page").and_then(Value::as_str)).await {
+                    Ok(id) => id,
+                    Err(why) => return Ok(refused(why)),
+                }
+            }
+            _ => None,
+        };
+        let requested = request.is_some();
         Ok(match name {
             "settings_read" => self.settings_read_tool(caller.as_ref(), args).await,
-            "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
+            "settings_change" => self.settings_change_tool(caller.as_ref(), args, requested).await,
             "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
             "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,
             "computers_read" => self.computers_read_tool(args).await,
@@ -652,10 +684,10 @@ impl Work {
                     }
                 }
             },
-            "set_job" => self.set_job_tool(args, session, caller.as_ref()).await,
+            "set_job" => self.set_job_tool(args, session, caller.as_ref(), request.as_deref()).await,
             "skill_read" => self.skill_read_tool(args).await,
-            "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
-            "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args, resources).await,
+            "skill_propose" => self.skill_propose_tool(caller.as_ref(), args, requested).await,
+            "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args, resources, requested).await,
             "mac_ask" => match (&self.mac_asks, &caller) {
                 (Some(asks), Some(caller)) => tokio::select! {
                     biased;
@@ -671,8 +703,8 @@ impl Work {
             },
             "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
-            "bot_propose" => self.bot_propose_tool(caller.as_ref(), args).await,
-            "bot_change" => self.bot_change_tool(caller.as_ref(), args).await,
+            "bot_propose" => self.bot_propose_tool(caller.as_ref(), args, request.as_deref()).await,
+            "bot_change" => self.bot_change_tool(caller.as_ref(), args, request.as_deref()).await,
             "bot_delete" => self.bot_delete_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
