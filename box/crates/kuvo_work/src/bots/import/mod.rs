@@ -1,4 +1,5 @@
 //! A deliberate import: one in-memory preview, then a background run kept by the box.
+mod memories;
 mod read;
 mod reminders;
 mod run;
@@ -49,6 +50,8 @@ enum State {
 enum Content {
     Persona(String),
     Memory(String),
+    /// An unnamed entry in a source list, distinct from a file with its own name.
+    Note(Source, String),
     Skill(SkillPackage),
     Wake(schedules::Routine),
     Mcp(Value),
@@ -249,7 +252,8 @@ fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) -> Result
         return Ok(());
     };
     let details = job_of(&here, false).details;
-    let memory = fs::read_to_string(here.folder.join(MEMORY)).unwrap_or_default();
+    let memory = memories::read(&here.folder)?;
+    let notes = memories::Notes::new(&memory, bot);
     let wakes: Vec<Wake> = bots.wakes().places().read_of(existing, |tables| tables.wakes(existing))
         .map_err(|_| "The wake-ups of a bot you imported before could not be read. Try again in a moment.")?
         .into_iter()
@@ -259,7 +263,7 @@ fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) -> Result
     for i in &mut bot.items {
         i.have = match &i.content {
             Content::Persona(t) => details.contains(t.trim()) || linked.personas.contains(&text_digest(t)),
-            Content::Memory(t) => memory.contains(&format!("## {}\n\n{}", i.name, t)),
+            Content::Memory(_) | Content::Note(..) => notes.has(&i.name, &i.content),
             Content::Skill(p) => linked.skills.contains(&p.name),
             Content::Wake(_) => continue,
             Content::Mcp(_) => linked.integrations.contains_key(&integration_name(id, i)),
@@ -640,7 +644,7 @@ struct Material {
     wakes: Vec<schedules::Routine>,
     mcp: BTreeMap<String, Value>,
 }
-fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
+fn material(bot: &BotPlan, id: &str, existing: &str) -> Material {
     let mut m = Material {
         job: Job {
             line: format!("Imported: {}", bot.name)
@@ -665,7 +669,7 @@ fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
                 m.job.details.push_str(t);
                 m.job.details.push_str("\n\n")
             }
-            Content::Memory(t) => m.memory.push_str(&format!("## {}\n\n{}\n\n", i.name, t)),
+            Content::Memory(_) | Content::Note(..) => {}
             Content::Skill(p) => {
                 if !m.skills.iter().any(|s| s.name == p.name) {
                     m.skills.push(p.clone())
@@ -692,9 +696,9 @@ fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
     {
         m.job.line = super::job::job_line(line).chars().take(200).collect();
     }
-    if m.job.details.chars().count() > 8000 {
-        m.memory.push_str("\n## Full imported instructions\n\n");
-        m.memory.push_str(&m.job.details);
+    let long = m.job.details.chars().count() > 8000;
+    m.memory = memories::Notes::new(existing, bot).merged(bot, long.then_some(m.job.details.as_str()));
+    if long {
         m.job.details = m.job.details.chars().take(7800).collect();
         m.job
             .details
@@ -725,15 +729,6 @@ fn prepare(
             .collect(),
         ..Default::default()
     };
-    if !m.memory.is_empty() {
-        atomic(&folder.join(MEMORY), m.memory.as_bytes())?;
-        let main = folder.join("MEMORY.md");
-        let mut text = fs::read_to_string(&main).unwrap_or_default();
-        if !text.contains(MEMORY_LINK) {
-            text.push_str(MEMORY_LINK);
-            atomic(&main, text.as_bytes())?;
-        }
-    }
     let mut store = SkillStore::for_home(home, account);
     store.skills_dir = folder.join(BOT_SKILLS);
     for skill in &m.skills {
@@ -889,8 +884,8 @@ pub(super) fn recover(bots: &Bots) {
         }
     }
 }
-async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<String, String> {
-    let m = material(bot, c, &id);
+async fn make(bots: &Bots, bot: &BotPlan, id: String) -> Result<String, String> {
+    let m = material(bot, &id, "");
     // Same limits as Edit Bot, before any writes.
     super::job::given_job(&json!({"line":m.job.line,"details":m.job.details}))
         .map_err(str::to_owned)?;
@@ -923,6 +918,10 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
             Some(Setup {
                 job,
                 prepare: Box::new(move |folder, _| {
+                    if !m.memory.is_empty() {
+                        let main = fs::read_to_string(folder.join("MEMORY.md"))?;
+                        memories::write(folder, &main, &main, "", &m.memory)?;
+                    }
                     prepare(folder, &home, &account, &m, &id).and_then(|(_, wakes)| changes::keep_with(folder, wakes))
                 }),
             }),
@@ -954,7 +953,7 @@ struct Replacement {
 }
 struct Replacements(Vec<Replacement>);
 impl Replacements {
-    fn move_one(&mut self, from: PathBuf, to: PathBuf, backup: PathBuf) -> io::Result<()> {
+    fn move_one(&mut self, from: PathBuf, to: PathBuf, backup: PathBuf, expected_note: Option<&str>) -> io::Result<()> {
         let had = to.symlink_metadata().is_ok();
         if let Some(p) = to.parent() {
             fs::create_dir_all(p)?;
@@ -970,8 +969,20 @@ impl Replacements {
             placed: false,
         });
         let x = self.0.last_mut().expect("added");
+        // Direct edits don't take the bot lock. Check the note we actually moved
+        // aside so even an edit after staging comes back through rollback.
+        if let Some(expected) = expected_note {
+            let actual = if had {
+                io::read_to_string(kuvo_os::files::open_payload(&x.backup)?)?
+            } else {
+                String::new()
+            };
+            if actual != expected {
+                return Err(ioerr("The bot’s memory changed while preparing the update."));
+            }
+        }
         if x.from.exists() {
-            fs::rename(&x.from, &x.to)?;
+            kuvo_os::files::place_exclusive(&x.from, &x.to)?;
             x.placed = true
         }
         Ok(())
@@ -986,7 +997,7 @@ impl Replacements {
                 }
             }
             if x.had {
-                if let Err(e) = fs::rename(&x.backup, &x.to) {
+                if let Err(e) = kuvo_os::files::place_exclusive(&x.backup, &x.to) {
                     result = Err(e)
                 }
             }
@@ -997,7 +1008,6 @@ impl Replacements {
 async fn update(
     bots: &Bots,
     bot: &BotPlan,
-    c: &Choice,
     id: String,
     existing: &str,
 ) -> Result<(), String> {
@@ -1037,7 +1047,8 @@ async fn update(
     let old = link(&folder)
         .filter(|l| l.identity == id)
         .ok_or("The import link is no longer here.")?;
-    let m = material(bot, c, &id);
+    let imported = memories::read(&folder)?;
+    let m = material(bot, &id, &imported);
     super::job::given_job(&json!({"line":m.job.line,"details":m.job.details}))
         .map_err(str::to_owned)?;
     let stage = tempfile::Builder::new()
@@ -1051,11 +1062,9 @@ async fn update(
         .map_err(|_| "Could not prepare the import.")?;
     let memory = fs::read_to_string(folder.join("MEMORY.md"))
         .map_err(|_| "The bot’s memory could not be read.")?;
-    atomic(
-        &root.join("MEMORY.md"),
-        memory.replace(MEMORY_LINK, "").as_bytes(),
-    )
-    .map_err(|_| "Could not prepare the memory.")?;
+    let starter = bots.kit().map(|kit| kit.memory_for(here.name())).unwrap_or_default();
+    let mut paths = memories::write(&root, &memory, &starter, &imported, &m.memory)
+        .map_err(|_| "Could not prepare the memory.")?;
     let (mut linked, wakes) = prepare(
         &root,
         &bots.inner.home,
@@ -1090,11 +1099,7 @@ async fn update(
     }
     let before_job = job_of(&here, false);
     let mut swaps = Replacements(vec![]);
-    let mut paths = vec![
-        PathBuf::from(MEMORY),
-        PathBuf::from("MEMORY.md"),
-        PathBuf::from(LINK),
-    ];
+    paths.push(PathBuf::from(LINK));
     for name in old
         .skills
         .iter()
@@ -1106,17 +1111,25 @@ async fn update(
     if has.len() - replaced_wakes.len() + wakes.len() > WAKE_LIMIT {
         return Err(format!("This bot would have more than {WAKE_LIMIT} wake-ups."));
     }
-    if fs::read_to_string(folder.join("MEMORY.md")).ok().as_ref() != Some(&memory) {
+    if fs::read_to_string(folder.join("MEMORY.md")).ok().as_ref() != Some(&memory)
+        || memories::read(&folder)? != imported
+    {
         return Err(
             "The bot’s memory changed while preparing the update. Preview it again.".into(),
         );
     }
     let undo = integration_changes(bots, &old.integrations, &m.mcp)?;
     let replaced = paths.into_iter().enumerate().try_for_each(|(i, p)| {
+        let expected = match p.to_str() {
+            Some(MEMORY) => Some(imported.as_str()),
+            Some("MEMORY.md") => Some(memory.as_str()),
+            _ => None,
+        };
         swaps.move_one(
             root.join(&p),
             folder.join(&p),
             stage.path().join(format!("backup-{i}")),
+            expected,
         )
     });
     // A persona the source still has as it was brought over stays as the person has it now.
@@ -1169,6 +1182,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_note_edited_after_staging_is_restored_instead_of_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("kuvo-import.md");
+        let staged = root.path().join("new");
+        fs::write(&file, "An edit during the update").unwrap();
+        fs::write(&staged, "Previously read\n- More").unwrap();
+        let mut swaps = Replacements(vec![]);
+        assert!(swaps.move_one(staged, file.clone(), root.path().join("backup"), Some("Previously read")).is_err());
+        swaps.rollback().unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "An edit during the update");
+    }
+
+    #[test]
     fn an_update_that_stops_halfway_puts_the_bots_skills_back() {
         let root = tempfile::tempdir().unwrap();
         let (bot, new, kept) = (root.path().join("bot"), root.path().join("new"), root.path().join("kept"));
@@ -1184,7 +1210,7 @@ mod tests {
         let mut swaps = Replacements(vec![]);
         for name in ["notes", "gone", "added"] {
             let at = Path::new(BOT_SKILLS).join(name);
-            swaps.move_one(new.join(&at), bot.join(&at), kept.join(name)).unwrap();
+            swaps.move_one(new.join(&at), bot.join(&at), kept.join(name), None).unwrap();
         }
         let has = |name: &str| fs::read_to_string(bot.join(BOT_SKILLS).join(name).join("SKILL.md")).ok();
         assert_eq!([has("notes"), has("gone"), has("added")], [Some("after".into()), None, Some("after".into())]);

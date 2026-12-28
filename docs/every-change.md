@@ -8,6 +8,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - You can cancel one sandbox bought with others and keep the rest renewing together.
+- A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
+- Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
 - The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
 - In Full Access, ask for a bot or a team, a new job, a skill or a reversible setting or switch. You can ask for a bot or a new job on another of your computers too. Kuvo waits for that computer to confirm the change. When Kuvo can verify your request and undo the change, you see a line with **Undo** in the chat. After reading the web or a connected service, Kuvo still asks before saving instructions, skills or new bot jobs. Raising or removing a usage cap always asks.
