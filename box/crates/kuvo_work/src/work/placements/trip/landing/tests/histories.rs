@@ -139,6 +139,7 @@ fn three_states_through_real_packs_and_interrupted_checkouts() {
             .collect()
     }
     let mut stops = 0;
+    let mut interleaved = 0;
     for tracked in [false, true] {
         for onward in [false, true] {
             let tmp = tempdir().unwrap();
@@ -232,7 +233,9 @@ fn three_states_through_real_packs_and_interrupted_checkouts() {
             job.action(Action::Undo).unwrap();
             job.action(Action::PutBack).unwrap();
             for action in [Action::Land, Action::Undo, Action::PutBack] {
-                let plan = job.plan(action).unwrap();
+                let mut plan = job.plan(action).unwrap();
+                // Simulate an interruption before the observed outcome is saved.
+                plan.reverse = None;
                 let (from, to, prior, target) = if action == Action::Undo {
                     (&expected, &old, &index, &previous)
                 } else {
@@ -240,42 +243,103 @@ fn three_states_through_real_packs_and_interrupted_checkouts() {
                 };
                 let names = ["a", "b", "d", "g", "new"];
                 for cut in 0..=names.len() + usize::from(tracked) {
-                    job.record(action, Phase::Writing).unwrap();
-                    // Simulate Git exiting after an arbitrary prefix, and
-                    // separately after it has changed the real index.
-                    for (i, n) in names.iter().enumerate() {
-                        put(
-                            &home,
-                            n,
-                            if i < cut { to } else { from }
-                                .get(*n)
-                                .map(String::as_bytes),
-                        );
-                    }
-                    if tracked {
-                        let tree = if cut > names.len() {
-                            &plan.after.index
-                        } else {
-                            &plan.before.index
+                    for change in ["none", "stage", "commit", "switch"] {
+                        if !tracked && change != "none" {
+                            continue;
+                        }
+                        job.save(&plan).unwrap();
+                        job.record(action, Phase::Writing).unwrap();
+                        // Simulate Git exiting after an arbitrary prefix, and
+                        // separately after it has changed the real index.
+                        for (i, n) in names.iter().enumerate() {
+                            put(
+                                &home,
+                                n,
+                                if i < cut { to } else { from }
+                                    .get(*n)
+                                    .map(String::as_bytes),
+                            );
+                        }
+                        if tracked {
+                            let tree = if cut > names.len() {
+                                &plan.after.index
+                            } else {
+                                &plan.before.index
+                            };
+                            git(&home, &["read-tree", tree]);
+                            assert_eq!(
+                                &Some(stage(&home)),
+                                if cut > names.len() { target } else { prior }
+                            );
+                        }
+                        let mutate = change != "none";
+                        if mutate {
+                            match change {
+                                "stage" => {
+                                    git(&home, &["add", "unrelated"]);
+                                }
+                                "commit" => {
+                                    git(
+                                        &home,
+                                        &["commit", "--only", "--allow-empty", "-qm", "separate"],
+                                    );
+                                }
+                                "switch" => {
+                                    git(&home, &["switch", "-qc", "other"]);
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let status = || {
+                            (
+                                git(&home, &["symbolic-ref", "HEAD"]),
+                                git(&home, &["rev-parse", "HEAD"]),
+                                git(&home, &["write-tree"]),
+                            )
                         };
-                        git(&home, &["read-tree", tree]);
-                        assert_eq!(
-                            &Some(stage(&home)),
-                            if cut > names.len() { target } else { prior }
-                        );
+                        let kept = mutate.then(status);
+                        let restart = Landing::new(&home, &cache, &journal);
+                        restart.recover().unwrap();
+                        restart.recover().unwrap();
+                        assert_eq!(&contents(&home), to, "{action:?}, cut {cut}");
+                        if let Some(kept) = kept {
+                            assert_eq!(status(), kept, "{action:?}, cut {cut}, {change}");
+                            let result = restart.plan(action).unwrap();
+                            let reverse = result.reverse.unwrap();
+                            assert_eq!(result.after.head, reverse.head);
+                            assert_eq!(result.after.branch, reverse.branch);
+                            assert_eq!(result.after.index, reverse.index);
+                            interleaved += 1;
+                            match change {
+                                "commit" => {
+                                    git(
+                                        &home,
+                                        &[
+                                            "update-ref",
+                                            "refs/heads/main",
+                                            plan.before.head.as_deref().unwrap(),
+                                        ],
+                                    );
+                                }
+                                "switch" => {
+                                    git(&home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+                                    git(&home, &["branch", "-D", "other"]);
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            if tracked {
+                                assert_eq!(&Some(stage(&home)), target);
+                            }
+                            stops += 1;
+                        }
                     }
-                    let restart = Landing::new(&home, &cache, &journal);
-                    restart.recover().unwrap();
-                    restart.recover().unwrap();
-                    assert_eq!(&contents(&home), to, "{action:?}, cut {cut}");
-                    if tracked {
-                        assert_eq!(&Some(stage(&home)), target);
-                    }
-                    stops += 1;
                 }
             }
         }
     }
     eprintln!("Three states, two or three computers, Land/Undo/Put Back: {stops} restart points");
     assert_eq!(stops, 78);
+    eprintln!("Stage, commit, switch after each Git prefix: {interleaved}");
+    assert_eq!(interleaved, 126);
 }

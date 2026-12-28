@@ -267,7 +267,6 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         save(&at, "waits", Some(changed_home().to_string()))?;
         return shown(home, id);
     }
-    landing.recover()?;
     match action {
         "undo" | "putBack" => {
             let how = if action == "undo" {
@@ -298,6 +297,9 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
             }
             save(&at, "landing", None)?;
             let result = (|| -> io::Result<()> {
+                // A Git lock during recovery must reach the same retry
+                // state and explanation as a lock on the first attempt.
+                landing.recover()?;
                 let before: Snapshot = read(&base.join("base.json"))?;
                 let incoming: Snapshot = read(&at.join("base.json"))?;
                 for attempt in 0..3 {
@@ -327,10 +329,7 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
             })();
             match result {
                 Ok(()) => save(&at, "landed", None)?,
-                Err(why) => {
-                    landing.recover()?;
-                    save(&at, "waits", Some(why.to_string()))?;
-                }
+                Err(why) => save(&at, "waits", Some(why.to_string()))?,
             }
         }
         _ => return Err(damaged()),
@@ -379,10 +378,14 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
             "",
         ),
         "landed" => {
-            let words = if report.uncommitted {
+            let words = if report.kept_index && report.uncommitted {
                 format!(
-                    "{count} {files} changed in {name}. The commits stayed separate because the branch changed here."
+                    "{count} {files} changed in {name}. Your branch and staged files stayed as they were."
                 )
+            } else if report.kept_index {
+                format!("{count} {files} changed in {name}. Your staged files stayed as they were.")
+            } else if report.uncommitted {
+                format!("{count} {files} changed in {name}. Your branch stayed as it was.")
             } else if report.commits > 0 {
                 format!(
                     "{} commits and {count} changed {files} in {name}.",

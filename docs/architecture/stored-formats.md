@@ -746,6 +746,10 @@ folder identity, before and after Git trees, branch tips and report. The
 private object store holds home before checkout. Plain folders use a private
 Git directory here too. Only Writing resumes automatically. Git applies the
 paths still at their old values and the report names any other edits.
+Before Done the same plan records the observed result and a reverse tree
+that changes only what this checkout installed. Their atomic publication
+ends replay even if the state still says Writing. Earlier completed plans
+without a reverse tree use the original before tree for Undo.
 For conflicts, `before/` and `away/` keep the other versions for the agent.
 Where home keeps its own index, `staged/` holds distinct staged contents.
 The undo window closes after seven days or at the next landing here.

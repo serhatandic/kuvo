@@ -158,7 +158,7 @@ impl Landing {
         Ok(())
     }
 
-    pub(super) fn check_repo(&self, p: &Plan, git: &Git<'_>, recovering: bool) -> io::Result<()> {
+    pub(super) fn available(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
         if p.project != identity(&self.folder)? {
             return Err(changed("The folder"));
         }
@@ -166,8 +166,12 @@ impl Landing {
             return Ok(());
         }
         let dir = PathBuf::from(git.text(&["rev-parse", "--absolute-git-dir"])?);
+        if dir.join("index.lock").try_exists()? {
+            return Err(io::Error::other(
+                "Git has locked the staging area. Try again when it’s finished.",
+            ));
+        }
         for marker in [
-            "index.lock",
             "MERGE_HEAD",
             "rebase-apply",
             "rebase-merge",
@@ -175,39 +179,77 @@ impl Landing {
             "REVERT_HEAD",
         ] {
             if dir.join(marker).try_exists()? {
-                return Err(changed("The staged files"));
+                return Err(io::Error::other(
+                    "Finish the merge or rebase in this folder, then try again.",
+                ));
             }
-        }
-        let head = git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        if git.optional(&["symbolic-ref", "-q", "HEAD"])? != p.before.branch
-            || head != p.before.head && (!recovering || head != p.after.head)
-        {
-            return Err(changed("The branch"));
-        }
-        if !recovering && p.before.index != p.after.index {
-            let local = git.tree(&p.before.work)?;
-            let old = git.tree(&p.before.index)?;
-            let new = git.tree(&p.after.index)?;
-            for n in old.keys().chain(new.keys()) {
-                if old.get(n) != new.get(n) && self.blocked(n, &local, &BTreeSet::new())? {
-                    return Err(changed(n));
-                }
-            }
-        }
-        let index = git.index_tree()?;
-        if index != p.before.index && (!recovering || index != p.after.index)
-            || p.before.index != p.after.index && !git.protected()?.is_empty()
-        {
-            return Err(changed("The staged files"));
         }
         Ok(())
     }
 
-    pub(super) fn publish_repo(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
-        if p.plain || (p.before.index == p.after.index && p.before.head == p.after.head) {
-            return Ok(());
+    /// A restarted checkout may have installed the index but not advanced
+    /// the branch yet. Any other Git state belongs to the person.
+    pub(super) fn matches_repo(&self, p: &Plan, git: &Git<'_>) -> io::Result<bool> {
+        let head = git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        let index = git.index_tree()?;
+        Ok(
+            git.optional(&["symbolic-ref", "-q", "HEAD"])? == p.before.branch
+                && (head == p.before.head || head == p.after.head)
+                && (index == p.before.index || index == p.after.index)
+                && git.protected()?.is_empty(),
+        )
+    }
+
+    pub(super) fn publish_repo(&self, p: &mut Plan, git: &Git<'_>) -> io::Result<bool> {
+        if p.plain {
+            return Ok(false);
         }
-        self.check_repo(p, git, true)?;
+        self.available(p, git)?;
+        let staged = p.before.index != p.after.index;
+        let commits = p.before.head != p.after.head;
+        if !staged && !commits {
+            return Ok(false);
+        }
+        let old = git.tree(&p.before.index)?;
+        let new = git.tree(&p.after.index)?;
+        let work = git.tree(&p.after.work)?;
+        // A staged-only addition can collide with an ignored file even
+        // though it didn't participate in checkout at all.
+        let changed = old
+            .keys()
+            .chain(new.keys())
+            .filter(|n| old.get(*n) != new.get(*n))
+            .collect::<BTreeSet<_>>();
+        for n in &changed {
+            if self.blocked(n, &work, &BTreeSet::new())? && !p.report.left.contains(n) {
+                p.report.left.push((*n).clone());
+            }
+        }
+        if p.report.left.is_empty() && self.matches_repo(p, git)? {
+            match self.install_repo(p, git) {
+                Ok(()) => return Ok(true),
+                Err(e) => {
+                    self.available(p, git)?;
+                    if self.matches_repo(p, git)? {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        p.report.kept_index |= staged;
+        p.report.uncommitted |= commits;
+        p.report.commits = 0;
+        for n in changed {
+            if let Some(file) = new.get(n)
+                && (work.get(n) != Some(file) || p.report.left.contains(n))
+            {
+                self.copy_side(git, "staged", n, file)?;
+            }
+        }
+        Ok(false)
+    }
+
+    fn install_repo(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
         let real = Git::at(&self.folder);
         let pack = git.index_path()?.with_file_name("publish");
         let target = Trees {
@@ -222,6 +264,9 @@ impl Landing {
         });
         git.send(&target, have.as_ref(), &pack)?;
         real.import(&pack)?;
+        if !self.matches_repo(p, git)? {
+            return Err(changed("The staged files"));
+        }
         if git.index_tree()? != p.after.index {
             // Two-tree merge under Git's lock refuses an overlapping restage.
             real.run(&["read-tree", "-i", "-m", &p.before.index, &p.after.index])?;

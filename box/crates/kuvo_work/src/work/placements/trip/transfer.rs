@@ -434,6 +434,20 @@ impl ProjectTrips for Placements {
 }
 
 impl Placements {
+    /// Every pass uses the same arrival, independent of the bandwidth
+    /// seed or a previous pass. Never treat a damaged visitor as a local
+    /// project. Its omissions would become deletions at the next hop.
+    fn sendable(&self, folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
+        let mut shot = capture(folder, cache, disk)?;
+        if folder.starts_with(self.home.join("run/trips")) {
+            let (id, _) = self.trip_at(folder).ok_or_else(damaged)?;
+            let at = root(&self.home, &id)?;
+            let arrival = read(&at.join("base.json"))?;
+            shot.carry(folder, cache, &arrival, &at.join("base"))?;
+        }
+        Ok(shot)
+    }
+
     fn build_pass(
         &self,
         t: &ProjectTrip,
@@ -483,12 +497,7 @@ impl Placements {
             }
         }
         let cache = at.join("base");
-        let mut shot = capture(&t.folder, &cache, disk)?;
-        if let Some((id, _)) = self.trip_at(&t.folder) {
-            let arrival = root(&self.home, &id)?;
-            let delivered: Snapshot = read(&arrival.join("base.json"))?;
-            shot.carry(&t.folder, &cache, &delivered, &arrival.join("base"))?;
-        }
+        let shot = self.sendable(&t.folder, &cache, disk)?;
         let prior = if last {
             Some(read::<Snapshot>(&at.join("first.json"))?)
         } else if t.home {
@@ -1052,3 +1061,6 @@ mod tests {
         assert!(query + probe < 256 && request + ack < 600 && private < 128 && chunk < 33000);
     }
 }
+
+#[cfg(test)]
+mod onward_tests;

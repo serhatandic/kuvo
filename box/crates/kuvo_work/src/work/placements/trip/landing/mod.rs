@@ -74,6 +74,10 @@ struct Plan {
     plain: bool,
     before: Trees,
     after: Trees,
+    // Once present, the result is durable. A restart between the plan and
+    // Done must not attempt to publish the observed trees as a new target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reverse: Option<Trees>,
     report: Report,
 }
 
@@ -150,7 +154,12 @@ impl Landing {
         if p.action != action || p.project != identity(&self.folder)? {
             return Err(changed("The folder"));
         }
-        for id in p.before.ids().chain(p.after.ids()) {
+        for id in p
+            .before
+            .ids()
+            .chain(p.after.ids())
+            .chain(p.reverse.iter().flat_map(Trees::ids))
+        {
             git::check_oid(id)?;
         }
         Ok(p)
@@ -235,6 +244,7 @@ impl Landing {
             action,
             after: before.clone(),
             before,
+            reverse: None,
             report: Report::default(),
         };
         let local = git.tree(&p.before.work)?;
@@ -264,7 +274,7 @@ impl Landing {
         }
         let now = capture(&self.folder, &self.cache, &Disk::default())?;
         let git = self.git(last.plain)?;
-        let before = self.current(&git, &now)?;
+        let before = self.observed(&git, &now, &last.after.work)?;
         if before.branch != last.after.branch {
             return Err(io::Error::other("This folder is on another branch now."));
         }
@@ -273,12 +283,13 @@ impl Landing {
                 "You’ve committed since the changes came home.",
             ));
         }
+        let reverse = last.reverse.as_ref().unwrap_or(&last.before);
         let mut after = before.clone();
         if !last.plain {
             if before.index == last.after.index && git.protected()?.is_empty() {
-                after.index = last.before.index.clone();
-                after.head = last.before.head.clone();
-            } else if last.before.head != last.after.head {
+                after.index = reverse.index.clone();
+                after.head = reverse.head.clone();
+            } else if reverse.head != last.after.head {
                 return Err(changed("The staged files"));
             }
         }
@@ -288,6 +299,7 @@ impl Landing {
             plain: last.plain,
             before,
             after,
+            reverse: None,
             report: Report::default(),
         };
         let local = git.tree(&p.before.work)?;
@@ -296,7 +308,7 @@ impl Landing {
             &mut p,
             git.tree(&last.after.work)?,
             local,
-            git.tree(&last.before.work)?,
+            git.tree(&reverse.work)?,
             &now.left,
         )?;
         self.check(&p, &git)?;

@@ -158,8 +158,8 @@ fn an_edit_during_preparation_is_not_overwritten() {
     job.prepare(&here, &here, &away, Action::Land, "Mini")
         .unwrap();
     put(&folder, "b", Some(b"later"));
-    assert!(job.finish().is_err());
-    assert_eq!(fs::read(folder.join("a")).unwrap(), b"home");
+    assert_eq!(job.finish().unwrap().left, ["b"]);
+    assert_eq!(fs::read(folder.join("a")).unwrap(), b"away");
     assert_eq!(fs::read(folder.join("b")).unwrap(), b"later");
 }
 

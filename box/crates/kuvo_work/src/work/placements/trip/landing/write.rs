@@ -53,9 +53,7 @@ impl Landing {
             };
             if matches(&old, &before)? {
                 pending.insert((*n).clone(), new.get(*n).cloned());
-            } else if !resume {
-                return Err(changed(n));
-            } else if !matches(&new, &after)? {
+            } else if !resume || !matches(&new, &after)? {
                 skipped.push((*n).clone());
             }
         }
@@ -88,8 +86,13 @@ impl Landing {
     }
 
     pub(super) fn check(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
-        self.check_repo(p, git, false)?;
-        self.checkout(p, git, true, false)?;
+        self.available(p, git)?;
+        let skipped = self.checkout(p, git, true, false)?;
+        if p.action != Action::Land
+            && let Some(name) = skipped.first()
+        {
+            return Err(changed(name));
+        }
         Ok(())
     }
     pub fn preflight(&self) -> io::Result<()> {
@@ -110,23 +113,86 @@ impl Landing {
         self.publish(p, &git, state.phase == Phase::Writing)
     }
     pub(super) fn publish(&self, mut p: Plan, git: &Git<'_>, resume: bool) -> io::Result<Report> {
-        self.check_repo(&p, git, resume)?;
-        let skipped = self.checkout(&p, git, false, resume)?;
-        if !skipped.is_empty() {
-            let old = git.tree(&p.before.work)?;
-            let delta = skipped
-                .iter()
-                .map(|n| (n.clone(), old.get(n).cloned()))
-                .collect();
-            p.after.work = git.patch_tree(Some(&p.after.work), &delta, p.after.work.len())?;
-            p.report.files = p.report.files.saturating_sub(skipped.len());
+        if p.reverse.is_none() {
+            self.available(&p, git)?;
+            let skipped = self.checkout(&p, git, false, resume)?;
             p.report.left.extend(skipped);
+            let published = self.publish_repo(&mut p, git)?;
+            self.observe(&mut p, git, published)?;
             self.save(&p)?;
         }
-        self.publish_repo(&p, git)?;
         self.record(p.action, Phase::Done)?;
         Ok(p.report)
     }
+
+    // A clean addition can still be ignored here when we keep home's
+    // index. Retain only the known blob Git sees unchanged on disk.
+    // Never add ignored files to the inventory used for sending.
+    pub(super) fn observed(
+        &self,
+        git: &Git<'_>,
+        snapshot: &Snapshot,
+        expected: &str,
+    ) -> io::Result<Trees> {
+        let mut actual = self.current(git, snapshot)?;
+        if snapshot.git.is_none() || actual.work == expected {
+            return Ok(actual);
+        }
+        let work = git.tree(&actual.work)?;
+        let planned = git.tree(expected)?;
+        let mut extra = BTreeMap::new();
+        for (name, file) in &planned {
+            if !work.contains_key(name)
+                && !private(name)
+                && !self.blocked(name, &planned, &snapshot.left)?
+            {
+                extra.insert(name.clone(), Some(file.clone()));
+            }
+        }
+        if !extra.is_empty() {
+            let diff = differences(git, expected)?;
+            extra.retain(|name, _| !diff.contains(name));
+            actual.work = git.patch_tree(Some(&actual.work), &extra, actual.work.len())?;
+        }
+        Ok(actual)
+    }
+
+    // Undo starts from the result we actually saw. Its target reverses
+    // owned edits only, never a concurrent commit, restage or extra file.
+    fn observe(&self, p: &mut Plan, git: &Git<'_>, published: bool) -> io::Result<()> {
+        let snapshot = capture(&self.folder, &self.cache, &Disk::default())?;
+        let actual = self.observed(git, &snapshot, &p.after.work)?;
+        let mut reverse = actual.clone();
+        if published
+            && actual.branch == p.after.branch
+            && actual.head == p.after.head
+            && actual.index == p.after.index
+        {
+            reverse.head = p.before.head.clone();
+            reverse.index = p.before.index.clone();
+        }
+        let before = git.tree(&p.before.work)?;
+        let planned = git.tree(&p.after.work)?;
+        let observed = git.tree(&actual.work)?;
+        let mut undo = BTreeMap::new();
+        let left = p.report.left.iter().cloned().collect::<BTreeSet<_>>();
+        for n in before.keys().chain(planned.keys()).collect::<BTreeSet<_>>() {
+            if before.get(n) == planned.get(n) || left.contains(n) {
+                continue;
+            }
+            if observed.get(n) == planned.get(n) && !protected(&snapshot.left, n) {
+                undo.insert(n.clone(), before.get(n).cloned());
+            } else {
+                p.report.left.push(n.clone());
+            }
+        }
+        reverse.work = git.patch_tree(Some(&actual.work), &undo, actual.work.len())?;
+        p.report.files = undo.len();
+        p.reverse = Some(reverse);
+        p.after = actual;
+        Ok(())
+    }
+
     pub fn recover(&self) -> io::Result<()> {
         if self.state()?.is_some_and(|s| s.phase == Phase::Writing) {
             self.finish()?;
