@@ -190,8 +190,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   A confirmed end, stop and usable export manifest start the three days for export. A missing renewal
   event alone starts neither an export deadline nor deletion. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
-  to cancel and refund if sales will stay closed. On reopening, the minute job checks the
-  subscription again before fulfilling the order, even if no further webhook arrives.
+  to cancel and refund if sales will stay closed. Before fulfilling a deferred order,
+  the service checks both the subscription and its payments, even if no further webhook
+  arrives. A cancellation preserves the remaining paid time. A full refund or chargeback
+  leaves no paid time from that charge. If the charge is still missing, the order waits.
   Resubscribe only restores the requested disk. If it can no longer be restored, or an old
   subscription renews with no live sandboxes left, Kuvo requests immediate cancellation
   and checks again after an hour if needed. The owner reviews the charge and refunds any
