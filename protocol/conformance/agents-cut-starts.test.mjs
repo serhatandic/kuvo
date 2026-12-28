@@ -723,7 +723,6 @@ for (const stuck of [false, true]) test(stuck
       }
       write(gate, String(stuck ? 0 : ms));
       await fixture.start();
-      const began = Date.now();
       const sent = await here.send(id, id);
       assert.equal(sent.status, 200, sent.text);
       const pid = await startingPid(gate, here.told);
@@ -738,8 +737,9 @@ for (const stuck of [false, true]) test(stuck
           try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; }
         }, "The silent program survived.", 5000);
       } else {
-        assert.ok(Date.now() - began >= ms, "The turn skipped the cold program.");
-        assert.equal(Number(fs.readFileSync(gate + ".ready", "utf8")), pid);
+        const ready = JSON.parse(fs.readFileSync(gate + ".ready", "utf8"));
+        assert.equal(ready.pid, pid, "The cold program changed before it was ready.");
+        assert.ok(ready.elapsed >= ms, "The turn skipped the cold program.");
       }
     }
   })));

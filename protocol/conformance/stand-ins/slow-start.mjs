@@ -18,6 +18,9 @@ export function coldStart(file, { existsSync, readFileSync, writeFileSync }) {
   if (!existsSync(file) || existsSync(file + ".ready")) return;
   const ms = Number(readFileSync(file, "utf8"));
   writeFileSync(file + ".pid", String(process.pid));
+  // The resident may start this program before its own listener is ready.
+  // Measure only the time this process spends loading, on its monotonic clock.
+  const began = performance.now();
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms || 240000);
-  writeFileSync(file + ".ready", String(process.pid));
+  writeFileSync(file + ".ready", JSON.stringify({pid: process.pid, elapsed: performance.now() - began}));
 }
