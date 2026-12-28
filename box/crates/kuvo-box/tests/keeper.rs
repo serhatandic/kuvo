@@ -70,7 +70,11 @@ impl Computer {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.binary);
+        self.command_for(&self.binary)
+    }
+
+    fn command_for(&self, program: &std::path::Path) -> Command {
+        let mut command = Command::new(program);
         let profile = self.scratch.path().join("profile");
         command
             .env_clear()
@@ -91,7 +95,7 @@ impl Computer {
         command
     }
 
-    fn stage(&self, target: &str, version: &str, good: bool) {
+    fn stage(&self, target: &str, version: &str, good: bool) -> PathBuf {
         let bin = self.home.join(target);
         fs::create_dir_all(&bin).unwrap();
         fs::write(
@@ -101,10 +105,11 @@ impl Computer {
         .unwrap();
         let executable = bin.join(format!("kuvo-box{}", std::env::consts::EXE_SUFFIX));
         if good {
-            fs::copy(&self.binary, executable).unwrap();
+            fs::copy(&self.binary, &executable).unwrap();
         } else {
-            fs::write(executable, "damaged executable").unwrap();
+            fs::write(&executable, "damaged executable").unwrap();
         }
+        executable
     }
 
     fn control(&self, options: &[&str]) {
@@ -118,6 +123,23 @@ impl Computer {
 
     fn keeper(&self) -> ChildGuard {
         ChildGuard(self.command().arg("keep").spawn().unwrap())
+    }
+
+    /// Run the native keeper in a process with a controllable Tokio clock.
+    /// An explicitly supplied binary always runs with its own clock.
+    fn keeper_with_clock(&self) -> Command {
+        if std::env::var_os("KUVO_TEST_BIN").is_some() {
+            let mut command = self.command();
+            command.arg("keep");
+            return command;
+        }
+        let mut command = self.command_for(&std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back", "--nocapture"])
+            .stdout(Stdio::null())
+            .env("KUVO_TEST_TRIAL_CLOCK", "1")
+            .stdin(Stdio::piped());
+        command
     }
 
     /// `program` serves this home as a keeper starts it, with no keeper behind it.
@@ -181,6 +203,7 @@ impl Computer {
     }
 
     fn wait_exit(keeper: &mut ChildGuard) {
+        drop(keeper.0.stdin.take());
         until(
             Duration::from_secs(20),
             "keeper exits after stopping the resident",
@@ -275,8 +298,40 @@ fn a_keeper_restart_recovers_the_resident_and_pause_ends_the_start() {
     assert!(computer.home.join("run/off").is_file());
 }
 
+/// The same keeper entry point as `kuvo-box keep`. Only its timer advances,
+/// on the parent's signal after a real process has exited. Other processes
+/// (including every resident, select, off and resident-info) run as usual.
+fn keep_on_test_clock() {
+    use tokio::io::AsyncReadExt as _;
+    let home = kuvo_store::home::Home::new(std::env::var_os("KUVO_HOME").unwrap().into()).unwrap();
+    assert!(kuvo_keeper::prepare_command::is_scratch(&home).unwrap());
+    let clock = async {
+        let mut input = tokio::io::stdin();
+        while let Ok(seconds) = input.read_u8().await {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds.into())).await;
+            tokio::time::resume();
+        }
+        std::future::pending().await
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(kuvo_keeper::execute(
+        &home, std::env::vars_os().collect(), kuvo_keeper::Command::Run, clock,
+    )).unwrap();
+}
+
+fn advance(keeper: &mut ChildGuard, seconds: u8) {
+    use std::io::Write as _;
+    if let Some(clock) = &mut keeper.0.stdin {
+        clock.write_all(&[seconds]).unwrap();
+    }
+}
+
 #[test]
 fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
+    if std::env::var_os("KUVO_TEST_TRIAL_CLOCK").is_some() {
+        return keep_on_test_clock();
+    }
     let computer = Computer::new();
     computer.stage(INITIAL, "0.8.0-beta.1", true);
     computer.stage(GOOD, "0.8.0-beta.2", true);
@@ -284,7 +339,7 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     // Crash before replacing the selector: the intent matches the current release.
     computer.control(&["select", INITIAL]);
     fs::write(computer.home.join("run/previous"), INITIAL).unwrap();
-    let mut keeper = computer.keeper();
+    let mut keeper = ChildGuard(computer.keeper_with_clock().spawn().unwrap());
     let first = computer.ready(None);
     assert!(!computer.home.join("run/previous").exists());
     let selector = computer.home.join(SELECTOR);
@@ -319,6 +374,8 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     fs::create_dir_all(notes.parent().unwrap()).unwrap();
     fs::write(&notes, "written during trial\n").unwrap();
     eprintln!("bad release selected, resident stopped and a new write made");
+    assert_eq!(fs::read_to_string(&selector).unwrap(), BAD);
+    advance(&mut keeper, 120);
     until(Duration::from_secs(135), "bad release rolls back", || {
         (fs::read_to_string(&selector).ok()?.as_str() == GOOD).then_some(())
     });
@@ -1159,7 +1216,7 @@ fn a_silent_box_is_started_again_three_times_and_only_where_the_next_can_run() {
     let mode = run.join("stand-in-mode");
     fs::write(&mode, "answers").unwrap();
     let mut time = MadeUpTime::new(&computer);
-    let mut keeper = ChildGuard(computer.command().env("KUVO_TEST_LEASE_CLOCK", "1").env("KUVO_TEST_SILENT_BOX", "").arg("keep").spawn().unwrap());
+    let mut keeper = ChildGuard(computer.keeper_with_clock().env("KUVO_TEST_LEASE_CLOCK", "1").env("KUVO_TEST_SILENT_BOX", "").spawn().unwrap());
     computer.wait_for_keeper(&keeper);
     let first = nth_stand_in(&computer, 1);
     let _leftovers = Leftovers(vec![first.clone()]);
@@ -1183,14 +1240,17 @@ fn a_silent_box_is_started_again_three_times_and_only_where_the_next_can_run() {
     assert_eq!(first.state(), ProcessState::Live, "the next one couldn't write its files");
     assert!(!run.join("keeper-restarts.json").exists());
     time.until_it_ends(&first, 4);
+    advance(&mut keeper, 15);
     let next = nth_stand_in(&computer, 2);
     // (The one after it hangs before it gets even there.)
     fs::write(&mode, "hangs at once").unwrap();
     let after = time.until_it_ends(&next, 5);
     assert!(after >= 150, "it has longer to start: {after}");
+    advance(&mut keeper, 15);
     let next = nth_stand_in(&computer, 3);
     let after = time.until_it_ends(&next, 4);
     assert!(after >= 90, "{after}");
+    advance(&mut keeper, 15);
     let last = nth_stand_in(&computer, 4);
     time.minutes(12);
     assert_eq!(last.state(), ProcessState::Live, "it's left as it is");
@@ -1447,7 +1507,7 @@ fn silent_box_stand_in_serve() {
 #[cfg(unix)]
 #[test]
 fn restart_hands_the_agents_over_and_leaves_a_box_thats_starting() {
-    for (keeper, starts, ends) in [("shell", "", true), ("native", "", true), ("shell", "starting", false)] {
+    let restart = |keeper: &str, starts: &str, ends: bool| {
         let mut computer = Computer::new();
         // (`restart` names the home by its folder in the account's.)
         computer.home = computer.scratch.path().join("profile/state");
@@ -1476,7 +1536,14 @@ fn restart_hands_the_agents_over_and_leaves_a_box_thats_starting() {
         }
         fs::remove_file(run.join("serve.json")).unwrap();
         let _ = fs::remove_file(run.join("keeper-resident.json"));
-    }
+    };
+    // The shell and native installs have separate residents and homes. Keep
+    // both real 30-second probes, with neither waiting behind the other.
+    thread::scope(|scope| {
+        scope.spawn(|| restart("shell", "", true));
+        restart("native", "", true);
+        restart("shell", "starting", false);
+    });
 }
 
 #[test]
@@ -1675,7 +1742,7 @@ fn a_keeper_never_takes_another_homes_resident_for_its_own() {
             .unwrap();
         fs::copy(marker.path(), lock.join(marker.file_name())).unwrap();
 
-        let keeper = computer.keeper();
+        let mut keeper = ChildGuard(computer.keeper_with_clock().spawn().unwrap());
         computer.wait_for_keeper(&keeper);
         let never_kept = || {
             if let Ok(kept) = fs::read(run.join("keeper-resident.json")) {
@@ -1714,6 +1781,7 @@ fn a_keeper_never_takes_another_homes_resident_for_its_own() {
 
         drop(serving);
         // The keeper's pause after being turned away counts against the same trial.
+        advance(&mut keeper, 15);
         let own = computer.ready(None);
         assert_ne!(own, foreign, "{case}");
         until(
@@ -1797,8 +1865,10 @@ fn a_damaged_or_old_discovery_record_never_prevents_a_start() {
 
 #[test]
 fn a_future_layout_never_opens_a_resident_or_changes_the_layout_marker() {
-    let computer = Computer::new();
-    computer.stage(INITIAL, "0.8.0-beta.1", true);
+    let mut computer = Computer::new();
+    // Let the installed binary select itself. Its first launch can spend the
+    // whole ten seconds loading the fresh copy before it even sees the marker.
+    computer.binary = computer.stage(INITIAL, "0.8.0-beta.1", true);
     computer.control(&["select", INITIAL]);
     let marker = computer.home.join("folder-version.json");
     let future = b"{\"version\":2147483647}\n";
