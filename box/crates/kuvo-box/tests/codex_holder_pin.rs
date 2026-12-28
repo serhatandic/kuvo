@@ -393,19 +393,49 @@ async fn scenario(root: PathBuf, binary: PathBuf) {
             drop(earlier);
             None
         };
+        // Observe the pinned journal without reading the controller. Each
+        // evicted prefix requires a real file replacement. A progressing
+        // stream must never look stalled just because the disk is busy.
+        let written = root.join("written");
+        let mut changes = kuvo_os::watch::FileSet::new(Default::default());
+        changes.set_files(vec![journal.clone(), written.clone()]);
         fs::write(root.join("go"), "").unwrap();
         let mut max_bytes = 0;
-        wait_for("agent to finish writing without a controller", || {
-            let bytes = fs::metadata(&journal).unwrap().len();
-            max_bytes = max_bytes.max(bytes);
-            root.join("written").exists()
-                && fs::read_to_string(&journal).is_ok_and(|text| {
-                    text.lines()
-                        .last()
-                        .is_some_and(|line| line.contains("fixture/end"))
-                })
-        })
-        .await;
+        let mut drained = 0;
+        let stall = Duration::from_secs(10);
+        let mut deadline = tokio::time::Instant::now() + stall;
+        loop {
+            tokio::time::timeout_at(deadline, changes.changed())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("holder stopped draining (notifications seen: {drained})")
+                });
+            max_bytes = max_bytes.max(fs::metadata(&journal).unwrap().len());
+            let text = fs::read_to_string(&journal).unwrap();
+            max_bytes = max_bytes.max(text.len() as u64);
+            if written.exists()
+                && text.ends_with('\n')
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|line| line.contains("fixture/end"))
+            {
+                break;
+            }
+            // The last write may be in progress. Only a complete, later
+            // notification can restart the stall detector.
+            let latest = text.lines().rev().find_map(|line| {
+                let frame = serde_json::from_str::<serde_json::Value>(line).ok()?;
+                frame["params"]["n"].as_u64()
+            });
+            if let Some(n) = latest {
+                assert!(n < LINES as u64);
+                if n + 1 > drained {
+                    drained = n + 1;
+                    deadline = tokio::time::Instant::now() + stall;
+                }
+            }
+        }
         assert!(
             max_bytes <= 16_000,
             "detached journal grew to {max_bytes} bytes"
@@ -549,9 +579,9 @@ async fn stop_holders(runtime: &Runtime) {
 }
 
 /// The app-server: waits to be told, says much more than a journal keeps, then notes it said it all.
-#[test]
+#[tokio::test]
 #[ignore = "agent process launched by the scenario"]
-fn codex_pin_app_server() {
+async fn codex_pin_app_server() {
     let root = PathBuf::from(env::var_os("HOLDER_TEST_ROOT").unwrap());
     let mode = env::var("HOLDER_TEST_MODE").unwrap();
     let padding = "x".repeat(PADDING);
@@ -565,9 +595,12 @@ fn codex_pin_app_server() {
         println!("{}", json!({"method": "fixture/end"}));
     };
     if mode == "detached" || mode == "slow" {
-        let until = Instant::now() + Duration::from_secs(30);
-        while !root.join("go").exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
+        // Only the controller can put us in the state this stream tests.
+        let go = root.join("go");
+        let mut changes = kuvo_os::watch::FileSet::new(Default::default());
+        changes.set_files(vec![go.clone()]);
+        while !go.exists() {
+            changes.changed().await;
         }
         println!("{}", json!({"id":17, "method":"fixture/ask"}));
         burst(LINES);

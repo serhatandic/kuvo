@@ -1096,25 +1096,82 @@ async fn destination_import(scenario: DestinationCase) {
         "nothing becomes a local session while its model check is outstanding"
     );
 
+    // While the model reply is outstanding, deliver the competing request.
+    // Fence the relay input, then check the actual order of the replies. A
+    // short wait for silence could miss a premature ready or dropped.
+    let next = "mov_replacementCopy";
     if replacement {
-        let next = "mov_replacementCopy";
         offer["id"] = next.into();
         wire.send(send(offer)).await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), wire.move_step("ready"))
-                .await
-                .is_err()
-        );
+    } else if scenario == DestinationCase::Drop {
+        wire.send(send(
+            json!({"id":id,"op":"drop","generation":1,"hash":hash}),
+        ))
+        .await;
+    }
+    if scenario != DestinationCase::Deadline {
+        tokio::time::timeout(Duration::from_secs(10), wire.heard())
+            .await
+            .expect("the destination received the competing request");
         assert!(journal(id).exists());
         assert!(!journal(next).exists());
+        assert!(hold_of(home.path(), session).is_some());
+
+        // The destination claims each session before publishing its files.
+        // A slow disk can take longer than ten seconds for the entire family.
+        // Only new claims count as progress. The worker's deadline for the
+        // whole copy is exercised separately, with the same family.
+        let placed = run.join("moves").join(id).join("placed-carry/placed.json");
+        let mut changes = kuvo_os::watch::FileSet::new(Default::default());
+        changes.set_files(vec![placed.clone()]);
         gate.enabled.store(false, Ordering::Relaxed);
         gate.permits.add_permits(1);
-        // The old copy finishes installing before its replacement can be accepted.
-        let arrived = tokio::time::timeout(Duration::from_secs(10), wire.move_step("arrived"))
-            .await
-            .unwrap();
+        let arrival = async {
+            loop {
+                let reply = wire.next_move().await;
+                if reply["op"] != "working" {
+                    break reply;
+                }
+                assert_eq!(reply["id"], id);
+            }
+        };
+        tokio::pin!(arrival);
+        let mut claimed = 0;
+        let stall = Duration::from_secs(10);
+        let mut deadline = tokio::time::Instant::now() + stall;
+        let arrived = loop {
+            tokio::select! {
+                reply = &mut arrival => break reply,
+                changed = tokio::time::timeout_at(deadline, changes.changed()) => {
+                    changed.unwrap_or_else(|_| panic!("import stopped after {claimed} claims"));
+                }
+            }
+            if let Some(bytes) = files::read(&placed).unwrap() {
+                let state: Value = serde_json::from_slice(&bytes).unwrap();
+                let count = state["sessions"].as_array().unwrap().len();
+                assert!(count <= packed.sessions.len());
+                if count > claimed {
+                    claimed = count;
+                    deadline = tokio::time::Instant::now() + stall;
+                }
+            }
+        };
+        assert_eq!(arrived["op"], "arrived", "{arrived}");
         assert_eq!(arrived["id"], id);
         assert_eq!(arrived["digest"], packed.digest);
+    }
+    let retired = async || {
+        let mut changes = kuvo_os::watch::FileSet::new(Default::default());
+        changes.set_files(vec![journal(id)]);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while journal(id).exists() {
+                changes.changed().await;
+            }
+        })
+        .await
+        .expect("the original import was retired");
+    };
+    if replacement {
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(10), wire.move_step("ready"))
                 .await
@@ -1141,36 +1198,11 @@ async fn destination_import(scenario: DestinationCase) {
         .unwrap();
         assert_eq!(dropped["neverSwitched"], true);
     } else if scenario == DestinationCase::Drop {
-        wire.send(send(
-            json!({"id":id,"op":"drop","generation":1,"hash":hash}),
-        ))
-        .await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), wire.move_step("dropped"))
-                .await
-                .is_err()
-        );
-        assert!(journal(id).exists());
-        assert!(hold_of(home.path(), session).is_some());
-        gate.enabled.store(false, Ordering::Relaxed);
-        gate.permits.add_permits(1);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(10), wire.move_step("arrived"))
-                .await
-                .unwrap()["digest"],
-            packed.digest
-        );
         let proof = tokio::time::timeout(Duration::from_secs(10), wire.move_step("dropped"))
             .await
             .unwrap();
         assert_eq!(proof["neverSwitched"], true);
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while journal(id).exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        retired().await;
         assert!(store.headers().await.unwrap().is_empty());
         assert_eq!(wakes_of(home.path(), session), None);
         wire.send(send(
@@ -1205,13 +1237,7 @@ async fn destination_import(scenario: DestinationCase) {
                 .unwrap()
                 .contains("too long to set up")
         );
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while journal(id).exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        retired().await;
         assert_eq!(wakes_of(home.path(), session), None);
         assert!(store.headers().await.unwrap().is_empty());
     }
