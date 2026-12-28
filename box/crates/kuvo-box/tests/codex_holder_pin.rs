@@ -405,11 +405,16 @@ async fn scenario(root: PathBuf, binary: PathBuf) {
         let stall = Duration::from_secs(10);
         let mut deadline = tokio::time::Instant::now() + stall;
         loop {
-            tokio::time::timeout_at(deadline, changes.changed())
-                .await
-                .unwrap_or_else(|_| {
+            tokio::select! {
+                biased;
+                // Rechecking the journal never extends the stall deadline.
+                _ = tokio::time::sleep_until(deadline) => {
                     panic!("holder stopped draining (notifications seen: {drained})")
-                });
+                }
+                _ = changes.changed() => {}
+                // macOS can defer the write event until the holder closes the journal.
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
             max_bytes = max_bytes.max(fs::metadata(&journal).unwrap().len());
             let text = fs::read_to_string(&journal).unwrap();
             max_bytes = max_bytes.max(text.len() as u64);
