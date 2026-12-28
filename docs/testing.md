@@ -36,6 +36,11 @@ Use a controlled clock (`workspace.set_now(NOW, cx)` or an explicit `now`) and w
 or bounded conditions (`cx.run_until_parked()` or `until` with a failure message). Fix a flaky
 test at its cause. Sleeps and reruns hide the failure.
 
+The pinned round runs `python3 -I scripts/check-test-waits.py COMMIT` on each merge against
+its first parent. Without a commit it checks tracked edits against HEAD. For a timer that
+measures a real interval or advances a paused clock, explain why the interval matters on the
+same line or immediately above. Existing unchanged waits do not block a merge.
+
 Stop only processes you started, by PID. Clean up the test’s files. In Node use `launch`,
 `isolatedEnv` and `scratch` from `protocol/conformance/adapter.mjs`, or `tied(env)`,
 so children end even if the test runner dies.
