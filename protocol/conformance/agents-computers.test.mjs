@@ -152,10 +152,13 @@ function sideChat(studio, files = []) {
   });
 }
 
+/** The card once Lab has said which accounts it has: until then it doesn't mention Codex, and an answer to that earlier card is refused. */
+const saysToSignIn = card => /Codex isn’t signed in on Lab yet/.test(card.proposal?.changes[0].now);
+
 test("a conversation moves itself with a side chat whose agent Lab still needs to install", { timeout: 240000 }, async t => {
   const { studio, lab, onLab, card, answer, asksToMove, logs } = await computers(t, { seed: ({ studio }) => sideChat(studio) });
   await asksToMove({ computer: "Lab" }, "ses_full");
-  assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
+  assert.equal((await answer("ses_full", await card("ses_full", saysToSignIn), "once")).status, 200);
   await until(() => ["ses_full", "ses_side"].every(id => kept(lab, id) && !kept(studio, id)), logs, 60000);
   const ask = lab.connect(onLab);
   const state = await until(async () => {
@@ -181,7 +184,7 @@ test("a conversation that couldn't move itself stays, and its agent is told why"
     sideChat(studio, [{ name: "notes.txt", mime: "text/plain", source: { type: "uri", uri: pathToFileURL(attachment).href } }]);
   } });
   await asksToMove({ computer: "Lab" }, "ses_full");
-  const shown = await card("ses_full");
+  const shown = await card("ses_full", saysToSignIn);
   // The side chat's attachment expired after the move was offered.
   fs.unlinkSync(attachment);
   assert.equal((await answer("ses_full", shown, "once")).status, 200);
