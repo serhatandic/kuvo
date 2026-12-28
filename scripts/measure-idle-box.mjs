@@ -1,4 +1,4 @@
-// Reproducible native debug-box samples. Run under scripts/heavy.sh box with
+// Reproducible native debug-box samples. Run under scripts/heavy.sh observe with
 // KUVO_BOX_BIN pointing to a debug executable and no other KUVO_/CLAUDE_ vars.
 // The fixture creates its own home, signed-in scripted agent and local relay.
 import assert from "node:assert/strict";

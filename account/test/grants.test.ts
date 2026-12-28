@@ -138,7 +138,7 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   assert.equal(exported.status, 200, exported.text);
   assert.deepEqual(exported.json.entries.map((entry: any) => entry.name), ["generation-000000.tar.zst"]);
   assert.equal((await call("GET", "/v1/availability", { token })).json.sales, "paused", "a revoked grant shows nothing on sale");
-  clock.advance(3 * DAY);
+  clock.advance(4 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal((await call("GET", path, { token })).json.phase, "deleted");
@@ -181,7 +181,7 @@ it("a grant is the grantee's only, counts against capacity and keeps the account
   assert.equal((await call("GET", "/v1/licence", { token })).json.via, "plan");
 });
 
-it("revoking with erase deletes the machine at once, after or instead of the export window", async () => {
+it("a revoke with erase cannot bypass the export window", async () => {
   await setCapacity(1);
   const token = await signIn("owner@example.com");
   const grantId = (await admin("POST", "/grants", { email: "owner@example.com", plan: "starter" })).json.id;
@@ -193,6 +193,9 @@ it("revoking with erase deletes the machine at once, after or instead of the exp
   assert.equal(boat().machines.size, 1, "kept for export");
   assert.equal((await admin("POST", `/grants/${grantId}/revoke`, { erase: "yes" })).status, 400);
   assert.equal((await admin("POST", `/grants/${grantId}/revoke`, { erase: true })).status, 200);
+  await minuteJob();
+  assert.equal(boat().machines.size, 1);
+  clock.advance(4 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   const sandboxId = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].sandbox.id;

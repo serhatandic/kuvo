@@ -56,7 +56,7 @@ impl Typing {
 }
 
 fn type_header(header: &Arc<Map<String, Value>>, running: bool) -> Option<Typing> {
-    let session = serde_json::from_value::<Session>(Value::Object(header.as_ref().clone())).ok()?;
+    let session = Session::from_header(Arc::clone(header)).ok()?;
     Some(Typing { header: Arc::clone(header), session: Arc::new(session), running })
 }
 
@@ -817,13 +817,17 @@ mod typed_tests {
     fn only_changed_conversation_is_typed_again() {
         let mut typed = Typed::default();
         let header = |id: &str, title: &str| {
-            Arc::new(json!({"id":id,"title":title}).as_object().unwrap().clone())
+            Arc::new(json!({"id":id,"title":title,"metadata":{"kuvo":{"sideOf":"ses_original"}}})
+                .as_object().unwrap().clone())
         };
         let mut input = vec![
             AgentListedRow { header: header("ses_a", "A"), running: false },
             AgentListedRow { header: header("ses_b", "B"), running: false },
         ];
         let before = typed.update(&input);
+        // Even the first listing should use the agent's notes in place.
+        let original = input[0].header["metadata"]["kuvo"].as_object().unwrap();
+        assert!(std::ptr::eq(original, before[0].session.notes().unwrap()));
         assert!(Arc::ptr_eq(&before, &typed.update(&input)));
         input[1].header = header("ses_b", "B changed");
         let after = typed.update(&input);

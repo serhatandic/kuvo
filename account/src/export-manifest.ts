@@ -2,8 +2,13 @@
 // each one its chunks in order, every chunk with its size, SHA-256 and a time-limited link. The
 // owner's box downloads and checks it; the service never sees the bytes, and names no provider in it.
 
-/** The one format there is. */
-export const EXPORT_FORMAT = "chunks-v1";
+/** Older buyers only understand directly concatenable files. */
+export const LEGACY_EXPORT_FORMAT = "chunks-v1";
+export const EXPORT_FORMAT = "chunks-v2";
+
+export class MissingExportKey extends Error {
+  constructor() { super("Missing snapshot opening information"); }
+}
 
 export interface ExportChunk {
   size: number;
@@ -19,10 +24,16 @@ export interface ExportEntry {
   name: string;
   size: number;
   chunks: ExportChunk[];
+  /** In-memory only, returned to the purchasing setup on the export route alone. */
+  sourceId?: string;
+  seal?: { snapshotId: string; key: string };
 }
 
 export interface ExportManifest {
-  format: typeof EXPORT_FORMAT;
+  format: typeof EXPORT_FORMAT | typeof LEGACY_EXPORT_FORMAT;
+  layout?: "tar-zstd";
+  expiresInSeconds?: number;
+  inventory?: { snapshotId: string; objectId: string; url: string };
   entries: ExportEntry[];
 }
 
@@ -55,11 +66,13 @@ function link(given: unknown): string {
  */
 export function checkExportManifest(given: unknown): ExportManifest {
   const manifest = given as Partial<ExportManifest> | null;
-  if (!manifest || manifest.format !== EXPORT_FORMAT || !Array.isArray(manifest.entries)) throw new InvalidExport("format");
+  if (!manifest || (manifest.format !== EXPORT_FORMAT && manifest.format !== LEGACY_EXPORT_FORMAT) || !Array.isArray(manifest.entries)) throw new InvalidExport("format");
   if (!manifest.entries.length || manifest.entries.length > EXPORT_LIMITS.entries) throw new InvalidExport("entries");
+  if (manifest.layout !== undefined && (manifest.format !== EXPORT_FORMAT || manifest.layout !== "tar-zstd")) throw new InvalidExport("layout");
+  const snapshots = new Set<string>();
   const names = new Set<string>(["readme.txt"]);
   let total = 0, chunks = 0;
-  const entries = manifest.entries.map((entry: Partial<ExportEntry>) => {
+  const entries = manifest.entries.map((entry: Partial<ExportEntry>, index) => {
     if (typeof entry?.name !== "string" || !NAME.test(entry.name) || DEVICE.test(entry.name) || names.has(entry.name.toLowerCase())) throw new InvalidExport("name");
     names.add(entry.name.toLowerCase());
     if (!Array.isArray(entry.chunks) || !entry.chunks.length) throw new InvalidExport("chunks");
@@ -74,7 +87,32 @@ export function checkExportManifest(given: unknown): ExportManifest {
     if (entry.size !== size) throw new InvalidExport("size");
     total += size;
     if (total > EXPORT_LIMITS.bytes) throw new InvalidExport("size");
-    return { name: entry.name, size, chunks: checked };
+    const file: ExportEntry = { name: entry.name, size, chunks: checked };
+    if (manifest.layout && entry.name !== `generation-${String(index).padStart(6, "0")}.tar.zst`) throw new InvalidExport("generation");
+    if (manifest.layout) {
+      if (typeof entry.sourceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(entry.sourceId) || snapshots.has(entry.sourceId)) throw new MissingExportKey();
+      snapshots.add(entry.sourceId);
+      file.sourceId = entry.sourceId;
+    }
+    if (entry.seal !== undefined) {
+      const { snapshotId, key } = entry.seal ?? {};
+      if (!manifest.layout || snapshotId !== entry.sourceId ||
+          typeof key !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, "base64").toString("base64") !== key ||
+          checked.some(chunk => chunk.size <= 39)) throw new MissingExportKey();
+      file.seal = { snapshotId, key };
+    }
+    return file;
   });
-  return { format: EXPORT_FORMAT, entries };
+  if (entries.some(entry => entry.seal) && entries.some(entry => !entry.seal)) throw new MissingExportKey();
+  if (manifest.layout) {
+    const id = manifest.inventory?.snapshotId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new InvalidExport("inventory");
+    const objectId = manifest.inventory?.objectId;
+    if (typeof objectId !== "string" || !SHA256.test(objectId)) throw new InvalidExport("inventory");
+    const lifetime = manifest.expiresInSeconds;
+    if (lifetime !== undefined && (!Number.isSafeInteger(lifetime) || lifetime < 1)) throw new InvalidExport("expiry");
+    return { format: manifest.format, layout: manifest.layout, expiresInSeconds: lifetime,
+      inventory: { snapshotId: id, objectId, url: link(manifest.inventory?.url) }, entries };
+  }
+  return { format: manifest.format, entries };
 }

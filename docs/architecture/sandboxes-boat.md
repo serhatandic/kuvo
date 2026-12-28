@@ -76,9 +76,73 @@ once Creem confirms it); a granted one is tried again when the account service r
 call boat refuses for good pauses boat too, and the admin is mailed what was refused. Paid ones that can't be made for two different accounts within a day pause every provider until the admin ends it (a run of failures: `checkFailureRun` in `account/src/pauses.ts`). Keep the machine and account keys separate
 (`BOAT_API_KEY` and `BOAT_ACCOUNT_KEY`). See [rental settings](../../account/README.md#rented-computers-on-boatdev).
 
-The normal export window is three days. If the last heartbeat still says this computer
-is main, erasure can wait up to seven more days for handover. A chargeback or explicit
-erase bypasses that hold. See `account/src/rentals.ts` before changing expiry.
+For a rental, `subscriptions.period_end` is the latest end confirmed by a settled
+payment or an active subscription. Only a reversal cuts it short. The dates
+on an unpaid invoice or a scheduled cancellation cannot extend it. Work stops
+at the last confirmed boundary while the account service checks again.
+
+`diskDecision` in `account/src/rental-term.ts` controls retention. The three
+export days start at the first observed end with a known machine, a confirmed
+stop and a usable export manifest. Only that instant goes in `rentals.ended_at`.
+A renewal withdraws the offer. After the window there is a further day before
+a fresh billing check can authorize deletion. A main computer can be held for
+handover for up to seven days after the window. Neither a refund nor an
+administrative revoke bypasses retention.
+
+`confirmRentalEnd` reads the subscription, settled transactions and outstanding
+replacement checkouts. Grants have local billing records. Canceling one unit
+requires evidence that the remaining bill covers only its siblings or has ended.
+A queued read vetoes the decision. Rechecking the disk and writing the removal
+intent happen in the same transaction on the billing queue. A machine read
+must show that ID canceled, or a missing-ID response must agree with a complete,
+consistent list. Unresolved checks survive restart in `rental_checks`. Retries
+back off to six hours, with one operator alert after 14 days per unresolved case.
+
+`rentals.erase_requested` distinguishes a local decision (1) from a provider
+operation accepted for this machine (2). Both block work. A renewal can still
+cover the first case. The broker inspects the exact machine and withdraws the
+local decision if the machine is present and stable. If coverage has ended,
+the usual retention and billing checks apply again. After acceptance, the broker
+only checks for completion. A renewal that can no longer be served goes through
+the unmatched-payment checks, including operator review of any refund.
+
+**Export Data.** The service asks for the latest completed snapshot of the stopped
+machine. Only the signed-in holder of the buying setup gets the sealed download's
+opening information, in a non-cacheable `chunks-v2` response. An older reader gets
+an update-required response. The service neither saves the response nor downloads
+the disk. The inventory and chunk addresses use the same storage allowlist.
+The signed inventory path must match the object name. If the list is still
+being built, the service retries the same snapshot.
+
+On the buying computer `rental_export/layers.rs` reads the signed JSON.zst inventory
+and selects only paths beneath `__system__/home/kuvo/`. The inventory names the
+source of each final path. The storage ID after `/snapshots/` in each chunk's
+`r2Key` is the source ID, including for inherited image files. The clone's snapshot
+ID may differ. Each ASCENC1 frame must authenticate under the matching layer key
+and `snapshot-frame:<source ID>`. The transport digest covers the original chunk.
+Without seals the same checks on the chain, digests and inventory still apply.
+
+The computer fetches up to three chunks of a layer at once into anonymous files
+and joins them in order. Only the chunk being appended takes space twice.
+It checks space for that scratch work, the full tar and the destination copy.
+It never extracts guest paths locally. A transient download failure retries
+that object once. Expired links are replaced only for the same inventory object,
+layer identities, keys and chunk digests. Logs identify the failing step without
+names or addresses.
+
+Both passes use `layers/member.rs` to read logical names, sizes and contents.
+For PAX sparse 1.0, 0.1, 0.0 and old GNU sparse files, the buyer validates the
+extent map and streams zeros into holes. Each file must fit its full size in the
+inventory. Hard links recover their contents from the same layer even if the
+original was deleted or replaced. A missing layer, duplicate version, cut tar or
+failed integrity check stops the export. A missing file in a complete layer or
+an invalid sparse map with an intact entry boundary goes in the archive's list
+of skipped files alongside pipes and links outside home. Absolute links under
+`/home/kuvo` become relative to the link's parent and must still pass the
+home boundary check. The saved status counts only missing file contents.
+There is no independent
+inventory digest in the provider's response. The signed inventory is authoritative
+for deletions, which have no markers inside the individual tar files.
 
 **Security.** No boat key or account bearer in guests or keys in images/logs. The
 service holds billing, mapping, deadlines and lifecycle-only boat credentials

@@ -228,7 +228,7 @@ only while its work does. Count a completed branch, not a registered deadline: t
 fixture. For a Mac sample, use a debug executable with timer reporting. In a clean shell
 without inherited agent or Kuvo variables, run this from the root.
 
-    KUVO_BOX_BIN="$PWD/box/target/debug/kuvo-box" scripts/heavy.sh box node scripts/measure-idle-box.mjs
+    KUVO_BOX_BIN="$PWD/box/target/debug/kuvo-box" scripts/heavy.sh observe node scripts/measure-idle-box.mjs
 
 The script reports Mac RSS and timer activity. Measure proportional memory separately on
 a small Linux computer. The idle budget there is 300 MiB peak summed PSS and 5% of one

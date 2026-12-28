@@ -219,6 +219,14 @@ impl Transport for LocalServer {
             *kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(closer.clone());
             hold(closer)
         })?;
+        // An export is published when the final verified bytes arrive.
+        // Require BodyReader's exact-length mode so a close can never stand
+        // in for a successful end of the archive.
+        if request.route().ends_with("/export/file") && (200..300).contains(&head.status)
+            && (head.status != 200 || head.chunked || head.length.unwrap_or(0) == 0)
+        {
+            return Err(Error::Unreadable);
+        }
         let closer = kept.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()).unwrap_or_else(Closer::nothing);
         Ok(Stream { status: head.status, content_type: head.content_type, reader: Box::new(BufReader::new(body)), closer })
     }

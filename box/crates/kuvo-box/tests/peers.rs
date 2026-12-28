@@ -2056,7 +2056,7 @@ fn busy_computer(home: &Path, conversations: usize, items: usize) {
             "events": (0..20).map(|k| json!({"at": at + k, "by": by, "kind": "status", "from": "todo", "to": "doing"})).collect::<Vec<_>>(),
         })
     }).collect::<Vec<_>>();
-    queue::put_items(home, queue::OWN, owner, &json!(rows));
+    queue::put_items(home, queue::OWN, owner, &Value::Array(rows));
 }
 
 /// Wait up to two minutes for consecutive seconds below a tenth of a CPU second each.
@@ -2314,6 +2314,36 @@ async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
     })
     .await
     .expect("the computer started and was measured");
+}
+
+/// Open one old item on a computer with thousands of conversations and sixty thousand
+/// lines of Work Queue history. Keep the sidebar open. The limit is for the resident
+/// after it settles, independent of the number or size of the old entries on disk.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+#[ignore = "measures a release's own program: set KUVO_TEST_BIN and run it with --ignored"]
+async fn a_long_history_stays_within_the_residents_memory_budget() {
+    let _turn = measures().await;
+    assert!(std::env::var_os("KUVO_TEST_BIN").is_some(), "KUVO_TEST_BIN names the release's kuvo-box");
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fixture(home, "", 1, None);
+    busy_computer(home, 5_000, 3_000);
+    time::timeout(HUNG, async {
+        let (resident, record) = start(home).await;
+        let item = get_after_loading(&record, "kuvo/work-queue/items/wqi_00000000000000002999", true,
+            "The Work Queue is still starting.").await;
+        assert_eq!(item["item"]["notes"].as_array().unwrap().len(), 3);
+        assert_eq!(item["item"]["events"].as_array().unwrap().len(), 20);
+        let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        while next_line(&mut list).await["sessions"].as_object().is_none_or(|rows| rows.len() < 5_000) {}
+        let pid = resident.id().unwrap();
+        settled(pid, 0.1, Duration::from_secs(120)).await;
+        let held = memory_megabytes(pid);
+        eprintln!("Holding {held} MiB after startup, peak {:.1} MiB", startup_peak_mib(pid));
+        assert!(held > 0 && held < 180, "holding {held} MiB with one old item open (budget 180 MiB)");
+    }).await.expect("the resident started and listed the conversations");
 }
 
 /// Read the kernel's lifetime high-water mark, not a sample taken after the
@@ -4379,6 +4409,29 @@ mod work {
         let (empty, retry) = send(&mut outbox, NOW + 60_003, PeerState::Online);
         assert!(empty.is_empty());
         assert_eq!(retry, None);
+    }
+
+    #[test]
+    fn answers_without_an_ask_id_never_replay_but_expiry_is_reported() {
+        use kuvo_peers::calls::{Calls, Home, Outgoing, PeerState};
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let mut outbox = Calls::open(&run);
+        let allow = || request(Tool::AnswerAsk, json!({"session":BILLING,"decision":"allow"}));
+        let expired = outbox
+            .enqueue(key(2), LEAD.into(), allow(), true, false, NOW - 86_400_001)
+            .unwrap();
+        outbox
+            .enqueue(key(2), LEAD.into(), allow(), true, false, NOW)
+            .unwrap();
+        drop(outbox);
+
+        // Neither answer can be sent after restart. Only the expired one has a result due.
+        let mut reopened = Calls::open(&run);
+        let (work, _) = reopened
+            .round(NOW, true, |_| PeerState::Online, |_| Home::Local)
+            .unwrap();
+        assert!(matches!(work.as_slice(), [Outgoing::Failed(failure)] if failure.id == expired));
     }
 
     #[tokio::test]

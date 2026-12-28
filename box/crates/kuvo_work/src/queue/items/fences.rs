@@ -39,7 +39,7 @@ pub(in crate::queue) fn remove_deleted(store: &Store, gone: &HashSet<String>) ->
     for item in store.view()?.items(&crate::queue::saved::Place::Own).iter() {
         if gone.contains(&item.id) {
             changes.remove(&item.id);
-        } else if pruned(&item.saved, gone) {
+        } else if pruned(item.saved.get("relations"), gone) {
             prune(changes.row(item).as_object_mut().expect("queue item"), gone);
         }
     }
@@ -106,8 +106,8 @@ fn expired(ids: &HashSet<String>, id: &Value) -> bool {
 }
 
 /// Whether `prune` would change `row`.
-fn pruned(row: &Fields, ids: &HashSet<String>) -> bool {
-    row.get("relations").and_then(Value::as_array)
+fn pruned(relations: Option<&Value>, ids: &HashSet<String>) -> bool {
+    relations.and_then(Value::as_array)
         .is_some_and(|links| links.is_empty() || links.iter().any(|link| expired(ids, &link["item"])))
 }
 

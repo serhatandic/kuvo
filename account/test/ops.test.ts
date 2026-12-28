@@ -358,7 +358,7 @@ describe("migrations", () => {
     }
   });
 
-  it("rentals made before a box could say it's main keep every column and read as not main", () => {
+  it("rentals before main handover keep their identity and get a fresh export window", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {
       const path = join(scratch, "account.sqlite");
@@ -379,7 +379,7 @@ describe("migrations", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals").map((r) => ({ ...r }));
-        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r, ended_at: null, phase: "sleeping" })));
         assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at }) => ({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at })),
           [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0, handover_until: null, handover_asked_at: null }], "never started to hand main over");
       } finally {
@@ -519,6 +519,33 @@ describe("migration order", () => {
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
+  });
+
+  it("at 34, neither an unpaid invoice nor a backdated export is proof for a lease or deletion", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 34));
+      const old = new DatabaseSync(path);
+      old.exec(`INSERT INTO holds(id,account_id,plan,billing,units,created_at,expires_at,state)
+          VALUES ('hold','acc_1','starter','monthly',1,1,5,'sold'),('retry','acc_1','starter','monthly',1,1,5,'expired');
+        INSERT INTO checkouts(request_id,creem_checkout_id,account_id,kind,hold_id,plan,billing,ip_hash,created_at)
+          SELECT id, 'co_' || id, account_id, 'sandbox', id, plan, billing, '', created_at FROM holds;
+        INSERT INTO subscriptions(id,account_id,request_id,kind,product_id,status,period_start,period_end,checked_at,created_at,paid)
+          SELECT 'sub_' || id, account_id, id, 'sandbox', 'starter', 'past_due', 10, 100, 11, 1, 1 FROM holds;
+        INSERT INTO sandboxes(id,account_id,hold_id,subscription_id,plan,billing,units,state,over_capacity,created_at,ended_at,ended_reason)
+          VALUES ('disk','acc_1','hold','sub_hold','starter','monthly',1,'ended',0,1,20,'plan_ended');
+        INSERT INTO rentals(sandbox_id, phase, machine_id, ended_at, erase_requested)
+          VALUES ('disk','deleting','machine',20,1);
+        UPDATE subscriptions SET status='unpaid' WHERE id='sub_hold';`);
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual(db.all<object>("SELECT period_end FROM subscriptions ORDER BY id").map(row => ({ ...row })),
+          [{period_end:null}, {period_end:null}]);
+        assert.deepEqual({...db.get<object>("SELECT ended_at,erase_requested FROM rentals")}, {ended_at:null,erase_requested:0});
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally { db.close(); }
+    } finally { rmSync(scratch, {recursive:true, force:true}); }
   });
 
   it("every migration has its own number, since its position is what user_version counts", () => {

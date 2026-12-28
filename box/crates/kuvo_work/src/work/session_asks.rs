@@ -141,6 +141,9 @@ impl WorkAsks {
             "title":title, "message":message, "command":null, "files":[], "resources":[],
             "shown":{"title":title,"line":message,"about":if is_reset(ask) { "reset" } else { "folder" },"waits":false},
         });
+        if let Some(why) = ask["why"].as_str() {
+            card["shown"]["why"] = json!(why);
+        }
         card["choices"] = if is_reset(ask) {
             json!([choice("once", "Use Reset"), choice("reject", "Don't Allow")])
         } else if ask["bot"].is_string() {
@@ -236,4 +239,39 @@ pub(super) fn needs_folder(ask: &Value, settings: &WorkSettings) -> bool {
 
 fn kind_of(ask: &Value) -> ExternalAskKind {
     if is_reset(ask) { ExternalAskKind::Reset } else { ExternalAskKind::Project }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_and_reset_cards_keep_the_reason_separate_after_reopening() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("run/work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut rows = Vec::new();
+        for action in ["makeProject", "cloneProject", "resetLimits"] {
+            let mut ask = json!({
+                "id":action, "action":action, "project":"Trial", "name":"Scout",
+                "session":"ses_a", "late":true, "words":{"title":"Use a reset?", "body":"One left."}
+            });
+            rows.push(ask.clone());
+            ask["why"] = json!("Run the test again.");
+            rows.push(ask);
+        }
+        std::fs::write(folder.join("asks.json"), json!({"asks":rows}).to_string()).unwrap();
+        let asks = WorkAsks::new(home.path(), WorkSettings::new(home.path(), home.path(), false));
+        let cards = asks.cards(&["ses_a".into()]);
+        assert_eq!(cards.len(), 6);
+        let encoded = |ask: &ExternalAsk| match &ask.card {
+            ExternalCard::Project(card) | ExternalCard::Reset(card) => json!(card),
+            _ => unreachable!(),
+        };
+        for pair in cards.chunks_exact(2) {
+            let mut with = encoded(&pair[1]);
+            assert_eq!(with["shown"].as_object_mut().unwrap().remove("why"), Some(json!("Run the test again.")));
+            assert_eq!(with, encoded(&pair[0]));
+        }
+    }
 }

@@ -415,7 +415,7 @@ mod tests {
             let asks = asks.clone();
             async move {
                 asks.ask(json!({"kind":"signIn","session":"ses_growth","host":"x.com",
-                    "username":true,"password":false}), &CancellationToken::new()).await
+                    "username":true,"password":false,"prompt":"Check the status of the order."}), &CancellationToken::new()).await
             }
         });
         changes.changed().await.unwrap();
@@ -428,6 +428,7 @@ mod tests {
         let ExternalCard::SignIn(sign_in) = &cards[0].card else { panic!() };
         assert_eq!(sign_in.id, id);
         assert_eq!(sign_in.questions[0].key, "username");
+        assert_eq!(json!(sign_in)["shown"]["why"], "Check the status of the order.");
         let answer = json!({"username":"fixture"});
         assert!(!asks.answer_card("ses_other", &id, ExternalDecision::Once, Some(&answer)));
         assert!(!asks.answer_card("ses_growth", &id, ExternalDecision::Once, Some(&json!({"password":"other"}))));

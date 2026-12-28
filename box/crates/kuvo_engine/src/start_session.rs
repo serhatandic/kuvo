@@ -245,7 +245,7 @@ async fn create_as(
         Some(_) => None,
         None => parent
             .as_ref()
-            .and_then(|parent| parent.extra.get("agent"))
+            .and_then(|parent| parent.header.get("agent"))
             .and_then(Value::as_str)
             .filter(|agent| *agent != "plan"),
     };
@@ -478,7 +478,7 @@ async fn create_as(
         None => parent
             .as_ref()
             .or(side.as_ref())
-            .and_then(|parent| parent.extra.get("model").cloned()),
+            .and_then(|parent| parent.header.get("model").cloned()),
     };
     // A starter's model by name or effort, by the one rule every client's picker offers by;
     // else, a lead on another computer's own where it runs here, else this computer's default.
@@ -636,7 +636,7 @@ async fn create_as(
     if notes["held"].is_null()
         && let Some(parent) = &parent
     {
-        let lead = json!({ "permissions": parent.extra.get("permissions"), "metadata": { "kuvo": parent.notes() } });
+        let lead = json!({ "permissions": parent.header.get("permissions"), "metadata": { "kuvo": parent.notes() } });
         let yours = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
         let own = kuvo_store::session_rules::own(&lead, &yours);
         if !own.is_empty() {
@@ -1349,7 +1349,7 @@ fn permissions(
 ) -> Vec<Permission> {
     let local = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
     let mut inherited: Vec<Permission> = parent
-        .and_then(|parent| parent.extra.get("permissions")?.as_array())
+        .and_then(|parent| parent.header.get("permissions")?.as_array())
         .into_iter()
         .flatten()
         .filter_map(|rule| Permission::deserialize(rule).ok())

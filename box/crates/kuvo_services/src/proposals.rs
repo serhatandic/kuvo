@@ -613,7 +613,7 @@ impl Proposals {
                 declined: draft.declined,
                 declined_words: draft.declined_words,
                 quiet: draft.quiet,
-                reason: draft.reason.filter(|reason| !reason.trim().is_empty()),
+                reason: draft.reason.as_deref().and_then(kuvo_engine::ask_reason),
                 bot: asker.bot,
                 name: asker.name,
                 payload: draft.payload,

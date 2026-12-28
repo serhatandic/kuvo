@@ -98,9 +98,9 @@ fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
     assert!(desk.shows("composer-card") && !desk.shows("proposal-waits"));
     // It's read first, as it will look; Edit Text makes its texts fields.
     assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-description"));
-    let folded = desk.at("proposal-body").unwrap().size.height;
+    let folded = desk.at("proposal-instructions-fold").unwrap().top();
     desk.click("proposal-instructions-fold");
-    assert!(desk.at("proposal-body").unwrap().size.height > folded, "all of its lines");
+    assert!(desk.at("proposal-instructions-fold").unwrap().top() > folded, "all of its lines");
     desk.click("proposal-edit");
     assert!(desk.shows("proposal-description") && !desk.shows("proposal-edit"));
 
@@ -619,4 +619,117 @@ fn a_skills_script_can_be_read_before_its_added(cx: &mut TestAppContext) {
     assert!(desk.shows("proposal-file:scripts/collect.sh"));
     desk.click("proposal-more");
     assert!(!desk.shows("proposal-file:scripts/collect.sh"));
+}
+
+/// Why the agent asks is one quiet line under the card's own, before its details: two lines at
+/// most, all of it on hover with whose words they are. Without one the card is as it was.
+#[gpui::test]
+fn a_cards_reason_is_a_quiet_line_apart_from_the_cards_own(cx: &mut TestAppContext) {
+    const LONG: &str = "The checkout tests need a clean copy of the shop, because the one you work in has changes that make two of them fail, and I can’t tell those apart from the failures you asked me to look for since Friday.";
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let kinds = [
+        ("project", None), ("move", Some(Proposal::Move)), ("setting", Some(Proposal::Setting)), ("job", Some(Proposal::BotJob)), ("bot", Some(Proposal::Bot)),
+        ("team", Some(Proposal::BotTeam)), ("delete", Some(Proposal::BotDelete)), ("skill", Some(Proposal::SkillFrom)), ("service", Some(Proposal::ServiceCommand)), ("report", Some(Proposal::Report)),
+    ];
+    for width in [560., 1200.] {
+        desk.cx.simulate_resize(size(px(width), px(820.)));
+        for (kind, which) in kinds {
+            let frame = if which.is_some() { "proposal" } else { "ask" };
+            let mut take = |desk: &mut Desk, why: Option<&str>| {
+                let mut card = which.map_or_else(|| kuvo::stand_in::project_ask(false), |which| ask(which, CHAT));
+                card["session"] = json!(CHAT);
+                if let Some(proposal) = card.get_mut("proposal").and_then(Value::as_object_mut) { proposal.remove("reason"); }
+                if !card["shown"].is_object() { card["shown"] = json!({}); }
+                if let Some(why) = why { card["shown"]["why"] = json!(why); }
+                desk.stand_in.set_asks(CHAT, vec![card]);
+                desk.read();
+                let reason = desk.at(&format!("{frame}-reason"));
+                (reason, desk.at(&format!("{frame}-line")).unwrap(), desk.at(frame).unwrap())
+            };
+            let (none, _, plain) = take(&mut desk, None);
+            assert_eq!(none, None, "{kind} at {width}");
+            let mut lines = Vec::new();
+            for why in ["It stays on.", "İzmir’deki bilgisayar gece de açık.", "يبقى قيد التشغيل", LONG] {
+                let (reason, line, card) = take(&mut desk, Some(why));
+                let reason = reason.unwrap_or_else(|| panic!("{kind} at {width}: {why}"));
+                assert!(reason.top() > line.bottom() && reason.left() >= card.left() && reason.right() <= card.right(), "{kind} at {width}: {reason:?} in {card:?}");
+                if let Some(body) = desk.at(&format!("{frame}-body")) {
+                    assert!(body.top() >= reason.bottom(), "{kind} at {width}: before its details");
+                }
+                lines.push(reason.size.height);
+            }
+            assert!(lines[..3].iter().all(|height| *height == lines[0]) && lines[3] == lines[0] * 2., "{kind} at {width}: {lines:?}");
+            assert_eq!(take(&mut desk, None).2, plain, "{kind} at {width}: as it was");
+        }
+    }
+
+    // All of it as the pointer rests there.
+    let mut card = ask(Proposal::Move, CHAT);
+    card["proposal"]["reason"] = json!(LONG);
+    desk.stand_in.set_asks(CHAT, vec![card]);
+    desk.read();
+    let reason = desk.at("proposal-reason").unwrap();
+    desk.cx.simulate_mouse_move(reason.center(), None, Modifiers::default());
+    desk.cx.run_until_parked();
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.cx.run_until_parked();
+    let tip = desk.at(&format!("tooltip-Claude Code says: {LONG}")).expect("all of it");
+    assert!(tip.left() >= px(0.) && tip.right() <= px(1200.) && tip.size.height > reason.size.height, "{tip:?}");
+
+    // A card whose line has the agent's words already says them once.
+    // (The pointer goes first: a card under it stays.)
+    desk.cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+    desk.cx.run_until_parked();
+    let mut card = kuvo::stand_in::redis_permission();
+    card["session"] = json!(CHAT);
+    card["shown"] = json!({ "why": "The rate limits need one counter" });
+    desk.stand_in.set_asks(CHAT, vec![card]);
+    desk.read();
+    assert!(desk.shows("ask-line") && !desk.shows("ask-reason"));
+}
+
+/// Each of several texts says which it is, over it; one alone needs no label.
+#[gpui::test]
+fn a_text_says_which_it_is_where_a_card_has_several(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let mut take = |card: Value| {
+        desk.stand_in.set_asks(CHAT, vec![card]);
+        desk.read();
+        ["New job", "In place of", "Job", "Used when", "Instructions", "Told each time"].into_iter()
+            .filter(|label| desk.shows(&format!("proposal-label-{label}"))).collect::<Vec<_>>()
+    };
+    let both = ask(Proposal::BotJob, CHAT);
+    assert_eq!(take(both.clone()), ["New job", "In place of"]);
+    // (A job that's cleared, and a new bot's: one job.)
+    let mut one = both;
+    one["proposal"]["changes"].as_array_mut().unwrap().remove(0);
+    assert_eq!(take(one), Vec::<&str>::new());
+    assert_eq!(take(ask(Proposal::Bot, CHAT)), ["Told each time"]);
+    // A skill someone made, and one an agent wrote.
+    assert_eq!(take(ask(Proposal::SkillFrom, CHAT)), ["Used when", "Instructions"]);
+    assert_eq!(take(ask(Proposal::New, CHAT)), ["Used when", "Instructions"]);
+
+    // The same with its texts as fields, and over the text it's of.
+    desk.click("proposal-edit");
+    for (label, text) in [("Used when", "description"), ("Instructions", "instructions")] {
+        let (label, text) = (desk.at(&format!("proposal-label-{label}")).unwrap(), desk.at(&format!("proposal-{text}")).unwrap());
+        assert!(label.bottom() <= text.top() && label.left() == text.left(), "{label:?} {text:?}");
+    }
+    // A change shown as a passage is the only one; with all of the texts, each says which it is.
+    let mut desk = proposed(desk.cx, Proposal::Change);
+    assert!(!desk.shows("proposal-label-Instructions"));
+    desk.click("proposal-edit");
+    assert!(desk.shows("proposal-label-Used when") && desk.shows("proposal-label-Instructions"));
+
+    // What was said yes to reads the same afterwards.
+    let mut desk = proposed(desk.cx, Proposal::BotJob);
+    desk.click("proposal-accept");
+    desk.read();
+    let id = ask(Proposal::BotJob, CHAT)["id"].as_str().unwrap().to_owned();
+    assert!(desk.shows(&format!("proposed-{id}")), "its record");
+    for label in ["New job", "In place of"] {
+        assert!(desk.shows(&format!("proposed-{id}-label-{label}")), "{label}");
+    }
 }

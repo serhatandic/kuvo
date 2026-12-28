@@ -88,7 +88,7 @@ fn asks(cx: &App) -> impl IntoElement {
                     .child(AskFact::new(FactIcon::agent("claude-code").expect("its mark"), "Uses your Claude account with Opus 5.6").end(small("a-bot-details", "Details").ghost())))
                 .said(None, "To change something, say so below.")
                 .action(small("a-bot-no", "Not Now").ghost()).action(small("a-bot-yes", "Create").primary()))
-            .child(AskFrame::new("a-team", IconName::Bot, "Create these 2 bots?").line(Some("Both on this computer")).lifted()
+            .child(AskFrame::new("a-team", IconName::Bot, "Create these 2 bots?").line(Some("Both on this computer")).reason("Claude Code", Some("One bot for both would mix up its notes.")).lifted()
                 .row(AskRow::new("a-row-1", face(IconName::Bot, LEAD), "Digest", "Sums up what changed").small("Every Monday at 09:00").picked(true, |_, _, _| {}).on_press(|_, _| {}))
                 .row(AskRow::new("a-row-2", face(IconName::Bot, LEAD), "Review Buddy", "Reads new pull requests").small("Whenever one is opened").picked(false, |_, _, _| {}).on_press(|_, _| {}))
                 .action(small("a-team-no", "Not Now").ghost()).action(small("a-team-yes", "Create 1 Bot").primary()))

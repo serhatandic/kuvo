@@ -115,8 +115,8 @@ export interface SandboxProvider {
    * the provider-neutral shape (export-manifest.ts), naming no provider. Checked before it's passed on.
    */
   exportManifest?(machineId: string): Promise<ExportManifest>;
-  /** The machine and its disk go for good. One that's already gone is fine. */
-  release(machineId: string, reason: ReleaseReason): Promise<void>;
+  /** Resolve when gone. Report acceptance separately if removal continues asynchronously. */
+  release(machineId: string, reason: ReleaseReason, accepted?: () => void): Promise<void>;
   /** What should pause new rentals on it, checked every minute. */
   alarms(): Promise<ProviderAlarm[]>;
   /**

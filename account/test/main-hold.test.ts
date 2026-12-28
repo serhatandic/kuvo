@@ -8,7 +8,7 @@ import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from 
 import { it } from "node:test";
 import { mainComputerHeldMail } from "../src/mail.ts";
 import { EXPORT_WINDOW, HANDOVER_AGAIN, HANDOVER_WAKE, MAIN_HOLD } from "../src/rentals.ts";
-import { boat, buy, call, clock, creem, DAY, db, deliver, mail, MINUTE, minuteJob, overview, paid, setCapacity, signIn, useService } from "./http.ts";
+import { boat, buy, call, clock, creem, endPeriod, DAY, db, deliver, mail, MINUTE, minuteJob, overview, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -46,7 +46,7 @@ async function rental(email: string) {
   const accountId = db().get<{ account_id: string }>("SELECT account_id FROM sandboxes WHERE id = ?", sandboxId)!.account_id;
   /** Ends the plan now; returns when its export window ends. */
   const end = async () => {
-    await deliver(creem().setStatus(subscriptionId, "canceled"));
+    await deliver(endPeriod(subscriptionId));
     await minuteJob();
     return db().get<{ ended_at: number }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", sandboxId)!.ended_at + EXPORT_WINDOW;
   };
@@ -122,6 +122,7 @@ it("a live main keeps being main through the Mac's calls, and is held when its p
   assert.equal(r.state().erase_held_at, windowEnd);
   assert.equal(holdMails("sleeper@example.com", "starter", windowEnd + MAIN_HOLD), 1);
   assert.equal((await r.accountCall(MAC)).status, 200);
+  clock.advance(DAY);
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().phase, "deleted");
@@ -135,7 +136,7 @@ it("in the gap before its renewal is read back it's still live: the Mac's calls 
   await minuteJob();
   // (The gap: its period is over, Creem hasn't said it renewed, and nothing has ended it.)
   assert.equal(db().get<{ state: string }>("SELECT state FROM sandboxes WHERE id = ?", r.sandboxId)!.state, "live");
-  assert.notEqual(db().get<{ ended_at: number | null }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.ended_at, null);
+  assert.equal(db().get<{ ended_at: number | null }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.ended_at, null);
   assert.equal((await r.accountCall(MAC)).status, 200);
   assert.equal(r.state().is_main, 1);
 });
@@ -149,7 +150,7 @@ it("main moved to the Mac during the export window: erased on time at the window
   assert.equal(r.state().is_main, 1, "another setup's main says nothing about this one");
   assert.equal((await r.accountCall(MAC)).status, 200);
   assert.equal(r.state().is_main, 0);
-  clock.at = windowEnd;
+  clock.at = windowEnd + DAY;
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().phase, "deleted");
@@ -206,22 +207,24 @@ it("main never moves: erased anyway 7 days after the window", async () => {
   assert.deepEqual((await overview()).mainHolds, []);
 });
 
-it("an older box that never says is erased at the window's end, as before", async () => {
+it("an older computer also gets the quiet day", async () => {
   const r = await rental("older@example.com");
   await r.beat();
   const windowEnd = await r.end();
-  clock.at = windowEnd;
+  clock.at = windowEnd + DAY;
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.deepEqual({ ...r.state(), deleted_at: r.state().deleted_at !== null }, { phase: "deleted", is_main: 0, erase_held_at: null, erase_hold_mailed: 0, deleted_at: true });
   assert.deepEqual((await overview()).mainHolds, []);
 });
 
-it("a full refund erases at once even while it's main", async () => {
+it("a full refund respects both export and main retention", async () => {
   const r = await rental("refund-main@example.com");
   await r.beat(true);
-  await deliver(creem().setStatus(r.subscriptionId, "canceled"));
   assert.equal((await deliver(creem().refund(r.subscriptionId))).status, 200);
+  await minuteJob();
+  assert.equal(machineKept(r.machineId), true);
+  clock.advance(EXPORT_WINDOW + MAIN_HOLD);
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().erase_held_at, null);

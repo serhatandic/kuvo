@@ -154,7 +154,7 @@ impl Query {
             );
         }
         fields.extend(
-            item.notes
+            item.notes()
                 .iter()
                 .filter_map(|note| note["text"].as_str())
                 .map(str::to_owned),
@@ -685,8 +685,12 @@ pub(super) fn on_it(item: &Item, link: &Value) -> bool {
         return false;
     };
     let since = link["since"].as_f64().unwrap_or_default();
+    item.inferred.iter().any(|(id, at)| id == session && *at == since)
+}
+
+pub(super) fn participated(events: &[Value], session: &str, since: f64) -> bool {
     let mut last = None;
-    for event in item.events.iter().rev() {
+    for event in events.iter().rev() {
         match event["kind"].as_str() {
             Some("done") => break,
             Some("linked") if event["to"] == session
@@ -723,7 +727,7 @@ pub(super) fn summary(
             }
             Some(row)
         }).collect::<Vec<_>>(),
-        "noteCount": item.notes.len(), "fileCount": item.files.len(), "linkCount": item.links.len(),
+        "noteCount": item.notes().len(), "fileCount": item.files.len(), "linkCount": item.links.len(),
         "created": item.created, "updated": item.updated,
     });
     if let Some(number) = item.number {
@@ -770,7 +774,7 @@ pub(super) fn summary(
             .collect();
         row["progress"] = fields.into();
     }
-    if let Some(note) = item.notes.last() {
+    if let Some(note) = item.notes().last() {
         row["lastNote"] = note.clone();
     }
     if let Some(owner) = item.handed_by() {
@@ -856,7 +860,7 @@ pub(super) fn detail(
     );
     let index = item.saved.get("mentionIndex").unwrap_or(&Value::Null);
     row["body"] = json!(item.body);
-    let mut notes = (*item.notes).clone();
+    let mut notes = item.notes().to_vec();
     super::items::notes::identify(
         &item.id,
         &mut notes,
@@ -872,7 +876,7 @@ pub(super) fn detail(
             })
             .collect::<Vec<_>>()
     );
-    row["events"] = json!(item.events);
+    row["events"] = Value::Array(item.events().into_owned());
     row["files"] = json!(item.files);
     row["links"] = json!(item.links);
     row["handed"] = json!(item.handed);

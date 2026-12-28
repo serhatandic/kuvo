@@ -690,11 +690,12 @@ test("another job in place of a bot's own waits for the person, whoever asks and
 
   // A request taken for the job: the bot hears it's a task, and its job stays.
   const site = "Build me a personal portfolio website.";
-  const [asked] = await d.agentIn(bot.session, ["set_job", { summary: "Builds a portfolio", details: site }]);
+  const [asked] = await d.agentIn(bot.session, ["set_job", { summary: "Builds a portfolio", details: site, why: "Keep the portfolio current." }]);
   assert.equal(asked.isError, false, asked.text);
   assert.match(asked.text, /nothing changed yet[^]*do it now/);
   assert.equal(await kept(), JOB);
   let card = await d.card(bot.session);
+  assert.equal(card.shown.why, "Keep the portfolio current.");
   assert.deepEqual([card.proposal.accept, card.proposal.reject, by(card.proposal.changes, "job").now, by(card.proposal.changes, "was").now], ["Change Job", "Keep Its Job", site, JOB]);
   assert.equal((await answer(card, { answer: "reject", version: card.proposal.version })).status, 200);
   assert.equal(await kept(), JOB);
@@ -709,11 +710,12 @@ test("another job in place of a bot's own waits for the person, whoever asks and
   }
 
   // What else an agent changes goes in at once, and its job waits. The yes outlives a restart.
-  const [both] = await d.agent(["bot_change", { bot: id, name: "Ranger", job: site }]);
+  const [both] = await d.agent(["bot_change", { bot: id, name: "Ranger", job: site, why: "We stopped publishing a newsletter." }]);
   assert.match(both.text, /^Changed Ranger: name [^]*nothing changed yet/);
   assert.deepEqual([(await d.bot(id)).name, await kept()], ["Ranger", JOB]);
   await d.restart();
   card = await d.card();
+  assert.equal(card.shown.why, "We stopped publishing a newsletter.");
   // (Changed by the person meanwhile, it's that job the card shows and the yes is for.)
   assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: "Mine, all of it." }, app, 30000)).status, 200);
   assert.equal((await d.yes(card)).status, 409);

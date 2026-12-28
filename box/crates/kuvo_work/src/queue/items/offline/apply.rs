@@ -79,7 +79,7 @@ impl Writer {
             return Ok(None);
         }
         let mut row = item
-            .map(|item| Value::Object((*item.saved).clone()))
+            .map(|item| item.row())
             .unwrap_or_default();
         let mut history = if let Some(item) = item {
             self.revisions.observe_item(&mut row, &item.id, None)
@@ -344,13 +344,13 @@ impl Writer {
         let now = kuvo_store::now_ms();
         for note in edit.notes.iter().flatten() {
             if addition(history, format!("note:{}", note.id), json!(note))? {
-                if item.is_some_and(|item| item.notes.iter().any(|other| other["id"] == note.id)) {
+                if item.is_some_and(|item| item.notes().iter().any(|other| other["id"] == note.id)) {
                     return Err(bad("That note id is already in use."));
                 }
                 notes.push(json!({"id":note.id,"text":note.text,"at":now,"by":{"user":true}}));
             }
         }
-        if item.map_or(0, |item| item.notes.len()) + notes.len() > 200 {
+        if item.map_or(0, |item| item.notes().len()) + notes.len() > 200 {
             return Err(bad("This item has reached its note limit."));
         }
         for file in edit.attachments.iter().flatten() {

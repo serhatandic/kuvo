@@ -891,6 +891,19 @@ impl NativeTools for ToolServer {
 mod wording_tests {
     use super::*;
 
+    #[test]
+    fn asking_tools_offer_a_short_optional_reason() {
+        let tools = Definitions::current().unwrap().tools;
+        for name in ["make_project", "use_limit_reset", "bot_change", "set_job", "report_problem", "browser_sign_in"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["properties"]["why"]["type"], "string", "{name}");
+            assert_eq!(schema["properties"]["why"]["maxLength"], 200, "{name}");
+            assert!(!schema["required"].as_array().is_some_and(|fields| fields.contains(&json!("why"))));
+            assert!(tool["description"].as_str().unwrap().contains("why"), "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn group_chats_require_the_resident_feature() {
         let home = tempfile::tempdir().unwrap();

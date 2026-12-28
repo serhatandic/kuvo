@@ -523,7 +523,7 @@ impl Writer {
                 .source()
                 .and_then(|source| source["ref"].as_str())
                 .unwrap_or_default();
-            let name = self.current_name(&Value::Object((*item.saved).clone()))?;
+            let name = self.current_name(&item.row())?;
             if item.owner == owner {
                 return Err(bad(format!(
                     "{name} is in your Work Queue already: refer to it as {reference}."
@@ -559,7 +559,7 @@ impl Writer {
             )));
         }
         if let Some(item) = existing.first() {
-            let name = self.current_name(&Value::Object((*item.saved).clone()))?;
+            let name = self.current_name(&item.row())?;
             let removed = item.removed.as_ref().expect("removed");
             return Err(bad(if removed.by["user"] == true {
                 format!(
@@ -666,7 +666,7 @@ impl Writer {
         who: &Value,
         now: i64,
     ) -> Result<Value, Refusal> {
-        let mut row = Value::Object((*item.saved).clone());
+        let mut row = item.row();
         let display = read::item_name(&row);
         if let Some(source) = item.source() {
             return Err(bad(format!(

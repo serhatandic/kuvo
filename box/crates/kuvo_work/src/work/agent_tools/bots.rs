@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Caller, Said,
-    calls::{AWAY_WORDS, Keep, Went, name_of},
+    calls::{Keep, Unanswered, Went, name_of},
     refused, said,
 };
 use crate::work::{Work, unanswering};
@@ -308,7 +308,7 @@ impl Work {
     fn offline(&self, payload: &Value) -> Option<String> {
         let member = self.member(payload["computer"]["key"].as_str()?)?;
         let view = self.peers.view();
-        let away = !view.relay_connected || matches!(view.standing(member.key, self.peers.now()), kuvo_peers::reach::Standing::Away { .. });
+        let away = !view.relay_connected || view.standing(member.key, self.peers.now()).away() && !view.wakes_by_itself(&member.key);
         away.then(|| name_of(&member))
     }
 
@@ -383,7 +383,8 @@ impl Work {
             Went::Failed(why) => Err(Failed { why, sure: false }),
             Went::Older => Err(Failed::sure(older)),
             Went::Offline { .. } => Err(Failed::sure(self.offline_words(&name))),
-            Went::Away { why, sent: false, .. } if why == AWAY_WORDS => Err(Failed::sure(format!("{name} isn’t answering, so nothing was done. Try again once it’s back."))),
+            Went::Away { why: Unanswered::Away, sent: false, .. } => Err(Failed::sure(format!("{name} isn’t answering, so nothing was done. Try again once it’s back."))),
+            Went::Away { why: Unanswered::Sandbox, sent: false, .. } => Err(Failed::sure(Unanswered::Sandbox.advice(&name, "nothing was done"))),
             Went::Away { .. } => Err(Failed { why: format!("{name} didn’t answer in time, so it isn’t certain. Try again: nothing is done twice."), sure: false }),
         }
     }
@@ -403,6 +404,9 @@ impl Work {
         let rows: Vec<String> = self.all_bots().iter().map(|row| {
             let mut told = format!("- {} ({})", row["name"].as_str().unwrap_or_default(), row["id"].as_str().unwrap_or_default());
             if let Some(on) = row["computer"].as_str() { told.push_str(&format!(" on {on}")); }
+            if let Some(note) = row["box"].as_str().and_then(|key| self.member(key)).and_then(|peer| self.standby_copy(&peer)) {
+                told.push_str(&format!(" ({note})"));
+            }
             if let Some(job) = row["job"].as_str().filter(|job| !job.is_empty()) { told.push_str(&format!(": {job}")); }
             if row["paused"] == true { told.push_str(". Paused"); }
             if let Some(at) = row["now"]["finished"].as_f64().and_then(|at| jiff::Timestamp::from_millisecond(at as i64).ok()) {
@@ -691,6 +695,8 @@ impl Work {
         }
         let mut given = args.clone();
         given.remove("session");
+        // Only the card here needs the reason, even when the bot lives elsewhere.
+        given.remove("why");
         given.insert("bot".into(), json!(found.id));
         given.insert("asks".into(), json!(true));
         // (Who changed it, for a person who's editing the same. An older computer ignores it.)
@@ -767,8 +773,7 @@ impl Work {
         });
         answer.wake.changed = (!steps.is_empty()).then(|| json!(steps));
         if done["asks"].is_object() {
-            let own = caller.bot.as_ref().is_some_and(|bot| bot.id == found.id);
-            match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], own).await {
+            match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], text(args, "why")).await {
                 Ok(words) => answer.text.push_str(&words),
                 Err(why) if steps.is_empty() => return refused(why),
                 Err(why) => answer.text.push_str(&format!("Its job wasn't changed: {why}")),
@@ -779,7 +784,7 @@ impl Work {
     }
 
     /// Another job in place of the one a bot has: asked on a card, and nothing waits for it.
-    async fn ask_job(&self, caller: &Caller, proposals: &kuvo_services::proposals::Proposals, id: &str, name: &str, asks: &Value, own: bool) -> Result<String, String> {
+    async fn ask_job(&self, caller: &Caller, proposals: &kuvo_services::proposals::Proposals, id: &str, name: &str, asks: &Value, why: Option<&str>) -> Result<String, String> {
         let Named { title, declined, declined_words } = job_kept(name);
         proposals.propose(asker(caller), Draft {
             kind: KIND,
@@ -788,10 +793,10 @@ impl Work {
             declined,
             declined_words,
             quiet: false,
-            reason: None,
+            reason: why.map(str::to_owned),
             payload: json!({ "do": "job", "bot": id, "was": asks["was"], "now": asks["now"] }),
         }).await?;
-        let whose = if own { "your".to_owned() } else { format!("{name}'s") };
+        let whose = if caller.bot.as_ref().is_some_and(|bot| bot.id == id) { "your".to_owned() } else { format!("{name}'s") };
         Ok(format!("This puts another job in place of {whose} whole job, so the user is asked on a card in this conversation, and nothing changed yet. If they only gave a task, do it now: a task needs no change of the job. To add something to the job, use add."))
     }
 
@@ -1043,7 +1048,7 @@ impl Work {
             let view = self.peers.view();
             let on = name_of(peer);
             let standing = view.standing(peer.key, self.peers.now());
-            if !view.relay_connected || standing.away() {
+            if !view.relay_connected || standing.away() && !view.wakes_by_itself(&peer.key) {
                 Some(format!("{} is on {on}, which is offline. Delete it when it’s back.", found.name))
             } else if matches!(standing, Standing::Updating) {
                 Some(format!("{on} is updating. Delete {} when it’s back.", found.name))

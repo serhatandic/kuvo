@@ -23,8 +23,8 @@
 # It opens the old copy's window on this Mac for a minute (it refuses to set anything up: a copy
 # with no root of its own). Everything goes when it ends: the copies, the key, the feed, and what
 # Sparkle and macOS kept for the test ID (its defaults, caches). Never the real app's: its ID,
-# feed and key are refused (scripts/build-desktop-app.sh, scripts/real-app-guard.sh). A heavy
-# build (two bundles): run it through scripts/heavy.sh mac-build.
+# feed and key are refused (scripts/build-desktop-app.sh, scripts/real-app-guard.sh).
+# Run directly. Each bundle queues its own builds.
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/real-app-guard.sh

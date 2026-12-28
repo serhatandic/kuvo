@@ -341,7 +341,7 @@ fn strip_in_turn(store: &Store, removed: &[String], actor: Option<&Value>) -> Re
         if !array(item.saved.get("labels")).iter().any(carries) {
             continue;
         }
-        let mut row = Value::Object((*item.saved).clone());
+        let mut row = item.row();
         row["labels"].as_array_mut().expect("labels").retain(|label| !carries(label));
         if let Some(actor) = actor {
             super::items::append_event(&mut row, json!({"at":now,"by":actor,"kind":"edited","fields":["labels"]}));

@@ -696,9 +696,9 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
   const tool=(name,args={})=>request(listener,'POST','kuvo/agent-tools',{name,arguments:args,session},undefined,20000);
   const limits=await tool('plan_limits');
   assert.match(limits.json.text,/rate-limit resets: 2 available/);
-  const ask=async(answer)=>{
+  const ask=async(answer,why)=>{
     // It asks and returns: nothing is spent, and the answer comes later.
-    const asked=await tool('use_limit_reset',{account:row.id});
+    const asked=await tool('use_limit_reset',{account:row.id,why});
     assert.equal(asked.json.isError,false,asked.text);
     const card=await until(async()=>{
       const reply=await request(listener,'GET','kuvo/work/asks');
@@ -708,6 +708,9 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
     assert.equal(card.reset.count,2);
     assert.equal(card.folder,null);
     assert.match(card.words.title,/asks to use a reset/);
+    assert.equal(card.why,undefined);
+    const pending=await request(listener,'GET',`kuvo/sessions/${session}/asks`,undefined,{'x-kuvo-from':'app'});
+    assert.equal(pending.json.asks.find(ask=>ask.id===card.id).shown.why,why);
     assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,0);
     const untrusted=await request(listener,'POST','kuvo/work/asks/'+card.id,{answer:'allow'},undefined,20000);
     assert.equal(untrusted.status,403,untrusted.text);
@@ -716,7 +719,7 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
     assert.equal(answered.status,200,answered.text);
     return answered;
   };
-  const denied=await ask('deny');
+  const denied=await ask('deny','Finish the test before the release.');
   assert.equal(denied.json.isError,true);
   assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,0);
   const allowed=await ask('always');
