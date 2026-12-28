@@ -1,6 +1,7 @@
 //! Publishing this computer's lists to the others, and taking theirs.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Weak;
 
 pub const ACTIVITY_REVISIONS: &str = "line.activity-revisions";
 pub(super) const ARCHIVE_REVISION: &str = "line.archive-revision";
@@ -225,10 +226,14 @@ impl Publisher {
                         let Some(PendingPublication { view, now, refresh }) = request else { continue; };
                         if !view.relay_connected || view.roster.members.is_empty() {
                             next = None;
+                            previous.older = OlderLists::default();
                         } else {
                             let new_recipients = refresh.disconnected || latest.as_ref().is_none_or(|before| !before.relay_connected
                                 || before.roster.members.iter().map(|peer| (peer.key, peer.address))
                                     .ne(view.roster.members.iter().map(|peer| (peer.key, peer.address))));
+                            if new_recipients {
+                                previous.older = OlderLists::default();
+                            }
                             let repeat = new_recipients || refresh.repeat_moves();
                             if repeat {
                                 for peer in &view.roster.members {
@@ -267,7 +272,6 @@ impl Publisher {
                                 && refresh.peers.is_empty() && refresh.reach.is_empty()
                             {
                                 if let Some(lists) = view.local_lists.as_ref().filter(|lists| view.local.knows_its_own() && lists.bots.is_some()) {
-                                    let mut projected = OlderLists::new();
                                     for key in acknowledged {
                                         if view.away(&key) { continue; }
                                         let Some(known) = view.announced.get(&encode(&key))
@@ -276,7 +280,7 @@ impl Publisher {
                                         if let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
                                             && let Some(state) = deltas.get_mut(&key)
                                         {
-                                            let current = lists_for(known, lists, &mut projected);
+                                            let current = lists_for(known, lists, &mut previous.older);
                                             state.publish(&relay, &host, current, now, delta::Repeat::No, known, None).await;
                                         }
                                     }
@@ -316,12 +320,11 @@ impl Publisher {
                         if let Some(view) = latest.as_ref().filter(|view| view.relay_connected && view.local.knows_its_own())
                             && let Some(lists) = &view.local_lists
                         {
-                            let mut projected = OlderLists::new();
                             for (key, state) in deltas.iter_mut().filter(|(_, state)| state.asked_again()) {
                                 if let Some(known) = view.announced.get(&encode(key)).filter(|_| !view.away(key))
                                     && let Some(host) = view.roster.member(key).and_then(|peer| peer.host())
                                 {
-                                    state.publish(&relay, &host, lists_for(known, lists, &mut projected), clock(), delta::Repeat::AtOnce, known, None).await;
+                                    state.publish(&relay, &host, lists_for(known, lists, &mut previous.older), clock(), delta::Repeat::AtOnce, known, None).await;
                                 }
                             }
                         }
@@ -380,10 +383,19 @@ impl Publisher {
 pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut OlderLists) -> Arc<Lists> {
     let (primary, accounts, asked) = (known.supports("bots.primary"), known.supports(lists::accounts::FEATURE), known.supports(lists::asked::FEATURE));
     let long = known.supports(parts::LONG_FEATURE);
+    // The same immutable list can come back on a receipt or retry. A weak
+    // reference keeps its address unique without keeping the source alive.
+    if older.source.as_ptr() != Arc::as_ptr(lists) {
+        older.source = Arc::downgrade(lists);
+        older.versions.clear();
+        if lists.sessions.len() <= SURELY_SHORT {
+            older.short = Default::default();
+        }
+    }
     if primary && accounts && asked && (long || lists.sessions.len() <= SURELY_SHORT) {
         return lists.clone();
     }
-    older.entry((primary, accounts, asked, long)).or_insert_with(|| {
+    older.versions.entry((primary, accounts, asked, long)).or_insert_with(|| {
         let mut copy = lists.as_ref().clone();
         if !accounts {
             copy.accounts = None;
@@ -400,7 +412,7 @@ pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut Ol
             }
         }
         if !long {
-            shorten(&mut copy, parts::SHORT_BYTES);
+            older.short[primary as usize].shorten(&mut copy, &lists.sessions, parts::SHORT_BYTES);
         }
         Arc::new(copy)
     }).clone()
@@ -409,32 +421,68 @@ pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut Ol
 /// Lists of no more sessions than this always reach a computer without `parts::LONG_FEATURE`.
 const SURELY_SHORT: usize = 2_000;
 
+#[cfg(test)]
+thread_local! {
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn size(value: &impl Serialize) -> usize {
+    #[cfg(test)]
+    MEASURED.set(MEASURED.get() + 1);
     serde_json::to_vec(value).expect("lists serialize").len()
 }
 
-/// Only the sessions used last, as many as fit in `most` bytes with all else.
-fn shorten(lists: &mut Lists, most: usize) {
-    if lists.sessions.len() <= SURELY_SHORT {
-        return;
-    }
-    let all = std::mem::take(&mut lists.sessions);
-    // (The revision and the names around the rows go with them.)
-    let mut left = most.saturating_sub(size(lists) + 1_000);
-    let mut newest: Vec<_> = all.iter().enumerate().collect();
-    newest.sort_by_key(|(_, row)| std::cmp::Reverse(row.facts.updated.as_f64().unwrap_or(0.) as i64));
-    let mut kept = BTreeSet::new();
-    for (index, row) in newest {
-        let Some(rest) = left.checked_sub(size(row.as_ref()) + 1) else { break };
-        left = rest;
-        kept.insert(index);
-    }
-    lists.sessions = kept.into_iter().map(|index| Arc::clone(&all[index])).collect();
+/// One projection per reader shape for the latest publication. Only primary
+/// bot support affects the serialized size of a session.
+#[derive(Default)]
+pub(super) struct OlderLists {
+    source: Weak<Lists>,
+    versions: BTreeMap<(bool, bool, bool, bool), Arc<Lists>>,
+    short: [ShortList; 2],
 }
 
-/// The lists as computers from before some of what they say get them, made once a round: by whether
-/// they read a primary bot's facts, accounts, what was asked, and long lists.
-pub(super) type OlderLists = BTreeMap<(bool, bool, bool, bool), Arc<Lists>>;
+#[derive(Default)]
+struct ShortList {
+    sizes: Vec<(Weak<lists::Session>, usize)>,
+    whole: bool,
+}
+
+impl ShortList {
+    /// The newest sessions that fit alongside everything else in `most` bytes.
+    fn shorten(&mut self, lists: &mut Lists, source: &[Arc<lists::Session>], most: usize) {
+        if lists.sessions.len() <= SURELY_SHORT {
+            return;
+        }
+        let all = std::mem::take(&mut lists.sessions);
+        // The revision and the names around the rows go with them.
+        let mut left = most.saturating_sub(size(lists) + 1_000);
+        // Match the shared source, even when the recipient needs fields removed.
+        // Insertion, removal or reordering simply misses at the shifted slots.
+        self.sizes.resize_with(all.len(), Default::default);
+        let mut bytes = |index: usize| {
+            let slot = &mut self.sizes[index];
+            if slot.0.as_ptr() != Arc::as_ptr(&source[index]) {
+                *slot = (Arc::downgrade(&source[index]), size(all[index].as_ref()) + 1);
+            }
+            slot.1
+        };
+        // If everything still fits there is no need to sort the list at all.
+        if self.whole && (0..all.len()).try_fold(left, |space, i| space.checked_sub(bytes(i))).is_some() {
+            lists.sessions = all;
+            return;
+        }
+        let mut newest: Vec<_> = all.iter().enumerate().collect();
+        newest.sort_by_key(|(_, row)| std::cmp::Reverse(row.facts.updated.as_f64().unwrap_or(0.) as i64));
+        let mut kept = BTreeSet::new();
+        for (index, _) in newest {
+            let Some(rest) = left.checked_sub(bytes(index)) else { break };
+            left = rest;
+            kept.insert(index);
+        }
+        self.whole = kept.len() == all.len();
+        lists.sessions = kept.into_iter().map(|index| Arc::clone(&all[index])).collect();
+    }
+}
 
 fn say_usage(fields: &mut Value, heartbeat: &Mutex<Heartbeat>) {
     if let Some(usage) = heartbeat.lock().unwrap().usage {
@@ -460,9 +508,6 @@ async fn publish_round(
     let ready = view.local.knows_its_own();
     let lists = view.local_lists.as_ref().filter(|_| ready);
     let mut older_lists = None;
-    // COMPAT(2027-03-11): The frozen reference validates the entire old shape, including each session row.
-    // Goes when all supported peers, clients and rollback releases use the replacement.
-    let mut projected = OlderLists::new();
     previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
     previous.activity.retain(|key, _| view.roster.member(key).is_some());
     previous.minutes.retain(|key| view.roster.member(key).is_some());
@@ -767,7 +812,7 @@ async fn publish_round(
             // (Not before this box has read its bots: one that takes them keeps the copy it has.)
             && (lists.bots.is_some() || !known.supports(lists::BOT_FEATURE))
         {
-            let lists = lists_for(known, lists, &mut projected);
+            let lists = lists_for(known, lists, &mut previous.older);
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
                 lists_at = state.publish(relay, &host, lists, now, refresh.repeats(&peer.key), known, joins.then_some(&mut lists_change)).await;
@@ -1011,6 +1056,9 @@ impl Publication {
 
 #[derive(Default)]
 struct Sent {
+    // COMPAT(2027-03-11): The frozen reference validates the entire old shape, including each session row.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
+    older: OlderLists,
     activity: BTreeMap<ComputerKey, ([u8; 32], Millis, bool)>,
     copies: BTreeMap<(ComputerKey, &'static str), (Arc<[u8]>, Millis)>,
     /// The fingerprint of the models each was last told, and when.
@@ -1155,6 +1203,52 @@ pub(super) fn project_name(lists: &lists::Lists, facts: &lists::Facts) -> Option
 mod long_tests {
     use super::*;
 
+    #[test]
+    fn a_short_list_measures_only_changed_rows() {
+        let list = json!({
+            "epoch": "fixture", "seq": 1, "gone": {}, "projects": {},
+            "sessions": (0..=SURELY_SHORT).map(|n| (format!("ses_{n:05}"), json!({
+                "facts": {"kind": "chat", "directory": "/work", "created": 1, "updated": n, "title": "Before"},
+                "place": "bridge", "hasRun": true,
+            }))).collect::<BTreeMap<_, _>>()
+        });
+        let mut lists = Arc::new(lists::Local {
+            list: Some(serde_json::from_value(list).unwrap()),
+            ..Default::default()
+        }.publication().unwrap());
+        let peer = Announcement::default();
+        let mut older = OlderLists::default();
+        let first = lists_for(&peer, &lists, &mut older);
+        assert_eq!(first.sessions.len(), SURELY_SHORT + 1);
+        let newest = Arc::make_mut(&mut lists).sessions.last_mut().unwrap();
+        Arc::make_mut(newest).facts.title = Some("After".into());
+        MEASURED.set(0);
+        let next = lists_for(&peer, &lists, &mut older);
+        assert_eq!(next.sessions.last().unwrap().facts.title.as_deref(), Some("After"));
+        assert_eq!(MEASURED.get(), 2, "only the list header and the changed row");
+        assert!(Arc::ptr_eq(&next, &lists_for(&peer, &lists, &mut older)), "receipt for the same list");
+        assert_eq!(next, lists_for(&peer, &lists, &mut OlderLists::default()));
+
+        // A reader that takes hasRun needs the larger size at the very same slot.
+        let primary = Announcement { features: Some(vec!["bots.primary".into()]), ..Default::default() };
+        let full = lists_for(&primary, &lists, &mut older);
+        assert_eq!(next.sessions[0].has_run, None);
+        assert_eq!(full.sessions[0].has_run, Some(true));
+        // Initially all fit exactly. Making the newest title one byte longer
+        // must evict the oldest, then admit it again when the title shrinks.
+        let mut header = full.as_ref().clone();
+        header.sessions.clear();
+        let limit = size(&header) + 1_000 + full.sessions.iter().map(|row| size(row.as_ref()) + 1).sum::<usize>();
+        let mut changed = full.as_ref().clone();
+        Arc::make_mut(changed.sessions.last_mut().unwrap()).facts.title = Some("After!".into());
+        let mut cut = changed.clone();
+        older.short[1].shorten(&mut cut, &changed.sessions, limit);
+        assert_eq!(cut.sessions, changed.sessions[1..]);
+        let mut back = full.as_ref().clone();
+        older.short[1].shorten(&mut back, &full.sessions, limit);
+        assert_eq!(back, *full);
+    }
+
     /// 22,000 conversations are 7 MB: whole for a computer that takes it, the newest for one that doesn't.
     #[test]
     fn a_long_list_goes_whole_or_as_its_newest_conversations() {
@@ -1175,7 +1269,7 @@ mod long_tests {
             ..Announcement::default()
         };
         let bytes = |lists: &Lists| serde_json::to_vec(lists).unwrap();
-        let whole = lists_for(&with(&[parts::LONG_FEATURE]), &lists, &mut OlderLists::new());
+        let whole = lists_for(&with(&[parts::LONG_FEATURE]), &lists, &mut OlderLists::default());
         assert!(Arc::ptr_eq(&whole, &lists));
         assert!(parts::split(&bytes(&whole)).is_none());
         let mut arriving = Parts::default();
@@ -1183,7 +1277,7 @@ mod long_tests {
         let taken: Vec<_> = sent.iter().filter_map(|part| arriving.add(serde_json::from_value(json!(part)).unwrap())).collect();
         assert_eq!(taken, [bytes(&whole)], "once, when all of it is there");
 
-        let some = lists_for(&with(&[]), &lists, &mut OlderLists::new());
+        let some = lists_for(&with(&[]), &lists, &mut OlderLists::default());
         assert!(parts::split(&bytes(&some)).is_some());
         let updated = |lists: &Lists| lists.sessions.iter().map(|row| row.facts.updated.as_i64().unwrap()).collect::<BTreeSet<_>>();
         let count = some.sessions.len() as i64;
