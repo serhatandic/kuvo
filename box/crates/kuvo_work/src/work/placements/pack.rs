@@ -3,8 +3,8 @@
 //! A pack is one gzipped tar: `manifest.json`, a git bundle of the commits the other computer
 //! hasn't got (`bundle`, none when it has them all), and under `files/` each working file that's
 //! changed from its commit (edited, added, not yet committed) and differs from what the other
-//! computer already has of it. Nothing git ignores goes, nor build and cache folders, nor
-//! `.env`-style files unless the project says they may (`copyEnv`). Its name is its own SHA-256,
+//! computer already has of it. Git chooses untracked files. Plain folders skip build and cache
+//! folders. Local settings go only with permission (`copyEnv`). Its name is its own SHA-256,
 //! and it's kept a day for the computer that asked for it, to be pulled a chunk at a time and
 //! pulled on from where it stopped.
 
@@ -30,7 +30,7 @@ use super::{
 use crate::work::projects::git;
 use kuvo_services::git::safe;
 
-/// Folders that are made again by building, or kept as caches: never copied, whatever git says.
+/// Generated folders in plain projects and in Git's ignored output. Never filter Git's own inventory.
 pub(super) const SKIPPED: [&str; 16] = [
     "node_modules", "target", "build", "dist", ".venv", "venv", "__pycache__", ".cache", ".next",
     ".nuxt", ".gradle", ".turbo", ".parcel-cache", ".pytest_cache", ".mypy_cache", "DerivedData",
@@ -71,6 +71,10 @@ pub(super) fn check_size(bytes: u64) -> io::Result<()> {
     if bytes > MOST { Err(too_big()) } else { Ok(()) }
 }
 
+pub(super) fn check_file_size(path: &str, bytes: u64) -> io::Result<()> {
+    check_size(bytes).map_err(|e| io::Error::new(e.kind(), format!("Kuvo can’t include “{path}”. {e}")))
+}
+
 #[derive(Default)]
 struct Contents {
     entries: usize,
@@ -94,9 +98,12 @@ const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// git bundling or cloning a big repository.
 pub(super) const GIT_FOR: Duration = Duration::from_secs(15 * 60);
 
-/// Whether a folder of this name is never copied.
 pub fn skipped(name: &str) -> bool {
     SKIPPED.contains(&name)
+}
+
+pub(super) fn private(path: &str) -> bool {
+    path.split('/').any(|part| source::env_like(&part.to_ascii_lowercase()))
 }
 
 /// What the computer that asks has already: the commit and the working files it was last given.
@@ -266,7 +273,7 @@ pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, St
         paths.extend(changed.iter().cloned());
         let untracked = git(folder, &["ls-files", "-z", "--others", "--exclude-standard"], &[]).await.ok_or("git couldn't say what's new")?;
         // (A `.env`-style file goes only where the project says, git ignoring it or not.)
-        paths.extend(split_z(&untracked).filter(|path| !path.split('/').any(skipped) && !source::env_like(path)).map(str::to_owned));
+        paths.extend(split_z(&untracked).filter(|path| !private(path)).map(str::to_owned));
     } else {
         let folder = folder.to_owned();
         let found = tokio::task::spawn_blocking(move || walk(&folder)).await.map_err(|error| error.to_string())?;
@@ -1098,12 +1105,17 @@ mod tests {
         git(&["commit", "-q", "-m", "first"]);
         std::fs::write(folder.join(".env"), "TOKEN=secret\n").unwrap();
         std::fs::write(folder.join("notes.txt"), "new\n").unwrap();
+        std::fs::create_dir(folder.join("build")).unwrap();
+        std::fs::write(folder.join("build/code"), "new\n").unwrap();
+        std::fs::write(folder.join("build/.env"), "private\n").unwrap();
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = serde_json::json!({"version": 1, "projects": [{"directory": folder.to_string_lossy(), "name": "app"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
         let built = build(&home, folder.to_str().unwrap(), "mac", &Ask::default()).await.unwrap();
         let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked"), Arc::new(AtomicBool::new(false))).unwrap();
         assert!(manifest.files.contains_key("notes.txt"));
+        assert!(manifest.files.contains_key("build/code"));
+        assert!(!manifest.files.contains_key("build/.env"));
         assert!(!manifest.files.contains_key(".env"), "{:?}", manifest.files.keys().collect::<Vec<_>>());
     }
 

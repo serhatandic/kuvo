@@ -195,6 +195,27 @@ impl<'a> Git<'a> {
         ))
     }
 
+    /// Exclude generated directories only when asking about ignored files.
+    /// Ask Git for individual names even inside an ignored directory.
+    pub(super) fn ignored(&self, patterns: &[&str]) -> io::Result<Vec<String>> {
+        let excluded = pack::SKIPPED.map(|dir| format!(":(exclude,glob)**/{dir}/**"));
+        let mut args = vec![
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend_from_slice(patterns);
+        args.extend(excluded.iter().map(String::as_str));
+        let names = self.run(&args)?;
+        Ok(utf8(&names)?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(super) fn tree(&self, tree: &str) -> io::Result<BTreeMap<String, File>> {
         check_oid(tree)?;
         let mut files = BTreeMap::new();
@@ -214,7 +235,7 @@ impl<'a> Git<'a> {
                 .parse::<u64>()
                 .map_err(|_| damaged())?;
             size = size.checked_add(len).ok_or_else(pack::too_big)?;
-            pack::check_size(size)?;
+            pack::check_file_size(name, size)?;
             if files.len() >= pack::MAX_ENTRIES {
                 return Err(pack::too_many());
             }
@@ -696,25 +717,15 @@ pub(super) fn capture(
         }
     }
     let others = real.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    // --directory would collapse a whole ignored directory into one
-    // name and lose local settings inside it.
-    let ignored = real.run(&[
-        "ls-files",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "-z",
-        "--",
-        ":(icase,glob)**/.env",
-        ":(icase,glob)**/.env.*",
-    ])?;
-    let settings = utf8(&others)?
-        .split_terminator('\0')
-        .chain(utf8(&ignored)?.split_terminator('\0'))
-        .filter(|name| private(name) && !name.split('/').any(pack::skipped) && valid(name))
+    let ignored = real.ignored(&[":(icase,glob)**/.env", ":(icase,glob)**/.env.*"])?;
+    let others = utf8(&others)?.split_terminator('\0');
+    let settings = others
+        .clone()
+        .chain(ignored.iter().map(String::as_str))
+        .filter(|name| private(name) && valid(name))
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
-    for name in utf8(&others)?.split_terminator('\0').filter(|n| !skip(n)) {
+    for name in others.filter(|n| !private(n)) {
         if let Some(nested) = name.strip_suffix('/') {
             left.insert(nested.to_owned());
         } else {
@@ -743,7 +754,9 @@ pub(super) fn capture(
             continue;
         }
         match fs::symlink_metadata(folder.join(&name)) {
-            Ok(m) if m.is_file() || m.is_symlink() => {}
+            // Refuse a single oversized file before Git hashes it into the private index.
+            Ok(m) if m.is_file() => pack::check_file_size(&name, m.len())?,
+            Ok(m) if m.is_symlink() => {}
             Ok(m) => {
                 paths.remove(&name);
                 if !m.is_dir() {

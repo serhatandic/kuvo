@@ -389,6 +389,7 @@ fn a_plain_folder_sends_no_build_or_private_files_and_checks_git() {
         .is_err()
     );
     fs::write(home.join("target/output"), "compiled").unwrap();
+    fs::write(home.join("build"), "a file, not a directory").unwrap();
     fs::write(home.join(".env"), "secret").unwrap();
     fs::write(home.join("page"), "working").unwrap();
     let cache = root.path().join("cache");
@@ -398,7 +399,11 @@ fn a_plain_folder_sends_no_build_or_private_files_and_checks_git() {
     let away = root.path().join("away");
     receive(&archive, &away, None).unwrap();
     assert_eq!(fs::read(away.join("page")).unwrap(), b"working");
-    assert_eq!(fs::read_dir(&away).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(away.join("build")).unwrap(),
+        b"a file, not a directory"
+    );
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 2);
 }
 
 #[test]
