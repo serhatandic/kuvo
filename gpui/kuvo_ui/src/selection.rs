@@ -312,11 +312,10 @@ struct Inner {
     began_off_text: bool,
     order: Order,
     laid: Vec<Laid>,
-    /// Only while measuring a single row at a new width, before prepaint.
-    measuring: Option<(UnitId, Option<(LayoutId, TextLayout)>)>,
+    /// Only while measuring a single row, before prepaint.
+    measuring: Option<(UnitId, Option<(LayoutId, TextLayout, Option<gpui::ScrollHandle>)>)>,
     matches: HashMap<UnitId, Vec<Range<usize>>>,
     active: Option<Spot>,
-    reveal: Option<(Spot, Pixels, Pixels)>,
     /// Whether the selection is the one in use (its transcript has the keyboard).
     emphasized: bool,
     menu: crate::menu::PopoverMenuHandle,
@@ -328,6 +327,32 @@ struct Inner {
     card_at: Option<Bounds<Pixels>>,
     /// Whether its transcript puts a card over it at all (a group chat's doesn't yet).
     card_used: bool,
+}
+
+/// A line of a row laid out to be measured: where it is down the row, and what it scrolls
+/// sideways in, if it does.
+pub(crate) struct Line {
+    pub(crate) top: Pixels,
+    pub(crate) height: Pixels,
+    pub(crate) side: Option<Side>,
+}
+
+pub(crate) struct Side {
+    scroll: gpui::ScrollHandle,
+    layout: TextLayout,
+    offset: usize,
+}
+
+impl Side {
+    /// Scrolls sideways to it, where it isn't in view. (Its row has just been prepainted.)
+    pub(crate) fn reveal(&self) {
+        let (area, old) = (self.scroll.bounds(), self.scroll.offset());
+        let Some(at) = self.layout.position_for_index(self.offset) else { return };
+        if at.x < area.left() || at.x >= area.right() {
+            let x = (old.x - (at.x - area.center().x)).clamp(-self.scroll.max_offset().x, px(0.));
+            self.scroll.set_offset(point(x, old.y));
+        }
+    }
 }
 
 /// A transcript's selection. Cheap to clone; clones share it.
@@ -495,16 +520,17 @@ impl SelectionState {
     }
 
     /// Find the same text in the new layout without drawing a trial frame or installing hitboxes.
-    pub(crate) fn measure_line(&self, spot: &Spot, window: &mut Window, layout: impl FnOnce(&mut Window)) -> Option<Pixels> {
+    pub(crate) fn measure_line(&self, spot: &Spot, window: &mut Window, layout: impl FnOnce(&mut Window)) -> Option<Line> {
         self.0.borrow_mut().measuring = Some((spot.unit.clone(), None));
         layout(window);
-        let (_, Some((id, text))) = self.0.borrow_mut().measuring.take()? else { return None };
+        let (_, Some((id, text, scroll))) = self.0.borrow_mut().measuring.take()? else { return None };
         let mut y = window.layout_bounds(id).top() - window.element_offset().y;
         let mut offset = spot.offset;
         let height = text.line_height();
         for line in text.line_layouts() {
             if offset <= line.len() {
-                return Some(y + line.position_for_index(offset, height)?.y);
+                let top = y + line.position_for_index(offset, height)?.y;
+                return Some(Line { top, height, side: scroll.map(|scroll| Side { scroll, layout: text.clone(), offset: spot.offset }) });
             }
             y += line.size(height).height;
             offset -= line.len() + 1;
@@ -512,22 +538,27 @@ impl SelectionState {
         None
     }
 
+    /// Which row `spot` is in, from the first.
+    pub(crate) fn row_of(&self, spot: &Spot) -> Option<usize> {
+        self.0.borrow().order.0.get(&spot.unit.row).copied()
+    }
+
+    /// Prepaints a row only to be measured: what it says of where its text is doesn't count.
+    pub(crate) fn trial(&self, prepaint: impl FnOnce()) {
+        let laid = self.0.borrow().laid.len();
+        prepaint();
+        self.0.borrow_mut().laid.truncate(laid);
+    }
+
     /// Find paints independently of the mouse selection, including on rows drawn later.
     pub fn highlight_matches(&self, matches: HashMap<UnitId, Vec<Range<usize>>>) {
         let mut inner = self.0.borrow_mut();
         inner.matches = matches;
         inner.active = None;
-        inner.reveal = None;
     }
 
     pub fn activate_match(&self, spot: Spot) {
         self.0.borrow_mut().active = Some(spot);
-    }
-
-    /// Once the list brings the row in, use the actual line layout to reach a spot even in
-    /// a block taller than the viewport. Keep clear of floating controls at either edge.
-    pub fn reveal(&self, spot: Spot, top: Pixels, bottom: Pixels) {
-        self.0.borrow_mut().reveal = Some((spot, top, bottom));
     }
 
     /// Shift-arrows move the head only. A vertical step uses the wrapped line under the
@@ -1004,7 +1035,7 @@ impl Element for SelectableText {
             && let Some((wanted, measured)) = &mut state.0.borrow_mut().measuring
             && unit == wanted
         {
-            *measured = Some((id, layout));
+            *measured = Some((id, layout, self.scroll.clone()));
         }
         (id, ())
     }
@@ -1036,8 +1067,7 @@ impl Element for SelectableText {
         }
         if let Some((state, unit)) = &self.unit {
             let visible = bounds.intersect(&window.content_mask().bounds);
-            let target = state.0.borrow().reveal.as_ref().is_some_and(|(spot, _, _)| spot.unit == *unit);
-            if target || visible.size.width > px(0.) && visible.size.height > px(0.) {
+            if visible.size.width > px(0.) && visible.size.height > px(0.) {
                 state.0.borrow_mut().laid.push(Laid { scroll: self.scroll.clone(), unit: unit.clone(), layout, visible, text: self.text.clone(), links: self.links.clone() });
             }
         }
@@ -1190,23 +1220,15 @@ impl Element for SelectionArea {
             inner.emphasized = self.in_use.unwrap_or_else(|| self.focus.contains_focused(window, cx) || inner.menu.is_open());
         }
         self.child.prepaint(window, cx);
-        let reveal = self.state.0.borrow_mut().reveal.take();
         let side = {
             let inner = self.state.0.borrow();
             inner.laid.iter().find_map(|laid| {
                 let scroll = laid.scroll.as_ref()?;
                 let area = scroll.bounds();
-                let delta = if let Some((spot, _, _)) = &reveal {
-                    if spot.unit != laid.unit { return None }
-                    let x = laid.layout.position_for_index(spot.offset)?.x;
-                    if x >= area.left() && x < area.right() { return None }
-                    x - area.center().x
-                } else {
-                    let at = pointer.filter(|_| pending)?;
-                    if at.y < laid.visible.top() || at.y >= laid.visible.bottom() { return None }
-                    let over = at.x - at.x.clamp(area.left(), area.right());
-                    (over / 3.).clamp(-crate::theme::space::S10, crate::theme::space::S10)
-                };
+                let at = pointer.filter(|_| pending)?;
+                if at.y < laid.visible.top() || at.y >= laid.visible.bottom() { return None }
+                let over = at.x - at.x.clamp(area.left(), area.right());
+                let delta = (over / 3.).clamp(-crate::theme::space::S10, crate::theme::space::S10);
                 let old = scroll.offset();
                 let x = (old.x - delta).clamp(-scroll.max_offset().x, px(0.));
                 if x == old.x { return None }
@@ -1214,17 +1236,6 @@ impl Element for SelectionArea {
                 Some(())
             })
         };
-        if let Some((spot, top, bottom)) = reveal
-            && let Some(at) = self.state.point_for(&spot.unit, spot.offset)
-            && let Some(scroll) = &self.scroll
-        {
-            let (start, end) = (bounds.top() + top, bounds.bottom() - bottom);
-            let line = crate::TypeSize::Body.line_height();
-            if at.y < start + line || at.y > end - line {
-                scroll(at.y - (start + end) / 2., window, cx);
-                window.request_animation_frame();
-            }
-        }
         if let Some(pointer) = pointer.filter(|_| past.is_some() || side.is_some()) {
             if let Some(spot) = self.state.spot_at(inside(&bounds, pointer)) {
                 self.state.drag_to(spot);

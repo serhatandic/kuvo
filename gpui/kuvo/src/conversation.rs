@@ -4265,3 +4265,6 @@ mod sent_file_trouble_tests {
 
 #[cfg(test)]
 mod returning_tests;
+
+#[cfg(test)]
+mod find_tests;

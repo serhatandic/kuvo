@@ -185,6 +185,51 @@ impl Shown<'_> {
         }
     }
 
+    /// Presses `key`, and nothing after it's done yet.
+    fn key(&mut self, key: &str) {
+        self.cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap(), cx));
+    }
+
+    /// The words in the middle of the view, and how high they are.
+    fn place(&mut self) -> Option<(kuvo_ui::selection::Spot, gpui::Pixels)> {
+        self.view.read_with(self.cx, |view, _| {
+            let bounds = view.list().list_state().viewport_bounds();
+            let spot = view.selection().spot_at(gpui::point(bounds.center().x, bounds.center().y - view.list().bottom_inset() / 2.))?;
+            let at = view.selection().point_for(&spot.unit, spot.offset)?;
+            Some((spot, at.y))
+        })
+    }
+
+    /// Goes to a message that isn't here yet: the place it was at stays until the new one is drawn,
+    /// and nothing else shows on the way or after.
+    fn goes_in_one_step(&mut self, row: usize, go: impl FnOnce(&mut Self)) {
+        assert!(!self.keys().iter().any(|key| *key == id(row)), "row {row} isn't read yet");
+        let mut places = vec![self.place()];
+        go(self);
+        let mut settled = 0;
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while settled < 60 {
+            assert!(std::time::Instant::now() < end, "never came: row {row}");
+            self.cx.executor().advance_clock(Duration::from_millis(20));
+            self.cx.update(|window, cx| window.simulate_next_frame(cx));
+            // One task at a time, so nothing drawn on the way goes unseen.
+            loop {
+                let more = self.cx.executor().tick();
+                let place = self.place();
+                if places.last() != Some(&place) {
+                    places.push(place);
+                }
+                if !more {
+                    break;
+                }
+            }
+            settled = if self.sees(row) { settled + 1 } else { 0 };
+            // (Its computer answers from a thread of its own.)
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(places.len(), 2, "row {row} by way of other places: {places:#?}");
+    }
+
     /// The reads of its page route.
     fn reads(&self) -> usize {
         self.stand_in.seen_at("GET", &format!("kuvo/agents/api/session/{SESSION}/message")).len()
@@ -259,6 +304,34 @@ fn a_bots_words_along_the_way_are_gone_to_in_its_chat(cx: &mut TestAppContext) {
     it.says("find-2-of-21");
     it.goes_to(rows[1]);
     it.stays_at(rows[1]);
+}
+
+#[gpui::test]
+fn whats_not_read_yet_is_shown_in_one_step_once_it_is(cx: &mut TestAppContext) {
+    let (mut all, rows) = (long(), lanterns());
+    // Each far taller than the view, with the word in the middle of it.
+    let tall = |join: &str| (0..160).map(|n| if n == 80 { "By the lantern.".to_owned() } else { format!("Line {n}.") }).collect::<Vec<_>>().join(join);
+    for &row in &rows[17..20] {
+        if row % 4 == 2 {
+            all[row]["content"][0]["text"] = json!(tall("\n\n"));
+        } else {
+            all[row]["content"][0]["state"]["content"][0]["text"] = json!(tall("\n"));
+        }
+    }
+    let mut it = open_with(cx, all, |_| {});
+    it.cx.simulate_keystrokes("secondary-f l a n t e r n");
+    it.says("find-21-of-21");
+    it.goes_to(rows[20]);
+    it.stays_at(rows[20]);
+    // In what a step printed (folded, in its turn's), then in words.
+    for row in [rows[19], rows[18], rows[17]] {
+        it.goes_in_one_step(row, |it| it.key("enter"));
+    }
+    it.goes_in_one_step(rows[18], |it| it.key("shift-enter"));
+    it.cx.simulate_keystrokes("escape");
+    it.cx.run_until_parked();
+    // From Search, or a link.
+    it.goes_in_one_step(1200, |it| it.view.update(it.cx, |view, cx| view.reveal_message(&id(1200), cx)));
 }
 
 #[gpui::test]
