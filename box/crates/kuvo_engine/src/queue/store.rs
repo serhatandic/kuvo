@@ -31,7 +31,8 @@ pub(crate) struct QueueStore {
     gate: Arc<RwLock<()>>,
     /// Those being deleted (`Leaving`): nothing more goes into their queues.
     leaving: Arc<Mutex<BTreeSet<String>>>,
-    checked: Arc<Mutex<BTreeSet<String>>>,
+    /// Only fresh sign-in readings. A true value also permits an explicit retry.
+    checked: Arc<Mutex<BTreeMap<String, bool>>>,
     pub(super) changes: watch::Sender<u64>,
     /// The list need not read the queue on unrelated message edits.
     limit_changes: watch::Sender<u64>,
@@ -120,9 +121,12 @@ impl QueueStore {
         self.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
-    pub(super) fn checked(&self, session: &str, current: bool) {
+    pub(super) fn checked(&self, session: &str, can_retry: Option<bool>) {
         let mut known = locked(&self.checked);
-        let changed = if current { known.insert(session.to_owned()) } else { known.remove(session) };
+        let changed = match can_retry {
+            Some(retry) => known.insert(session.to_owned(), retry) != Some(retry),
+            None => known.remove(session).is_some(),
+        };
         if changed {
             self.notify();
             self.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
@@ -130,12 +134,14 @@ impl QueueStore {
     }
 
     pub(super) fn sign_in_waiting(&self, session: &str) -> bool {
-        locked(&self.checked).contains(session)
+        locked(&self.checked).contains_key(session)
     }
 
     fn read_queue(&self, db: &Connection, session: &str) -> Result<Queue, Error> {
         let mut queue = load(db, session)?;
-        queue.unread_sign_in = queue.held_for_sign_in() && (queue.plan().is_some() || !locked(&self.checked).contains(session));
+        let checked = locked(&self.checked).get(session).copied();
+        queue.unread_sign_in = queue.held_for_sign_in() && (queue.plan().is_some() || checked.is_none());
+        queue.can_retry_sign_in = checked == Some(true) && queue.sign_in().is_some() && !self.choosing(session);
         Ok(queue)
     }
 

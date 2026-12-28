@@ -366,6 +366,14 @@ impl AgentModelSource for Models {
         })
     }
 
+    fn login_identity<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async move {
+            let roster = self.agents.roster();
+            let Some(entry) = Provider::parse(id).and_then(|provider| roster.find(&provider)) else { return Ok(None) };
+            Ok(entry.agent.login_identity().await)
+        })
+    }
+
     fn sign_in<'a>(&'a self, id: &'a str, refresh: bool) -> CatalogRead<'a, Option<kuvo_engine::signed::Reading>> {
         use kuvo_engine::signed::{Account, First, Need, Reading, Side, Why};
         Box::pin(async move {

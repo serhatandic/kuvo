@@ -1090,7 +1090,10 @@ pub(super) async fn model_changed(
     provider: &str,
     model: &str,
 ) -> io::Result<()> {
-    let saved = engine.queues.get(session).await?;
+    let mut saved = engine.queues.get(session).await?;
+    if saved.refusals.as_ref().is_some_and(|r| r.provider != provider) {
+        saved = engine.queues.put(session, super::Queue::clear_refusal).await?;
+    }
     if saved.held_for_sign_in() {
         return super::sign_in::release(engine, target, session, &saved).await;
     }

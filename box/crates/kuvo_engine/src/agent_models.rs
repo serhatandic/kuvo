@@ -18,6 +18,9 @@ pub trait AgentModelSource: Send + Sync {
     fn login_mark<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async { Ok(None) })
     }
+    fn login_identity<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog>;
     /// `catalog` as far as it's known: no agent is started for it.
     fn known_catalog(&self) -> CatalogRead<'_, AgentCatalog> { self.catalog(false) }

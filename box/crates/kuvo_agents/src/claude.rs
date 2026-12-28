@@ -717,6 +717,10 @@ impl Agent for Claude {
         Duration::from_secs(30)
     }
 
+    fn login_identity(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { self.program.record_identity().await.map(|(account, _)| account) })
+    }
+
     fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(self.program.login_mark())
     }

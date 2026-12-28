@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If an agent keeps rejecting your sign-in, Kuvo tries once when the login refreshes. The rest of your messages wait for you to sign in, change accounts or press Resume.
+
 - Cancelling a sign-in or restarting Kuvo keeps your original account choice. When you finish signing in, an interrupted conversation continues once, even if you used an earlier version in between.
 
 - A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.

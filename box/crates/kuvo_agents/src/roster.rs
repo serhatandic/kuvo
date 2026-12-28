@@ -324,6 +324,12 @@ pub trait Agent: Adoption {
         self.account_identity()
     }
 
+    /// Local identity even after a refusal. Agents with rotating login marks
+    /// supply the stable account behind them, or None if it isn't known.
+    fn login_identity(&self) -> BoxFuture<'_, Option<String>> {
+        self.login_mark()
+    }
+
     /// Its sign-in changed outside Kuvo: what still runs on the old one makes way once its turns
     /// end, never during one.
     fn sign_in_changed(&self) -> AdapterCall<'_, ()> {

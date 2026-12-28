@@ -81,12 +81,16 @@ pub(crate) struct Queue {
     /// End of the refused turn, independent of which account can take it over.
     #[serde(skip_serializing_if = "Option::is_none")]
     interrupted_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusals: Option<sign_in::Refusals>,
     /// This batch keeps its order through subsequent pauses until the last handoff.
     #[serde(rename = "afterSignIn", default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ordered: bool,
     /// A saved pause is proof that a message waits, not that the account is still missing.
     #[serde(skip)]
     unread_sign_in: bool,
+    #[serde(skip)]
+    can_retry_sign_in: bool,
     /// When it was last stopped, by the person or its lead, once its turn had been told to: a limit
     /// a turn ended at by then, heard of only afterwards, isn't one it waits at.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -554,6 +558,7 @@ impl Queue {
             || self.resumed_limit_at.is_some()
             || self.stopped.is_some()
             || self.waits_for_you.is_some()
+            || self.refusals.is_some()
             || self.probes > 0
             || !self.arriving.is_empty()
             || !self.unknown.is_empty()
@@ -608,7 +613,7 @@ impl Queue {
     }
 
     fn bar(&self, shown: &mut Value, unseen: bool, steers: bool) {
-        if self.held_for_sign_in() {
+        if self.held_for_sign_in() && !self.can_retry_sign_in {
             shown["bar"] = json!({ "running": {}, "idle": {} });
         } else {
             actions::bar(shown, unseen, steers);
@@ -1647,7 +1652,7 @@ async fn resume_queue(
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let lease = command_target(engine, session).await?;
     crate::consent::current(&call.request.caller, &call.cancel)?;
-    resume_on(engine, lease.target(), session).await
+    resume_on(engine, lease.target(), session, true).await
 }
 
 pub(crate) async fn resume_move(
@@ -1658,7 +1663,7 @@ pub(crate) async fn resume_move(
 ) -> Result<(), Refusal> {
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, Some(movement)).await?;
-    resume_on(engine, target, session).await.map(|_| ())
+    resume_on(engine, target, session, false).await.map(|_| ())
 }
 
 /// `BotEngine::is_being_given`.
@@ -1712,7 +1717,7 @@ pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> R
     // (While the stopped turn hasn't ended, the message it began with is its agent's too.)
     let given = |row: &Inbox| row.is_given() || under_way && row.preparing;
     let unconfirmed = waited.iter().filter(|id| waiting.iter().any(|row| row.id == **id && given(row))).count();
-    resume_on(engine, target, session).await?;
+    resume_on(engine, target, session, false).await?;
     let first = match queue.next(&waiting) {
         _ if under_way => FirstWaiting::AfterTurn,
         Some(id) if engine.queues.get(session).await.map_err(save_failed)?.contains(id)
@@ -1729,9 +1734,14 @@ pub(crate) async fn model_selected(engine: &Engine, session: &str, model: &Value
     react(engine, session, QueueEvent::Model { provider: text("providerID"), model: text("id") }, at).await
 }
 
-async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result<Value, Refusal> {
+async fn resume_on(engine: &Engine, target: Target<'_>, session: &str, person: bool) -> Result<Value, Refusal> {
     let prior = engine.queues.get(session).await.map_err(save_failed)?;
-    if prior.held_for_sign_in() { return Ok(prior.shown(&engine.home)); }
+    if prior.held_for_sign_in() {
+        if !person || !prior.can_retry_sign_in { return Ok(prior.shown(&engine.home)); }
+        let retry = engine.queues.put(session, Queue::clear_refusal).await.map_err(save_failed)?;
+        sign_in::release(engine, target, session, &retry).await.map_err(save_failed)?;
+        return Ok(engine.queues.get(session).await.map_err(save_failed)?.shown(&engine.home));
+    }
     let saved = engine
         .queues
         .put(session, Queue::resume)
@@ -3448,19 +3458,20 @@ fn failed_end(page: &[Value]) -> Option<&Value> {
 /// one you paused it at. What waited goes on as the turn's end drains it.
 pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io::Result<()> {
     let kept = engine.queues.get(session).await?;
-    if kept.probes == 0 && kept.hold.limit().is_none() {
+    if kept.refusals.is_none() && kept.probes == 0 && kept.hold.limit().is_none() {
         return Ok(());
     }
     let _turn = engine.turn(session).await;
     let saved = engine.queues.get(session).await?;
     let over = saved.hold.limit().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at));
-    if saved.probes == 0 && !over {
+    if saved.refusals.is_none() && saved.probes == 0 && !over {
         return Ok(());
     }
     let released = engine
         .queues
         .put(session, move |state| {
             state.probes = 0;
+            state.refusals.take_if(|r| r.ended_by_success(at));
             if state.hold.limit().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
                 state.hold.wait = Wait::None;
                 state.resumed_limit_at = Some(at);

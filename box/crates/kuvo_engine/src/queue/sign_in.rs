@@ -63,6 +63,7 @@ impl PlanAttempt {
         }
         let choice = self.plan.clone();
         engine.queues.put(id, move |queue| {
+            queue.refusals = None;
             queue.hold.wait = Wait::Plan(choice);
             queue.cancel_send_now();
         }).await?;
@@ -186,12 +187,76 @@ impl Queue {
     }
 }
 
-impl Stop {
-    fn refuses(&self, model: &ModelRef, identity: Option<&str>) -> bool {
-        self.need.account.id == model.provider
-            && self.failed.as_ref().is_some_and(|failed| {
-                identity.is_none() || *failed == mark(identity)
-            })
+/// A refusal outlives the pause during the retry. Keep only the first and
+/// most recent failed turns so a late success can separate two streaks.
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+pub(super) struct Refusals {
+    pub(super) provider: String,
+    identity: Option<String>,
+    first: u64,
+    last: u64,
+}
+
+impl Refusals {
+    fn another(&self, identity: Option<&str>) -> bool {
+        matches!((self.identity.as_deref(), identity), (Some(a), Some(b)) if a != b)
+    }
+
+    pub(super) fn ended_by_success(&mut self, at: u64) -> bool {
+        if self.first < at {
+            self.first = self.last;
+        }
+        self.last < at
+    }
+}
+
+async fn account(engine: &Engine, provider: &str, credential: Option<&str>) -> Option<String> {
+    if !crate::models::agent_provider(provider) {
+        // OpenCode gives us the connection ID, never the rotating token.
+        return credential.filter(|id| !id.is_empty()).map(|id| mark(Some(id)));
+    }
+    let identity = engine.agent_models.as_ref()?.login_identity(provider).await.ok()??;
+    Some(mark(Some(&identity)))
+}
+
+impl Queue {
+    fn refused(&mut self, provider: String, identity: Option<String>, at: u64) {
+        if let Some(streak) = &mut self.refusals
+            && streak.provider == provider && !streak.another(identity.as_deref())
+        {
+            streak.last = streak.last.max(at);
+            if identity.is_some() { streak.identity = identity; }
+        } else {
+            self.refusals = Some(Refusals { provider, identity, first: at, last: at });
+        }
+    }
+
+    fn retried(&self, provider: &str) -> Option<&Refusals> {
+        self.refusals.as_ref().filter(|r| r.provider == provider && r.last > r.first)
+    }
+
+    async fn refuses(&self, engine: &Engine, model: &ModelRef, login: Option<&str>) -> bool {
+        let Some(failed) = self.sign_in().filter(|s| s.need.account.id == model.provider)
+            .and_then(|s| s.failed.as_deref()) else { return false };
+        if login.is_none() || failed == mark(login) { return true; }
+        let Some(streak) = self.retried(&model.provider) else { return false };
+        // A terminal sign-in to the same account looks like a refresh here. Use Resume or Sign In.
+        !streak.another(account(engine, &model.provider, login).await.as_deref())
+    }
+
+    fn refused_before(&self, provider: &str, began: u64) -> bool {
+        match &self.refusals {
+            Some(r) => r.provider == provider && r.last <= began,
+            None => matches!(&self.hold.wait, Wait::SignIn(stop)
+                if stop.need.account.id == provider && stop.since <= began && stop.failed.is_some()),
+        }
+    }
+
+    pub(super) fn clear_refusal(&mut self) {
+        self.refusals = None;
+        if let Wait::SignIn(stop) = &mut self.hold.wait {
+            stop.failed = None;
+        }
     }
 }
 
@@ -226,7 +291,7 @@ pub(crate) async fn check(
         Err(_) if rejected.is_some() => None,
         Err(_) => {
             if saved.held_for_sign_in() {
-                engine.queues.checked(session, false);
+                engine.queues.checked(session, None);
             } else if !saved.is_paused() {
                 limit::check_later(engine, session);
             }
@@ -255,7 +320,7 @@ pub(crate) async fn check(
             return Ok(true);
         }
         if prior.is_some() {
-            engine.queues.checked(session, false);
+            engine.queues.checked(session, None);
         }
         return Ok(saved.held_for_sign_in());
     };
@@ -272,13 +337,22 @@ pub(crate) async fn check(
     let refresh = saved.ordered || saved.held_for_sign_in();
     let reading = engine.sign_in_reading(&model, Some(session), refresh).await;
     let checked = !matches!(reading, Some(Reading::Checking(_)));
+    let identity = if failed_at.is_some() {
+        let credential = match &reading {
+            Some(Reading::Ready(_, login)) => login.as_deref(),
+            _ => None,
+        };
+        account(engine, &model.provider, credential).await
+    } else {
+        None
+    };
     let (need, failed) = match reading {
         None | Some(Reading::Checking(_))
             if failed_at.is_none() && (refresh || reading.is_some()) =>
         {
             // Without a fresh reading a message waits, but there's no
             // diagnosis, sign-in action or account name to publish.
-            engine.queues.checked(session, false);
+            engine.queues.checked(session, None);
             if !saved.is_paused() {
                 engine
                     .queues
@@ -303,9 +377,9 @@ pub(crate) async fn check(
         ),
         Some(Reading::Ready(account, identity)) => {
             if failed_at.is_none() {
-                let refused = prior.is_some_and(|stop| stop.refuses(&model, identity.as_deref()));
+                let refused = saved.refuses(engine, &model, identity.as_deref()).await;
                 if refused {
-                    engine.queues.checked(session, true);
+                    engine.queues.checked(session, Some(saved.retried(&model.provider).is_some()));
                 }
                 return Ok(refused);
             }
@@ -343,7 +417,7 @@ pub(crate) async fn check(
         }
         None => {
             if prior.is_some() {
-                engine.queues.checked(session, false);
+                engine.queues.checked(session, None);
             }
             return Ok(saved.held_for_sign_in());
         }
@@ -371,7 +445,10 @@ pub(crate) async fn check(
             .queues
             .put(session, move |state| {
                 if !state.is_paused() || state.held_for_sign_in() {
-                    state.interrupted_at = failed_at.or(state.interrupted_at);
+                    if let Some(at) = failed_at {
+                        state.refused(stop.need.account.id.clone(), identity, at);
+                        state.interrupted_at = Some(at);
+                    }
                     state.hold.wait = Wait::SignIn(stop);
                     state.cancel_send_now();
                 }
@@ -381,7 +458,7 @@ pub(crate) async fn check(
             return Ok(false);
         }
     }
-    engine.queues.checked(session, checked);
+    engine.queues.checked(session, checked.then_some(false));
     Ok(true)
 }
 
@@ -544,27 +621,17 @@ impl Engine {
             return;
         };
         for (session, saved) in queues {
-            let Wait::SignIn(stop) = &saved.hold.wait else {
-                continue;
-            };
-            if stop.need.account.id != provider || stop.since > began || stop.failed.is_none() {
-                continue;
-            }
+            if !saved.refused_before(provider, began) { continue; }
             let _turn = self.turn(&session).await;
             let Ok(_move) = crate::session_move::admit(self, &session, None).await else {
                 continue;
             };
-            let stop = stop.clone();
-            let _ = self
-                .queues
-                .put(&session, move |q| {
-                    if let Wait::SignIn(current) = &mut q.hold.wait
-                        && current == &stop
-                    {
-                        current.failed = None;
-                    }
-                })
-                .await;
+            let provider = provider.to_owned();
+            let _ = self.queues.put(&session, move |q| {
+                if q.refused_before(&provider, began) {
+                    q.clear_refusal();
+                }
+            }).await;
         }
         self.sign_ins_read();
     }
@@ -585,7 +652,7 @@ impl Engine {
             let model: ModelRef = serde_json::from_value(model.clone()).ok()?;
             return match self.sign_in_reading(&model, Some(session), false).await? {
                 Reading::Missing(_) => Some(saved.need_words(stop)),
-                Reading::Ready(_, identity) if stop.refuses(&model, identity.as_deref()) => {
+                Reading::Ready(_, identity) if saved.refuses(self, &model, identity.as_deref()).await => {
                     Some(saved.need_words(stop))
                 }
                 _ => None,
@@ -693,6 +760,33 @@ pub(super) async fn drain_after_sign_in(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_a_later_success_or_completed_sign_in_renews_the_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let session = "ses_retry";
+    let rejected = |q: &mut Queue| {
+        q.refused("slot".into(), Some("account".into()), 10);
+        q.refused("slot".into(), Some("account".into()), 20);
+    };
+    engine.queues.put(session, rejected).await.unwrap();
+    engine.signed_in_again("elsewhere", 30).await;
+    engine.signed_in_again("slot", 15).await;
+    assert!(engine.queues.get(session).await.unwrap().retried("slot").is_some());
+    // The success was reported after the next refusal.
+    super::went_through(&engine, session, 15).await.unwrap();
+    let saved = engine.queues.get(session).await.unwrap();
+    assert!(saved.retried("slot").is_none());
+    assert!(saved.refused_before("slot", 20));
+    super::went_through(&engine, session, 30).await.unwrap();
+    assert!(engine.queues.get(session).await.unwrap().refusals.is_none());
+
+    engine.queues.put(session, rejected).await.unwrap();
+    engine.signed_in_again("slot", 30).await;
+    assert!(engine.queues.get(session).await.unwrap().refusals.is_none());
 }
 
 #[cfg(test)]

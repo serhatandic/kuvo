@@ -325,7 +325,7 @@ impl Program {
         }).await.ok()?
     }
 
-    async fn record_identity(&self) -> Option<(String, String)> {
+    pub(super) async fn record_identity(&self) -> Option<(String, String)> {
         let path = self.record_home()?.join(".claude.json");
         let stamp = tokio::fs::metadata(&path).await.ok()?;
         let stamp = (stamp.len(), stamp.modified().ok());

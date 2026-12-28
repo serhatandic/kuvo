@@ -239,6 +239,67 @@ test("a rejected sign-in keeps the following message until another account is co
   assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["First", "Next"]);
 });
 
+for (const queued of [true, false]) test(queued
+  ? "two token refreshes cannot spend both Next and Last on a refused login"
+  : "two token refreshes give a refused turn one continuation across restart",
+{timeout:90000}, async t => {
+  const box = await scriptedClaude();
+  t.after(() => box.close());
+  const id = "ses_refresh";
+  box.seed(id);
+  box.script("Begin", refusal);
+  box.script("Next", refusal);
+  box.script("The account is signed in again.…", refusal);
+  const users = () => box.heard().filter(row => row.type === "user").length;
+  const rejected = async count => {
+    const rows = await box.idles(id,count);
+    assert.equal(rows.filter(row => row.type === "idle").at(-1).error?.type, "signin");
+    await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(),20000);
+  };
+  const refresh = token => {
+    const file = path.join(box.env.HOME,".claude",".credentials.json");
+    const auth = readJSON(file);
+    auth.claudeAiOauth.accessToken = token;
+    write(file,JSON.stringify(auth));
+  };
+  await box.start();
+  await send(box,id,"Begin");
+  await rejected(1);
+  if (queued) {
+    for (const words of ["Next","Last"]) await send(box,id,words);
+    await listing(box,id,2);
+  }
+  refresh("first-renewal");
+  await rejected(2);
+  if (queued) assert.deepEqual((await listing(box,id,1)).items.map(row => row.words), ["Last"]);
+  if (!queued) {
+    await box.stop();
+    await box.start();
+    await until(async () => (await queue(box,id)).needs?.why === "ended", () => box.log(),20000);
+  }
+  const feed = await feedOf(box.listener,undefined);
+  try {
+    refresh("second-renewal");
+    await feed.next(event => event.type === "kuvo.agent.account.changed" &&
+      event.data.integrationID === "claude-code", "second renewal");
+  } finally { feed.close(); }
+  const held = await until(async () => {
+    const q = await queue(box,id);
+    return (users() > 2 || q.bar?.idle?.go?.id === "resume") && q;
+  }, () => JSON.stringify({users:users(),saved:savedQueue(box.home,id)})+"\n"+box.log(),20000);
+  assert.equal(users(),2);
+  assert.equal(held.needs.account.id,"claude-code");
+  if (queued) {
+    assert.deepEqual(held.items.map(row => row.words),["Last"]);
+    await read(box,"sessions/"+id+"/queue/resume",{});
+  } else {
+    changeClaudeLogin(box);
+  }
+  const rows = await box.idles(id,3);
+  assert.equal(users(),3);
+  if (queued) assert.deepEqual(rows.filter(r => r.type === "user").map(r => r.text),["Begin","Next","Last"]);
+});
+
 test("a rejected sign-in stops a turn again after one continuation", { timeout: 90000 }, async t => {
   const box = await scriptedClaude();
   t.after(() => box.close());
