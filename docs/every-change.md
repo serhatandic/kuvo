@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Saved worktrees expire on schedule after you delete the project or its Git repository. Kuvo waits if the drive is unavailable.
 - If Claude Code, Codex or Antigravity can’t remove a transcript when you delete a conversation, Kuvo tries again after a restart and every six hours for up to 30 days.
 - Files named in a bot’s memory stay available after the conversation is deleted, including while the bot or its notes are in the Trash.
 - Older undone commits come back even after a long worktree history and Git cleanup.

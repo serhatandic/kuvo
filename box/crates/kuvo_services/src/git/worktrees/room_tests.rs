@@ -1676,23 +1676,64 @@ async fn saved_files_include_work_done_beside_an_interrupted_restore() {
 }
 
 #[tokio::test]
-async fn saved_files_from_a_returned_beta_wait_for_the_project_before_expiring() {
-    let mut here = Here::new().await;
-    let (name, _) = beta_snapshot(&here).await;
-    let mut rows = here.kept();
-    let mut returned = rows["restorable"].as_array_mut().unwrap().pop().unwrap();
-    returned["back"] = json!(1);
-    rows["returned"] = json!([returned]);
-    here.keep(&rows);
-    let unplugged = here.project.with_file_name("unplugged");
-    std::fs::rename(&here.project, &unplugged).unwrap();
-    here.restarted();
-    here.sweep().await;
-    assert_eq!(here.records().returned.len(), 1);
-    std::fs::rename(unplugged, &here.project).unwrap();
-    here.sweep().await;
-    assert!(!here.refs().contains(&name));
-    assert!(here.records().returned.is_empty());
+async fn saved_files_wait_for_an_unavailable_project_before_expiring() {
+    for beta in [false, true] {
+        let mut here = Here::new().await;
+        let name = if beta {
+            beta_snapshot(&here).await.0
+        } else {
+            here.away().await.unwrap();
+            git_in(&here.project, &["for-each-ref", "--format=%(refname)", "refs/kuvo/bases"]).trim().to_owned()
+        };
+        let mut rows = here.kept();
+        let mut returned = rows["restorable"].as_array_mut().unwrap().pop().unwrap();
+        returned["back"] = json!(1);
+        rows["returned"] = json!([returned]);
+        here.keep(&rows);
+        // A broken link to an unavailable volume is inconclusive, unlike
+        // deleting the project from an accessible drive.
+        let unplugged = here.project.with_file_name("unplugged");
+        std::fs::rename(&here.project, &unplugged).unwrap();
+        symlink(here.project.with_file_name("offline"), &here.project).unwrap();
+        here.restarted();
+        here.sweep().await;
+        assert_eq!(here.records().returned.len(), 1);
+        if !beta { assert!(here.private().join("saved.json").is_file()); }
+        std::fs::remove_file(&here.project).unwrap();
+        std::fs::rename(unplugged, &here.project).unwrap();
+        here.sweep().await;
+        assert!(!here.refs().contains(&name));
+        assert!(here.records().returned.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn saved_files_expire_with_their_row_when_the_project_or_repository_is_gone() {
+    for beta in [false, true] {
+        for project_gone in [false, true] {
+            let mut here = Here::new().await;
+            if beta {
+                beta_snapshot(&here).await;
+            } else {
+                write(&here.root.join(".env"), "kept");
+                here.away().await.unwrap();
+            }
+            let saved = here.records().restorable.remove(0);
+            let kept = here.home.path().join("box/put-away").join(saved.id.as_ref().unwrap());
+            let pack = super::super::put_away::Store::new(here.home.path(), &here.project, &saved.pin()).path;
+            assert!(kept.join("files/.env").exists());
+            assert_eq!(pack.exists(), !beta);
+            std::fs::remove_dir_all(if project_gone { here.project.clone() } else { here.project.join(".git") }).unwrap();
+            here.agents.rows.lock().unwrap().clear();
+            here.restarted();
+            here.sweep().await;
+            assert_eq!(here.records().restorable.len(), 1);
+            assert!(kept.exists());
+            here.alone_for(8).await;
+            assert!(here.records().restorable.is_empty());
+            assert!(!kept.exists() && !pack.exists());
+        }
+    }
 }
 
 #[tokio::test]

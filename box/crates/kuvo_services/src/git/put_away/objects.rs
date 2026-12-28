@@ -139,8 +139,8 @@ impl Store {
             .ok_or("The saved worktree has no base.")?
             .to_owned();
         let mut bases = BTreeSet::from([head.clone()]);
-        // The reflog can include commits based on another branch. Stop there
-        // too. Commits on no branch go in the private pack, never in a base ref.
+        // HEAD is a base even when detached. Other reflog entries can meet
+        // another branch's history. Stop at those boundaries too.
         if parents.lines().count() > 2 {
             let boundary = git
                 .run(
@@ -401,12 +401,35 @@ impl Store {
         .await
     }
 
+    /// Expiry can proceed without Git only on a drive that's still here.
+    /// A broken link, permission error or inaccessible Git directory is
+    /// inconclusive. Git can also find a repository above the project.
+    pub(in crate::git) fn project_gone(&self) -> bool {
+        if super::super::projects::is_gone(&self.project) {
+            return true;
+        }
+        let Ok(project) = self.project.canonicalize() else {
+            return false;
+        };
+        project.is_dir()
+            && project.ancestors().all(|dir| {
+                [".git", "HEAD"].iter().all(|name| {
+                    fs::symlink_metadata(dir.join(name))
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                })
+            })
+    }
+
     pub(crate) async fn drop_pin(&self, git: Git, expected: Option<&str>) -> Result<()> {
         if let Some(row) = self.read()? {
             if expected.is_some_and(|expected| expected != row.commit) {
                 return Err("The saved worktree changed.".into());
             }
-            let known = Self::existing(git, &self.project).await?;
+            let known = match Self::existing(git, &self.project).await {
+                Ok(known) => known,
+                Err(_) if self.project_gone() => BTreeSet::new(),
+                Err(error) => return Err(error),
+            };
             for base in row.bases {
                 let name = format!("{}{base}", self.prefix);
                 if known.contains(&format!("{name} {base}")) {

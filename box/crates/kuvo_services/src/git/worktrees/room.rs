@@ -553,8 +553,9 @@ impl Owner {
     pub(super) async fn forget(&self, saved: &Saved) -> bool {
         let _one = self.away.lock().await;
         if let Some(commit) = &saved.snapshot {
-            if !saved.private { return false; }
             let store = put_away::Store::new(&self.home, &saved.tree.project, &saved.pin());
+            // The beta ref must be retired first wherever it could still exist.
+            if !saved.private && !store.project_gone() { return false; }
             if store.drop_pin(Git { low: true }, Some(commit)).await.is_err() { return false; }
         }
         saved.id.as_deref().is_none_or(|id| put_away::forget(&self.home, id).is_ok())
