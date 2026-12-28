@@ -734,6 +734,9 @@ pub struct Away {
     /// It's a rented computer stopped while idle: on standby, not away (it wakes when used).
     #[serde(default)]
     pub standby: bool,
+    /// Nothing of the conversation is kept here: only its computer has it.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

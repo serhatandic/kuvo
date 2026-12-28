@@ -80,6 +80,9 @@ pub(crate) struct Choice {
     /// A session in a project: what it leaves with, and what of that is ticked.
     project: Option<Leaving>,
     pub(crate) ticks: Ticks,
+    /// Picked while the computer it's on sleeps: that hasn't said yet whether it can go, or what
+    /// it asks first.
+    unasked: bool,
 }
 
 /// What goes along with a project's session, as it's ticked so far.
@@ -207,6 +210,8 @@ pub struct MovesView {
     live: bool,
     said: Moves,
     pending: HashMap<Target, Option<Moving>>,
+    /// What's said of one only just asked for while a computer is woken for it.
+    waking: HashMap<Target, String>,
     confirm: Option<Choice>,
     asking: HashMap<Target, Choice>,
     signing_in: HashMap<Target, SigningIn>,
@@ -247,6 +252,7 @@ impl MovesView {
             live,
             said: Moves::default(),
             pending: HashMap::new(),
+            waking: HashMap::new(),
             confirm: None,
             asking: HashMap::new(),
             signing_in: HashMap::new(),
@@ -312,7 +318,12 @@ impl MovesView {
         if let Some(moving) = self.moving(target) {
             return Some(moving.progress.as_deref().unwrap_or("Moving…"));
         }
-        self.pending.contains_key(target).then_some("Starting the move…")
+        self.pending.contains_key(target).then(|| self.waking.get(target).map_or("Starting the move…", String::as_str))
+    }
+
+    /// The computer woken for `target`'s move, in words, until its move is under way.
+    pub(crate) fn waking_words(&self, target: &Target) -> Option<&str> {
+        self.pending.get(target).filter(|moving| moving.is_none()).and_then(|_| self.waking.get(target)).map(String::as_str)
     }
 
     /// Whether the move of `target` that's still told of ends at `computer`: listed there, it has
@@ -417,7 +428,7 @@ impl MovesView {
         let busy = state.busy(&target);
         let busy_words = state
             .moving(&target)
-            .and_then(|moving| moving.progress.clone());
+            .map_or_else(|| state.waking_words(&target).map(str::to_owned), |moving| moving.progress.clone());
         let source_error = source
             .as_ref()
             .map(|source| {
@@ -463,6 +474,9 @@ impl MovesView {
                     Some(source) => state.client.peer_for_owner(&source.key, &source.name),
                     None => state.client.clone(),
                 };
+                // (One that sleeps isn't woken to look: this computer says where things on it can go.)
+                let from = source.as_ref().filter(|_| client.asleep() && state.client.advertises(kuvo_box::boxes::WAITS_FOR_WORK)).map(|source| (state.client.clone(), source.key.clone()));
+                let asleep = from.is_some();
                 let this = again.borrow().as_ref().and_then(Weak::upgrade);
                 let failed = {
                     let this = this.clone();
@@ -475,6 +489,10 @@ impl MovesView {
                     menu.update(cx, |menu, cx| menu.set_items(with(heading(), MenuItem::Loading("Looking for your computers…".into())), cx));
                 }
                 let (source_client, target_for_read) = (client.clone(), target.clone());
+                let look = move || match from {
+                    Some((nearest, from)) => nearest.move_places_from(&target_for_read, &from),
+                    None => client.move_places(&target_for_read),
+                };
                 let (view, target, return_to, source_error) = (view.clone(), target.clone(), return_to.clone(), source_error.clone());
                 let (heading, here) = (heading.clone(), here.clone());
                 let fill = move |result: kuvo_box::Result<Places>, menu: &mut Menu, cx: &mut Context<Menu>| {
@@ -486,7 +504,7 @@ impl MovesView {
                         Ok(list) => {
                             let project = list.project;
                             let why = |place: &Place| place.why.clone().unwrap_or_else(|| "This computer needs a newer version of Kuvo to move things from here. It updates by itself: try again once it has.".into());
-                            let can = |place: &Place| place.ok && place.confirm.is_some();
+                            let can = |place: &Place| place.ok && (asleep || place.confirm.is_some());
                             // One reason for every computer (the thing moved is busy, say): said once, over
                             // them, rather than under each.
                             let shared = list.places.first().filter(|_| list.places.len() > 1 && list.places.iter().all(|place| !can(place)))
@@ -497,7 +515,7 @@ impl MovesView {
                             }
                             for place in list.places {
                                 let mut entry = MenuEntry::new(if here.as_ref() == Some(&place.key) { crate::launch::HERE.to_owned() } else { place.name.clone() }).icon(IconName::Computer);
-                                if place.ok && place.confirm.is_some() {
+                                if can(&place) {
                                     let (view, return_to) = (view.clone(), return_to.clone());
                                     let choice = Choice {
                                         client: source_client.clone(),
@@ -505,10 +523,11 @@ impl MovesView {
                                         place,
                                         project: project.clone(),
                                         ticks: Ticks::default(),
+                                        unasked: asleep,
                                     };
                                     entry = entry.on_select(move |window, cx| {
                                         view.update(cx, |view, cx| {
-                                            view.ask_choice(choice.clone(), return_to.clone(), window, cx)
+                                            view.pick(choice.clone(), return_to.clone(), window, cx)
                                         })
                                         .ok();
                                     });
@@ -532,7 +551,7 @@ impl MovesView {
                         .spawn(cx, async move |cx| {
                             let result = cx
                                 .background_executor()
-                                .spawn(async move { client.move_places(&target_for_read) })
+                                .spawn(async move { look() })
                                 .await;
                             weak.update(cx, |menu, cx| fill(result, menu, cx)).ok();
                             // (Kept to here, so its Try Again can still run it.)
@@ -540,7 +559,7 @@ impl MovesView {
                         })
                         .detach();
                 } else {
-                    let result = client.move_places(&target_for_read);
+                    let result = look();
                     menu.update(cx, |menu, cx| fill(result, menu, cx));
                 }
             }
@@ -565,8 +584,69 @@ impl MovesView {
             place,
             project: None,
             ticks: Ticks::default(),
+            unasked: false,
         };
         self.ask_choice(choice, return_to, window, cx);
+    }
+
+    /// A place picked for something on `client`'s computer, which sleeps, as its menu does.
+    #[cfg(feature = "shots")]
+    pub fn pick_asleep(&mut self, client: BoxClient, target: Target, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick(Choice { client, target, place, project: None, ticks: Ticks::default(), unasked: true }, None, window, cx);
+    }
+
+    fn pick(&mut self, choice: Choice, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        if choice.unasked {
+            self.wake_to_ask(choice, return_to, window, cx);
+        } else {
+            self.ask_choice(choice, return_to, window, cx);
+        }
+    }
+
+    /// Picked while its computer sleeps: that's woken, once, and says how it can go; then it's asked
+    /// about as any other is. Nothing was moved where it can't, and Try Again starts here again.
+    fn wake_to_ask(&mut self, choice: Choice, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        let target = choice.target.clone();
+        if self.busy(&target) {
+            return;
+        }
+        self.notices.retain(|notice| notice.target() != &target);
+        self.trips.remove(&target);
+        self.canceling.remove(&target);
+        self.pending.insert(target.clone(), None);
+        self.waking.extend(crate::waking::words(&choice.client).map(|words| (target.clone(), words)));
+        self._tasks.retain(|task| !task.is_ready());
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let answer = match choice.client.wake().await {
+                Ok(()) => {
+                    let (client, item) = (choice.client.clone(), target.clone());
+                    cx.background_executor().spawn(async move { client.move_places(&item) }).await
+                }
+                Err(error) => Err(error),
+            };
+            this.update_in(cx, |view, window, cx| {
+                view.pending.remove(&target);
+                view.waking.remove(&target);
+                if view.canceling.remove(&target) {
+                    return view.dismiss_trip(&target, cx);
+                }
+                let list = match answer {
+                    Ok(list) => list,
+                    Err(error) => return view.failed(choice, None, words(&error, "Couldn’t check this computer. Check the connection and try again."), None, cx),
+                };
+                let project = list.project;
+                match list.places.into_iter().find(|place| place.key == choice.place.key) {
+                    Some(place) if place.ok && place.confirm.is_some() => view.ask_choice(Choice { place, project, unasked: false, ..choice }, return_to, window, cx),
+                    Some(place) => {
+                        let why = place.why.clone().unwrap_or_else(|| TOO_OLD.into());
+                        view.failed(choice, None, why, None, cx);
+                    }
+                    None => view.failed(choice, None, GONE.into(), None, cx),
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn ask_choice(
@@ -928,7 +1008,12 @@ impl MovesView {
             self.trips.remove(target);
         }
         let (client, to, along) = (choice.client.clone(), choice.place.key.clone(), choice.along());
-        if !self.live {
+        // (The computer it leaves wakes the one it goes to.)
+        match crate::waking::words(&client).or_else(|| crate::waking::words(&self.client.peer_for_owner(&to, &choice.place.name))) {
+            Some(words) => self.waking.insert(target.clone(), words),
+            None => self.waking.remove(target),
+        };
+        if !self.live && !client.asleep() {
             match client.begin_move(target, &to, along.as_ref()) {
                 Ok(accepted) => {
                     let id = accepted.moving.id.clone();
@@ -1012,6 +1097,13 @@ impl MovesView {
     }
 
     fn start_problem(&mut self, choice: Choice, error: &Error, cx: &mut Context<Self>) {
+        // (A computer didn't wake: nothing was sent, and Try Again wakes it again.)
+        if kuvo_box::boxes::wake_failed(error) {
+            if self.canceling.remove(&choice.target) {
+                return self.dismiss_trip(&choice.target, cx);
+            }
+            return self.failed(choice, None, words(error, "The computer couldn’t be woken."), None, cx);
+        }
         if let Some(refusal) = error.refusal().filter(|refusal| (400..500).contains(&refusal.status)) {
             // (Called off before it was refused: it stays, as they wanted.)
             if self.canceling.remove(&choice.target) {
@@ -1176,6 +1268,9 @@ impl MovesView {
         if self.retrying.is_some() {
             return;
         }
+        if choice.unasked {
+            return self.wake_to_ask(choice, window.focused(cx), window, cx);
+        }
         let (client, item) = (choice.client.clone(), choice.target.clone());
         let done = move |view: &mut Self,
                          answer: kuvo_box::Result<Places>,
@@ -1232,7 +1327,7 @@ impl MovesView {
                     let message = place
                         .why
                         .clone()
-                        .unwrap_or_else(|| "This computer needs a newer version of Kuvo for this move. It updates by itself: try again once it has.".into());
+                        .unwrap_or_else(|| TOO_OLD.into());
                     view.failed(Choice { place, ..choice }, None, message, None, cx);
                 }
                 None => view.failed(
@@ -1244,12 +1339,13 @@ impl MovesView {
                 ),
             }
         };
-        if self.live {
+        if self.live || client.asleep() {
             self.retrying = Some(cx.spawn_in(window, async move |this, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { client.move_places(&item) })
-                    .await;
+                // (Asked again by the user, so it's woken again if it sleeps.)
+                let result = match client.wake().await {
+                    Ok(()) => cx.background_executor().spawn(async move { client.move_places(&item) }).await,
+                    Err(error) => Err(error),
+                };
                 this.update_in(cx, |view, window, cx| done(view, result, window, cx))
                     .ok();
             }));
@@ -1259,6 +1355,8 @@ impl MovesView {
         }
     }
 }
+
+const TOO_OLD: &str = "This computer needs a newer version of Kuvo for this move. It updates by itself: try again once it has.";
 
 const GONE: &str = "That computer isn’t on the list anymore. Open Move to… to choose another.";
 

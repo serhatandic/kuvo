@@ -246,6 +246,18 @@ impl BoxClient {
         ))
     }
 
+    /// The same for something on the computer `from`, which sleeps: said by this box from what it
+    /// keeps, so that computer isn't woken for a look ([`crate::boxes::WAITS_FOR_WORK`]). What it
+    /// would ask first isn't among it: that computer says it once one is picked.
+    pub fn move_places_from(&self, target: &Target, from: &str) -> Result<Places> {
+        self.get(&format!(
+            "kuvo/moves/places?kind={}&id={}&from={}",
+            target.kind.query(),
+            query_value(&target.id),
+            query_value(from)
+        ))
+    }
+
     /// Starts the move; `along` for a session in a project, which takes its files too.
     pub fn begin_move(&self, target: &Target, to: &str, along: Option<&Along>) -> Result<Accepted> {
         let mut body = json!({ "kind": target.kind, "id": target.id, "to": to, "receipt": true });

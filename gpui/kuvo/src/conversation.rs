@@ -372,6 +372,8 @@ pub struct ConversationView {
     client: BoxClient,
     /// This computer's box, which it's read through (another computer's included).
     nearest: BoxClient,
+    /// The user opened it, and it hasn't been read since ([`Self::opened_by_user`]).
+    wanted: bool,
     live: bool,
     hide: Option<Task<()>>,
     paused: bool,
@@ -590,6 +592,7 @@ impl ConversationView {
             copied: None,
             client: client.clone(),
             nearest: nearest.clone(),
+            wanted: false,
             live,
             hide: None,
             paused: false,
@@ -1065,7 +1068,12 @@ impl ConversationView {
     pub fn working_instead(&self, cx: &App) -> Option<(Look, SharedString)> {
         let Some(Entry::Working(live)) = self.entries.last() else { return None };
         if let Some(away) = &self.away {
-            return Some((Look::Shut, format!("{} is offline", away.computer.name).into()));
+            let name = &away.computer.name;
+            return Some((Look::Shut, match &self.wake {
+                Some(wake) => wake.message.clone().into(),
+                None if away.standby => format!("{name} is on standby").into(),
+                None => format!("{name} is offline").into(),
+            }));
         }
         if self.checking {
             let words = self.computer_name.as_ref().map_or_else(|| "Checking…".into(), |name| format!("Checking with {name}"));
@@ -2294,6 +2302,31 @@ impl ConversationView {
         self.follow = Some(Rc::new(follow));
     }
 
+    /// The user opened it (or asked for it again): where nothing of it is kept here and its
+    /// computer sleeps, that's woken for it, once. One that opens by itself, as the window does
+    /// again where it was, wakes nothing.
+    pub(crate) fn opened_by_user(&mut self, cx: &mut Context<Self>) {
+        self.wanted = true;
+        self.wake_to_read(cx);
+    }
+
+    fn wake_to_read(&mut self, cx: &mut Context<Self>) {
+        let Some(away) = &self.away else {
+            // (Read now, or not said yet: only what was read has nothing left to wake for.)
+            self.wanted &= !self.read;
+            return;
+        };
+        if !std::mem::take(&mut self.wanted) || !(away.standby && away.missing) {
+            return;
+        }
+        let there = self.nearest.peer_for_owner(&away.computer.id, &away.computer.name);
+        // (How it goes, and its Try Again, are said by this computer's box with the conversation.)
+        cx.spawn(async move |_, _| {
+            let _ = there.wake().await;
+        })
+        .detach();
+    }
+
     fn retry_button(&self, cx: &Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         div().debug_selector(|| "conversation-retry".into()).flex_none()
@@ -2302,6 +2335,7 @@ impl ConversationView {
                     view.problem = None;
                     view.cached = true;
                     view.away = None;
+                    view.wanted = true;
                     view.show_away_line(cx);
                     view.follow_messages(cx);
                     cx.notify();
@@ -2377,6 +2411,7 @@ impl ConversationView {
                 self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
                 let (computer, wake) = (self.away.as_ref().map(|away| away.computer.id.clone()), self.wake.clone());
                 self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
+                self.wake_to_read(cx);
                 let project = conversation.project.clone();
                 let landing = conversation.landing.clone();
                 self.project_place.update(cx, |place, cx| {
@@ -3138,6 +3173,7 @@ impl ConversationView {
                 };
                 let client = self.client.clone();
                 let source = picture.source.clone();
+                let wakes = matches!(source, kuvo_box::pictures::Source::File(_)).then(|| self.client.clone());
                 let loader: std::sync::Arc<dyn Fn() -> Read + Send + Sync> =
                     std::sync::Arc::new(move || pictures::read(&client, &source));
                 crate::image_viewer::ViewerItem {
@@ -3147,6 +3183,7 @@ impl ConversationView {
                     source_tag: "Conversation".into(),
                     local_path,
                     read,
+                    wakes,
                     loader: Some(loader),
                 }
             })
@@ -3745,6 +3782,18 @@ impl Render for ConversationView {
                 // couldn't be is said over the composer, never in the page's place.)
                 Some(Problem::Failed(..)) | None => kuvo_ui::LoadingLabel::new("loading", "Loading the conversation…").fill().into_any_element(),
             }
+        } else if self.entries.is_empty() && self.wake.is_none() && let Some(away) = self.away.as_ref().filter(|away| away.standby) {
+            // (It sleeps, and nothing of it is kept here: opened again by the window, it waits to be
+            // asked for.)
+            let opener = view.downgrade();
+            kuvo_ui::CouldntLoad::new("conversation-asleep", format!("{} is on standby", away.computer.name))
+                .then("Its messages show here once it’s awake.")
+                .on_retry(move |_, _, cx| {
+                    opener.update(cx, |this, cx| this.opened_by_user(cx)).ok();
+                })
+                .retry_label("Open")
+                .quiet()
+                .into_any_element()
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)
             kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
@@ -4247,6 +4296,7 @@ pub fn sent_file_trouble(error: &crate::open_shown::OpenShownError) -> crate::co
         OpenShownError::Box(kuvo_box::Error::NotFound) => Trouble::Missing,
         // (Its computer didn't answer, or answered it couldn't now: worth trying again.)
         OpenShownError::Box(kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_)) => Trouble::Failed { why: "Couldn’t open this file: its computer didn’t answer.".into(), again: true },
+        OpenShownError::Box(error) if kuvo_box::boxes::wake_failed(error) => Trouble::Failed { why: format!("Couldn’t open this file. {error}"), again: true },
         OpenShownError::Box(error) if error.status().is_some_and(|status| status >= 500) => Trouble::Failed { why: "Couldn’t open this file. Try again in a moment.".into(), again: true },
         // (Nothing here opens it, or its computer won't give it: trying again wouldn't help.)
         _ => Trouble::Failed { why: "This file can’t be opened here.".into(), again: false },

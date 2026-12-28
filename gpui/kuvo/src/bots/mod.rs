@@ -348,8 +348,10 @@ pub struct BotsView {
     shown: Shown,
     overview: overview::Overview,
     sandbox_bots: crate::bot_face::SandboxBots,
-    /// The computers being woken, by their keys, and what's sent once each is back.
-    waking: HashMap<String, Vec<overview::Waiting>>,
+    /// The computers being woken for something asked here, by their keys.
+    waking: std::collections::HashSet<String>,
+    /// What's shown is shown by the window itself, not as the user picks it.
+    by_itself: bool,
     /// Sessions from a computer that predates the full page.
     templates: Reading<Templates>,
     offered: Reading<Offered>,
@@ -449,6 +451,7 @@ impl BotsView {
             overview: overview::Overview::default(),
             sandbox_bots: Default::default(),
             waking: Default::default(),
+            by_itself: false,
             templates: Reading::NotYet,
             offered: Reading::NotYet,
             busy: Vec::new(),
@@ -614,7 +617,7 @@ impl BotsView {
             if away && !self.unreached() {
                 self.notes_back();
             }
-            self.send_to_woken(cx);
+            self.forget_woken();
             // A bot that disappeared from the list can no longer be edited.
             if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) && self.subject().is_none() && self.editor.is_some() && !self.saving {
                 self.editor = None;
@@ -624,6 +627,11 @@ impl BotsView {
             self.tell_new_bot(cx);
             self.rebuild(cx);
         }
+    }
+
+    /// Whether what's shown from now on is shown by the window itself, not as the user picks it.
+    pub(crate) fn set_by_itself(&mut self, by_itself: bool) {
+        self.by_itself = by_itself;
     }
 
     /// Shows what the sidebar's row `key` names (none: nothing picked), reading what it's drawn from.
@@ -650,7 +658,7 @@ impl BotsView {
             let notes = std::mem::take(&mut self.overview.notes);
             // Only cached pages and notes survive a switch. What's open and any pending read
             // belong to the previous bot, even if its reply is still on the way.
-            self.overview = overview::Overview { cache, notes, ..Default::default() };
+            self.overview = overview::Overview { cache, notes, opened: !self.by_itself, ..Default::default() };
             self.stop_waiting();
             self.templates=Reading::NotYet;
             self.offered=Reading::NotYet;
@@ -960,7 +968,8 @@ impl BotsView {
             PeerStatus::Waiting(held) => Some(held.as_ref()),
             _ => None,
         });
-        if let Some(held) = self.held(bot).or_else(peer_hold) {
+        // (A change to a computer that sleeps counts already: it goes along when that's next awake.)
+        if let Some(held) = self.held(bot).or_else(peer_hold).filter(|held| held.waits.is_some() || !self.sleeps(bot)) {
             // Why it waits though its computer answers, where the box says so, as it says it.
             let words = if let Some(waits) = &held.waits {
                 waits.clone()
@@ -1166,7 +1175,7 @@ impl BotsView {
             // (Its area reads the list and this page again.)
             Act::TryAgain => {
                 self.overview.retrying = self.page_trouble().is_some();
-                self.overview.woken = false;
+                (self.overview.opened, self.overview.woken) = (true, false);
                 self.stop_waiting();
                 self.read(cx);
                 cx.emit(BotsEvent::Changed);
@@ -1517,7 +1526,10 @@ impl BotsView {
         let key = format!("{id}/profile");
         self.set_busy(&key, "Saving…");
         let target = id.clone();
-        let (client, peer) = match self.listed_there(&id) {
+        // (A job's text is compared with what it is there now, so it goes there. The rest can wait
+        // here for a computer that sleeps.)
+        let waits = field != ProfileField::Instructions && self.sleeps(&id);
+        let (client, peer) = match self.listed_there(&id).filter(|_| !waits) {
             Some(owner) => (self.client.peer_for_owner(&owner.computer_key, &owner.computer), owner.computer_key.clone()),
             None => (self.client.clone(), String::new()),
         };
@@ -1526,7 +1538,7 @@ impl BotsView {
             ProfileField::Job => client.change_bot(&target, &BotChange { job_line: Some(text), ..BotChange::default() }).map(JobSaved::Done),
             ProfileField::Instructions => client.change_job(&target, &text, base.as_deref()),
         };
-        self.run_awake(&id.clone(), client, key.clone(), send, move |this, came, cx| {
+        self.run_there(&id.clone(), client, key.clone(), send, Err, move |this, came, cx| {
             this.done(&key);
             this.capture_profile(cx);
             let outcome = match came {
@@ -1653,8 +1665,8 @@ impl BotsView {
         self.set_busy(&key, "Saving…");
         let (id, deleting, page) = (bot.clone(), change.is_none(), self.shown.clone());
         // An unfinished bot has no page on the owner. Its deletion still uses the local route.
-        let client = if self.owner().is_some_and(|bot| bot.unfinished) { self.client.clone() } else { self.owner_client() };
-        self.run_awake(&bot.clone(), client,
+        let client = if self.owner().is_some_and(|bot| bot.unfinished) { self.client.clone() } else { self.change_client() };
+        self.run_on(client,
             key.clone(),
             move |client| match &change {
                 Some(change) => client.change_bot(&id, change),
@@ -1703,9 +1715,10 @@ impl BotsView {
         self.edit_error = None;
         self.disable_editor_fields(&editor, true, cx);
         self.set_busy(&key, "Saving…");
-        self.run_on(self.owner_client(),
+        self.run_there(&bot, self.owner_client(),
             key.clone(),
             move |client| client.change_personality(&personality.id, &name, &description),
+            Err,
             move |this, result, cx| {
                 this.done(&key);
                 let active = this.shown == page && this.editor.as_ref() == Some(&editor);
@@ -1755,7 +1768,7 @@ impl BotsView {
         // (Busy and its answer are this bot's row's, whatever shows by then.)
         let (key, id) = (format!("{bot}/{key}"), bot.clone());
         self.set_busy(&key, "Saving…");
-        self.run_on(self.owner_client(),
+        self.run_on(self.change_client(),
             key.clone(),
             move |client| client.change_bot(&id, &change),
             move |this, outcome, cx| {
@@ -1776,6 +1789,14 @@ impl BotsView {
     /// holds for the computer the bot lives on.
     fn took(&mut self, bot: &str, outcome: Outcome, deleted: bool, cx: &mut Context<Self>) {
         let at = self.now();
+        let sleeps = self.sleeps(bot);
+        // It counts at once where its computer sleeps: the page shows it as it will be there.
+        if let (true, Some(key), Outcome::Held(held)) = (sleeps, self.page_key(), &outcome)
+            && key.1 == bot
+            && let Some((page, _)) = self.overview.cache.get_mut(&key)
+        {
+            held.show_on(&mut page.bot);
+        }
         if let (Some(key), Outcome::Done(Some(now))) = (self.page_key(), &outcome)
             && key.1 == bot
             && let Some((page, _)) = self.overview.cache.get_mut(&key)
@@ -1813,6 +1834,10 @@ impl BotsView {
                 Outcome::Done(None) => {}
                 Outcome::Held(held) => {
                     said.held.retain(|each| each.bot != bot);
+                    // (Its page never stays on one that's deleted.)
+                    if sleeps && held.delete && matches!(&self.shown, Shown::Elsewhere(id) if id == bot) {
+                        cx.emit(BotsEvent::Deleted(format!("elsewhere:{bot}")));
+                    }
                     said.held.push(*held);
                 }
             }
@@ -1835,6 +1860,7 @@ fn edit_problem(error: &kuvo_box::Error, problem: &str, retry: &str) -> String {
         // Its message says what's wrong and what to do.
         // COMPAT(2027-03-11): a box from before that `reason` is known by its messages. Goes with the app's other old-box fallbacks.
         kuvo_box::Error::Refused(refusal) if refusal.reason.as_deref() == Some(bot_words::EXPLAINED) || bot_words::explains(&refusal.message) => refusal.message.clone(),
+        error if kuvo_box::boxes::wake_failed(error) => format!("{problem} {error} Try again."),
         kuvo_box::Error::NeedsUpdating { .. } => format!("{problem} Its computer needs a newer version of Kuvo. It updates by itself: try again once it has."),
         kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => {
             format!("{problem} Check that the computer is online, then try again.")

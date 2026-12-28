@@ -192,7 +192,6 @@ impl BoxClient {
     /// Downloads the bytes and whether the source had execute bits at the time it was opened.
     /// An unrecognised content type leaves the source mode unknown.
     pub fn file_for_open(&self, uri: &str) -> Result<(Vec<u8>, Option<bool>)> {
-        self.transport().open_intent();
         let (bytes, content_type) = self.download_file(uri, FILE_MOST, "&withMode=1")?;
         let executable = match content_type.as_deref() {
             Some("application/vnd.kuvo.file; executable=0") => Some(false),

@@ -53,7 +53,7 @@ impl Shown<'_> {
         } else if let Some(ended) = ended.filter(|ended| !matches!(ended, Ended::Done { .. })) {
             ending(self.moves, target, ended, view.is_retrying(), cx)
         } else if let Some((choice, slow)) = view.checking(target) {
-            let check = Check { slow, canceling: view.is_canceling(target), words: view.moving(target).and_then(|moving| moving.progress.clone()) };
+            let check = Check { slow, canceling: view.is_canceling(target), words: view.moving(target).and_then(|moving| moving.progress.clone()).or_else(|| view.waking_words(target).map(str::to_owned)) };
             if choice.asks() { question(self.moves, target, choice, Some(check), cx) } else { checking(self.moves, target, choice, check, cx) }
         } else if let Some(moving) = view.trip_under_way(target) {
             under_way(self.moves, target, moving, view.is_canceling(target), self.client, cx)

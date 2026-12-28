@@ -2,7 +2,8 @@
 //! (the Projects header's •••), or one project's (its own •••, Mark as Read). Each computer's
 //! box marks its own read (`POST kuvo/sessions/read`, PROTOCOL.md "Session lists") and its lists
 //! say so. A computer that didn't do it is said
-//! in the sidebar's line for what didn't happen: its box's words, or that it didn't answer.
+//! in the sidebar's line for what didn't happen: its box's words, or that it didn't answer. One that
+//! sleeps is woken where the lists show something unread on it, and left asleep otherwise.
 
 use gpui::Context;
 use kuvo_box::BoxClient;
@@ -58,7 +59,12 @@ impl Workspace {
             if !listed && !asks {
                 continue;
             }
-            let client = (!away).then(|| self.client().peer(&key)).flatten();
+            let there = self.client().peer(&key);
+            let asleep = there.as_ref().is_some_and(BoxClient::asleep);
+            if asleep && !listing.unread_sessions().iter().any(|target| listing.computer_of(&target.session).is_some_and(|on| on.id == key)) {
+                continue;
+            }
+            let client = there.filter(|_| !away || asleep);
             if client.is_none() && !listed {
                 continue;
             }
@@ -75,8 +81,13 @@ impl Workspace {
             Some((peer, folder)) => (Some(peer.to_owned()), folder),
             None => (None, key),
         };
+        let there = self.project_box(key).map(|(client, _)| client);
+        let asleep = there.as_ref().is_some_and(BoxClient::asleep);
+        if asleep && self.listing().unread_under(Some(key)).next().is_none() {
+            return;
+        }
         // (Away, it isn't asked: it didn't answer.)
-        let client = self.project_box(key).filter(|_| !on.as_ref().is_some_and(|on| on.away)).map(|(client, _)| client);
+        let client = there.filter(|_| asleep || !on.as_ref().is_some_and(|on| on.away));
         self.ask_to_read(vec![Asked { peer, name, client, project: Some(folder.to_owned()) }], cx);
     }
 

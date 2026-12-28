@@ -30,6 +30,10 @@ use crate::gate::Gate;
 use crate::link::{self, Dial, Host, Identity, Keeper, LinkBox, LinkClient};
 use crate::transport::{Closer, Request, Response, Stream, Transport, WeakCloser};
 
+mod waking;
+pub(crate) use waking::works;
+pub use waking::{WAITS_FOR_WORK, WAKE_FAILED, Wake, wake_failed};
+
 /// How one of your computers stands with this client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
@@ -191,6 +195,10 @@ struct State {
     /// When each computer first stopped answering, and when each was last asked.
     failing: HashMap<String, Instant>,
     checked: HashMap<String, Instant>,
+    /// Rented computers being woken for something asked of them, and who waits for each.
+    waking: HashMap<String, Vec<async_channel::Sender<Result<()>>>>,
+    /// When each was last said to be up, before its row says so.
+    ready: HashMap<String, Instant>,
     wake_count: u64,
     stopped: bool,
     started: bool,
@@ -258,7 +266,15 @@ impl Via {
         self.binding.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The boxes that wake it, and its key: none for the nearest box's own.
+    fn woken_by(&self) -> Option<(Boxes, &str)> {
+        Some((Boxes { inner: self.boxes.upgrade()? }, self.target.as_deref()?))
+    }
+
     fn unavailable(&self) -> Error {
+        if self.asleep() {
+            return Error::Unreachable(format!("{} is asleep.", self.name));
+        }
         Error::Unreachable(format!("Couldn't reach {}.", self.name))
     }
 
@@ -271,8 +287,12 @@ impl Via {
     }
 
     fn current(&self) -> Result<(Arc<dyn Transport>, u64)> {
-        let binding = self.binding();
-        Ok((binding.route.clone().ok_or_else(|| self.unavailable())?, binding.revision))
+        // (Let go before its state is asked for the words.)
+        let (route, revision) = {
+            let binding = self.binding();
+            (binding.route.clone(), binding.revision)
+        };
+        Ok((route.ok_or_else(|| self.unavailable())?, revision))
     }
 
     /// Detach old streams and sockets so their readers can recover on the new route.
@@ -308,19 +328,19 @@ impl Via {
 }
 
 impl Transport for Via {
-    fn open_intent(&self) {
-        let (Some(target), Some(inner)) = (&self.target, self.boxes.upgrade()) else { return; };
-        let sleeping = {
-            let state = inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.list.iter().any(|computer|
-                &computer.key == target && computer.reach != "connected"
-                    && computer.sandbox.as_ref().is_some_and(|rental| rental.state == "ready"))
-        };
-        if sleeping && let Some(nearest) = &inner.nearest {
-            // No file path, terminal command, or conversation ID is sent to the broker.
-            let _ = nearest.send(&Request::post(format!("kuvo/computers/{}/connect", crate::paths::segment(target)), json!({})));
-        }
+    fn asleep(&self) -> bool {
+        self.woken_by().is_some_and(|(boxes, target)| boxes.sleeps(target))
     }
+
+    fn waking(&self) -> bool {
+        self.woken_by().is_some_and(|(boxes, target)| boxes.is_waking(target))
+    }
+
+    fn wake(&self) -> Option<Wake> {
+        let (boxes, target) = self.woken_by()?;
+        boxes.wake_for_work(target, &self.name)
+    }
+
     fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
         self.current().ok()?.0.later(request)
     }
@@ -445,7 +465,18 @@ impl OwnerPeer {
 }
 
 impl Transport for OwnerPeer {
-    fn open_intent(&self) { if let Some(peer) = self.current() { peer.open_intent(); } }
+    fn asleep(&self) -> bool {
+        self.current().is_some_and(|peer| peer.asleep())
+    }
+
+    fn waking(&self) -> bool {
+        self.current().is_some_and(|peer| peer.waking())
+    }
+
+    fn wake(&self) -> Option<Wake> {
+        self.current()?.wake()
+    }
+
     fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
         self.current()?.later(request)
     }

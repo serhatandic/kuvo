@@ -15,6 +15,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Restarting Kuvo no longer assigns a model to a bot that had none unless it was waiting for its first sign-in.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
+- What you ask of a sleeping sandbox works, as if it were awake: move a bot or session off it, remove a project, archive or delete a session, open a file, start a terminal. The button says “Waking Sandbox…”, and Kuvo goes on by itself once it’s awake. If it can’t be woken, Kuvo says so and offers Try Again. Opening the app, a page or a menu never wakes it.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
 
 - When you bring bots over, each asks only for its own and shared keys. Daily schedules on the hour come over, and Kuvo tells you if a time zone would change a routine.

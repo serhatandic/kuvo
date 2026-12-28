@@ -68,6 +68,21 @@ impl Workspace {
         self.client_for(session).ok_or_else(|| kuvo_box::Error::Unreachable("That computer isn’t answering.".into()))
     }
 
+    /// Who says what `session`'s menu offers.
+    fn offers(&self, session: &str) -> kuvo_box::Result<session_menu::Offers> {
+        let client = self.action_client(session)?;
+        let from = self.action_owner(session).filter(|_| client.asleep() && self.client.advertises(kuvo_box::boxes::WAITS_FOR_WORK)).map(str::to_owned);
+        Ok(session_menu::Offers { client: if from.is_some() { self.client.clone() } else { client }, from })
+    }
+
+    /// `session`'s row says that its computer is woken for what goes to `client` now.
+    fn says_waking(&mut self, session: &str, client: &BoxClient, cx: &mut Context<Self>) {
+        if let Some(words) = crate::waking::words(client) {
+            self.session_menu.waking.insert(session.to_owned(), words);
+            cx.notify();
+        }
+    }
+
     fn begin_session_action(&mut self, session: &str, cx: &mut Context<Self>) -> Option<BoxClient> {
         self.session_menu.action_error = None;
         match self.action_client(session) {
@@ -104,9 +119,9 @@ impl Workspace {
                 return;
             }
         }
-        let Ok(client) = self.action_client(session) else { return };
+        let Ok(offers) = self.offers(session) else { return };
         if !self.live {
-            let result = session_menu::read_actions(&client, session);
+            let result = session_menu::read_actions(&offers, session);
             let seq = self.session_menu.begin_fetch(session);
             self.session_menu.finish_fetch(session, seq, result);
             return;
@@ -117,7 +132,7 @@ impl Workspace {
             let fetch_id = id.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { session_menu::read_actions(&client, &fetch_id) })
+                .spawn(async move { session_menu::read_actions(&offers, &fetch_id) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.session_menu.finish_fetch(&id, seq, result) {
@@ -285,9 +300,14 @@ impl Workspace {
             done(self, result, cx);
             return;
         }
+        self.says_waking(&session, &client, cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
+            let id = session.clone();
             let result = cx.background_executor().spawn(async move { client.move_session(&session, &directory) }).await;
-            this.update(cx, |this, cx| done(this, result, cx)).ok();
+            this.update(cx, |this, cx| {
+                this.session_menu.waking.remove(&id);
+                done(this, result, cx);
+            }).ok();
         }));
     }
 
@@ -359,11 +379,11 @@ impl Workspace {
             owner: self.action_owner(session).map(str::to_owned),
         };
         let workspace = cx.entity().downgrade();
-        let client = self.action_client(session);
-        if self.live && let Ok(client) = client {
-            return session_menu::open_actions_menu(client, session.to_owned(), anchor, workspace, options, above, window, cx);
+        let offers = self.offers(session);
+        if self.live && let Ok(offers) = offers {
+            return session_menu::open_actions_menu(offers, session.to_owned(), anchor, workspace, options, above, window, cx);
         }
-        let result = client.and_then(|client| session_menu::read_actions(&client, session));
+        let result = offers.and_then(|offers| session_menu::read_actions(&offers, session));
         if let Ok(actions) = &result {
             self.session_menu.cache_actions(session, actions.clone());
         }
@@ -460,18 +480,22 @@ impl Workspace {
             }
             return;
         }
+        self.says_waking(&id, &client, cx);
         self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
             let pin_id = id.clone();
             let result = cx.background_executor().spawn(async move { client.pin_session(&pin_id, pinned) }).await;
-            this.update(cx, |this, cx| match result {
-                Ok(_) => {
-                    this.session_menu.invalidate_session(&id);
-                    this.refresh_list_after_action(cx);
-                    this.refresh_active_row_actions(cx);
-                }
-                Err(error) => {
-                    this.session_menu.action_error = Some(error.to_string().into());
-                    cx.notify();
+            this.update(cx, |this, cx| {
+                this.session_menu.waking.remove(&id);
+                match result {
+                    Ok(_) => {
+                        this.session_menu.invalidate_session(&id);
+                        this.refresh_list_after_action(cx);
+                        this.refresh_active_row_actions(cx);
+                    }
+                    Err(error) => {
+                        this.session_menu.action_error = Some(error.to_string().into());
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -492,14 +516,18 @@ impl Workspace {
             }
             return;
         }
+        self.says_waking(&id, &client, cx);
         self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
             let archive_id = id.clone();
             let result = cx.background_executor().spawn(async move { client.archive_session(&archive_id, archived) }).await;
-            this.update(cx, |this, cx| match result {
-                Ok(_) => this.archived(&id, archived, cx),
-                Err(error) => {
-                    this.session_menu.action_error = Some(error.to_string().into());
-                    cx.notify();
+            this.update(cx, |this, cx| {
+                this.session_menu.waking.remove(&id);
+                match result {
+                    Ok(_) => this.archived(&id, archived, cx),
+                    Err(error) => {
+                        this.session_menu.action_error = Some(error.to_string().into());
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -514,13 +542,7 @@ impl Workspace {
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
         }
-        let original = self
-            .area_view(Area::Bots)
-            .and_then(|view| view.read(cx).group_chat_row(session, cx))
-            .map(|chat| chat.name)
-            .or_else(|| self.listing.facts(session).and_then(|facts| facts.title.clone()))
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_default();
+        let original = self.action_name(session, cx);
         let target = session_menu::PopoverTarget {
             session: session.to_owned(),
             client,
@@ -535,6 +557,16 @@ impl Workspace {
             view,
         });
         cx.notify();
+    }
+
+    /// What the session or group chat is called in the lists.
+    fn action_name(&self, session: &str, cx: &App) -> String {
+        self.area_view(Area::Bots)
+            .and_then(|view| view.read(cx).group_chat_row(session, cx))
+            .map(|chat| chat.name)
+            .or_else(|| self.listing.facts(session).and_then(|facts| facts.title.clone()))
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_default()
     }
 
     pub fn run_delete_action(
@@ -552,14 +584,9 @@ impl Workspace {
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
         }
-        let Some(confirm) = confirm else {
-            self.session_menu.active_popover = None;
-            self.session_menu.action_error = Some(
-                kuvo_box::Error::BadAnswer("Kuvo didn’t say what deleting comes to.".into()).to_string().into(),
-            );
-            cx.notify();
-            return;
-        };
+        // (Not said yet, or said before its computer went to sleep: asked of it now.)
+        let confirm = confirm.filter(|_| !client.asleep());
+        let name = self.action_name(session, cx);
         let target = session_menu::PopoverTarget {
             session: session.to_owned(),
             client,
@@ -567,7 +594,7 @@ impl Workspace {
             return_to: window.focused(cx),
             workspace: cx.entity().downgrade(),
         };
-        let view = cx.new(|cx| ConfirmDeletePopover::new(target, confirm, window, cx));
+        let view = cx.new(|cx| ConfirmDeletePopover::new(target, name, confirm, window, cx));
         self.session_menu.active_popover = Some(ActivePopover::Delete {
             session: session.to_owned(),
             anchor,
@@ -696,10 +723,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.session_menu.shortcut_read = None;
-        let Some(client) = self.begin_session_action(session, cx) else { return };
+        if self.begin_session_action(session, cx).is_none() { return }
+        let Ok(offers) = self.offers(session) else { return };
         let session = session.to_owned();
         if !self.live {
-            match session_menu::read_actions(&client, &session) {
+            match session_menu::read_actions(&offers, &session) {
                 Ok(actions) => {
                     self.session_menu.cache_actions(&session, actions.clone());
                     self.apply_shortcut(kind, &session, anchor, actions, window, cx);
@@ -716,7 +744,7 @@ impl Workspace {
         let target_session = session.clone();
         self.session_menu.shortcut_read = Some(cx.spawn(async move |this, cx| {
             let fetch_session = target_session.clone();
-            let result = cx.background_executor().spawn(async move { session_menu::read_actions(&client, &fetch_session) }).await;
+            let result = cx.background_executor().spawn(async move { session_menu::read_actions(&offers, &fetch_session) }).await;
             let _ = window_handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match result {
                     Ok(actions) => {

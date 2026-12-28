@@ -481,7 +481,8 @@ impl TerminalView {
 
     /// Its shell made again where it never started (its computer is back: woken, #5065).
     pub fn start_if_never_started(&mut self, cx: &mut Context<Self>) {
-        if !self.started && matches!(self.state, TerminalState::Unavailable(_) | TerminalState::Ended(_)) {
+        // (By itself it never wakes one that sleeps again.)
+        if !self.started && !self.client.asleep() && matches!(self.state, TerminalState::Unavailable(_) | TerminalState::Ended(_)) {
             self.try_again(cx);
         }
     }
@@ -564,7 +565,7 @@ impl Render for TerminalView {
             return root;
         }
         match self.state.clone() {
-            TerminalState::Starting => root.child(kuvo_ui::small::LoadingLabel::new("terminal-starting", "Starting…").fill()),
+            TerminalState::Starting => root.child(kuvo_ui::small::LoadingLabel::new("terminal-starting", crate::waking::words(&self.client).unwrap_or_else(|| "Starting…".into())).fill()),
             TerminalState::Unavailable(why) => root.child(kuvo_ui::CouldntLoad::new("terminal-unavailable", "No Terminal Here Yet").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
             TerminalState::Ended(why) if !self.started => root.child(kuvo_ui::CouldntLoad::new("terminal-failed", "The Terminal Couldn’t Start").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
             state => {

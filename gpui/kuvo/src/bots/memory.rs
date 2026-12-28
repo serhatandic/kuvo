@@ -971,7 +971,7 @@ impl BotsView {
         let busy = format!("{bot}/memory");
         self.set_busy(&busy, "Saving…");
         let there = bot.clone();
-        self.run_awake(
+        self.run_there(
             &there,
             self.owner_client(),
             busy.clone(),
@@ -989,6 +989,7 @@ impl BotsView {
                     error => Came::Refused(error.to_string()),
                 })
             },
+            |_| Came::Lost,
             move |this, came, cx| {
                 this.done(&busy);
                 this.note_came(key, came, cx);
@@ -1121,7 +1122,7 @@ impl BotsView {
         let (asked, revision, removed, of) = (id.clone(), note.revision.clone(), key.file.clone(), bot.clone());
         self.removals.insert(id.clone(), Removal { key, client: client.clone(), ix, note, text, stage: Stage::Going, confirmed: false });
         self.toast_removed(&id, cx);
-        self.run_awake(&bot, client, format!("remove/{id}"), move |client| client.remove_note(&of, &removed, &revision, &asked), move |this, came, cx| this.removal_came(id, came, cx), cx);
+        self.run_there(&bot, client, format!("remove/{id}"), move |client| client.remove_note(&of, &removed, &revision, &asked), Err, move |this, came, cx| this.removal_came(id, came, cx), cx);
         self.wants_focus = Some(self.focus.clone());
         self.rebuild(cx);
     }
@@ -1228,13 +1229,14 @@ impl BotsView {
         removal.stage = Stage::Returning;
         let (client, bot, asked) = (removal.client.clone(), removal.key.owner.1.clone(), id.clone());
         let of = bot.clone();
-        self.run_awake(&bot, client, format!("restore/{id}"), move |client| client.restore_note(&of, &asked), move |this, came, cx| this.return_came(id, came, cx), cx);
+        self.run_there(&bot, client, format!("restore/{id}"), move |client| client.restore_note(&of, &asked), Err, move |this, came, cx| this.return_came(id, came, cx), cx);
     }
 
     fn return_came(&mut self, id: String, came: kuvo_box::Result<(Note, String)>, cx: &mut Context<Self>) {
         let Some(removal) = self.removals.get_mut(&id) else { return };
         let (key, title, confirmed) = (removal.key.clone(), removal.note.title.clone(), removal.confirmed);
-        let lost = matches!(came, Err(kuvo_box::Error::Unreachable(_) | kuvo_box::Error::NotRunning(_)));
+        // (Never sent, where its computer didn't wake: it can still be put back.)
+        let lost = matches!(&came, Err(error) if matches!(error, kuvo_box::Error::Unreachable(_) | kuvo_box::Error::NotRunning(_)) || kuvo_box::boxes::wake_failed(error));
         if lost {
             removal.stage = if confirmed { Stage::Gone } else { Stage::Unsure };
         } else {

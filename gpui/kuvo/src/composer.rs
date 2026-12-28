@@ -2111,6 +2111,9 @@ impl Composer {
             draft.files = carried.get().cloned().unwrap_or_default();
             let sent = delivery.send(&session, &draft, None);
             sent.map_err(|error| match &error {
+                // (Its computer didn't wake, so nothing went. Asked again only by the user: a wake
+                // that failed is never tried again by itself.)
+                error if kuvo_box::boxes::wake_failed(error) => NotNow::Refused(error.to_string()),
                 // (Its box said no, in its words: asking again gives the same answer.)
                 kuvo_box::Error::Refused(refusal) if (400..500).contains(&refusal.status) && !matches!(refusal.status, 408 | 425 | 429) && !refusal.older_box => NotNow::Refused(error.to_string()),
                 kuvo_box::Error::NotFound => NotNow::Refused(error.to_string()),

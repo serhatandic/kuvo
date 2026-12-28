@@ -234,8 +234,22 @@ struct Confirm {
     calm: bool,
 }
 
+/// How a page came up: a computer that sleeps is woken once for one the user opened, where nothing
+/// of it is kept here, and never for one the window opened by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    ByItself,
+    Asked,
+    /// Its wake was asked for: another try is Try Again's.
+    Woken,
+}
+
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    /// How the page open came up, for one its computer has to be woken for.
+    opening: Opening,
+    /// What's shown now is shown by the window itself ([`SettingsView::set_by_itself`]).
+    by_itself: bool,
     projects: projects::Permissions,
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
     /// pages of your own.
@@ -595,6 +609,8 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            opening: Opening::Asked,
+            by_itself: false,
             projects: Default::default(),
             computers_page: None,
             drawn_unchecked: (false, false),
@@ -1083,6 +1099,11 @@ impl SettingsView {
         self.left.get(computer.unwrap_or_default()).map_or(open, |left| left.section.clone())
     }
 
+    /// Whether what's shown from now on is shown by the window itself, not as the user picks it.
+    pub(crate) fn set_by_itself(&mut self, by_itself: bool) {
+        self.by_itself = by_itself;
+    }
+
     /// Shows the place `key` names: one of your own sections, or a computer's. A section's name
     /// alone is the computer shown's.
     pub fn set_place(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -1142,6 +1163,7 @@ impl SettingsView {
 
     /// What follows a move to another place, from `before`.
     fn placed(&mut self, before: String, cx: &mut Context<Self>) {
+        self.opening = if self.by_itself { Opening::ByItself } else { Opening::Asked };
         if self.place() != before { self.stop_tab(); }
         if self.reveal.as_ref().is_some_and(|(place, _)| *place != self.place()) {
             self.reveal = None;
@@ -2011,10 +2033,10 @@ impl SettingsView {
         self.elsewhere() && self.away() && self.fresh.line().is_some_and(|line| line.state == "standby" && line.writes)
     }
 
-    /// The box asks for a wake only for a page without a copy. Searches and background
-    /// updates of the computer list aren't opens.
+    /// A wake is asked for once, only for a page without a copy the user opened. Searches, a page
+    /// opened again at launch and background updates of the computer list aren't opens.
     fn wake_unread_tab(&mut self, cx: &mut Context<Self>) {
-        if self.visible && !self.is_searching() && self.elsewhere() && self.away() && !self.open_has_data()
+        if self.opening == Opening::Asked && self.visible && !self.is_searching() && self.elsewhere() && self.away() && !self.open_has_data()
             && self.fresh.line().is_some_and(|line| line.state == "wake" && line.retry.is_none())
         {
             self.try_again(cx);
@@ -2138,6 +2160,14 @@ impl SettingsView {
                 }),
                 Err(_) => None,
             };
+            // (Opened again by the window: it says it sleeps, and Retry is the user's to press.)
+            let line = line.map(|mut line| {
+                if this.opening == Opening::ByItself && line.state == "wake" && line.retry.is_none() {
+                    line.words = format!("{} is asleep.", line.name);
+                    line.retry = Some("Retry".into());
+                }
+                line
+            });
             this.fresh.take(&ask, line);
             this.wake_unread_tab(cx);
         }, cx);
@@ -2203,6 +2233,7 @@ impl SettingsView {
         if !self.elsewhere() || self.fresh.is_retrying() {
             return;
         }
+        self.opening = Opening::Woken;
         self.fresh.retrying();
         self.rebuild(cx);
         if self.client.is_none() {

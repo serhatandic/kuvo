@@ -38,6 +38,9 @@ pub(super) struct Overview {
     pub slow: bool,
     /// Try Again was pressed, and its answer isn't here yet.
     pub retrying: bool,
+    /// The user opened it, or asked for it again, and it wasn't read since: a page that was never
+    /// read here wakes its computer once for that, and never by itself.
+    pub opened: bool,
     /// Its computer sleeps and nothing of the page was ever read here, so it was woken for it.
     pub woken: bool,
     pub sessions: work::AllSessions,
@@ -61,15 +64,12 @@ pub(super) enum Reach {
     Away,
 }
 
-/// A change on its way to a computer that's being woken for it.
-pub(super) type Waiting = Box<dyn FnOnce(&mut BotsView, &mut Context<BotsView>)>;
-
 /// How long a page that was never read may take before its computer is called slow, and how much
 /// longer before it's said not to answer. (One is read in under a second.)
 const SLOW_AFTER: Duration = Duration::from_secs(5);
 const UNANSWERED_AFTER: Duration = Duration::from_secs(10);
-/// How long a computer may take to wake. Its box gives up after as long.
-const WAKES_WITHIN: Duration = Duration::from_secs(120);
+/// How long the bots' list may take to say that a computer that was woken is back.
+const BACK_WITHIN: Duration = Duration::from_secs(30);
 /// How soon a computer that isn't reached yet (the app just opened, the Mac just woke) is asked
 /// again, while the page still says it's being read.
 const CONNECTING_AGAIN: Duration = Duration::from_secs(2);
@@ -141,7 +141,7 @@ impl BotsView {
         }
         match self.sandbox_bots.get(&owner.id) {
             None => Reach::Away,
-            Some(status) if status.asleep && !self.waking.contains_key(&owner.computer_key) => Reach::Asleep,
+            Some(status) if status.asleep && !self.waking.contains(&owner.computer_key) => Reach::Asleep,
             Some(_) => Reach::Waking,
         }
     }
@@ -186,7 +186,8 @@ impl BotsView {
         match self.reach() {
             Reach::There => self.overview.slow.then(|| format!("{} is taking longer than usual", self.its_computer())),
             Reach::Waking => Some(format!("Waking {}…", computer_name(&self.owner()?.computer))),
-            Reach::Asleep if here => Some(format!("Saving a change wakes {}", computer_name(&self.owner()?.computer))),
+            // (What its Settings change waits here for it, so it isn't woken for that.)
+            Reach::Asleep if here && self.overview.tab != Tab::Settings => Some(format!("Saving a change wakes {}", computer_name(&self.owner()?.computer))),
             Reach::Updating | Reach::Away if here => Some(format!("Read only until {} is back", computer_name(&self.owner()?.computer))),
             _ => None,
         }
@@ -194,64 +195,98 @@ impl BotsView {
 
     // MARK: Waking
 
-    /// Runs a change on the computer `bot` lives on, once that's awake. One that doesn't wake is
-    /// asked all the same: it fails as with any computer that's away, and what was written stays.
-    pub(super) fn run_awake<T: Send + 'static>(
+    /// Whether the computer `bot` lives on sleeps, or is on its way back.
+    pub(super) fn sleeps(&self, bot: &str) -> bool {
+        self.listed_there(bot).is_some_and(|owner| matches!(self.reach_of(owner), Reach::Asleep | Reach::Waking))
+    }
+
+    /// Who takes a change to the bot shown that can wait: this computer's box while the bot's own
+    /// sleeps. It holds the change and hands it over when that's next awake.
+    pub(super) fn change_client(&self) -> BoxClient {
+        match self.owner() {
+            Some(owner) if !self.sleeps(&owner.id) => self.client.peer_for_owner(&owner.computer_key, &owner.computer),
+            _ => self.client.clone(),
+        }
+    }
+
+    /// Runs a change that needs the computer `bot` lives on. One that sleeps is woken for it, once
+    /// for everything asked meanwhile; where it doesn't wake nothing was sent, and `unsent` says so.
+    pub(super) fn run_there<T: Send + 'static>(
         &mut self,
         bot: &str,
         client: BoxClient,
         name: String,
         work: impl FnOnce(&BoxClient) -> T + Send + 'static,
+        unsent: impl FnOnce(Error) -> T + 'static,
         then: impl FnOnce(&mut BotsView, T, &mut Context<BotsView>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let sleeps = |owner: &&Elsewhere| matches!(self.reach_of(owner), Reach::Asleep | Reach::Waking);
-        let Some(computer) = self.listed_there(bot).filter(sleeps).map(|owner| owner.computer_key.clone()) else {
+        let Some(computer) = self.listed_there(bot).map(|owner| owner.computer_key.clone()).filter(|_| client.asleep()) else {
             return self.run_on(client, name, work, then, cx);
         };
-        self.wake(&computer, cx);
-        if let Some(waiting) = self.waking.get_mut(&computer) {
-            waiting.push(Box::new(move |this, cx| this.run_on(client, name, work, then, cx)));
-        }
+        self.waking.insert(computer.clone());
+        let key = name.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let awake = client.wake().await;
+            this.update(cx, |this, cx| {
+                this.woke(computer, awake.is_ok(), cx);
+                match awake {
+                    Ok(()) => this.run_on(client, name, work, then, cx),
+                    Err(error) => {
+                        then(this, unsent(error), cx);
+                        this.rebuild(cx);
+                    }
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert(format!("wake/{key}"), task);
     }
 
-    /// Asks for a sleeping computer to be woken. The bots' list says once it's back.
-    fn wake(&mut self, computer: &str, cx: &mut Context<Self>) {
-        if self.waking.contains_key(computer) {
+    /// Wakes the computer of a page the user opened that was never read here: there's nothing to
+    /// show of it otherwise. The bots' list says once it's back, and it's read then.
+    fn wake_to_read(&mut self, computer: String, cx: &mut Context<Self>) {
+        let client = self.owner_client();
+        if !client.asleep() {
             return;
         }
-        self.waking.insert(computer.to_owned(), Vec::new());
-        let (client, key) = (self.client.clone(), computer.to_owned());
+        self.waking.insert(computer.clone());
+        let key = format!("wake/{computer}");
         let task = cx.spawn(async move |this, cx| {
-            let asked = key.clone();
-            let accepted = cx.background_executor().spawn(async move { client.connect_computer(&asked) }).await;
-            if accepted.is_ok() {
-                cx.background_executor().timer(WAKES_WITHIN).await;
-            }
+            let awake = client.wake().await;
             this.update(cx, |this, cx| {
-                this.woke(&key, cx);
+                this.woke(computer, awake.is_ok(), cx);
                 this.rebuild(cx);
             })
             .ok();
         });
-        self.tasks.insert(format!("wake/{computer}"), task);
+        self.tasks.insert(key, task);
     }
 
-    /// It's back, or it didn't wake: what waited for it goes.
-    fn woke(&mut self, computer: &str, cx: &mut Context<Self>) {
-        self.tasks.remove(&format!("wake/{computer}"));
-        for send in self.waking.remove(computer).unwrap_or_default() {
-            send(self, cx);
+    /// Its wake ended. One that's up is said to be waking until the bots' list says it's back.
+    fn woke(&mut self, computer: String, up: bool, cx: &mut Context<Self>) {
+        if !up {
+            self.waking.remove(&computer);
+            return;
         }
+        let key = format!("back/{computer}");
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BACK_WITHIN).await;
+            this.update(cx, |this, cx| {
+                if this.waking.remove(&computer) {
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert(key, task);
     }
 
-    /// The bots' list changed: sends what waited for a computer that's back.
-    pub(super) fn send_to_woken(&mut self, cx: &mut Context<Self>) {
-        let back = |computer: &&String| self.bots().is_some_and(|said| said.elsewhere.iter().any(|bot| &&bot.computer_key == computer && !bot.away && !bot.updating));
-        let woken: Vec<String> = self.waking.keys().filter(back).cloned().collect();
-        for computer in woken {
-            self.woke(&computer, cx);
-        }
+    /// The bots' list changed: those it says are back aren't waking any more.
+    pub(super) fn forget_woken(&mut self) {
+        let Reading::Ready(said) = &self.said else { return };
+        let elsewhere = &said.elsewhere;
+        self.waking.retain(|computer| !elsewhere.iter().any(|bot| &bot.computer_key == computer && !bot.away && !bot.updating));
     }
 
     // MARK: Reading
@@ -399,10 +434,11 @@ impl BotsView {
             self.overview.retrying = false;
             if self.reach() == Reach::Asleep
                 && self.snapshot().is_none()
-                && !std::mem::replace(&mut self.overview.woken, true)
+                && std::mem::take(&mut self.overview.opened)
                 && let Some(computer) = self.owner().map(|owner| owner.computer_key.clone())
             {
-                self.wake(&computer, cx);
+                self.overview.woken = true;
+                self.wake_to_read(computer, cx);
             }
             return;
         }

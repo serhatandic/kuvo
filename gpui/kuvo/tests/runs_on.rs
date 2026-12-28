@@ -108,24 +108,24 @@ fn an_away_computer_says_when_it_was_seen_and_cant_be_picked(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_computer_asleep_on_standby_is_picked_and_what_it_offers_is_read_once_its_box_wakes_it(cx: &mut TestAppContext) {
+fn a_computer_asleep_on_standby_is_picked_without_waking_it_and_wakes_for_what_starts_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     stand_in.set_startable("key_devbox", json!([]));
-    // A rented computer asleep on standby: listed, not away, and not reached by this window yet.
+    // A rented computer asleep on standby: listed, not away, and nothing on it answers.
     stand_in.peer_asleep("key_devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
-    assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"), "it's picked though this window doesn't reach it yet");
-    // Its box woke it for the projects it was asked for there: what it offers is read there now.
-    assert!(!stand_in.seen_at("GET", "kuvo/projects/startable").is_empty(), "this computer's box was asked, and woke it");
-    assert!(!devbox.seen_at("GET", "kuvo/models/offered").is_empty(), "its models are read on devbox once it's awake");
+    assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"), "it's picked though it sleeps");
+    assert!(!stand_in.seen_at("GET", "kuvo/projects/startable").is_empty(), "this computer's box says its projects");
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 0, "picking it is looking");
     assert!(shown(cx, "model-chip"));
 
     let here_before = stand_in.seen_at("POST", "kuvo/sessions").len();
     write(&workspace, cx, "Look at the deploy logs");
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 1);
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions").len(), 1, "started on devbox's box");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions").len(), here_before, "nothing started on this computer");
 }

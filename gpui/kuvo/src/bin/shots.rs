@@ -534,6 +534,7 @@ fn model_picker_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
         updating: false,
         back_at: None,
         standby: false,
+        missing: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
     model_picker(workspace, window, cx);
@@ -1269,6 +1270,17 @@ const SCREENS: &[Screen] = &[
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
+    // A rented computer that sleeps, while what was asked of it wakes it, once it didn’t wake, and once
+    // it’s up (`asleep_asks`).
+    Screen { slug: "asleep-move-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -3732,9 +3744,31 @@ fn devbox_away(stand_in: &StandIn, asleep: bool) {
         );
         sandbox.key = Some("key_devbox".into());
         stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    } else {
+        stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
     }
-    stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
     stand_in.bot_computer_away("bot_mira", Some(NOW - 3. * 3_600_000.));
+}
+/// How devbox's wakes end in a picture: on its way for good, or refused.
+fn devbox_wakes(stand_in: &StandIn, state: &str) {
+    if state.starts_with("unwoken") {
+        stand_in.refuse_wakes(Some("Couldn’t wake devbox."));
+    } else {
+        stand_in.hold_wakes();
+    }
+}
+/// What's asked of a rented computer that sleeps, by a screen's name (`asleep-move-waking`).
+fn asleep_asks(workspace: &mut Workspace, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    match slug.split('-').nth(1) {
+        Some("move") => {
+            pick(workspace, Area::Bots, "elsewhere:bot_mira", window, cx);
+            let (client, target) = (workspace.client().clone(), MoveTarget::new(MoveKind::Bot, "bot_mira"));
+            let place = client.move_places_from(&target, "key_devbox").expect("move places").places.remove(0);
+            workspace.moves().update(cx, |view, cx| view.pick_asleep(client.peer("key_devbox").expect("devbox"), target, place, window, cx));
+        }
+        Some("remove") => workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx),
+        _ => workspace.trigger_session_action("ses_invoices", "delete", kuvo::session_menu::PopoverAnchor::Row("session-project:ses_invoices".into()), window, cx),
+    }
 }
 fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
     let owner = mira_on_devbox(stand_in);
@@ -3756,7 +3790,10 @@ fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
         }
         "failed" => owner.bots_readable(false),
         "away-none" => devbox_away(stand_in, false),
-        "waking-none" | "unwoken-none" => devbox_away(stand_in, true),
+        "waking-none" | "unwoken-none" => {
+            devbox_away(stand_in, true);
+            devbox_wakes(stand_in, state);
+        }
         _ => {}
     }
 }
@@ -3767,6 +3804,7 @@ fn bot_on_devbox_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &st
     page.update(cx, |page, cx| page.show_tab(tab, cx));
     if matches!(state, "away" | "away-many" | "away-empty" | "asleep" | "waking" | "unwoken") {
         devbox_away(stand_in, !state.starts_with("away"));
+        devbox_wakes(stand_in, state);
         workspace.read_bots_at_once(cx);
         workspace.read_at_once(cx);
     }
@@ -4140,6 +4178,7 @@ fn r5065_conversation_of(workspace: &mut Workspace, session: &str, wake: Option<
         updating: false,
         back_at: None,
         standby: true,
+        missing: false,
     });
     conversation.wake = wake;
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
@@ -8347,6 +8386,14 @@ fn main() -> anyhow::Result<()> {
                 });
             },
             "settings-a-unreached" => stand_in.forget_peers(),
+            _ if screen.slug.starts_with("asleep-") => {
+                stand_in.share_setup_lists();
+                if screen.slug.starts_with("asleep-move-") {
+                    mira_on_devbox(&stand_in).set_move_scenario(MoveScenario::Ready);
+                }
+                devbox_away(&stand_in, true);
+                stand_in.hold_wakes();
+            },
             _ if screen.slug.starts_with("bot-move-") => {
                 stand_in.set_move_scenario(match screen.slug {
                     "bot-move-moving" | "bot-move-place-moving" | "bot-move-place-pinned-moving" => MoveScenario::Copying,
@@ -9616,6 +9663,26 @@ fn main() -> anyhow::Result<()> {
                     cx.run_until_parked();
                 }
             }
+            if screen.slug.starts_with("asleep-") {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_asks(workspace, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                match screen.slug.rsplit('-').next() {
+                    Some("failed") => stand_in.fail_wake("key_devbox", "Couldn’t wake devbox."),
+                    Some("woken") => stand_in.finish_wake("key_devbox"),
+                    _ => {}
+                }
+                cx.run_until_parked();
+                if screen.slug == "asleep-move-failed" {
+                    cx.update_window(any, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.toggle_notifications(cx)))?;
+                }
+                cx.advance_clock(std::time::Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             if screen.slug.starts_with("bot-on-devbox-") {
                 cx.update_window(any, |root, window, cx| {
                     root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_on_devbox_states(workspace, &stand_in, screen.slug, cx));
@@ -10380,7 +10447,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                         looked("blocked");
                         says("releaseCheckProblem", serde_json::json!("There isn’t room on this computer for the update."));
                     }
-                    "offline" => stand_in.peer_asleep("key_studio"),
+                    "offline" => stand_in.peer_box("key_studio").expect("studio-mini").set_down(true),
                     "asleep" => {
                         use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                         let sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z")

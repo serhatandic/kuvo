@@ -14,7 +14,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
+    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 use kuvo_box::accounts::Confirm;
 use kuvo_box::session_actions::Actions;
@@ -43,9 +44,28 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Who says what a row's menu offers: its own computer, or this one's box for one that sleeps
+/// (`from`: that computer), which isn't woken for a menu.
+pub(crate) struct Offers {
+    pub client: BoxClient,
+    pub from: Option<String>,
+}
+
 /// What `of`, a session or a group chat, offers now.
-pub(crate) fn read_actions(client: &BoxClient, of: &str) -> kuvo_box::Result<Actions> {
-    group_chats::reference(of).map_or_else(|| client.session_actions(of), |chat| client.group_chat_actions(&chat))
+pub(crate) fn read_actions(offers: &Offers, of: &str) -> kuvo_box::Result<Actions> {
+    let client = &offers.client;
+    match (group_chats::reference(of), &offers.from) {
+        (Some(chat), _) => client.group_chat_actions(&chat),
+        // (Said from what's kept here: what deleting comes to is its own computer's to say, which
+        // may hold the only copy of its files. It's asked once Delete is picked.)
+        (None, Some(from)) => client.session_actions_from(of, from).map(|mut actions| {
+            for action in actions.actions.iter_mut().filter(|action| action.id == "delete") {
+                action.confirm = None;
+            }
+            actions
+        }),
+        (None, None) => client.session_actions(of),
+    }
 }
 
 fn rename(client: &BoxClient, of: &str, name: &str) -> kuvo_box::Result<()> {
@@ -150,6 +170,8 @@ pub struct SessionMenu {
     pub(crate) title_crowded: bool,
     pub active_popover: Option<ActivePopover>,
     pub action_error: Option<ActionError>,
+    /// What each row says while its computer is woken for what was picked in its menu.
+    pub(crate) waking: HashMap<String, String>,
     /// A newer shortcut supersedes the lookup, never an action already sent.
     pub(crate) shortcut_read: Option<Task<()>>,
     pub action_tasks: Vec<Task<()>>,
@@ -318,7 +340,7 @@ pub fn build_menu_items(
             items.push(MenuItem::Separator);
             lined = true;
         }
-        let asks = action.confirm.is_some() || action.id == "rename";
+        let asks = action.confirm.is_some() || matches!(action.id.as_str(), "rename" | "delete");
         let label = if asks {
             format!("{}…", action.label)
         } else {
@@ -434,7 +456,7 @@ pub(crate) fn menu_from_actions(
 /// Loads the computer's actions in place while the menu is open.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_actions_menu(
-    client: BoxClient,
+    offers: Offers,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
@@ -455,7 +477,7 @@ pub(crate) fn open_actions_menu(
             let session = session_id.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { read_actions(&client, &session) })
+                .spawn(async move { read_actions(&offers, &session) })
                 .await;
             if let Ok(actions) = &result {
                 let actions = actions.clone();
@@ -717,7 +739,7 @@ impl Render for RenamePopover {
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     )
                     .child(
-                        Button::new("rename-go", "Rename")
+                        Button::new("rename-go", crate::waking::words(&self.client).filter(|_| self.submitting).unwrap_or_else(|| "Rename".into()))
                             .primary()
                             .size(ButtonSize::Small)
                             .loading(self.submitting)
@@ -727,10 +749,22 @@ impl Render for RenamePopover {
     }
 }
 
+/// What Delete asks, in the words of the session's own computer.
+enum Question {
+    /// On its way: that computer is asked, woken for it where it sleeps. Nothing can be deleted
+    /// yet, and closing it drops the question.
+    Asked,
+    Said(Confirm),
+    /// It couldn't be asked (the popover's error says why): Try Again asks again.
+    Unsaid,
+}
+
 /// Small popover under a row (or the title bar's "•••") confirming deletion in the box's words.
 pub struct ConfirmDeletePopover {
     session: String,
-    confirm: Confirm,
+    /// The session's title, for the question while it's on its way.
+    name: String,
+    question: Question,
     client: BoxClient,
     live: bool,
     focus: FocusHandle,
@@ -751,16 +785,19 @@ impl Focusable for ConfirmDeletePopover {
 impl ConfirmDeletePopover {
     pub fn new(
         target: PopoverTarget,
-        confirm: Confirm,
+        name: String,
+        confirm: Option<Confirm>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         let popover_focus = focus.clone();
         window.defer(cx, move |window, cx| window.focus(&popover_focus, cx));
-        Self {
+        let asks = confirm.is_none();
+        let mut popover = Self {
             session: target.session,
-            confirm,
+            name,
+            question: confirm.map_or(Question::Asked, Question::Said),
             client: target.client,
             live: target.live,
             focus,
@@ -770,11 +807,46 @@ impl ConfirmDeletePopover {
             return_to: target.return_to,
             workspace: target.workspace,
             _task: None,
+        };
+        if asks {
+            popover.ask(cx);
         }
+        popover
     }
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Asks the session's own computer what deleting it comes to.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        self.question = Question::Asked;
+        self.error = None;
+        let (client, session) = (self.client.clone(), self.session.clone());
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let up = client.wake().await;
+            let said = match up {
+                Ok(()) => cx.background_executor().spawn(async move { read_actions(&Offers { client, from: None }, &session) }).await,
+                Err(error) => Err(error),
+            };
+            this.update(cx, |this, cx| {
+                let confirm = said.map_err(|error| error.to_string()).and_then(|said| match said.held {
+                    Some(held) => Err(held),
+                    None => said.actions.into_iter().find(|action| action.id == "delete").and_then(|action| action.confirm)
+                        .ok_or_else(|| kuvo_box::Error::BadAnswer("Kuvo didn’t say what deleting comes to.".into()).to_string()),
+                });
+                match confirm {
+                    Ok(confirm) => this.question = Question::Said(confirm),
+                    Err(why) => {
+                        this.question = Question::Unsaid;
+                        this.error = Some(why);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn cancel(&mut self, restore_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -802,7 +874,11 @@ impl ConfirmDeletePopover {
         }
         let session = self.session.clone();
         let client = self.client.clone();
-        let named = self.confirm.named.clone();
+        let named = match &self.question {
+            Question::Said(confirm) => confirm.named.clone(),
+            Question::Asked => return,
+            Question::Unsaid => return self.ask(cx),
+        };
         let return_to = self.return_to.clone();
         if !self.live {
             match delete(&client, &session, named.as_deref()) {
@@ -858,6 +934,14 @@ impl Render for ConfirmDeletePopover {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let c = &theme.colors;
+        let (title, message, label) = match &self.question {
+            Question::Said(confirm) => (confirm.title.clone(), confirm.message.clone(), confirm.label.clone()),
+            Question::Asked => (format!("Delete “{}”?", self.name), String::new(), "Delete".into()),
+            Question::Unsaid => (format!("Delete “{}”?", self.name), String::new(), "Try Again".into()),
+        };
+        let asked = matches!(self.question, Question::Asked);
+        let unsaid = matches!(self.question, Question::Unsaid);
+        let busy = self.deleting || asked;
         div()
             .id("confirm-delete-popover")
             .debug_selector(|| "confirm-delete-popover".into())
@@ -882,9 +966,9 @@ impl Render for ConfirmDeletePopover {
                     .text_ui(TypeSize::Small)
                     .medium()
                     .text_color(c.text)
-                    .child(self.confirm.title.clone()),
+                    .child(title),
             )
-            .children((!self.confirm.message.is_empty()).then(|| {
+            .children((!message.is_empty()).then(|| {
                 div()
                     .debug_selector(|| "delete-confirm-message".into())
                     .flex()
@@ -892,7 +976,7 @@ impl Render for ConfirmDeletePopover {
                     .gap(space::S2)
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned())))
+                    .children(message.split("\n\n").map(|part| div().child(part.to_owned())))
             }))
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("delete-error", kuvo_ui::Tone::Error, error.clone())))
             .child(
@@ -908,10 +992,10 @@ impl Render for ConfirmDeletePopover {
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(true, window, cx))),
                     )
                     .child(
-                        Button::new("delete-go", self.confirm.label.clone())
-                            .destructive()
+                        Button::new("delete-go", crate::waking::words(&self.client).filter(|_| busy).unwrap_or(label))
+                            .when(!unsaid, |button| button.destructive())
                             .size(ButtonSize::Small)
-                            .loading(self.deleting)
+                            .loading(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
                     ),
             )

@@ -109,6 +109,12 @@ impl BoxClient {
         self.get(&route(session, "actions"))
     }
 
+    /// The same for a session on the computer `from`, which sleeps: said by this box from the row
+    /// it keeps, so that computer isn't woken for a menu ([`crate::boxes::WAITS_FOR_WORK`]).
+    pub fn session_actions_from(&self, session: &str, from: &str) -> Result<Actions> {
+        self.get(&format!("{}?from={}", route(session, "actions"), crate::paths::query_value(from)))
+    }
+
     /// Pins it to the top of the lists, or takes it off: the session as it is now.
     pub fn pin_session(&self, session: &str, pinned: bool) -> Result<Value> {
         self.change(session, "pin", json!({ "pinned": pinned }))

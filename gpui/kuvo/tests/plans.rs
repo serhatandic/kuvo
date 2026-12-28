@@ -821,6 +821,7 @@ fn resubscribe_over_a_conversation_brings_back_its_sandbox(cx: &mut TestAppConte
             updating: false,
             back_at: None,
             standby: false,
+            missing: false,
         });
         view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
     });
@@ -882,7 +883,7 @@ fn a_conversation_on_a_sandbox_says_it_wakes_then_shows_it_live(cx: &mut TestApp
     let live = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
     let waking = |state: &str, message: &str, retry: Option<&str>| {
         let mut conversation = live.clone();
-        conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true });
+        conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true, missing: false });
         conversation.wake = Some(RentalWake { state: state.into(), message: message.into(), retry: retry.map(str::to_owned) });
         ConversationUpdate::Conversation(conversation)
     };
@@ -922,7 +923,7 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     let live = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
     let waking = |state: &str, message: &str, retry: Option<&str>| {
         let mut conversation = live.clone();
-        conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true });
+        conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true, missing: false });
         conversation.wake = Some(RentalWake { state: state.into(), message: message.into(), retry: retry.map(str::to_owned) });
         ConversationUpdate::Conversation(conversation)
     };

@@ -34,6 +34,8 @@ struct StandInBox {
     /// Whether its `kuvo/info` fails now (a slow or busy box), while its line goes on.
     info_fails: std::sync::atomic::AtomicBool,
     blocked_read: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// The next wake asked of it: says it was asked, then answers what the test sends.
+    wake: Mutex<Option<(Sender<()>, Receiver<(u16, Value)>)>>,
 }
 
 struct Lines(Receiver<String>, Vec<u8>);
@@ -78,7 +80,15 @@ impl Transport for StandInBox {
                 }
                 None => json(404, json!({})),
             },
-            ("POST", route) if route.starts_with("kuvo/computers/") && route.ends_with("/connect") => json(202, json!({})),
+            ("POST", route) if route.starts_with("kuvo/computers/") && route.ends_with("/connect") => match self.wake.lock().unwrap().take() {
+                Some((asked, answer)) => {
+                    asked.send(()).unwrap();
+                    let (status, value) = answer.recv().unwrap();
+                    json(status, value)
+                }
+                None => json(202, json!({})),
+            },
+            ("POST", "work") => json(200, json!({ "name": self.name })),
             ("GET", "whoami") => json(200, json!({ "name": self.name })),
             ("GET", "blocked-read") => {
                 let blocked = self.blocked_read.lock().unwrap().take();
@@ -215,44 +225,112 @@ fn whoami(boxes: &Boxes, name: &str) -> kuvo_box::Result<Value> {
     boxes.client(&named(boxes, name)).expect("a client").get("whoami")
 }
 
-#[test]
-fn explicit_rental_open_intent_reaches_the_nearest_box_only_while_sleeping() {
-    let setup = Setup::new();
-    let mut list = setup.list();
+/// The setup's devbox as a rented computer, and `boxes` on it. `asleep`: how its row says it.
+fn rented(setup: &Setup) -> (Boxes, String, impl Fn(bool)) {
     let key = setup.devbox.1.key_text();
+    *setup.macbook.features.lock().unwrap() = Some(gate::REQUIRED.iter().copied().chain(["update.fleet", "sandbox.work"]).map(str::to_owned).collect());
+    let mut list = setup.list();
     list["computers"][2]["sandbox"] = json!({"id":"sbx_fixture","state":"ready","plan":"starter"});
     *setup.macbook.computers.lock().unwrap() = list.clone();
     let boxes = setup.boxes();
     boxes.read_list().unwrap();
     boxes.settle();
+    let (macbook, on) = (setup.macbook.clone(), boxes.clone());
+    let asleep = move |asleep: bool| {
+        list["computers"][2]["reach"] = json!(if asleep { "away" } else { "connected" });
+        *macbook.computers.lock().unwrap() = list.clone();
+        on.read_list().unwrap();
+    };
+    (boxes, key, asleep)
+}
+
+impl Setup {
+    /// Every wake asked of the nearest box for the computer `key`.
+    fn wakes(&self, key: &str) -> Vec<Request> {
+        let route = format!("kuvo/computers/{key}/connect");
+        self.macbook.seen.lock().unwrap().iter().filter(|request| request.route() == route).cloned().collect()
+    }
+
+    fn worked(&self) -> usize {
+        self.devbox.0.seen.lock().unwrap().iter().filter(|request| request.route() == "work").count()
+    }
+
+    /// Holds the next wake: told once it's asked, it's answered with what's sent.
+    fn hold_wake(&self) -> (Receiver<()>, Sender<(u16, Value)>) {
+        let ((asked, was_asked), (answer, answered)) = (channel(), channel());
+        *self.macbook.wake.lock().unwrap() = Some((asked, answered));
+        (was_asked, answer)
+    }
+}
+
+const SOON: Duration = Duration::from_secs(20);
+
+#[test]
+fn looking_at_a_sleeping_rented_computer_never_wakes_it() {
+    let setup = Setup::new();
+    let (boxes, key, asleep) = rented(&setup);
     let peer = boxes.client(&key).unwrap();
     let owner = boxes.nearest().unwrap().peer_for_owner(&key, "devbox");
     assert!(Arc::ptr_eq(&peer.transport(), &owner.transport()), "owner view shares the stable transport");
-    let intents = || setup.macbook.seen.lock().unwrap().iter().filter(|request| request.route() == format!("kuvo/computers/{key}/connect")).cloned().collect::<Vec<_>>();
-    peer.transport().open_intent();
-    assert!(intents().is_empty(), "an awake rental opens without an extra request");
-    setup.devbox.1.stop();
-    list["computers"][2]["reach"] = json!("away");
-    *setup.macbook.computers.lock().unwrap() = list.clone();
-    boxes.read_list().unwrap();
-    assert!(intents().is_empty());
-    // The nearest box can observe sleep before the app’s cached direct reach changes.
-    assert!(Arc::ptr_eq(&peer.transport(), &boxes.client(&key).unwrap().transport()));
-    owner.transport().open_intent();
-    let asked = intents();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].method, "POST");
-    assert_eq!(asked[0].body, Some(json!({})));
+    assert!(!owner.asleep());
+    peer.post::<Value>("work", json!({})).unwrap();
+    assert!(setup.wakes(&key).is_empty(), "one that's awake is just asked");
+
+    asleep(true);
+    assert!(owner.asleep() && !owner.waking());
+    let _ = owner.get::<Value>("whoami");
     let _ = boxes.check(&key);
-    assert_eq!(intents().len(), 1, "a passive reach probe does not request wake");
-    // Even with no bound route, the same already-open view can forward another explicit intent.
-    list["computers"][2].as_object_mut().unwrap().remove("address");
-    *setup.macbook.computers.lock().unwrap() = list;
+    boxes.settle();
     boxes.read_list().unwrap();
-    assert!(Arc::ptr_eq(&owner.transport(), &boxes.client(&key).unwrap().transport()));
-    assert_eq!(intents().len(), 1, "route changes alone never wake");
-    owner.transport().open_intent();
-    assert_eq!(intents().len(), 2);
+    assert!(setup.wakes(&key).is_empty(), "a read, a check, a reconnect and the list wake nothing");
+}
+
+#[test]
+fn everything_asked_of_a_sleeping_computer_waits_on_one_wake_and_goes_once() {
+    let setup = Setup::new();
+    let (boxes, key, asleep) = rented(&setup);
+    let owner = boxes.nearest().unwrap().peer_for_owner(&key, "devbox");
+    asleep(true);
+    let (asked, answer) = setup.hold_wake();
+    let ask = || {
+        let owner = owner.clone();
+        std::thread::spawn(move || owner.post::<Value>("work", json!({})))
+    };
+    let first = ask();
+    asked.recv_timeout(SOON).expect("its wake is asked");
+    assert!(owner.waking());
+    let second = ask();
+    assert_eq!(setup.worked(), 0, "nothing goes before it's up");
+    answer.send((202, json!({}))).unwrap();
+    assert_eq!(first.join().unwrap().unwrap()["name"], "devbox");
+    assert_eq!(second.join().unwrap().unwrap()["name"], "devbox");
+    assert_eq!(setup.worked(), 2, "each once");
+    let wakes = setup.wakes(&key);
+    assert_eq!(wakes.len(), 1);
+    assert_eq!((wakes[0].method.as_str(), wakes[0].path.ends_with("/connect?wait=work"), wakes[0].body.clone()), ("POST", true, Some(json!({}))));
+    asleep(false);
+    assert!(!owner.asleep() && !owner.waking());
+}
+
+#[test]
+fn a_wake_that_failed_sends_nothing_and_only_asking_again_wakes_again() {
+    let setup = Setup::new();
+    let (boxes, key, asleep) = rented(&setup);
+    let owner = boxes.nearest().unwrap().peer_for_owner(&key, "devbox");
+    asleep(true);
+    let (_asked, answer) = setup.hold_wake();
+    answer.send((503, json!({"reason":"wakeFailed","message":"Couldn’t wake devbox."}))).unwrap();
+    let error = owner.post::<Value>("work", json!({})).unwrap_err();
+    assert!(kuvo_box::boxes::wake_failed(&error));
+    assert_eq!(error.to_string(), "Couldn’t wake devbox.");
+    assert_eq!(setup.worked(), 0);
+    boxes.settle();
+    boxes.read_list().unwrap();
+    let _ = owner.get::<Value>("whoami");
+    assert_eq!(setup.wakes(&key).len(), 1, "never again by itself");
+
+    owner.post::<Value>("work", json!({})).unwrap();
+    assert_eq!((setup.wakes(&key).len(), setup.worked()), (2, 1));
 }
 
 #[test]

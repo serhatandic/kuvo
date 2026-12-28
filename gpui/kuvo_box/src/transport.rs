@@ -168,9 +168,22 @@ pub fn is_sockets_not_here(error: &Error) -> bool {
 
 /// How a client reaches one box.
 pub trait Transport: Send + Sync {
-    /// A user is opening live content, not polling the fleet's cached lists. A collection's
-    /// sleeping rental forwards this intent to the nearest computer; other transports do nothing.
-    fn open_intent(&self) {}
+    /// Whether it's a rented computer that sleeps: what's done there wakes it, looking doesn't.
+    fn asleep(&self) -> bool {
+        false
+    }
+
+    /// Whether it's being woken for something asked of it here.
+    fn waking(&self) -> bool {
+        false
+    }
+
+    /// Wakes it if it sleeps (none: nothing to wait for), for something the user opens that isn't
+    /// kept here, or to show the wait before what's done there goes. What's done there wakes it
+    /// by itself, and joins the same wake.
+    fn wake(&self) -> Option<crate::boxes::Wake> {
+        None
+    }
 
     /// Sends `request` and reads its whole answer.
     fn send(&self, request: &Request) -> Result<Response>;

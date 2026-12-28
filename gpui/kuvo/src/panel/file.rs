@@ -37,6 +37,9 @@ pub struct FileView {
     refresh: Option<Task<()>>,
     open_error: Option<String>,
     /// The folder's files, shared with its other file tabs.
+    /// The user asked for it (opened it, or pressed Try Again) and it hasn't been read since: its
+    /// computer is woken for it where it sleeps. Read again by itself, it never is.
+    asked: bool,
     tree: Entity<FilesView>,
     tree_shown: bool,
     /// The editor a file opens in (Your settings › General), where it's on this Mac.
@@ -61,7 +64,7 @@ impl FileView {
         let selection = SelectionState::new();
         selection.set_rows([ROW]);
         FileView {
-            client, live, path, place: None, on_screen: false, preview: None, kind, refresh: None, open_error: None, tree, tree_shown: true, editor,
+            client, live, path, place: None, on_screen: false, preview: None, kind, refresh: None, open_error: None, asked: true, tree, tree_shown: true, editor,
             focus: cx.focus_handle(), selection, text_focus: cx.focus_handle(), scroll: gpui::ScrollHandle::new(), _yours: yours,
         }
     }
@@ -162,7 +165,13 @@ impl FileView {
         self.refresh = None;
         let (client, path, kind) = (self.client.clone(), self.path.clone(), self.kind.clone());
         let source = self.source(cx);
+        let asked = std::mem::take(&mut self.asked);
         if !self.live {
+            if asked && let Err(error) = client.up() {
+                self.preview = Some(Arc::new(Preview::failed(error.to_string())));
+                cx.notify();
+                return;
+            }
             if let Some(preview) = file_preview::read(&client, &path, &kind, source, self.preview.as_deref()) {
                 self.preview = Some(Arc::new(preview));
                 cx.notify();
@@ -171,6 +180,14 @@ impl FileView {
         }
         let mut before = self.preview.clone();
         self.refresh = Some(cx.spawn(async move |this, cx| {
+            // (One that didn't wake waits for Try Again, or for it to be back.)
+            if asked && let Err(error) = client.wake().await {
+                this.update(cx, |this, cx| {
+                    this.preview = Some(Arc::new(Preview::failed(error.to_string())));
+                    cx.notify();
+                }).ok();
+                return;
+            }
             loop {
                 let Ok(source) = this.update(cx, |this, cx| this.source(cx)) else { break };
                 let (client, path, kind, old) = (client.clone(), path.clone(), kind.clone(), before.clone());
@@ -186,6 +203,17 @@ impl FileView {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
             }
         }));
+    }
+
+    /// Try Again.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.asked = true;
+        // (What it's waiting for is said meanwhile.)
+        if self.client.asleep() {
+            self.preview = None;
+            cx.notify();
+        }
+        self.reload(cx);
     }
 
     fn source(&self, cx: &App) -> bool {
@@ -255,6 +283,7 @@ impl FileView {
                 Some(Drawing::Picture(read)) => read.clone(),
                 _ => Read::Reading,
             },
+            wakes: Some(self.client.clone()),
             loader: Some(std::sync::Arc::new(move || crate::pictures::read(&client, &kuvo_box::pictures::Source::File(uri.clone())))),
         };
         crate::image_viewer::open(crate::image_viewer::OpenRequest { items: vec![item], active: 0, return_focus: Some(self.focus.clone()), on_change: None }, window, cx);
@@ -342,10 +371,10 @@ impl FileView {
     fn content(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(preview) = self.preview.as_ref() else {
-            return kuvo_ui::small::LoadingLabel::new("file-loading", "Reading…").fill().into_any_element();
+            return kuvo_ui::small::LoadingLabel::new("file-loading", crate::waking::words(&self.client).unwrap_or_else(|| "Reading…".into())).fill().into_any_element();
         };
         if let Load::Failed(why) = &preview.read {
-            return kuvo_ui::CouldntLoad::new("file-failed", "Couldn’t Read This File").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.reload(cx))).quiet().into_any_element();
+            return kuvo_ui::CouldntLoad::new("file-failed", "Couldn’t Read This File").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet().into_any_element();
         }
         let source = self.source(cx);
         let capped = if source { preview.source_capped } else { preview.rendered_capped };
@@ -393,7 +422,7 @@ impl FileView {
                 };
                 kuvo_ui::CouldntLoad::new("file-picture-failed", "Couldn’t Show This Image")
                     .then(why.to_owned())
-                    .when(again, |piece| piece.on_retry(cx.listener(|this, _, _, cx| this.reload(cx))))
+                    .when(again, |piece| piece.on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))))
                     .when_some(self.finder(), |piece, finder| piece.action(finder))
                     .quiet()
                     .into_any_element()

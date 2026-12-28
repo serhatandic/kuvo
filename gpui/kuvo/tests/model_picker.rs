@@ -665,6 +665,7 @@ fn a_picker_open_as_its_conversations_computer_goes_away_says_so_and_lists_again
         updating: false,
         back_at: None,
         standby: false,
+        missing: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away), cx));
     cx.run_until_parked();
@@ -758,7 +759,7 @@ fn an_open_picker_keeps_the_second_account_when_its_computer_finishes_listing_mo
     let mut away = found.clone();
     away.away = Some(kuvo_box::messages::Away {
         computer: kuvo_box::messages::AwayComputer { id: "key_devbox".into(), name: "Mini".into() },
-        last_seen: None, updating: false, back_at: None, standby: false,
+        last_seen: None, updating: false, back_at: None, standby: false, missing: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away), cx));
     cx.run_until_parked();
@@ -918,6 +919,7 @@ fn controls_survive_restart(cx: &mut TestAppContext, bot: bool) {
         updating: true,
         back_at: None,
         standby: false,
+        missing: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away.clone()), cx));
     cx.run_until_parked();

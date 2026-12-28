@@ -506,17 +506,17 @@ fn delete_never_deletes_without_confirm_popover(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // When the box gives confirm: None, ⇧⌘⌫ refuses to delete, opens no confirm popover with client wording,
-    // and surfaces the box error instead.
+    // A box that says no confirm is asked once more what deleting comes to; still none, that's said,
+    // and nothing in the popover deletes.
     cx.simulate_keystrokes("secondary-shift-backspace");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("DELETE", "kuvo/sessions/ses_recipes").is_empty());
-    assert!(bounds(cx, "confirm-delete-popover").is_none());
-    assert!(workspace.read_with(cx, |w, _| w.session_menu().active_popover.is_none()));
-    assert!(bounds(cx, "session-action-error").is_some());
+    assert!(bounds(cx, "delete-error").is_some() && bounds(cx, "delete-confirm-message").is_none());
+    click(cx, "delete-go");
+    assert!(stand_in.seen_at("DELETE", "kuvo/sessions/ses_recipes").is_empty(), "Try Again only asks again");
+    assert!(bounds(cx, "delete-error").is_some());
     assert!(bounds(cx, "session-chat-ses_recipes").is_some());
-    click(cx, "dismiss-session-error");
-    assert!(bounds(cx, "session-action-error").is_none());
+    click(cx, "delete-cancel");
+    assert!(bounds(cx, "confirm-delete-popover").is_none());
 
     // Direct run_delete_action(_, None, ...) likewise shows the error and never deletes.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -524,9 +524,7 @@ fn delete_never_deletes_without_confirm_popover(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(stand_in.seen_at("DELETE", "kuvo/sessions/ses_recipes").is_empty());
-    assert!(bounds(cx, "confirm-delete-popover").is_none());
-    assert!(workspace.read_with(cx, |w, _| w.session_menu().active_popover.is_none()));
-    assert!(bounds(cx, "session-action-error").is_some());
+    assert!(bounds(cx, "delete-error").is_some());
 }
 
 #[gpui::test]

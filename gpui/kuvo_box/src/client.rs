@@ -442,8 +442,36 @@ impl BoxClient {
         self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).features.iter().any(|feature| feature == name)
     }
 
+    /// Whether it's a rented computer that sleeps ([`Transport::asleep`]).
+    pub fn asleep(&self) -> bool {
+        self.transport.asleep()
+    }
+
+    /// Whether it's being woken for something asked of it here.
+    pub fn waking(&self) -> bool {
+        self.transport.waking()
+    }
+
+    /// Wakes it if it sleeps, for something the user asked ([`Transport::wake`]): done once it's
+    /// up, or it never slept; what failed otherwise ([`crate::boxes::wake_failed`]).
+    pub async fn wake(&self) -> Result<()> {
+        match self.transport.wake() {
+            Some(wake) => wake.ready().await,
+            None => Ok(()),
+        }
+    }
+
+    /// The same, waited for on this thread: before something done there that reads first.
+    pub fn up(&self) -> Result<()> {
+        self.transport.wake().map_or(Ok(()), |wake| wake.wait())
+    }
+
     /// Sends `request` (what it is read first) and reads its whole answer, whatever its status.
     pub fn send(&self, request: &Request) -> Result<Response> {
+        // Before anything of it goes, or is read for it: what didn't wake was never sent.
+        if crate::boxes::works(request) {
+            self.up()?;
+        }
         self.check_gate(request);
         self.transport.send(&said(request))
     }
@@ -549,7 +577,6 @@ impl BoxClient {
 
     /// The conversation's latest page, through this box.
     pub fn conversation_page(&self, session: &str, location: &Location, place: Where, limit: usize) -> Result<Page> {
-        self.transport.open_intent();
         self.get(&self.page_route(location.message_route(session, messages::newest_route(place, session, limit))))
     }
 
@@ -566,7 +593,6 @@ impl BoxClient {
     }
 
     pub(crate) fn open_after_turn(&self, session: &str, limit: usize, computer: Option<&str>, had: Option<&kuvo_wire::page::Page>, words: &kuvo_wire::page::Words) -> Result<messages::Opened> {
-        self.transport.open_intent();
         let mut route = self.page_route(messages::open_route(session, limit, had));
         if let Some(names) = words.hint() {
             route.push_str("&heard=");
@@ -591,7 +617,6 @@ impl BoxClient {
 
     /// The conversation's newest `limit` messages, oldest first.
     pub fn messages(&self, session: &str, place: Where, limit: usize) -> Result<Vec<Message>> {
-        self.transport.open_intent();
         let page: Page = self.get(&messages::newest_route(place, session, limit))?;
         let mut messages = page.data;
         messages.reverse();
@@ -646,6 +671,8 @@ impl BoxClient {
             && !(matches!(draft.route.get(), Some(DraftRoute::Draft | DraftRoute::Decision)) && draft.asked_box.get().is_some_and(|asked| *asked == self.describe())) {
             return Ok(uncertain_draft());
         }
+        // (Before anything of it is read there: what doesn't wake was sent nothing.)
+        self.up()?;
         let recovery = self.has_feature("typed.submission-recovery")?;
         let full = self.has_feature("typed.draft")?;
         if draft.route.get().is_none() {
@@ -720,6 +747,7 @@ impl BoxClient {
         let request = Request::post(route, body);
         let response = match self.send(&request) {
             Ok(response) => response,
+            Err(error) if crate::boxes::wake_failed(&error) => return Err(error),
             Err(_) => return Ok(uncertain_draft()),
         };
         if response.status == 202 {

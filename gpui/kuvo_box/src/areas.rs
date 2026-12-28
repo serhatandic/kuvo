@@ -1676,8 +1676,12 @@ impl BoxClient {
         self.value(&Request::post(format!("kuvo/computers/{}/{route}", segment(key)), if files > 0 { serde_json::json!({ "files": files }) } else { serde_json::json!({}) }))
     }
 
-    /// Reaches one of your computers that's away again, from the box asked.
+    /// Reaches one of your computers that's away again, from the box asked. One that sleeps is
+    /// woken: the one wake, with whatever else is asked of it meanwhile.
     pub fn connect_computer(&self, key: &str) -> Result<()> {
+        if let Some(there) = self.peer(key).filter(BoxClient::asleep) {
+            return there.up();
+        }
         self.done(&Request::post(format!("kuvo/computers/{}/connect", segment(key)), serde_json::json!({})))
     }
 

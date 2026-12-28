@@ -691,6 +691,8 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     sandbox.said = json!({"standby":{"words":"Standby · wakes automatically"},
         "botStatus":{"asleep":true, "words":"Asleep on Sandbox"}});
     stand_in.cloud(Cloud::signed_in(vec![sandbox.clone()], Licence::Included));
+    stand_in.add_peer("key_Sandbox", StandIn::machine(Replies::Never, "Sandbox"));
+    stand_in.hold_wakes();
     stand_in.move_bot("bot_release", "Sandbox");
     stand_in.bot_computer_away("bot_release", Some(NOW - 3. * 3_600_000.));
     let (workspace, cx) = open(cx, stand_in.clone());

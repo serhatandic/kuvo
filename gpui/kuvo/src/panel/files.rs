@@ -191,20 +191,35 @@ impl FilesView {
         let mut folders: Vec<String> = self.open.iter().cloned().collect();
         folders.sort();
         for folder in std::iter::once(place.directory).chain(folders) {
-            self.read(folder, cx);
+            self.read(folder, false, cx);
         }
         if self.found.is_some() { self.find(cx); }
     }
 
-    fn read(&mut self, folder: String, cx: &mut Context<Self>) {
+    /// `opened`: the user asked for it, so its computer is woken for it where it sleeps. By itself
+    /// the tree wakes nothing, and what showed stays.
+    fn read(&mut self, folder: String, opened: bool, cx: &mut Context<Self>) {
+        if !opened && self.client.asleep() && matches!(self.folders.get(&folder), Some(Read::Listed(_))) {
+            self.awaiting.remove(&folder);
+            return;
+        }
         // What showed stays while it's read again.
         self.folders.entry(folder.clone()).or_insert(Read::Loading);
         self.rebuild();
         let client = self.client.clone();
         let generation = self.generation;
         let asked = folder.clone();
-        run(self, self.live, cx, move || client.folder(&asked), move |this, read, cx| {
-            if this.generation != generation { return; }
+        run(self, self.live, cx, move || {
+            if opened {
+                client.up().map_err(Err)?;
+            }
+            client.folder(&asked)
+        }, move |this, read, cx| {
+            // (Its connection changed since: all of it is read again as it draws.)
+            if this.generation != generation {
+                cx.notify();
+                return;
+            }
             let read = match read {
                 Ok(listed) => Read::Listed(listed),
                 Err(Ok(unreadable)) => Read::Unreadable(unreadable),
@@ -250,7 +265,7 @@ impl FilesView {
         if !self.open.remove(folder) {
             self.open.insert(folder.to_owned());
             if !matches!(self.folders.get(folder), Some(Read::Listed(_))) {
-                self.read(folder.to_owned(), cx);
+                self.read(folder.to_owned(), true, cx);
             }
         }
         self.rebuild();
@@ -262,14 +277,16 @@ impl FilesView {
         if !self.shown { return; }
         let unread: Vec<String> = self.folders.iter().filter(|(_, read)| matches!(read, Read::Failed(_) | Read::Unreadable(_))).map(|(folder, _)| folder.clone()).collect();
         for folder in unread {
-            self.retry(&folder, cx);
+            self.folders.insert(folder.clone(), Read::Loading);
+            self.read(folder, false, cx);
         }
+        cx.notify();
     }
 
-    /// Reads a folder that couldn't be read again.
+    /// Try Again: reads a folder that couldn't be read again.
     pub fn retry(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.folders.insert(folder.to_owned(), Read::Loading);
-        self.read(folder.to_owned(), cx);
+        self.read(folder.to_owned(), true, cx);
         cx.notify();
     }
 
@@ -378,7 +395,7 @@ impl FilesView {
                 // (In the files' place, at the tree's own row height and indent.)
                 let place = |piece: AnyElement| column_row_of(ColumnRowHeight::Dense).w_full().pl(indent(*depth) + px(18.)).pr(space::S1).child(piece).into_any_element();
                 match read {
-                    Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), "Reading…").compact()).into_any_element(),
+                    Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), crate::waking::words(&self.client).unwrap_or_else(|| "Reading…".into())).compact()).into_any_element(),
                     Read::Listed(_) => place(kuvo_ui::Empty::new(SharedString::from(format!("note-{folder}")), "Empty").in_row().into_any_element()),
                     Read::Unreadable(Unreadable { reason, message }) => place(self.unreadable(folder, reason.clone().unwrap_or_else(|| message.clone()), cx)),
                     Read::Failed(why) => place(self.unreadable(folder, why.clone(), cx)),

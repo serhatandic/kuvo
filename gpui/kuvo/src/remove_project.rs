@@ -2,7 +2,8 @@
 //! in that computer's words (`GET kuvo/projects/remove`, asked of this app's box with the computer
 //! named: the project leaves Kuvo, its sessions are archived, its folder and files stay on disk),
 //! with its choice to move the folder to the Trash too; then that computer removes it
-//! (`DELETE kuvo/projects`). That computer away, the box refuses in words and nothing is kept to
+//! (`DELETE kuvo/projects`). One that sleeps is woken for it, and the button says so; closed
+//! meanwhile, what was confirmed goes on and shows again as it stands. That computer away, the box refuses in words and nothing is kept to
 //! do later: Try Again asks once more. The lists change as the boxes say; nothing is kept here but
 //! the open confirm.
 
@@ -11,6 +12,7 @@ use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     div,
 };
+use kuvo_box::BoxClient;
 use kuvo_box::session_actions::{ProjectOn, Removal};
 use kuvo_ui::{ActiveTheme, StyledType, TypeSize, small::Checkbox, theme::space};
 
@@ -33,6 +35,8 @@ pub struct Removing {
     checking: bool,
     delete_folder: bool,
     busy: bool,
+    /// What its button says while its computer is woken for what was asked.
+    waking: Option<String>,
     error: Option<String>,
     focus: FocusHandle,
 }
@@ -46,6 +50,15 @@ impl Removing {
     fn folder_to_delete(&self) -> Option<String> {
         let choice = self.words.as_ref()?.delete_folder.as_ref()?;
         (self.delete_folder && choice.can).then(|| choice.directory.clone())
+    }
+}
+
+/// Once `there`, the computer it's asked of, is up (none: it doesn't sleep). It didn't wake:
+/// nothing was asked of it.
+async fn awake(there: Option<BoxClient>) -> kuvo_box::Result<()> {
+    match there {
+        Some(there) => there.wake().await,
+        None => Ok(()),
     }
 }
 
@@ -76,6 +89,12 @@ impl Workspace {
         };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // (Confirmed and closed while its computer was being woken: as it stands, never asked twice.)
+        if let Some(under_way) = self.removals_under_way.remove(key) {
+            self.removing_project = Some(Removing { focus, ..under_way });
+            cx.notify();
+            return;
+        }
         let removing = Removing {
             key: key.to_owned(),
             name: group.name,
@@ -86,6 +105,7 @@ impl Workspace {
             checking: false,
             delete_folder: false,
             busy: false,
+            waking: None,
             error: None,
             focus,
         };
@@ -112,7 +132,7 @@ impl Workspace {
                 }
                 Err(error) => (None, Some(error.to_string())),
             };
-            this.removing_project = Some(Removing { words, error, checking: false, delete_folder: false, busy: false, ..removing });
+            this.removing_project = Some(Removing { words, error, checking: false, delete_folder: false, busy: false, waking: None, ..removing });
             cx.notify();
         };
         // (Read at once where nothing's to be seen meanwhile; another computer's, waited for in
@@ -122,15 +142,20 @@ impl Workspace {
             read(self, result, removing, cx);
             return;
         }
+        let there = self.sleeping_owner(&removing);
         if let Some(open) = self.removing_project.as_mut() {
             open.checking = true;
+            open.waking = there.as_ref().and_then(crate::waking::words);
             cx.notify();
         }
         self.removals_asked += 1;
         let asked = self.removals_asked;
         cx.spawn(async move |this, cx| {
             let ask = removing.clone();
-            let result = cx.background_executor().spawn(async move { client.project_removal(&ask.folder, ask.on()) }).await;
+            let result = match awake(there).await {
+                Ok(()) => cx.background_executor().spawn(async move { client.project_removal(&ask.folder, ask.on()) }).await,
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| {
                 let open = this.removing_project.as_ref().map(|open| open.key.as_str());
                 let still = if again { open == Some(removing.key.as_str()) } else { open.is_none() };
@@ -142,6 +167,12 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// The computer that holds `removing`'s project, where it sleeps.
+    fn sleeping_owner(&self, removing: &Removing) -> Option<BoxClient> {
+        let on = removing.on.as_deref()?;
+        Some(self.client().peer_for_owner(on, &removing.computer)).filter(BoxClient::asleep)
     }
 
     /// The open confirm's words (its question, what it comes to, its button), for tests.
@@ -178,6 +209,9 @@ impl Workspace {
     }
 
     fn remove_label(removing: &Removing) -> String {
+        if let Some(waking) = removing.waking.as_ref().filter(|_| removing.busy || removing.checking) {
+            return waking.clone();
+        }
         if removing.busy {
             return "Removing…".to_owned();
         }
@@ -193,12 +227,16 @@ impl Workspace {
         }
     }
 
-    /// Cancel or Escape: not while the box is removing it (its answer is the confirm's to show).
-    fn close_remove_project(&mut self, cx: &mut Context<Self>) {
-        if self.removing_project.as_ref().is_some_and(|removing| removing.busy) {
+    /// Cancel or Escape: not while the box is removing it (its answer is the confirm's to show),
+    /// but while its computer is being woken, which can take a while: it goes on without the
+    /// confirm, and Remove Project shows it again.
+    pub fn close_remove_project(&mut self, cx: &mut Context<Self>) {
+        if self.removing_project.as_ref().is_some_and(|removing| removing.busy && removing.waking.is_none()) {
             return;
         }
-        self.removing_project = None;
+        if let Some(removing) = self.removing_project.take().filter(|removing| removing.busy) {
+            self.removals_under_way.insert(removing.key.clone(), removing);
+        }
         cx.notify();
     }
 
@@ -213,7 +251,7 @@ impl Workspace {
 
     /// Asks the box to have the computer that holds the project remove it, and its folder where
     /// that's picked; where what it comes to couldn't be read, asks for that again instead.
-    fn remove_project(&mut self, cx: &mut Context<Self>) {
+    pub fn remove_project(&mut self, cx: &mut Context<Self>) {
         let Some(removing) = self.removing_project.as_ref().filter(|removing| !removing.busy && !removing.checking) else { return };
         if removing.words.is_none() {
             let removing = removing.clone();
@@ -222,11 +260,15 @@ impl Workspace {
         }
         let (key, folder, on, delete) = (removing.key.clone(), removing.folder.clone(), removing.on.clone(), removing.folder_to_delete());
         let client = self.client().clone();
+        let there = self.sleeping_owner(removing);
+        let what = format!("Couldn’t remove {} on {}.", removing.name, removing.computer);
         let Some(removing) = self.removing_project.as_mut() else { return };
         removing.busy = true;
+        removing.waking = there.as_ref().and_then(crate::waking::words);
         removing.error = None;
         cx.notify();
         let done = move |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
+            let closed = this.removals_under_way.remove(&key).is_some();
             match result {
                 Ok(()) => {
                     this.forget_project_fold(&key, cx);
@@ -236,11 +278,14 @@ impl Workspace {
                     }
                     this.refresh_list_after_action(cx);
                 }
+                // (Its confirm was closed meanwhile: said where the list says what couldn't be done.)
+                Err(error) if closed => this.session_menu_mut().action_error = Some(format!("{what} {error}").into()),
                 // (Refused, or not known to be done: what it comes to is read again before anything
                 // is sent again, never the same removal resent.)
                 Err(error) => {
                     if let Some(removing) = this.removing_project.as_mut().filter(|removing| removing.key == key) {
                         removing.busy = false;
+                        removing.waking = None;
                         removing.error = Some(error.to_string());
                         removing.words = None;
                         removing.delete_folder = false;
@@ -250,13 +295,16 @@ impl Workspace {
             cx.notify();
         };
         let remove = move || client.remove_project(&folder, on.as_deref().map_or(ProjectOn::Here, ProjectOn::Computer), delete.as_deref());
-        if !self.live() {
+        if !self.live() && there.is_none() {
             let result = remove();
             done(self, result, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { remove() }).await;
+            let result = match awake(there).await {
+                Ok(()) => cx.background_executor().spawn(async move { remove() }).await,
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| done(this, result, cx)).ok();
         })
         .detach();

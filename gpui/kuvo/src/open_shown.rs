@@ -57,6 +57,7 @@ pub fn open_shown_file(client: &BoxClient, shown: &ShownFile) -> Result<(), Open
     }
 
     let root = cache_root()?;
+    client.up()?;
     let (bytes, executable) = client.file_for_open(&shown.uri)?;
     let (path, reveal) = {
         let _cache = cache::LOCK
@@ -69,6 +70,11 @@ pub fn open_shown_file(client: &BoxClient, shown: &ShownFile) -> Result<(), Open
     open_path(&path, reveal)
 }
 
+/// The computer a Library item is on, where it's another one: woken to open it where it sleeps.
+pub(crate) fn library_owner(client: &BoxClient, item: &kuvo_box::library::LibraryItem) -> Option<BoxClient> {
+    item.computer.as_ref().filter(|computer| !computer.here).map(|computer| client.peer_for_owner(&computer.key, &computer.name))
+}
+
 /// A Library item opened in its default app: this Mac's own file where it's on this Mac, else its
 /// bytes from the computer it's on (or the record's copy once it's gone), kept in the same cache as a
 /// shown file's. What could run something is revealed, as for a shown file.
@@ -78,6 +84,9 @@ pub fn open_library_item(client: &BoxClient, item: &kuvo_box::library::LibraryIt
         return open_path(path, false);
     }
     let root = cache_root()?;
+    if let Some(owner) = library_owner(client, item) {
+        owner.up()?;
+    }
     let bytes = client.library_file(item)?;
     let shown = ShownFile {
         id: item.id.clone(),

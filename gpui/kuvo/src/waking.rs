@@ -46,7 +46,13 @@ impl Waking {
         }
         let client = self.nearest.clone();
         self.again = Some(cx.spawn(async move |this, cx| {
-            let _ = cx.background_executor().spawn(async move { client.connect_computer(&key) }).await;
+            // (The one wake, with whatever else is asked of it meanwhile.)
+            let there = client.peer_for_owner(&key, "");
+            if there.asleep() {
+                let _ = there.wake().await;
+            } else {
+                let _ = cx.background_executor().spawn(async move { client.connect_computer(&key) }).await;
+            }
             this.update(cx, |this, cx| {
                 this.again = None;
                 cx.notify();
@@ -81,6 +87,12 @@ pub fn said(waking: &Entity<Waking>, id: &str, cx: &App) -> Option<Said> {
         }
         None => said.leading(spinner(SharedString::from(format!("{id}-spinner")), IconSize::Nav, cx.theme().colors.text_muted)),
     })
+}
+
+/// What a control says while `client`'s computer is woken for what it was pressed for (none: that
+/// doesn't sleep).
+pub(crate) fn words(client: &BoxClient) -> Option<String> {
+    client.asleep().then(|| format!("Waking {}…", client.describe()))
 }
 
 /// A new one, for a conversation's view.

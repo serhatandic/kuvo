@@ -726,6 +726,8 @@ impl BoxClient {
         if let Some(computer) = &how.computer {
             body["computer"] = json!(computer);
         }
+        // (Before anything of it is read there.)
+        self.up()?;
         // (Without its agent signed in there, it starts too: what's sent to it waits.)
         if self.has_feature(crate::accounts::SIGN_IN_WAITS)? {
             body["waits"] = json!(true);
