@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::client::{BoxClient, read_value};
 use crate::error::{Error, Refusal};
+use crate::queue::Reading;
 use crate::gate::Gate;
 use crate::line::{Said, Watch};
 use crate::messages::{self, Applied, Conversation, Message, Page, ReadParts, Where};
@@ -90,6 +91,18 @@ pub struct Follow<T> {
 }
 
 impl Follow<ConversationUpdate> {
+    /// A complete queue lost a row without a delivery event. Reuse the
+    /// reader's page revision and any read already started after that list.
+    pub fn confirm_after(&self, since: Reading) {
+        if let Some(wants) = &self.wants {
+            wants.change(|wanted| {
+                if !wanted.hidden && wanted.started.is_none_or(|start| start <= since) {
+                    wanted.again = true;
+                }
+            });
+        }
+    }
+
     /// Stop requesting content while retaining the exact page, parts and scrollback.
     pub fn set_visible(&self, visible: bool) {
         if let Some(wants) = &self.wants {
@@ -237,6 +250,7 @@ struct Wanted {
     keep: Option<String>,
     say: bool,
     again: bool,
+    started: Option<Reading>,
     check_turn: bool,
     earlier: bool,
     closed: bool,
@@ -260,6 +274,15 @@ impl Wants {
 
     fn again(&self) {
         self.change(|wanted| wanted.again = true);
+    }
+
+    fn begin_read(&self) -> Reading {
+        let mut wanted = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let start = Reading::start();
+        wanted.started = Some(start);
+        // Also covers requests made between next() and starting this read.
+        wanted.again = false;
+        start
     }
 
     fn failed(&self) {
@@ -759,6 +782,7 @@ fn away_copy(session: &str, page: Page) -> Conversation {
 /// `session` read at once, as a follow first reads it (for shots and tests): another computer's
 /// through its nearest box, which answers its last copy while that computer is away.
 pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversation> {
+    let started = Reading::start();
     let location = client.where_is(session)?;
     let runtime = match client.conversation_runtime(session, &location) {
         Ok(runtime) => runtime,
@@ -785,6 +809,7 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
         let asks = runtime.run.running && runtime.run.turn.is_none();
         let run = asks.then(|| runtime_run(client, &location, place, session)).flatten().unwrap_or(runtime.run);
         conversation.catch_up(page.data, earlier, &[], Some(run));
+        conversation.page_read = Some(started);
     }
     Ok(conversation)
 }
@@ -800,20 +825,14 @@ enum Read {
     Failed(Error),
 }
 
-/// Reads the conversation, and shows it with what came meanwhile: under the lock, so no older
-/// copy is ever handed on after a newer one. The parts of messages from before are read first, so
-/// the page shows as written.
-fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates) -> Read {
-    read_with(client, location, shown, latest, None, crate::queue::Reading::start())
-}
-
 enum Opening {
     Together(messages::Opened),
     Separate(Page, messages::Run),
 }
 
-/// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
-fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>, started: crate::queue::Reading) -> Read {
+/// Show the page with events received during the read, under the same lock.
+/// Use the opening answer when the computer already supplied its page.
+fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>, started: Reading) -> Read {
     let (session, place, known, moved, had, words) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
@@ -1067,7 +1086,7 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
                 continue;
             }
         }
-        match read(client, location, shown, latest) {
+        match read_with(client, location, shown, latest, None, wants.begin_read()) {
             Read::Shown => {
                 backoff.reset();
                 patience.came();
@@ -1131,7 +1150,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     let mut had: Option<(kuvo_wire::page::Page, ReadParts)> = None;
     let (location, place, opened, started) = loop {
         if !wants.visible() { return; }
-        let started = crate::queue::Reading::start();
+        let started = wants.begin_read();
         let found = if opens {
             match client.open_conversation_on(&session, READ, computer, had.as_ref().map(|(page, _)| page)) {
                 Ok(mut opened) => match opened.found() {

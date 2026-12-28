@@ -882,6 +882,9 @@ pub struct Conversation {
     /// Local order of the newest page request. Streamed and earlier rows
     /// retain it so neither can confirm a later queue change.
     pub page_read: Option<kuvo_protocol::waiting::Reading>,
+    /// Live delivery receipts for inputs folded into a different transcript
+    /// row. Keep them only for as long as that row is in the conversation.
+    folded_inputs: HashMap<String, String>,
     /// The last page shown here, still awaiting a complete newest read.
     pub cached: bool,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
@@ -994,8 +997,27 @@ impl Conversation {
             paged: false,
             models_changed: 0,
             revisions: HashMap::new(),
+            folded_inputs: HashMap::new(),
             revision: 0,
         }
+    }
+
+    /// Other waiting IDs accounted for by the rows on this page. Gathered
+    /// messages carry their own aliases even when we missed the live event.
+    pub fn delivery_aliases(&self) -> impl Iterator<Item = &str> {
+        let gathered = self.messages.iter().filter_map(|message| {
+            let metadata = match message {
+                Message::User(user) => user.metadata.as_ref(),
+                Message::Synthetic(note) => note.metadata.as_ref(),
+                _ => None,
+            }?;
+            metadata.pointer("/kuvo/routineAliases")?.as_array()
+        });
+        gathered.flatten().filter_map(Value::as_str).chain(self.folded_inputs.keys().map(String::as_str))
+    }
+
+    fn retain_receipts(&mut self) {
+        self.folded_inputs.retain(|_, row| self.messages.iter().any(|message| message.id() == row));
     }
 
     /// Message `id`'s revision: the same while it's unchanged, higher once it's changed.
@@ -1199,7 +1221,13 @@ impl Conversation {
                 }
                 // A handoff without a transcript row requires a read.
                 let Ok(message @ (Message::User(_) | Message::Synthetic(_))) = serde_json::from_value(data["message"].clone()) else { return Applied::ReadAgain };
-                if data["inboxID"].as_str() != Some(message.id()) || self.messages.iter().any(|shown| shown.id() == message.id()) {
+                let Some(input) = data["inboxID"].as_str() else { return Applied::ReadAgain };
+                let folded = input != message.id();
+                if folded {
+                    self.folded_inputs.insert(input.to_owned(), message.id().to_owned());
+                }
+                if self.messages.iter().any(|shown| shown.id() == message.id()) {
+                    if folded { return Applied::ChangedAndReadAgain; }
                     return Applied::ReadAgain;
                 }
                 self.changed(message.id());
@@ -1214,6 +1242,7 @@ impl Conversation {
                     && let Some(at) = self.messages.iter().position(|message| message.id() == to)
                 {
                     self.messages.truncate(at);
+                    self.retain_receipts();
                     return Applied::ChangedAndReadAgain;
                 }
                 Applied::ReadAgain
@@ -1342,6 +1371,7 @@ impl Conversation {
         let read_from = older.len();
         older.extend(newest_first);
         let shown = std::mem::replace(&mut self.messages, older);
+        self.retain_receipts();
         let mut kept: Vec<(String, bool, usize)> = Vec::new();
         for message in self.messages[read_from..].iter_mut().rev() {
             let Message::Assistant(step) = message else { continue };

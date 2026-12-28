@@ -62,13 +62,12 @@ pub type PanelOpener = Rc<dyn Fn(crate::panel::Arrival, &mut Window, &mut App)>;
 pub type ActivityToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type BotLook = Rc<dyn Fn(&str, &App) -> Option<(String, Look)>>;
 
-/// Only the sections being reopened participate. A closed column waits
-/// for nothing beyond the background feed used by the chat header.
+/// Hold any early answers for the returning chat. A section that is
+/// still loading when the chat is ready will update normally afterwards.
 #[derive(Default)]
 struct Resuming {
     background: Option<Followed<Background>>,
     context: Option<kuvo_box::Result<(BoxClient, SessionContext)>>,
-    waiting: HashSet<Section>,
     failed: bool,
 }
 
@@ -215,7 +214,7 @@ impl WorkBars {
     pub(crate) fn activity_read(&self) -> ActivityRead {
         match &self.resuming {
             Some(read) if read.failed => ActivityRead::Failed,
-            Some(read) if read.background.is_none() || !read.waiting.is_empty() => ActivityRead::Waiting,
+            Some(read) if read.background.is_none() => ActivityRead::Waiting,
             _ => ActivityRead::Ready,
         }
     }
@@ -281,8 +280,6 @@ impl WorkBars {
             let context = shown && crate::activity_sections::shown(Section::Context, cx);
             if context {
                 self.read_context(cx);
-            } else if !shown && let Some(read) = &mut self.resuming {
-                read.waiting.clear();
             }
             cx.notify();
         }
@@ -621,9 +618,6 @@ impl WorkBars {
 
     /// Reads how full its context is now, as its box says (where it fails, the last known stays).
     fn read_context(&mut self, cx: &mut Context<Self>) {
-        if let Some(pending) = &mut self.resuming {
-            pending.waiting.insert(Section::Context);
-        }
         self.context_reads += 1;
         let read = self.context_reads;
         let (client, session, place) = (self.client.clone(), self.session.clone(), self.place);
@@ -642,7 +636,6 @@ impl WorkBars {
         let then = move |this: &mut WorkBars, result: kuvo_box::Result<(BoxClient, SessionContext)>, cx: &mut Context<Self>| {
             if this.context_reads != read { return; }
             if let Some(pending) = &mut this.resuming {
-                pending.waiting.remove(&Section::Context);
                 pending.failed |= result.is_err();
                 pending.context = Some(result);
             } else {
@@ -670,7 +663,6 @@ impl WorkBars {
     fn take_context(&mut self, owner: BoxClient, context: SessionContext) {
         // A setting saved while the window was returning supersedes that read.
         if let Some(pending) = &mut self.resuming {
-            pending.waiting.remove(&Section::Context);
             pending.context = None;
         }
         self.context = context.size;

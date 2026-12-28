@@ -139,6 +139,7 @@ fn coming_back_changes_the_picture_once_in_every_order(cx: &mut TestAppContext) 
             .unwrap()
         });
         resume(&view, cx);
+        chat.page_read = Some(Reading::start());
         let partial = serde_json::from_value(json!({"complete":false,"paused":false,
             "bar":{"idle":{}, "running":{}}, "items":null}))
         .unwrap();
@@ -202,7 +203,7 @@ fn coming_back_changes_the_picture_once_in_every_order(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn another_computers_message_stays_until_a_later_read_confirms_removal(cx: &mut TestAppContext) {
-    let (cx, view, chat, _, _) = open(cx);
+    let (cx, view, mut chat, _, _) = open(cx);
     view.update(cx, |v, cx| v.take_queue(queue(&["other"]), cx));
     cx.run_until_parked();
     let mut in_flight = chat.clone();
@@ -218,6 +219,11 @@ fn another_computers_message_stays_until_a_later_read_confirms_removal(cx: &mut 
     view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(cached), cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("queued-other").is_some());
+    chat.page_read = None;
+    view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat.clone()), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("queued-other").is_some());
+    chat.page_read = Some(Reading::start());
     view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat), cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("queued-other").is_none());
@@ -305,6 +311,7 @@ fn the_open_activity_card_keeps_its_context_until_the_chat_is_ready(cx: &mut Tes
     let start = owner.seen_at("GET", &path).len();
     chat.running = false;
     resume(&view, cx);
+    chat.page_read = Some(Reading::start());
     cx.run_until_parked();
     let on_return = cx.debug_bounds(before).is_some();
     view.update(cx, |v, cx| v.take_queue(queue(&[]), cx));
@@ -326,4 +333,146 @@ fn the_open_activity_card_keeps_its_context_until_the_chat_is_ready(cx: &mut Tes
     );
     assert!(cx.debug_bounds(after).is_some());
     assert_eq!(reads, 1, "the returning chat already asked for context");
+}
+
+#[gpui::test]
+fn a_gathered_turn_replaces_every_waiting_id_in_either_order(cx: &mut TestAppContext) {
+    let (cx, view, mut chat, _, _) = open(cx);
+    chat.page_read = Some(Reading::start());
+    for queue_first in [false, true] {
+        let first = format!("primary-{queue_first}");
+        let alias = format!("edited-{queue_first}");
+        let steer = format!("steer-{queue_first}");
+        let mut waiting = queue(&[&first, &alias, &steer]);
+        let items = waiting.items.as_mut().unwrap();
+        items[1].revision = 1;
+        items[1].words = "Edited".into();
+        items[2].delivery = ItemDelivery::Steer;
+        items[2].shown_in = Some("conversation".into());
+        view.update(cx, |v, cx| v.take_queue(waiting.clone(), cx));
+        cx.run_until_parked();
+        if queue_first {
+            view.update(cx, |v, cx| v.take_queue(queue(&[]), cx));
+            cx.run_until_parked();
+        }
+        chat.messages.push(
+            serde_json::from_value(json!({"type":"user","id":first,
+            "time":{"created":NOW},"text":"Gathered",
+            "metadata":{"kuvo":{"routineAliases":[alias,steer]}}}))
+            .unwrap(),
+        );
+        view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat.clone()), cx));
+        for late in [None, Some(waiting), Some(queue(&[]))] {
+            if let Some(rows) = late {
+                view.update(cx, |v, cx| v.take_queue(rows, cx));
+            }
+            cx.run_until_parked();
+            view.read_with(cx, |v, cx| {
+                assert!(v.queue_shown(cx).is_empty(), "part of the turn still waits");
+                assert_eq!(v.entries.iter().filter(|e| e.key() == first).count(), 1);
+                assert!(!v.entries.iter().any(|e| e.key() == alias || e.key() == steer));
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn a_silent_feed_cannot_hold_the_queue_or_running_words(cx: &mut TestAppContext) {
+    let (cx, view, mut chat, _, _) = open(cx);
+    for silent in ["activity", "page", "queue"] {
+        let old = Reading::start();
+        resume(&view, cx);
+        chat.page_read = Some(if silent == "page" { old } else { Reading::start() });
+        chat.running = true;
+        chat.messages.push(
+            serde_json::from_value(json!({"type":"assistant","id":silent,
+            "time":{"created":NOW},"content":[{"type":"text","text":"Still writing."}]}))
+            .unwrap(),
+        );
+        view.update(cx, |v, cx| {
+            v.take(ConversationUpdate::Conversation(chat.clone()), cx);
+            chat.apply(&json!({"type":"session.text.delta","data":{"sessionID":SESSION,
+                "assistantMessageID":silent,"ordinal":0,"delta":" Next words."}}));
+            v.take(ConversationUpdate::Conversation(chat.clone()), cx);
+            if silent != "queue" {
+                v.take_queue(queue(&[&format!("waiting-{silent}")]), cx);
+            }
+            if silent != "activity" {
+                v.bars.update(cx, |b, cx| b.take_background(Background::default(), cx));
+            }
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert!(v.entries.iter().any(|e| e.key() == silent), "answer held by {silent}");
+            let answer = v.entries.iter().find(|e| e.key() == silent).unwrap();
+            assert!(answer.reference_text().iter().any(|text| text.ends_with("Next words.")));
+            if silent != "queue" {
+                assert!(
+                    v.queue_shown(cx)
+                        .iter()
+                        .any(|row| row.id == format!("waiting-{silent}"))
+                );
+            }
+        });
+        view.update(cx, |v, cx| v.take_queue(queue(&["late"]), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("queued-late").is_some());
+    }
+}
+
+#[gpui::test]
+fn a_late_activity_feed_cannot_delay_a_ready_chat_past_its_next_frame(cx: &mut TestAppContext) {
+    let (cx, view, mut chat, _, _) = open(cx);
+    resume(&view, cx);
+    chat.page_read = Some(Reading::start());
+    view.update(cx, |v, cx| {
+        v.take_queue(queue(&["current"]), cx);
+        v.take(ConversationUpdate::Conversation(chat), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("queued-current").is_some());
+    view.update(cx, |v, cx| {
+        v.bars.update(cx, |b, cx| {
+            b.take_background(serde_json::from_value(json!({"atWork":true})).unwrap(), cx)
+        });
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, cx| v.bars.read(cx).background().at_work));
+}
+
+#[gpui::test]
+fn a_steer_delivered_into_an_existing_turn_has_no_second_bubble(cx: &mut TestAppContext) {
+    let (cx, view, mut chat, _, _) = open(cx);
+    chat.page_read = Some(Reading::start());
+    let mut waiting = queue(&["steered"]);
+    let item = &mut waiting.items.as_mut().unwrap()[0];
+    item.delivery = ItemDelivery::Steer;
+    item.shown_in = Some("conversation".into());
+    view.update(cx, |v, cx| v.take_queue(waiting.clone(), cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.entries.iter().any(|e| e.key() == "steered")));
+    chat.apply(&json!({"type":"session.inbox.delivered","data":{"sessionID":SESSION,
+        "inboxID":"steered","message":{"type":"user","id":"q19","time":{"created":NOW},"text":"Question 19"}}}));
+    for rows in [queue(&[]), waiting] {
+        view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat.clone()), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.entries.iter().filter(|e| e.key() == "q19").count(), 1);
+            assert!(
+                !v.entries.iter().any(|e| e.key() == "steered"),
+                "a folded steer still has its own bubble"
+            );
+        });
+        view.update(cx, |v, cx| v.take_queue(rows, cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.queued().is_empty()));
+        let mut rows = chat.messages.clone();
+        rows.reverse();
+        chat.catch_up(rows, None, &[], Some(true));
+        chat.page_read = Some(Reading::start());
+    }
 }

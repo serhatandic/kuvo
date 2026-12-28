@@ -829,3 +829,45 @@ fn an_hour_reading_a_large_remote_bot_counts_each_route() {
     let legacy: serde_json::Value = two.on_b().get("kuvo/work-queue?owner=all&counts=1").unwrap();
     eprintln!("unpaged Work Queue: {} rows, {} B", legacy["items"].as_array().unwrap().len(), legacy.to_string().len());
 }
+
+/// A missing row may require one confirmation. An unchanged chat should
+/// cost just the acknowledgement even with earlier pages already open.
+#[test]
+fn confirming_a_take_back_reuses_the_large_bots_page() {
+    use kuvo_box::queue::Reading;
+    let two = TwoComputers::start();
+    let wait = Duration::from_secs(150);
+    two.between(wait);
+    two.stop_box("B");
+    let id = past_work(&two, 60, "returning", false);
+    archive(&two, &id, "bot_returning", 2000);
+    two.command("B", "box.start", json!(["count"]), wait);
+    let direct = two.b_from_a();
+    until("B's conversation", wait, || direct.where_is(&id).ok());
+    let app = two.app().folded_commands();
+    let follow = app.follow_conversation_on(&id, Some(&two.b.key), FollowTiming::default());
+    let newest = |after: Option<Reading>, length| until("page", wait, || {
+        let ConversationUpdate::Conversation(c) = follow.updates().try_recv().ok()? else { return None };
+        (!c.cached && c.page_read > after && c.messages.len() > length).then_some(c)
+    });
+    let first = newest(None, 0);
+    follow.load_earlier();
+    let history = newest(None, first.messages.len());
+
+    let answers = || two.command("B", "relay.answers", json!([]), WITHIN);
+    let total = || two.carried("A") + two.carried("B");
+    answers();
+    let before = total();
+    let missing = Reading::start();
+    follow.confirm_after(missing);
+    follow.confirm_after(missing);
+    let checked = newest(Some(missing), first.messages.len());
+    assert_eq!(checked.messages.len(), history.messages.len());
+    let bytes = total() - before;
+    let routes = answers();
+    eprintln!("Confirmation: {bytes} B carried, answers {routes}");
+    let pages: u64 = routes.as_object().unwrap().iter()
+        .filter(|(path, _)| path.ends_with("/messages") || path.ends_with("/open"))
+        .map(|(_, bytes)| bytes.as_u64().unwrap()).sum();
+    assert!((1..=1024).contains(&pages), "a revision check should not resend the page: {routes}");
+}

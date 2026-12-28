@@ -25,6 +25,12 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    /// One newest-page read after this mark covers every unresolved omission.
+    /// Repeating a list doesn't move the mark. A receipt or a relisting clears it.
+    pub fn unconfirmed(&self) -> Option<Reading> {
+        self.missing.values().copied().max()
+    }
+
     pub fn removed(&mut self, id: &str) {
         self.missing.remove(id);
         self.removed.insert(id.to_owned());

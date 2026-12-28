@@ -188,9 +188,10 @@ fn follow<T: Send + 'static>(section: Section, follow: Follow<Followed<T>>, cx: 
             let taken = this.update(cx, |this, cx| {
                 let holding = this.activity.update(cx, |bars, cx| {
                     let Some(pending) = &mut bars.resuming else { return false };
-                    pending.waiting.remove(&section);
-                    pending.failed |= matches!(update, Followed::Failed(_));
-                    cx.notify();
+                    if matches!(update, Followed::Failed(_)) {
+                        pending.failed = true;
+                        cx.notify();
+                    }
                     true
                 }).unwrap_or(false);
                 if holding {
@@ -284,17 +285,10 @@ impl ActivityCard {
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
                 let context = this.shows(Section::Context, cx);
-                this.activity.clone().update(cx, |bars, cx| {
-                    if let Some(read) = &mut bars.resuming {
-                        for (section, active) in this.feeds() {
-                            if !active {
-                                read.waiting.remove(&section);
-                                this.pending.remove(&section);
-                            }
-                        }
-                        if !context { read.waiting.remove(&Section::Context); }
-                        cx.notify();
-                    }
+                for (section, active) in this.feeds() {
+                    if !active { this.pending.remove(&section); }
+                }
+                this.activity.update(cx, |bars, cx| {
                     if context && !bars.context_heard { bars.read_context(cx) }
                 }).ok();
                 cx.notify();
@@ -807,13 +801,6 @@ impl ActivityCard {
             self.hide = None;
             if std::mem::take(&mut self.paused) {
                 self.follow_shown(cx);
-                self.activity.update(cx, |bars, _| {
-                    if let Some(read) = &mut bars.resuming {
-                        for (section, active) in self.feeds() {
-                            if active { read.waiting.insert(section); }
-                        }
-                    }
-                }).ok();
             }
         } else if self.live && self.hide.is_none() && !self.paused {
             let wait = cx.background_executor().timer(crate::conversation::HIDE_AFTER);
