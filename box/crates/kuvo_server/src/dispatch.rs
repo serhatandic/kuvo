@@ -308,6 +308,10 @@ impl<R: JsonStatus<STATUS>, const STATUS: u16> JsonLine<R, STATUS> {
         Ok(Self(bytes.into(), PhantomData))
     }
 
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }

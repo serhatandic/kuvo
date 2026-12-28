@@ -574,8 +574,12 @@ pub(super) fn list(
         "owner": query.owner, "statuses": STATUSES, "priorities": PRIORITIES,
         "labels": labels, "colors": COLORS, "assignees": assignees.rows(),
         "new": { "status": "todo", "priority": "normal" }, "today": today.to_string(),
-        "items": items, "owners": owners, "removed": removed, "computers": elsewhere.computers, "pendingComputers": elsewhere.pending,
+        "items": null, "owners": null, "removed": null, "computers": elsewhere.computers, "pendingComputers": elsewhere.pending,
     });
+    // These rows are already JSON. Serializing through json! would copy each one.
+    answer["items"] = Value::Array(items);
+    answer["owners"] = Value::Array(owners);
+    answer["removed"] = Value::Array(removed);
     if !query.glance {
         answer["ownerFilters"] = filed.choices(&whose).into();
     }

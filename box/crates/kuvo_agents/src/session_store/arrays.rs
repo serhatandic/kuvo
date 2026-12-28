@@ -270,6 +270,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn taking_in_an_old_transcript_keeps_the_header_shared_with_the_sidebar() {
+        let computer = computer(&json!([
+            {"id":"msg_1", "type":"assistant", "time":{"created":2, "completed":3}}
+        ])).await;
+        let store = &computer.store;
+        let before = store.listing().await.unwrap();
+        assert_eq!(before[0].shared_fields()["time"]["activity"], 3);
+        store.take_in_array(ID).await.unwrap();
+        assert_eq!(store.settle_array(ID).await.unwrap(), Some(Settled::Gone));
+        let after = store.listing().await.unwrap();
+        assert_eq!(before[0].shared_fields(), after[0].shared_fields());
+        assert!(std::sync::Arc::ptr_eq(before[0].shared_fields(), after[0].shared_fields()));
+        assert!(std::sync::Arc::ptr_eq(&before, &after));
+
+        store.write_messages(ID, vec![json!({
+            "id":"msg_2", "type":"assistant", "time":{"created":4, "completed":5}
+        })]).await.unwrap();
+        assert_eq!(store.listing().await.unwrap()[0].shared_fields()["time"]["activity"], 5);
+    }
+
+    #[tokio::test]
     async fn an_unopened_conversation_is_taken_in_and_its_array_goes() {
         let computer = computer(&rows()).await;
         let used = std::time::SystemTime::now() - Duration::from_secs(90 * 24 * 60 * 60);

@@ -30,6 +30,7 @@ use kuvo_server::{
 use kuvo_setup::SetupHandle;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{io, path::Path, sync::Arc, time::Duration};
 
 pub struct Network {
@@ -157,10 +158,8 @@ fn register_routes(
         let reader = reader.clone();
         let query = query(&call.request.path);
         async move {
-            reader
-                .read(Arc::new(query?), github::WAIT)
-                .await
-                .and_then(typed)
+            let (reply, _) = reader.read(Arc::new(query?), github::WAIT, typed).await?;
+            reply
         }
     });
     follow(registry, lists.clone());
@@ -459,11 +458,11 @@ impl Views {
         before.zip(now.as_ref()).is_none_or(|(before, now)| before != now)
     }
 
-    async fn read(&self, query: Arc<Query>, wait: Duration) -> Result<Value, Refusal> {
-        self.read_with_deadline(query, wait).await.map(|(value, _)| value)
-    }
-
-    async fn read_with_deadline(&self, query: Arc<Query>, wait: Duration) -> Result<(Value, Option<i64>), Refusal> {
+    /// Finish the reply on the thread that built the rows. Only the encoded
+    /// bytes and the time of the next change need to leave that thread.
+    async fn read<T: Send + 'static>(
+        &self, query: Arc<Query>, wait: Duration, encode: impl FnOnce(Value) -> T + Send + 'static,
+    ) -> Result<(T, Option<i64>), Refusal> {
         let seen = async {
             if query.glance {
                 return Ok(None);
@@ -481,8 +480,8 @@ impl Views {
             .roster
             .here
             .map_or_else(String::new, |key| kuvo_wire::keys::encode(&key));
-        let mut value = blocking(move || {
-            view::list(
+        blocking(move || {
+            let mut value = view::list(
                 &here.store,
                 &query,
                 &key,
@@ -490,11 +489,11 @@ impl Views {
                 &Sessions::read(&here.sessions),
                 here.setup.queue_setup().as_ref(),
                 &here.peers.view(),
-            )
+            )?;
+            let words = view::worded::list(&mut value, kuvo_store::now_ms() as f64);
+            Ok((encode(value), next.into_iter().chain(words).min()))
         })
-        .await?;
-        let words = view::worded::list(&mut value, kuvo_store::now_ms() as f64);
-        Ok((value, next.into_iter().chain(words).min()))
+        .await
     }
 }
 
@@ -541,6 +540,16 @@ fn query(path: &str) -> Result<Query, Refusal> {
     Ok(query)
 }
 
+type QueueLine = JsonLine<events::Spec, 200>;
+
+/// Remember what this reader received without keeping a parsed copy of every row.
+fn changed_line(value: Value, last: Option<[u8; 32]>) -> io::Result<Option<(QueueLine, [u8; 32])>> {
+    let answer: events::Status200 = serde_json::from_value(value).map_err(io::Error::other)?;
+    let line = QueueLine::new(answer)?;
+    let digest = Sha256::digest(line.as_bytes()).into();
+    Ok((last != Some(digest)).then_some((line, digest)))
+}
+
 fn follow(registry: &mut Registry, views: Views) {
     let watchers = WatchHub::default();
     registry.register::<events::Spec, _, _>(Access::Any, move |call| {
@@ -564,7 +573,9 @@ fn follow(registry: &mut Registry, views: Views) {
                 let mut last = None;
                 loop {
                     let standing = reader.standing().await;
-                    let Ok((value, read_at)) = reader.read_with_deadline(query.clone(), Duration::ZERO).await else { break };
+                    let Ok((change, read_at)) = reader.read(query.clone(), Duration::ZERO, move |value| {
+                        changed_line(value, last)
+                    }).await else { break };
                     // The due-date calculation needs the local calendar and time zone.
                     let date = jiff::Zoned::now();
                     // Today is part of the answer, even when the queue is empty.
@@ -572,10 +583,9 @@ fn follow(registry: &mut Registry, views: Views) {
                         .and_then(|tomorrow| tomorrow.at(0, 0, 0, 0).to_zoned(date.time_zone().clone()).ok())
                         .map(|when| when.timestamp().as_millisecond());
 
-                    if last.as_ref() != Some(&value) {
-                        let answer: events::Status200 = serde_json::from_value(value.clone()).map_err(io::Error::other)?;
-                        last = Some(value);
-                        yield JsonLine::new(answer)?;
+                    if let Some((line, digest)) = change? {
+                        last = Some(digest);
+                        yield line;
                     }
                     // Ignore peer traffic that can't change the queue's routing or standing, whose an item is,
                     // or what the sessions on it make it show.

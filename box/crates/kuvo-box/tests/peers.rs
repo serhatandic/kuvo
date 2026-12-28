@@ -7230,3 +7230,7 @@ async fn member_missing_a_step(steps_first: bool) {
     .await
     .expect("the member acknowledged its copy and received its next change");
 }
+
+#[cfg(all(feature = "agent-runtime-fixture", target_os = "macos"))]
+#[path = "support/active_home.rs"]
+mod active_home;

@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Keeping a large Work Queue open takes less memory, especially with several windows.
+
+- Kuvo uses less memory as it brings older conversations up to date in the background.
+
 - A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
 
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
