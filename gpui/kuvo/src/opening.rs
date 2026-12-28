@@ -163,6 +163,9 @@ pub struct Told {
     pub computer: Option<String>,
     /// The conversation there that goes on with the one signed in to.
     pub goes_on: Option<String>,
+    /// Opened for this one account, by its key: something waits for it, and closing them before
+    /// it's being signed in to calls that off.
+    pub needs: Option<String>,
 }
 
 pub struct Opening {

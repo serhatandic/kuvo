@@ -653,6 +653,8 @@ impl Workspace {
         area_subscriptions.push(cx.subscribe(&moves, |_: &mut Self, _, moved: &crate::moves::OpenMoved, cx| {
             cx.emit(Switch::OpenMoved { computer: moved.computer.clone(), target: moved.target.clone() });
         }));
+        area_subscriptions.push(cx.subscribe(&moves, |this: &mut Self, _, asked: &crate::moves::SignInFirst, cx| this.sign_in_before_trip(asked, cx)));
+        area_subscriptions.push(cx.subscribe(&moves, |this: &mut Self, _, _: &crate::moves::SignedInThere, cx| this.trip_goes_on(cx)));
         area_subscriptions.push(cx.subscribe(&moves, |this: &mut Self, _, finished: &crate::moves::MoveFinished, cx| {
             use kuvo_box::moves::Kind;
             if finished.0.kind == Kind::Chat {

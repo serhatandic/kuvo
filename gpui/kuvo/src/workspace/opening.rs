@@ -11,6 +11,7 @@ use crate::first_jobs::{self, FirstJobs};
 use crate::launch::{HERE, HERE_IN_WORDS};
 use crate::opening::{self, Here, Opening, Told};
 use crate::plan_list::sign_ins::{self, SignIns};
+use crate::moves::SignInFirst;
 use crate::plan_list::PlansAsked;
 use crate::settings::OnComputer;
 
@@ -136,28 +137,61 @@ impl Workspace {
     /// The plans of one of your computers over the app (none: the window's own), told by what
     /// they're opened for: a first one there, or (`adds`) another account.
     pub fn open_plans_on(&mut self, asked: &PlansAsked, cx: &mut Context<Self>) {
-        let (computer, adds) = (asked.on.as_deref(), asked.adds);
+        let adds = asked.adds;
+        self.show_plans(asked.on.as_deref(), |name| Told {
+            title: Some(if adds { format!("Add an account on {name}.") } else { format!("Sign in on {name}.") }.into()),
+            words: Some(if adds { "Pick a plan. One you have can take a second account." } else { "Each computer has its own sign-ins. One is enough to start." }.into()),
+            adds,
+            goes_on: asked.goes_on.clone(),
+            ..Told::default()
+        }, cx);
+    }
+
+    /// The same for a session going to a computer where its agent isn't signed in: the trip goes on
+    /// by itself once it is.
+    pub(super) fn sign_in_before_trip(&mut self, asked: &SignInFirst, cx: &mut Context<Self>) {
+        let own = self.here_key() == Some(asked.computer.as_str());
+        let words = if asked.home { "The session comes home once you’re signed in." } else { "The session goes along once you’re signed in." };
+        let sign_ins = self.show_plans(Some(asked.computer.as_str()).filter(|_| !own), |name| Told {
+            // (Named as it was picked.)
+            title: Some(format!("Sign in to {} on {}.", asked.account, if own { name } else { asked.place.as_str() }).into()),
+            words: Some(words.into()),
+            needs: Some(asked.key.clone()),
+            ..Told::default()
+        }, cx);
+        if let (Some(over), Some(_)) = (&self.opening, &sign_ins) {
+            let list = over.view.read(cx).list().clone();
+            list.update(cx, |list, cx| list.starts_at(&asked.key, cx));
+        }
+        self.moves.update(cx, |moves, cx| moves.signs_in_with(&asked.target, sign_ins, cx));
+    }
+
+    /// It's signed in there: the plans have done what they were opened for.
+    pub(super) fn trip_goes_on(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.opening().filter(|view| view.read(cx).is_over_app()).cloned() {
+            view.update(cx, |opening, cx| opening.start(cx));
+        }
+    }
+
+    /// The plans of one of your computers over the app, told in words of their own for its name.
+    /// None where they can't be: it has left your computers.
+    fn show_plans(&mut self, computer: Option<&str>, told: impl FnOnce(&str) -> Told, cx: &mut Context<Self>) -> Option<Entity<SignIns>> {
         if self.opening.is_some() {
-            return;
+            return None;
         }
         let there = computer.map(|key| self.computer_there(key));
         let (client, place, name) = match there {
             None => (self.client.clone(), HERE_IN_WORDS.to_owned(), HERE.to_owned()),
             Some(Some((client, name))) => (client, name.clone(), name),
             // (It left your computers meanwhile: there's nothing to open.)
-            Some(None) => return,
+            Some(None) => return None,
         };
         let live = self.live;
         let sign_ins = sign_ins::on(computer, &place, client, live, cx);
-        let told = Told {
-            title: Some(if adds { format!("Add an account on {name}.") } else { format!("Sign in on {name}.") }.into()),
-            words: Some(if adds { "Pick a plan. One you have can take a second account." } else { "Each computer has its own sign-ins. One is enough to start." }.into()),
-            adds,
-            computer: computer.map(str::to_owned),
-            goes_on: asked.goes_on.clone(),
-        };
-        let view = cx.new(|cx| Opening::over_app(sign_ins, live, cx).told(told, cx));
+        let told = Told { computer: computer.map(str::to_owned), ..told(&name) };
+        let view = cx.new(|cx| Opening::over_app(sign_ins.clone(), live, cx).told(told, cx));
         self.take_opening(view, cx);
+        Some(sign_ins)
     }
 
     /// The box of your computer `key`, wherever it stands (one asleep wakes for what it's asked),
@@ -315,6 +349,7 @@ impl Workspace {
         }
         self.let_go_of_sign_ins(cx);
         self.follow_first_jobs(cx);
+        self.moves.update(cx, |moves, cx| moves.sign_in_put_away(cx));
         cx.notify();
     }
 

@@ -107,8 +107,10 @@ pub struct Stays {
 pub struct Along {
     /// The other sessions going with it.
     pub with: Vec<String>,
-    /// The answer about its `.env` files, only where it was asked.
+    /// The answer about its settings files, only where it was asked; a yes with the names it was
+    /// asked about, and it covers no others.
     pub env: Option<bool>,
+    pub env_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -121,6 +123,9 @@ pub struct Place {
     /// Where the session's project belongs: going there brings it home.
     #[serde(default)]
     pub home: bool,
+    /// The session's agent isn't signed in there: that comes first.
+    #[serde(default, deserialize_with = "crate::models::lenient")]
+    pub needs: Option<crate::models::Needs>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -139,7 +144,8 @@ pub struct Moving {
     /// The trip of a project's session, shared by those that go together (none: a chat's or a
     /// bot's move).
     pub trip: Option<String>,
-    /// Where the trip stands: `copying`, `step`, `sending`, `starting`, then coming home `landing`
+    /// Where the trip stands: `checking` (whether that computer can take it, nothing sent or
+    /// stopped yet), `copying`, `step`, `sending`, `starting`, then coming home `landing`
     /// and `combining`, and `done`.
     pub phase: Option<String>,
     /// What to do until it's there, in the computer's words ("Keep this Mac open").
@@ -150,7 +156,12 @@ pub struct Moving {
 impl Moving {
     /// Whether it can still be called off: not once it starts on the other computer.
     pub fn can_cancel(&self) -> bool {
-        matches!(self.phase.as_deref(), Some("copying" | "step" | "sending"))
+        matches!(self.phase.as_deref(), Some("checking" | "copying" | "step" | "sending"))
+    }
+
+    /// Whether that computer is still being asked if it can take the trip.
+    pub fn is_checking(&self) -> bool {
+        self.phase.as_deref() == Some("checking")
     }
 
     pub fn fraction(&self) -> Option<f32> {
@@ -212,8 +223,17 @@ pub enum Receipt {
     Failed {
         title: Option<String>,
         message: String,
+        /// What it's about, as a word ([`BY_SESSION`], [`BY_SETTINGS`]), as in a refusal; for a
+        /// session, its id in `field`.
+        reason: Option<String>,
+        field: Option<String>,
     },
 }
+
+/// Why a trip can't start: one of its sessions can't go (`field`: which), so none did.
+pub const BY_SESSION: &str = "session";
+/// The same: the settings files aren't those the person said yes to any more.
+pub const BY_SETTINGS: &str = "settings";
 
 impl BoxClient {
     pub fn move_places(&self, target: &Target) -> Result<Places> {
@@ -232,6 +252,9 @@ impl BoxClient {
             body["with"] = json!(along.with);
             if let Some(env) = along.env {
                 body["env"] = env.into();
+                if env {
+                    body["envFiles"] = json!(along.env_files);
+                }
             }
         }
         self.value(&Request::post("kuvo/moves", body))

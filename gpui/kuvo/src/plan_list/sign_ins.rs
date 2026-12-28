@@ -101,6 +101,12 @@ pub fn share(key: Option<String>, sign_ins: &Entity<SignIns>, cx: &mut App) {
     cx.observe(sign_ins, keep).detach();
 }
 
+/// Every computer's start over (each picture begins with none).
+#[cfg(feature = "shots")]
+pub fn forget_all(cx: &mut App) {
+    cx.set_global(Everywhere::default());
+}
+
 /// Why an account's last attempt came to nothing: in a few words, and in a sentence that says what
 /// to do about it.
 #[derive(Clone, Debug, PartialEq)]
