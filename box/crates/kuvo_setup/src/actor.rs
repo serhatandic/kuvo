@@ -209,8 +209,17 @@ impl SetupHandle {
             runtime.spawn(async move {
                 let mut peers = peers;
                 let mut supported = std::collections::BTreeMap::new();
+                let mut last_main = None;
                 loop {
                     let view = peers.view();
+                    // The relay event and the updated view reach the setup in
+                    // either order. A quiet main can return without a Gone.
+                    let main = view.roster.main.map(|key| {
+                        let heard = view.announcement(&encode(&key)).and_then(|entry| entry.heard);
+                        (key, view.away(&key), heard)
+                    });
+                    let main_changed = main != last_main;
+                    last_main = main;
                     let now: std::collections::BTreeMap<_, _> = view
                         .roster
                         .members
@@ -227,11 +236,11 @@ impl SetupHandle {
                         .collect();
                     let changed = now != supported;
                     supported = now;
-                    if changed {
+                    if changed || main_changed {
                         let (reply, _) = tokio::sync::oneshot::channel();
                         if inbox
                             .send(Request {
-                                command: Command::PeersHeard,
+                                command: Command::PeersHeard { changed, main_changed },
                                 reply,
                             })
                             .await
@@ -614,7 +623,7 @@ pub(crate) enum Command {
     JoinChange(Box<installer::desktop::Change>),
     Welcome(bool),
     /// A peer's roster entry or the setup values it reads changed.
-    PeersHeard,
+    PeersHeard { changed: bool, main_changed: bool },
     /// Somebody looks at the computers.
     ComputersShown,
     /// Files that only a computer being removed had are here, or won't come.
@@ -752,6 +761,8 @@ struct Owner {
     forwarded_handover: Option<Handover>,
     next: Option<Instant>,
     next_edits: Option<Instant>,
+    edit_retry: edit_delivery::Retry,
+    next_reports: Option<Instant>,
     /// The last edit told to the main computer, by its turn (`flush_edits`).
     edits_told: (i64, String),
     next_digest: Instant,
@@ -984,7 +995,10 @@ impl Owner {
         self.subagents_dirty = subagents_dirty;
         if position_changed || relay_membership_changed || subagents_dirty {
             self.next = Some(Instant::now());
-            self.next_edits = Some(Instant::now());
+            self.next_reports = Some(Instant::now());
+        }
+        if position_changed || relay_membership_changed {
+            self.wake_edits();
         }
         if last_device_gone {
             activity::record(&self.activity, activity::Activity::Forget).await;
@@ -998,7 +1012,7 @@ impl Owner {
         if position_changed || membership_changed || reports_changed {
             // A new report needs a decision, without advancing the relay lease deadline.
             self.primary_bot_dirty = true;
-            self.next_edits = Some(Instant::now());
+            self.next_reports = Some(Instant::now());
         }
         if let (Some(network), Some(own), Ok(roster)) =
             (&self.network, &self.identity, self.roster())
@@ -1395,12 +1409,17 @@ impl Owner {
                 self.look_at_removals().await?;
                 Ok(Response::ok(json!({})))
             }
-            Command::PeersHeard => {
-                if let Err(error) = self.peers_changed().await {
-                    eprintln!("Sharing the setup document inventory: {error}");
+            Command::PeersHeard { changed, main_changed } => {
+                if main_changed {
+                    self.main_view_changed();
                 }
-                self.next_edits = Some(Instant::now());
-                self.primary_bot_tick().await;
+                if changed {
+                    if let Err(error) = self.peers_changed().await {
+                        eprintln!("Sharing the setup document inventory: {error}");
+                    }
+                    self.next_reports = Some(Instant::now());
+                    self.primary_bot_tick().await;
+                }
                 Ok(Response::ok(json!({})))
             }
             Command::Handover { .. }

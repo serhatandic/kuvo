@@ -732,6 +732,14 @@ impl Owner {
     }
 
     pub(super) async fn receive(&mut self, event: &relay::RelayEvent) -> Result<(), Error> {
+        // Any authenticated mail can be the first word from the main, even
+        // if the message itself belongs to another part of Kuvo.
+        if let relay::RelayEvent::Mail { key, .. } = event
+            && self.edit_retry.waiting()
+            && self.link.setup().is_ok_and(|setup| setup.position.primary == encode(key))
+        {
+            self.main_heard();
+        }
         match event {
             relay::RelayEvent::Installer { from, key, payload } => {
                 self.receive_installer(*from, *key, payload).await?;
@@ -756,7 +764,7 @@ impl Owner {
                     peers.confirm_documents(None);
                 }
                 self.next = Some(Instant::now());
-                self.next_edits = Some(Instant::now());
+                self.wake_edits();
                 self.lease.ask_anew();
                 if self.pending_unlinks() || self.link.extra.contains_key("localUnlink") {
                     self.tell_unlinks_now();
@@ -1272,7 +1280,7 @@ impl Owner {
         }
         // (What was changed here without it can be told now, or is there.)
         if self.link.extra.contains_key(super::changed_alone::FIELD) {
-            self.next_edits = Some(Instant::now());
+            self.next_reports = Some(Instant::now());
         }
         Ok(())
     }
