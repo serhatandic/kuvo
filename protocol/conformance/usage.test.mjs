@@ -2186,10 +2186,11 @@ test('shared usage notices leave conflicting local switches alone through an old
   await account.cross(main,older);
   await previous.stop();
   const updated = b.connect(await b.start().ready());
+  // The member can restart with the first edit on disk while the second is still on its way.
   const received = await until(async()=>{
     const {fields} = await usageView(updated);
-    return fields.healthyToClose && fields;
-  },'After updating, the member did not receive the explicit choice',75000,200);
+    return 'healthyToClose' in fields && 'underTenPercent' in fields && fields;
+  },'After updating, the member did not receive both notice choices',75000,200);
   assert.deepEqual(received,{healthyToClose:'background',underTenPercent:'inKuvo'});
   assert.deepEqual(await legacy(updated),disabled);
   assert.deepEqual(await legacy(main),enabled);
