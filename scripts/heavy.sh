@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs a heavy job (a build, a test run) once this Mac has room for it:
 #
-#   scripts/heavy.sh <mac|mac-build|box|rust|rust-box|pc|lokum> <command> [arguments…]
+#   scripts/heavy.sh <mac|mac-build|box|rust|rust-box|observe|pc|lokum> <command> [arguments…]
 #
 # COMPAT(2027-03-11): Keep the old mac lane until no supported checkout calls it.
 #   mac        the legacy single-slot lane for older callers
@@ -11,6 +11,7 @@
 #              in their own lane; match whole command words, not quoted test-name patterns.
 #   rust       Desktop Cargo builds, test compilation and shots. One slot across all checkouts.
 #   rust-box   Box Cargo builds and test compilation. One separate slot across all checkouts.
+#   observe    One passive measurement or long watch. It holds neither of the two test slots.
 #   pc         Runs on the shared Windows PC and its WSL. One slot: sessions queue for the one PC.
 #   lokum      Runs on lokum, the shared Linux test server (one Kuvo test container at a time:
 #              --cpus=1 --memory=1g --rm). One slot.
@@ -20,9 +21,9 @@
 # remote command). They are not Cargo lanes: Cargo never runs under them (a command that is cargo is
 # refused).
 #
-# Jobs of one kind share their build folders, which two builds at once break, so each slot of a kind
-# (mac, rust, rust-box, pc and lokum have one; mac-build and box two, below) runs one job at a time, each waiting on its
-# slot's lock in this user's own temporary folder (getconf's, not $TMPDIR, which a caller may point
+# Each slot runs one job at a time. Each Cargo output folder has a single writer.
+# mac-build and box have two slots each. All other lanes have one. Each job waits on
+# its slot's lock in this user's own temporary folder (getconf's, not $TMPDIR, which a caller may point
 # elsewhere). Jobs of different kinds run side by side. Before it joins its lane's line, a new job waits while the Mac is thrashing: swapping more than
 # KUVO_HEAVY_SWAP MB a second (10 unless set) or its memory pressure critical, for
 # KUVO_HEAVY_MEMORY_WAIT_FOR (2 minutes) at most (below; KUVO_HEAVY_MEMORY=0 for never). It waits
@@ -93,15 +94,15 @@
 # heavy.sh exits 124. The clock starts when the command does: not while it waits in line for its
 # slot (for as long as that takes), nor while it waits for room on the Mac. Generous, per kind: mac 45
 # minutes, mac-build 90 (a build, a package's tests), box 40 (the
-# box's suites), rust and rust-box 90, pc 60, lokum 30.
+# box's suites), rust, rust-box and observe 90, pc 60, lokum 30.
 #
 #   KUVO_HEAVY_LIMIT    this job's limit instead: 90m, 600s, 2h, or plain minutes; 0 for none
 #
-# A job inside one of its kind (above) runs within that one's limit; one of another kind has its
-# own as well. In a terminal a non-Rust job has none: you're there to stop it. Older copies of this helper
+# A job inside one of its kind runs within that one's limit. Another kind may only start immediately,
+# never queue under the first. In a terminal a non-Rust job has no limit. Older copies of this helper
 # start their jobs with no limit, and take turns with these as before.
 #
-# The canonical copy runs jobs when it supports their lane (--supports-<lane>: rust, rust-box, pc and
+# The canonical copy runs jobs when it supports their lane (--supports-<lane>: rust, rust-box, observe, pc and
 # lokum; an older copy that doesn't know a lane fails the probe, so it never gets that lane's jobs;
 # status goes to it only when it supports every lane): $HOME/Projects/kuvo-ai/scripts/heavy.sh (or
 # KUVO_HEAVY_CANONICAL). Any other copy (a worktree's, a checkout of an older commit's) that finds it
@@ -119,8 +120,8 @@
 # says, once, when its slot's holder has held it for 2 minutes without its command running.
 set -eu
 
-# During rollout, a worktree with a new Cargo lane can use it before the canonical copy gets it.
-case "${1:-}" in --supports-rust | --supports-rust-box | --supports-pc | --supports-lokum) exit 0 ;; esac
+# A worktree with a new lane can use it before the canonical copy gets it.
+case "${1:-}" in --supports-rust | --supports-rust-box | --supports-pc | --supports-lokum | --supports-observe) exit 0 ;; esac
 
 # Not the canonical copy: the job is the canonical copy's (once: that one never hands it on).
 CANONICAL="${KUVO_HEAVY_CANONICAL-$HOME/Projects/kuvo-ai/scripts/heavy.sh}"
@@ -129,7 +130,13 @@ if [ -n "$CANONICAL" ] && [ -z "${KUVO_HEAVY_HANDED:-}" ] && [ -f "$CANONICAL" ]
         status:)
             if /bin/sh "$CANONICAL" --supports-rust-box >/dev/null 2>&1 &&
                 /bin/sh "$CANONICAL" --supports-pc >/dev/null 2>&1 &&
-                /bin/sh "$CANONICAL" --supports-lokum >/dev/null 2>&1; then
+                /bin/sh "$CANONICAL" --supports-lokum >/dev/null 2>&1 &&
+                /bin/sh "$CANONICAL" --supports-observe >/dev/null 2>&1; then
+                KUVO_HEAVY_HANDED=1 exec /bin/sh "$CANONICAL" "$@"
+            fi
+            ;;
+        observe:* | --holds:observe)
+            if /bin/sh "$CANONICAL" --supports-observe >/dev/null 2>&1; then
                 KUVO_HEAVY_HANDED=1 exec /bin/sh "$CANONICAL" "$@"
             fi
             ;;
@@ -160,7 +167,7 @@ fi
 unset KUVO_HEAVY_HANDED
 
 usage() {
-    echo "Usage: scripts/heavy.sh <mac|mac-build|box|rust|rust-box|pc|lokum> <command> [arguments…], or --holds <kind>, or status" >&2
+    echo "Usage: scripts/heavy.sh <mac|mac-build|box|rust|rust-box|observe|pc|lokum> <command> [arguments…], or --holds <kind>, or status" >&2
     exit 64
 }
 
@@ -214,7 +221,7 @@ status() {
     dir="${KUVO_HEAVY_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp/)}"
     dir="${dir%/}"
     uid=$(id -u)
-    for lane in mac mac-build box rust rust-box pc lokum; do
+    for lane in mac mac-build box rust rust-box observe pc lokum; do
         queue="$dir/kuvo-code-heavy-$lane-$uid.queue"
         line="$lane:"
         for n in 1 2; do
@@ -253,7 +260,7 @@ if [ "$1" = --holds ]; then
 fi
 kind=$1
 shift
-case "$kind" in mac | mac-build | box | rust | rust-box | pc | lokum) ;; *) usage ;; esac
+case "$kind" in mac | mac-build | box | rust | rust-box | observe | pc | lokum) ;; *) usage ;; esac
 cargo_lane=
 case "$kind" in rust | rust-box) cargo_lane=1 ;; esac
 # The lanes that run their work on another computer: no wait for this Mac, no low priority, not a
@@ -268,7 +275,7 @@ fi
 
 # Preserve argv boundaries for ordinary commands; inspect shell -c scripts as words, ignoring
 # quoted arguments. This is a guard against accidental nesting, not a shell interpreter.
-if [ "$kind" = box ] && [ -z "$holds" ]; then
+if { [ "$kind" = box ] || [ "$kind" = observe ]; } && [ -z "$holds" ]; then
     box_cargo() {
         shell_script=
         skip_pattern=
@@ -301,8 +308,11 @@ if [ "$kind" = box ] && [ -z "$holds" ]; then
         done
         return 1
     }
+    if [ "$kind" = observe ]; then
+        case " $* " in *" --test "*) echo "heavy.sh: run tests with heavy.sh box. Use observe only for passive measurements." >&2; exit 64 ;; esac
+    fi
     if box_cargo "$@"; then
-        echo "heavy.sh: the box lane doesn't run Cargo; run scripts/cargo-box.sh (or cargo-locked.sh) directly, it queues on its own lane." >&2
+        echo "heavy.sh: the $kind lane doesn't run Cargo; run scripts/cargo-box.sh (or cargo-locked.sh) directly, it queues on its own lane." >&2
         exit 64
     fi
 fi
@@ -322,7 +332,7 @@ esac
 OLD="$DIR/kuvo-code-heavy-$(id -u).lock"
 MAX_LOAD="${KUVO_HEAVY_LOAD:-}"
 WAITS="${KUVO_HEAVY_WAIT:-1}"
-case "$kind" in mac) DEFAULT_LIMIT=45m ;; mac-build | rust | rust-box) DEFAULT_LIMIT=90m ;; box) DEFAULT_LIMIT=40m ;; pc) DEFAULT_LIMIT=60m ;; lokum) DEFAULT_LIMIT=30m ;; esac
+case "$kind" in mac) DEFAULT_LIMIT=45m ;; mac-build | rust | rust-box | observe) DEFAULT_LIMIT=90m ;; box) DEFAULT_LIMIT=40m ;; pc) DEFAULT_LIMIT=60m ;; lokum) DEFAULT_LIMIT=30m ;; esac
 
 # Jobs run at normal priority (user 12-01: at the lowest priority they got only leftovers on a busy
 # Mini and took 2–3 times longer). KUVO_HEAVY_LOW=1 puts a job at low priority again (a prefix:
@@ -352,14 +362,21 @@ held() {
     if can_ps; then
         pid=$$
         while [ "${pid:-1}" -gt 1 ]; do
-            case "$(ps -o command= -p "$pid" 2>/dev/null)" in "lockf "*" $1 "*) return 0 ;; esac
+            case "$(ps -o command= -p "$pid" 2>/dev/null)" in
+                "lockf "*" $1 "*) return 0 ;;
+                # A wrapper may have cleared the inherited claims.
+                "lockf "*" $DIR/kuvo-code-heavy-"*".lock "*) NESTED=1 ;;
+            esac
             pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
         done
         return 1
     fi
     for claim in ${KUVO_HEAVY_HELD:-}; do
-        [ "${claim%:*}" = "$1" ] || continue
-        kill -0 "${claim##*:}" 2>/dev/null && ! lockf -ks -t 0 "$1" true && return 0
+        case "$claim" in "$DIR"/kuvo-code-heavy-*.lock:*) ;; *) continue ;; esac
+        kill -0 "${claim##*:}" 2>/dev/null || continue
+        lockf -ks -t 0 "${claim%:*}" true && continue
+        [ "${claim%:*}" != "$1" ] || return 0
+        NESTED=1
     done
     return 1
 }
@@ -399,6 +416,10 @@ holds_any() {
 
 # Not waiting (KUVO_HEAVY_WAIT=0): says what for, and stops.
 cannot_wait() {
+    if [ -n "${NESTED:-}" ]; then
+        echo "heavy.sh: this job already holds another lane. Run the $kind command separately. $1" >&2
+        exit 75
+    fi
     echo "$1" >&2
     exit 75
 }
@@ -746,10 +767,9 @@ wait_for_room() {
 }
 
 
-# Started inside another heavy job (of another kind: one of its own kind runs at once, below),
-# which says so in KUVO_HEAVY_HELD while it runs: a part of a job already running.
+# Keep the same locks, queue and tickets as running jobs. A nested command must
+# never wait for another lane, even if two jobs ask in opposite order.
 NESTED=
-for claim in ${KUVO_HEAVY_HELD:-}; do kill -0 "${claim##*:}" 2>/dev/null && NESTED=1; done
 
 # The lock whose turn this process has just taken (below), if any.
 TAKEN=
@@ -815,6 +835,18 @@ else
         fi
         exec $LOW "$@"
     fi
+    guard_wait=2
+    if [ -n "$NESTED" ]; then
+        if [ "$kind" = observe ]; then
+            echo "heavy.sh: run heavy.sh observe directly, outside other lanes." >&2
+            exit 64
+        fi
+        # Never block on the guard, a slot, or a prior compiler still stopping
+        # after cancellation. The worker needs the same rule for its .running lock.
+        WAITS=0
+        guard_wait=0
+        export KUVO_HEAVY_WAIT=0
+    fi
     # Says once, for each slot it may take, when the slot's holder hasn't run its command for 2
     # minutes (an older copy waiting for room under the lock, say): a lane held that way stalls.
     idle_1=
@@ -860,7 +892,7 @@ else
         # look at files, for milliseconds; lockf says 75 when its time is up).
         looked=0
         if [ "$WAITS" = 0 ]; then
-            turn=$(lockf -k -t 2 "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$LOCK" "$LOCK2" "$ticket" "$PRIORITY" "$$" "$SLOTS" 0) || looked=$?
+            turn=$(lockf -k -t "$guard_wait" "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$LOCK" "$LOCK2" "$ticket" "$PRIORITY" "$$" "$SLOTS" 0) || looked=$?
         else
             turn=$(lockf -k "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$LOCK" "$LOCK2" "$ticket" "$PRIORITY" "$$" "$SLOTS" 1) || looked=$?
         fi

@@ -10,7 +10,7 @@
 #                                      (made here, kept in the login keychain), and a login agent
 #                                      serving the folder on 127.0.0.1:$PORT; then prints the
 #                                      `tailscale serve` command to run yourself
-#   scripts/heavy.sh mac-build scripts/private-feed.sh build [VERSION]
+#   scripts/private-feed.sh build [VERSION]
 #                                      in your Terminal, for each build: Kuvo for your own Mac,
 #                                      reading the private feed, signed with your Developer
 #                                      ID, its box release with the box key,
@@ -24,8 +24,8 @@
 #                                      the login agent and the folder go (and it prints the
 #                                      command that stops `tailscale serve`); the feed's key only
 #                                      with --key: a copy built for it trusts no other
-#   scripts/private-feed.sh dry-run    the proof, with nothing real (through scripts/heavy.sh
-#                                      mac-build): a temporary keychain and key, a test bundle ID,
+#   scripts/private-feed.sh dry-run    the proof, with nothing real. The build takes its own turns.
+#                                      A temporary keychain and key, a test bundle ID,
 #                                      ad hoc signing, a feed on 127.0.0.1; two builds put in the
 #                                      feed by `build`, and the first, opened by its program,
 #                                      finds the second and installs it over itself. All of it
