@@ -238,7 +238,7 @@ build_mac() {
     fi
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
         RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
-        KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/heavy.sh mac-build ./scripts/build-desktop-app.sh
+        KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-app.sh
     same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
     tar -xzf "$R/mac/build/Kuvo.app/Contents/Resources/box-release/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$R/mac/helper" "./bin/Kuvo Helper.app"

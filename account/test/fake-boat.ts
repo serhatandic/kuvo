@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createHash } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { zstdCompressSync } from "node:zlib";
 
 const sample = (name: string) => JSON.parse(readFileSync(new URL(`./boat-samples/${name}.json`, import.meta.url), "utf8"));
@@ -74,6 +74,39 @@ export class FakeBoat {
   readonly exportBytes = zstdCompressSync(Buffer.alloc(1024)); // Empty synthetic tar; never customer data.
   /** What a create must send as its network: inbound only from boat unless set otherwise (none: boat's default, open both ways). */
   expectNetwork: object | undefined = { mode: "open", inbound: "boat-only" };
+  /** The stand-in, like storage, keeps a frame unchanged for a refresh of its signed URL. */
+  exportSealed = false;
+  exportMissingKey = false;
+  exportUnknownPath = false;
+  staleInventory = false;
+  staleInventoryLink = false;
+  inventoryNotReady = 0;
+  exportInventory: Record<string, { from: number; size: number }> = {};
+  #inventory = Buffer.alloc(0);
+  exportLayers: Buffer[] = [];
+  #keys = new Map<string, Buffer>();
+  #frames = new Map<string, Buffer>();
+  #seal(snapshotId: string, index: number, bytes: Buffer): Buffer {
+    const path = snapshotId + "/" + index;
+    const known = this.#frames.get(path);
+    if (known) return known;
+    const key = this.#keys.get(snapshotId) ?? randomBytes(32);
+    this.#keys.set(snapshotId, key);
+    const half = Math.floor(bytes.length / 2);
+    const frame = Buffer.concat([bytes.subarray(0, half), bytes.subarray(half)]
+      .map(part => this.#frame(snapshotId, key, part)));
+    this.#frames.set(path, frame);
+    return frame;
+  }
+  #frame(snapshotId: string, key: Buffer, bytes: Buffer): Buffer {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    cipher.setAAD(Buffer.from("snapshot-frame:" + snapshotId));
+    const header = Buffer.alloc(11);
+    header.write("ASCENC1");
+    header.writeUInt32LE(bytes.length + 16, 7);
+    return Buffer.concat([header, nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+  }
   exportBadDigest = false;
   /** Each chunk may come from a different bucket. Defaults to this stand-in. */
   exportChunkOrigins: string[] = [];
@@ -86,8 +119,12 @@ export class FakeBoat {
   exportStaleNewest = false;
   base = "";
   loseCreate = false;
+  /** The create commits, but the response describes a different machine. */
+  wrongCreateReply = false;
   refuseAfterCreate = false;
   hideMachines = false;
+  conflictingCursor = false;
+  omitListLabels = false;
   /** Sandboxes per list page (boat's default is 100, at most 200). */
   pageSize = 200;
   /** The next call to a path starting with `prefix` fails with boat's error body. */
@@ -122,6 +159,8 @@ export class FakeBoat {
   buildState = ""; stopState = "";
   /** boat refuses to delete sandboxes. */
   keepSandboxes = false;
+  /** A 202 with the machine and its snapshot still there, as while removal is pending. */
+  holdDeletes = false;
   /** This image goes as soon as a build has cleared up. */
   loseAfterClear = "";
   asBuilt() { this.image = { ...AS_BUILT }; }
@@ -150,9 +189,15 @@ export class FakeBoat {
   limits = sample("limits.200");
   private server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
+    if (/^\/chains\/chain_0\/inventory-\d+\.json\.zst$/.test(url.pathname)) {
+      assert.equal(req.headers.authorization, undefined);
+      return res.writeHead(200, {"content-length": this.#inventory.length}).end(this.#inventory);
+    }
     if (url.pathname.startsWith("/export-chunks/")) {
       assert.equal(req.headers.authorization, undefined, "no provider bearer goes to object storage");
       if (url.searchParams.get("sig") !== "fixture") return res.writeHead(403).end();
+      const frame = this.#frames.get(url.pathname.slice("/export-chunks/".length));
+      if (frame) return res.writeHead(200,{"content-length":frame.length}).end(frame);
       const index = Number(url.pathname.split("/").at(-1));
       const half = Math.floor(this.exportBytes.length / 2);
       const bytes = index === 0 ? this.exportBytes.subarray(0,half) : index === 1 ? this.exportBytes.subarray(half) : null;
@@ -199,7 +244,7 @@ export class FakeBoat {
       const from = Number(url.searchParams.get("cursor") ?? 0);
       const page = all.slice(from, from + this.pageSize);
       const more = from + this.pageSize < all.length;
-      return reply(200, { ...sample("list-sandboxes.200"), sandboxes: page.map(shown), pageInfo: { nextCursor: more ? String(from + this.pageSize) : null, hasMore: more, limit: this.pageSize } });
+      return reply(200, { ...sample("list-sandboxes.200"), sandboxes: page.map(m => this.omitListLabels ? { ...shown(m), labels: {} } : shown(m)), pageInfo: { nextCursor: more ? String(from + this.pageSize) : null, hasMore: more && !this.conflictingCursor, limit: this.pageSize } });
     }
     if (url.pathname === "/sandboxes" && method === "POST") {
       const id = `bx_${++this.made}`;
@@ -245,6 +290,7 @@ export class FakeBoat {
       this.machines.set(id, machine);
       if (this.refuseAfterCreate) { this.refuseAfterCreate = false; return fail(402, "billing_required"); }
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
+      if (this.wrongCreateReply) return reply(202, { ...sample("create-sandbox.202"), sandbox: sample("sandbox") });
       return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
     }
     if (url.pathname === "/saved-snapshots" && method === "POST") {
@@ -279,24 +325,43 @@ export class FakeBoat {
     if (resource === "snapshots" && action === "download") {
       const sandboxId = id!.replace("snapshot-", "");
       if (!this.machines.has(sandboxId)) return fail(404, "not_found");
-      const half = Math.floor(this.exportBytes.length / 2);
-      const last = this.exportGenerations - 1;
-      // Every generation the same two chunks (the base's left out with exportMissingBase), newest first.
-      const chunks = Array.from({ length: this.exportGenerations }, (_, generation) => generation).filter((g) => !(this.exportMissingBase && g === 0)).reverse()
-        .flatMap((generation) => [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
-          snapshotId:generation === last && !this.exportStaleNewest ? id : `${id}-${generation}`,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
-          sha256:this.exportNullDigest ? null : this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
-          signedUrl:`${this.exportChunkOrigins[index] ?? this.base}/export-chunks/${index}?sig=fixture`,
-        })));
-      return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, chunks,
-        inventory: { r2Key: "chains/x/inventory-0.json.zst", signedUrl: `${this.base}/export-inventory?sig=fixture` } });
+      const last = (this.exportLayers.length || this.exportGenerations) - 1;
+      const snapshotDeks: Record<string, string> = {};
+      const files: Record<string, object> = {};
+      // Newest first, chunks independently sealed. No secret is read from a fixture file.
+      const chunks = Array.from({ length: last + 1 }, (_, g) => g).filter(g => !(this.exportMissingBase && !g)).reverse()
+        .flatMap(generation => {
+          const snapshotId = generation === last && !this.exportStaleNewest ? id! : `${id}-${generation}`;
+          // A clone of the image has new snapshot IDs, but its stored base objects
+          // still use their original identities, both for encryption and inventory.
+          const source = generation < Math.min(3, last) ? "image-" + generation : snapshotId;
+          for (const [path, {from, size}] of Object.entries(this.exportInventory)) {
+            if (from === generation) files[path] = { kind: "file", size, mode: 384, uid: 1000, gid: 1000, mtime: 1, snapshotId: source };
+          }
+          const layer = this.exportLayers[generation] ?? this.exportBytes;
+          const half = Math.floor(layer.length / 2);
+          return [layer.subarray(0,half), layer.subarray(half)].map((part, chunkIndex) => {
+            const bytes = this.exportSealed ? this.#seal(source, chunkIndex, part) : part;
+            if (this.exportSealed && !(this.exportMissingKey && !generation)) snapshotDeks[source] = this.#keys.get(source)!.toString("base64");
+            const name = this.exportSealed || this.exportLayers.length ? source + "/" + chunkIndex : String(chunkIndex);
+            if (!this.exportSealed && this.exportLayers.length) this.#frames.set(name, part);
+            return { snapshotId, generation, chunkIndex, r2Key: this.exportUnknownPath ? "unknown" : `disks/chains/chain/snapshots/${source}/data/chunks/${chunkIndex}`, sizeBytes: bytes.length,
+              sha256: this.exportNullDigest ? null : this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
+              signedUrl: `${this.exportChunkOrigins[chunkIndex] ?? this.base}/export-chunks/${name}?sig=fixture` };
+          });
+        });
+      this.#inventory = zstdCompressSync(Buffer.from(JSON.stringify({files})));
+      return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, kind: last ? "incremental" : "base", chunks,
+        snapshotDeks: this.exportSealed ? snapshotDeks : undefined,
+        inventory: this.inventoryNotReady > 0 && this.inventoryNotReady-- ? null : { r2Key: `chains/chain_0/inventory-${this.staleInventory ? 0 : last}.json.zst`, signedUrl: `${this.exportChunkOrigins[0] ?? this.base}/chains/chain_0/inventory-${this.staleInventoryLink ? 0 : last}.json.zst?sig=fixture` } });
     }
     if (resource !== "sandboxes") return fail(404, "not_found");
     const machine = this.machines.get(id!);
     if (!machine) return fail(404, "not_found");
     if (method === "GET" && action === "snapshots") {
       const latest = sample("latest-snapshot.200");
-      return reply(200, { ...latest, snapshot: { ...latest.snapshot, id: `snapshot-${id}`, sandboxId: id } });
+      const generation = (this.exportLayers.length || this.exportGenerations) - 1;
+      return reply(200, { ...latest, snapshot: { ...latest.snapshot, generation, kind: generation ? "incremental" : "base", id: `snapshot-${id}`, sandboxId: id } });
     }
     if (method === "GET" && action === undefined) {
       // A new machine is ready by the time anyone looks again.
@@ -308,7 +373,7 @@ export class FakeBoat {
       if (this.keepSandboxes) return fail(409, "sandbox_busy");
       // The worst boat could do: without the disk it's saving, the name has no image at all.
       for (const [name, image] of this.saved) if (image.status === "saving" && image.sourceSandboxId === id) this.saved.delete(name);
-      this.machines.delete(id!);
+      if (!this.holdDeletes) this.machines.delete(id!);
       const operation = sample("delete-sandbox.202");
       return reply(202, { ...operation, operation: { ...operation.operation, targetId: id } });
     }

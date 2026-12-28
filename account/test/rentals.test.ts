@@ -5,7 +5,7 @@ import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac, create
 import { it, mock } from "node:test";
 import { CLAIM_LIFE, FAILED_MAKES, SLOW_AFTER } from "../src/rentals.ts";
 import { openProviderPause } from "../src/pauses.ts";
-import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, db, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, endPeriod, DAY, db, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -158,7 +158,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal(machine.state, "archived");
   await minuteJob();
   assert.equal(boat().machines.size, 1);
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
+  await minuteJob(); // overdue retention refresh after the clock jump
+  clock.advance(MINUTE);
   await minuteJob();
   assert.equal((await read()).phase, "export");
   assert.equal(mail.to("renter@example.com").filter(m=>m.subject.endsWith("has ended")).length,1);
@@ -186,7 +188,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal(chunk.status, 200);
   assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,half));
   // The format is always asked for by name: without it, or with another, nothing is answered.
-  for (const query of ["", "?format=chunks-v2"]) assert.equal((await call("GET", `${path}/export${query}`, { token })).status, 400);
+  for (const query of ["", "?format=chunks-v3"]) assert.equal((await call("GET", `${path}/export${query}`, { token })).status, 400);
   // A chain that isn't whole, or a chunk without its digest, exports nothing.
   boat().exportMissingBase = true;
   assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200);
@@ -213,14 +215,14 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   clock.advance(DAY - MINUTE);
   await minuteJob();
   assert.equal(boat().machines.size, 1, "kept to the last minute of the window");
-  clock.advance(MINUTE);
+  clock.advance(DAY + MINUTE);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal((await read()).phase, "deleted");
   assert.equal((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 409);
 });
 
-it("normal cancellation with a partial refund retains disk; full refund erases immediately", async () => {
+it("partial refund preserves time and full refund still allows export", async () => {
   await setCapacity(4);
   const token = await signIn("refund@example.com");
   const { sandboxId, subscriptionId } = await buy(token, "starter");
@@ -228,14 +230,16 @@ it("normal cancellation with a partial refund retains disk; full refund erases i
   await call("POST", `${path}/bind`, { token, body: { setupId: "setup-refund" } });
   await minuteJob();
   assert.equal(boat().machines.size, 1);
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
-  const partial = creem().refund(subscriptionId);
+  const partial = creem().refund(subscriptionId, true);
   partial.object.transaction.status = "partially_refunded";
   partial.object.transaction.refunded_amount = 100;
   await deliver(partial);
   await minuteJob();
   assert.equal(boat().machines.size, 1);
   await deliver(creem().refund(subscriptionId));
+  await minuteJob();
+  assert.equal(boat().machines.size, 1);
+  clock.advance(4 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
 });
@@ -262,7 +266,7 @@ it("renewal in the export window revives the same disk, not an erased one", asyn
   await minuteJob();
   await registerMachine(sandboxId);
   const machine = [...boat().machines.values()][0];
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
   clock.advance(DAY);
   await deliver(creem().renew(subscriptionId));
@@ -271,9 +275,9 @@ it("renewal in the export window revives the same disk, not an erased one", asyn
   await minuteJob();
   assert.equal(boat().machines.size, 1);
   assert.equal([...boat().machines.values()][0].id, machine.id);
-  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
-  clock.advance(3 * DAY);
+  clock.advance(4 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   await deliver(creem().renew(subscriptionId));
@@ -308,8 +312,10 @@ it("a refund during an uncertain create keeps looking for and erases the late-vi
   boat().loseCreate=true;boat().hideMachines=true;
   await minuteJob();assert.equal(boat().machines.size,1);
   await deliver(creem().refund(subscriptionId));await minuteJob();
-  assert.equal((await call("GET",path,{token})).json.phase,"deleting");
-  boat().hideMachines=false;await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.exportUntil,null);
+  boat().hideMachines=false;clock.advance(MINUTE);await minuteJob();
+  assert.equal(boat().machines.size,1);
+  clock.advance(4 * DAY);await minuteJob();
   assert.equal(boat().machines.size,0);
   assert.equal((await call("GET",path,{token})).json.phase,"deleted");
 });
@@ -597,7 +603,7 @@ it("a machine that fails before joining is made again; a joined one is never rep
   assert.notEqual(second.env.KUVO_RENTAL_CLAIM,first.env.KUVO_RENTAL_CLAIM);
 });
 
-it("machines that keep failing before they claim are made again, a few times in a row at most", async () => {
+for (const outcome of ["failing", "disappearing"]) it(`machines that keep ${outcome} before they claim are made again, a few times in a row at most`, async () => {
   await setCapacity(2);
   const token=await signIn("setup-fails@example.com");
   const {sandboxId}=await buy(token,"starter");
@@ -609,7 +615,8 @@ it("machines that keep failing before they claim are made again, a few times in 
     assert.equal(boat().machines.size,1,`machine ${i+1} is made`);
     const machine=[...boat().machines.values()][0];
     made.push(machine.id);
-    machine.state="error";
+    if (outcome === "disappearing") boat().machines.delete(machine.id);
+    else machine.state="error";
     await minuteJob();
     assert.equal(boat().machines.has(machine.id),false,"the machine that will never claim is deleted");
     assert.equal((await call("GET",path,{token})).json.phase,i<FAILED_MAKES-1?"getting_ready":"failed");
@@ -630,6 +637,7 @@ it("machines that keep failing before they claim are made again, a few times in 
   assert.equal(madeFor(),0);
   await restart();await minuteJob();
   assert.equal(madeFor(),0,"refunded: not made again");
+  assert.equal(creem().refundsAsked().length,1);
 });
 
 it("a rental whose machine boat already deleted ends as deleted, in the export window too", async () => {
@@ -639,7 +647,7 @@ it("a rental whose machine boat already deleted ends as deleted, in the export w
   const path=`/v1/rentals/${sandboxId}`;
   await call("POST",`${path}/bind`,{token,body:{setupId:"setup-vanished"}});
   await minuteJob();
-  await deliver(creem().setStatus(subscriptionId,"canceled"));
+  await deliver(endPeriod(subscriptionId));
   await minuteJob();
   assert.equal((await call("GET",path,{token})).json.phase,"export");
   boat().machines.clear();
@@ -647,7 +655,7 @@ it("a rental whose machine boat already deleted ends as deleted, in the export w
   assert.equal((await call("GET",path,{token})).json.phase,"deleted");
 });
 
-it("a lost create that never shows up is given up an hour after its claim, so revoking finishes", async () => {
+it("a lost create with no confirmed ID never spends export time", async () => {
   await setCapacity(2);
   const token=await signIn("lost@example.com");
   const {sandboxId,subscriptionId}=await buy(token,"starter");
@@ -657,9 +665,9 @@ it("a lost create that never shows up is given up an hour after its claim, so re
   await minuteJob();
   boat().machines.clear();
   await deliver(creem().refund(subscriptionId));await minuteJob();
-  assert.equal((await call("GET",path,{token})).json.phase,"deleting");
+  assert.equal((await call("GET",path,{token})).json.exportUntil,null);
   clock.advance(2*HOUR);await minuteJob();
-  assert.equal((await call("GET",path,{token})).json.phase,"deleted");
+  assert.equal((await call("GET",path,{token})).json.revoke,false);
 });
 
 it("a guest woken for work may work while boat still reads it as resuming; a refresh-only wake stays fenced", async () => {
@@ -824,7 +832,7 @@ it("a cancellation during provisioning cannot become a new refund when the creat
   const tick = minuteJob();
   await gate.received;
   try {
-    await deliver(creem().setStatus(sub.id, "canceled"));
+    await deliver(endPeriod(sub.id));
   } finally {
     gate.release();
     await tick;

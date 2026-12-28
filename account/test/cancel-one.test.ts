@@ -84,6 +84,12 @@ it("the last one left takes the subscription along, and an app that can't say wh
   await deliver(creem().setStatus(id, "canceled"));
   await minuteJob();
   assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => s.state), ["ended", "ended"]);
+  clock.advance(4 * DAY);
+  await minuteJob();
+  // Concurrent reads of the shared subscription veto the earlier decision.
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(boat().machines.size, 0, "neither the separately ended unit nor the last one is still billed");
   // Someone else's, or one of another subscription.
   const other = await signIn("other@example.com");
   assert.equal((await cancel(other, id, ids[0]!)).status, 404);

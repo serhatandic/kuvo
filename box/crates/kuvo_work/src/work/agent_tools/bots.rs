@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Caller, Said,
-    calls::{AWAY_WORDS, Keep, Went, name_of},
+    calls::{Keep, Unanswered, Went, name_of},
     refused, said,
 };
 use crate::work::{Work, unanswering};
@@ -308,7 +308,7 @@ impl Work {
     fn offline(&self, payload: &Value) -> Option<String> {
         let member = self.member(payload["computer"]["key"].as_str()?)?;
         let view = self.peers.view();
-        let away = !view.relay_connected || matches!(view.standing(member.key, self.peers.now()), kuvo_peers::reach::Standing::Away { .. });
+        let away = !view.relay_connected || view.standing(member.key, self.peers.now()).away() && !view.wakes_by_itself(&member.key);
         away.then(|| name_of(&member))
     }
 
@@ -383,7 +383,8 @@ impl Work {
             Went::Failed(why) => Err(Failed { why, sure: false }),
             Went::Older => Err(Failed::sure(older)),
             Went::Offline { .. } => Err(Failed::sure(self.offline_words(&name))),
-            Went::Away { why, sent: false, .. } if why == AWAY_WORDS => Err(Failed::sure(format!("{name} isn’t answering, so nothing was done. Try again once it’s back."))),
+            Went::Away { why: Unanswered::Away, sent: false, .. } => Err(Failed::sure(format!("{name} isn’t answering, so nothing was done. Try again once it’s back."))),
+            Went::Away { why: Unanswered::Sandbox, sent: false, .. } => Err(Failed::sure(Unanswered::Sandbox.advice(&name, "nothing was done"))),
             Went::Away { .. } => Err(Failed { why: format!("{name} didn’t answer in time, so it isn’t certain. Try again: nothing is done twice."), sure: false }),
         }
     }
@@ -403,6 +404,9 @@ impl Work {
         let rows: Vec<String> = self.all_bots().iter().map(|row| {
             let mut told = format!("- {} ({})", row["name"].as_str().unwrap_or_default(), row["id"].as_str().unwrap_or_default());
             if let Some(on) = row["computer"].as_str() { told.push_str(&format!(" on {on}")); }
+            if let Some(note) = row["box"].as_str().and_then(|key| self.member(key)).and_then(|peer| self.standby_copy(&peer)) {
+                told.push_str(&format!(" ({note})"));
+            }
             if let Some(job) = row["job"].as_str().filter(|job| !job.is_empty()) { told.push_str(&format!(": {job}")); }
             if row["paused"] == true { told.push_str(". Paused"); }
             if let Some(at) = row["now"]["finished"].as_f64().and_then(|at| jiff::Timestamp::from_millisecond(at as i64).ok()) {
@@ -1044,7 +1048,7 @@ impl Work {
             let view = self.peers.view();
             let on = name_of(peer);
             let standing = view.standing(peer.key, self.peers.now());
-            if !view.relay_connected || standing.away() {
+            if !view.relay_connected || standing.away() && !view.wakes_by_itself(&peer.key) {
                 Some(format!("{} is on {on}, which is offline. Delete it when it’s back.", found.name))
             } else if matches!(standing, Standing::Updating) {
                 Some(format!("{on} is updating. Delete {} when it’s back.", found.name))

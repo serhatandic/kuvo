@@ -94,10 +94,6 @@ impl ProjectPlace {
         cx.notify();
     }
 
-    pub fn project(&self) -> Option<&Project> {
-        self.project.as_ref()
-    }
-
     /// Does what `action` names: the Vault for a key, else asks its box.
     pub fn act(&mut self, id: &'static str, action: &str, copy: Option<bool>, cx: &mut Context<Self>) {
         if action == "add_key" {

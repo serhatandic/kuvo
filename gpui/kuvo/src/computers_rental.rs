@@ -34,8 +34,29 @@ pub struct Exports {
     problems: HashMap<String, String>,
 }
 
+// Cancel and the final rename use the same lock. Closing the socket alone
+// cannot interrupt buffered bytes or a filesystem sync.
+#[derive(Default)]
+enum Publication {
+    #[default]
+    Connecting,
+    Writing(Closer),
+    Canceled,
+    Published,
+}
+
+impl Publication {
+    fn cancel(&mut self) -> Option<Closer> {
+        if matches!(self, Self::Published) { return None; }
+        match std::mem::replace(self, Self::Canceled) {
+            Self::Writing(closer) => Some(closer),
+            _ => None,
+        }
+    }
+}
+
 struct Running {
-    closer: Arc<Mutex<Option<Closer>>>,
+    closer: Arc<Mutex<Publication>>,
     _task: Task<()>,
 }
 
@@ -90,40 +111,11 @@ fn write(client: BoxClient, id: String, path: PathBuf, cx: &mut App) {
     if Exports::get(cx).running.contains_key(&id) {
         return;
     }
-    let closer: Arc<Mutex<Option<Closer>>> = Arc::default();
+    let closer: Arc<Mutex<Publication>> = Arc::default();
     let held = closer.clone();
     let (rental, file) = (id.clone(), path.clone());
     let work = cx.background_executor().spawn(async move {
-        let Ok(created) = std::fs::File::create(&file) else {
-            let name = file.file_name().map_or_else(|| file.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
-            return Some(format!("Kuvo couldn’t write “{name}” there. Pick another folder."));
-        };
-        let mut out = std::io::BufWriter::new(created);
-        let streamed = client.export_rental(&rental, &mut out, &|closer| {
-            *held.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(closer);
-            true
-        });
-        let problem = match streamed {
-            // Refused before it began: its box's words, and nothing to tell it.
-            Err(kuvo_box::Error::Refused(refusal)) => Some(refusal.message),
-            Err(_) => {
-                // (Stopped part way: its box is told, so it says the download failed.)
-                let _ = client.export_saved(&rental, 0, "");
-                None
-            }
-            Ok(bytes) => {
-                let synced = out.flush().and_then(|()| out.get_ref().sync_all());
-                let said = client.export_saved(&rental, if synced.is_ok() { bytes } else { 0 }, &file.to_string_lossy());
-                if said.is_ok_and(|export| export.state == "saved") {
-                    return None;
-                }
-                None
-            }
-        };
-        // (Only a whole, verified export stays: a part can't be resumed.)
-        drop(out);
-        let _ = std::fs::remove_file(&file);
-        problem
+        write_export(client, rental, file, held)
     });
     let finished = id.clone();
     let task = cx.spawn(async move |cx| {
@@ -144,15 +136,129 @@ fn write(client: BoxClient, id: String, path: PathBuf, cx: &mut App) {
     exports.running.insert(id, Running { closer, _task: task });
 }
 
+fn write_export(client: BoxClient, rental: String, file: PathBuf, held: Arc<Mutex<Publication>>) -> Option<String> {
+    // The Save dialog can name a previous good export. Keep it intact until
+    // the box verifies this download, even on a disconnect or cancellation.
+    let folder = file.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let failed = || {
+        let name = file.file_name().map_or_else(|| file.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
+        Some(format!("Kuvo couldn’t write “{name}” there. Pick another folder."))
+    };
+    let Ok(mut staged) = tempfile::NamedTempFile::new_in(folder) else { return failed() };
+    let mut out = std::io::BufWriter::new(staged.as_file_mut());
+    let streamed = client.export_rental(&rental, folder, &mut out, &|closer| {
+        let mut state = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*state, Publication::Canceled) { return false; }
+        *state = Publication::Writing(closer);
+        true
+    });
+    let bytes = match streamed {
+        Err(kuvo_box::Error::Refused(refusal)) => return Some(refusal.message),
+        Err(_) => {
+            let _ = client.export_saved(&rental, 0, "");
+            return None;
+        }
+        Ok(bytes) => bytes,
+    };
+    if out.flush().and_then(|()| out.get_ref().sync_all()).is_err() {
+        let _ = client.export_saved(&rental, 0, "");
+        return failed();
+    }
+    drop(out);
+    let mut state = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if matches!(*state, Publication::Canceled) { return None; }
+    if staged.persist(&file).is_err() {
+        drop(state);
+        let _ = client.export_saved(&rental, 0, "");
+        return failed();
+    }
+    *state = Publication::Published;
+    drop(state);
+    // Once acknowledged the box can show Saved. Losing its reply must
+    // never discard the file it just told the owner was there.
+    match client.export_saved(&rental, bytes, &file.to_string_lossy()) {
+        Ok(export) if export.state == "saved" => None,
+        _ => Some("The file was saved, but Kuvo couldn’t confirm the export.".into()),
+    }
+}
+
+#[test]
+fn an_interrupted_export_keeps_the_file_previously_saved_there() {
+    use kuvo_box::local::{LocalServer, Speaker};
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("Sandbox.tar");
+    std::fs::write(&file, b"an earlier verified export").unwrap();
+    // A private box folder with no resident: the export can't start.
+    let client = BoxClient::new(LocalServer::recorded(folder.path(), Speaker::App, "Owner"));
+    write_export(client, "sbx_test".into(), file.clone(), Arc::default());
+    assert_eq!(std::fs::read(file).unwrap(), b"an earlier verified export");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn export_publishes_only_a_complete_file_before_acknowledging_it() {
+    use kuvo_box::local::{LocalServer, Speaker};
+    use std::io::{BufRead, BufReader};
+    for (length, expected) in [("Content-Length: 4\r\n", "data"), ("Content-Length: 5\r\n", "old"), ("", "old"), ("Content-Length: 4\r\n", "old")] {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Sandbox.tar");
+        std::fs::write(&file, "old").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = BoxClient::new(LocalServer::new(listener.local_addr().unwrap().port(), "fixture", Speaker::App, "Owner"));
+        let published = file.clone();
+        let held: Arc<Mutex<Publication>> = Arc::default();
+        let cancel = held.clone();
+        let server = std::thread::spawn(move || {
+            let receive = |route: &str| {
+                let (socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                assert!(request.starts_with(route));
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                }
+                socket
+            };
+            // BoxClient always asks about compatibility on its first call.
+            let mut info = receive("GET /kuvo/info ");
+            info.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+            drop(info);
+            let mut response = receive("GET /kuvo/account/rentals/sbx_test/export/file ");
+            // Cancel wins after connecting. The complete body can still arrive from a buffer.
+            if length.starts_with("Content-Length: 4") && expected == "old" {
+                assert!(cancel.lock().unwrap().cancel().is_some());
+            }
+            write!(response, "HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\ndata").unwrap();
+            drop(response);
+            if length.starts_with("Content-Length: 4") && expected == "old" {
+                return std::fs::read_to_string(published).unwrap();
+            }
+            // The local server sees /saved but the answer is lost.
+            let _ack = receive("POST /kuvo/account/rentals/sbx_test/export/saved ");
+            std::fs::read_to_string(published).unwrap()
+        });
+        let problem = write_export(client, "sbx_test".into(), file.clone(), held);
+        assert_eq!(server.join().unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
+        if expected == "data" { assert!(problem.is_some()); }
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+}
+
 /// Cancel: its box forgets the export and stops sending; the part written here is removed.
 pub fn cancel(client: BoxClient, id: String, cx: &mut App) {
-    let closer = Exports::get(cx).running.get(&id).map(|running| running.closer.clone());
+    let closer = if let Some(running) = Exports::get(cx).running.get(&id) {
+        let mut state = running.closer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*state, Publication::Published) { return; }
+        state.cancel()
+    } else { None };
     cx.background_executor()
         .spawn(async move {
+            if let Some(closer) = closer { closer.close(); }
             let _ = client.cancel_export(&id);
-            if let Some(closer) = closer.and_then(|closer| closer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) {
-                closer.close();
-            }
         })
         .detach();
 }

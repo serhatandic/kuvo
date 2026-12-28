@@ -296,7 +296,7 @@ impl AskCard {
         let mut says = self.says();
         // One of several, opened: it's drawn as a card of its own, with the answers to all of them.
         let one = self.proposing.as_ref()?.row.as_ref().and_then(|row| all.of_row(row));
-        if one.is_some() { (says.line, says.note) = (None, None); }
+        if one.is_some() { (says.line, says.why, says.note) = (None, None, None); }
         let opened = one.is_some();
         let proposal = one.unwrap_or_else(|| Proposal { changes: if all.rows.is_empty() { all.changes.clone() } else { Vec::new() }, ..all.clone() });
         // (Its own name, where no field of it is that.)
@@ -334,8 +334,9 @@ impl AskCard {
         let (facts, shown): (Vec<_>, Vec<_>) = shown.into_iter().partition(|change| change.fact.is_some());
         let mut facts = Some(facts).filter(|facts| !facts.is_empty());
         let folds = proposal.changes.iter().any(|change| change.more);
-        for change in shown {
+        for (at, change) in shown.iter().copied().enumerate() {
             if change.more && !proposing.open { continue; }
+            let labelled = proposal::says_which(&shown, at);
             // (The job is what the facts are about: they follow it.)
             if change.style == ProposedStyle::Text && let Some(facts) = facts.take() {
                 card = card.text(self.facts(&facts, folds, proposing, cx));
@@ -344,14 +345,15 @@ impl AskCard {
                 let text = proposing.field(&change.key).map_or_else(|| change.now.clone().unwrap_or_default(), |field| field.read(cx).text().to_owned());
                 let field = field_of(change, cx);
                 let part = self.start_of(change, text, first, field, washed(change), cx);
-                card = if change.style == ProposedStyle::Text { card.labelled(change.title.clone(), part) } else { card.part(part) };
+                let part = div().when(proposal::replaced(change), |d| d.text_color(cx.theme().colors.text_muted)).child(part);
+                card = if labelled || change.style == ProposedStyle::Text { card.labelled(change.title.clone(), part) } else { card.part(part) };
                 continue;
             }
             if let Some(field) = field_of(change, cx) {
                 card = match change.style {
                     ProposedStyle::Title => card,
-                    ProposedStyle::Markdown => card.text(field),
-                    ProposedStyle::Diff if change.now.as_deref().is_some_and(|now| now.contains('\n')) && !change.key.starts_with("file:") => card.text(field),
+                    ProposedStyle::Markdown if !labelled => card.text(field),
+                    ProposedStyle::Diff if !labelled && change.now.as_deref().is_some_and(|now| now.contains('\n')) && !change.key.starts_with("file:") => card.text(field),
                     _ => card.labelled(change.title.clone(), field),
                 };
                 continue;
@@ -370,6 +372,7 @@ impl AskCard {
             let lines = proposal::Lines {
                 id: self.named(&format!("proposal-{}", change.key)).into(),
                 titled: bands > 1,
+                labelled,
                 whole: proposing.unfolded.contains(&change.key),
                 toggle: Rc::new(move |_, cx| {
                     view.update(cx, |this: &mut AskCard, cx| {

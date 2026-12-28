@@ -81,6 +81,8 @@ mod everywhere;
 mod every_updates;
 #[path = "shots/project_starts.rs"]
 mod project_starts;
+#[path = "shots/reasons.rs"]
+mod reasons;
 #[path = "shots/permissions.rs"]
 mod every_permission;
 #[path = "shots/own.rs"]
@@ -1074,6 +1076,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-not-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-added", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-job-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-left", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-left-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -7112,13 +7115,13 @@ macro_rules! setup_screens {
 }
 
 fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
-    SCREENS.iter().chain(project_starts::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
+    SCREENS.iter().chain(project_starts::SCREENS).chain(reasons::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
 }
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), SCREENS.len() + project_starts::SCREENS.len());
-    for screen in SCREENS.iter().chain(project_starts::SCREENS) {
+    assert_eq!(screens(&[]).count(), SCREENS.len() + project_starts::SCREENS.len() + reasons::SCREENS.len());
+    for screen in SCREENS.iter().chain(project_starts::SCREENS).chain(reasons::SCREENS) {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
         assert!(std::ptr::eq(found.next().unwrap(), screen), "{}", screen.slug);
@@ -7887,6 +7890,7 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::stand_in::proposals::Proposal;
                 stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
                     "change" | "change-whole" | "saved" => Proposal::Change,
+                    "job-changed" => Proposal::BotJob,
                     "bot-held" => Proposal::BotHeld,
                     "bot-changed" | "bot-changed-narrow" => Proposal::BotChanged,
                     "bot-cut-short" => Proposal::BotCutShort,
@@ -7931,6 +7935,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
             },
+            _ if screen.slug.starts_with("reason-") => reasons::stage(&stand_in, screen.slug),
             _ if screen.slug.starts_with("asking-over-") => stage_over(&stand_in, screen.slug),
             "question-low" | "question-long" | "question-long-low" | "question-title-low" => stage_question(&stand_in, screen.slug),
             "asking-folded" => {
@@ -9187,14 +9192,14 @@ fn main() -> anyhow::Result<()> {
                             "bot-team-out" => card.pick_row("bot_deps", false, cx),
                             "bot-team-one" => card.open_row(Some("bot_review"), cx),
                             "by-hand-changed" => write(card, "instructions", "more than 5%", "more than 2%", cx),
-                            "name-taken" | "not-saved" | "added" | "saved" => card.accept_proposal(cx),
+                            "name-taken" | "not-saved" | "added" | "saved" | "job-changed" => card.accept_proposal(cx),
                             "not-added" => card.turn_down_proposal(cx),
                             _ => {}
                         }
                     });
                 })?;
                 cx.run_until_parked();
-                if matches!(state, "added" | "saved" | "not-added" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-not-created" | "bot-team-created" | "service-kept" | "skills-from-added" | "service-connected" | "service-open-added" | "service-removed") {
+                if matches!(state, "added" | "saved" | "job-changed" | "not-added" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-not-created" | "bot-team-created" | "service-kept" | "skills-from-added" | "service-connected" | "service-open-added" | "service-removed") {
                     cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
                         workspace.open_read_at_once("ses_dark", window, cx);
                         workspace.read_bots_at_once(cx);

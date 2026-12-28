@@ -217,6 +217,18 @@ pub struct Request {
 }
 
 impl Request {
+    /// A direct request needs the computer awake on both sides of the call.
+    /// Browsing saved lists, stopping all work and polling a move do not.
+    pub(crate) fn needs_computer(&self) -> bool {
+        match self.tool {
+            Tool::ListSessions | Tool::StopWork => false,
+            Tool::Computers => matches!(self.args.get("do").and_then(Value::as_str), Some("place" | "move")),
+            Tool::ListModels | Tool::ListProjects | Tool::StartSession | Tool::Bots | Tool::Settings
+            | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession
+            | Tool::AnswerAsk => true,
+        }
+    }
+
     /// An id-less answer belongs only to the current live call.
     fn unbound_answer(&self) -> bool {
         self.tool == Tool::AnswerAsk && !self.args.contains_key("ask")
@@ -688,17 +700,6 @@ impl Calls {
                 }
                 continue;
             }
-            if call.call.unbound_answer() {
-                if !self.tries.contains_key(id.as_str()) || !online || state != PeerState::Online {
-                    self.remove(&id)?;
-                    continue;
-                }
-                // Never replay it on reconnect. A reply to the first send can
-                // still arrive and satisfy its waiter.
-                if call.sent_to.is_some() {
-                    continue;
-                }
-            }
             let moved = matches!(home(&call.from), Home::Peer(_));
             let reason = if now.saturating_sub(call.at) > call.call.lifetime() {
                 Some(FailureReason::Expired {
@@ -719,6 +720,19 @@ impl Calls {
                     work.push(Outgoing::Failed(Failure::new(id, key, call, reason)));
                 }
                 continue;
+            }
+            // The live-only rule governs sending. An expired or moved call
+            // still owes its caller the failure above, even after a restart.
+            if call.call.unbound_answer() {
+                if !self.tries.contains_key(id.as_str()) || !online || state != PeerState::Online {
+                    self.remove(&id)?;
+                    continue;
+                }
+                // Never replay it on reconnect. A reply to the first send can
+                // still arrive and satisfy its waiter.
+                if call.sent_to.is_some() {
+                    continue;
+                }
             }
             earlier(&mut next, call.at.saturating_add(call.call.lifetime()).saturating_add(1));
             if matches!(state, PeerState::Unknown | PeerState::Held)
@@ -1182,8 +1196,8 @@ impl Taken {
     }
 
     pub async fn run(&self, work: &dyn RemoteWork) -> Came {
-        // A new session must cross the same standby fence as one started over HTTP.
-        let _permit = if matches!(self.call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) {
+        // The guest can start draining just as the caller sends its request.
+        let _permit = if self.call.request.needs_computer() {
             match kuvo_os::rental::try_start() {
                 Ok(permit) => permit,
                 Err(_) => {

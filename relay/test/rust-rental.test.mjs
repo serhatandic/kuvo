@@ -9,17 +9,35 @@ import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
-import { agentsOn } from '../../protocol/conformance/acp.mjs';
+import { agentsOn, providers } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
 import { digest, encode, envelope, keypair, target } from '../../protocol/conformance/install-media.mjs';
-import { boxPack, releases } from '../../protocol/conformance/installed-app.mjs';
+import { gunzipSync, zstdCompressSync } from 'node:zlib';
+import { boxPack, releases, tar } from '../../protocol/conformance/installed-app.mjs';
 import { SetupLeases } from '../src/leases.ts';
 import { Custody, wakeClient } from '../src/custody.ts';
 import { createRelay } from '../src/relay.ts';
+
+// A stopped disk as the storage service supplies it. Provider and system files
+// must never be passed to the buyer. Changed paths appear once, removed ones never.
+function stoppedDisk(sealed) {
+  const root = "__system__/home/kuvo/";
+  const layer = files => zstdCompressSync(gunzipSync(tar(files)));
+  boat().exportLayers = [
+    layer({".ascii/host-token":Buffer.from("excluded")}),
+    layer({"__system__/etc/file":Buffer.from("excluded"), [root+"base.txt"]:Buffer.from("inherited")}),
+    layer({".bashrc":Buffer.from("excluded")}),
+    layer({[root+"work.txt"]:Buffer.from("before"), [root+"gone"]:Buffer.from("removed")}),
+    layer({[root+"work.txt"]:Buffer.from("after")}),
+  ];
+  boat().exportInventory = { [root+"base.txt"]:{from:1,size:9}, [root+"work.txt"]:{from:4,size:5} };
+  boat().exportSealed = sealed;
+}
 
 useService({}, true, false); // The fixture's resident talks directly to the local HTTP listener.
 test('a rented Rust computer drains only while idle, wakes for a view and accepts held sends after the sender leaves', {timeout:240000}, async t => {
@@ -119,14 +137,20 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   }
   assert.deepEqual(heard(),['First held rental send','Second held rental send']);
   // Expiry fences new work on a still-alive fixture; provider stop preserves disk for export.
-  await deliver(creem().setStatus(subscription,'canceled'));await minuteJob();
+  await deliver(creem().refund(subscription));await minuteJob();
   await until(async()=> (await guestAsk('POST','api/pty',{})).status===402,'the guest refused work after entitlement ended',30000,200);
   assert.equal(machine.state,'archived');
   await guestBox.stop();
   const exportRoute=`kuvo/account/rentals/${machine.env.KUVO_RENTAL_ID}/export`;
+  stoppedDisk(false);
   const exported=await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'});
   assert.equal(exported.status,200,exported.text);
-  assert.deepEqual(fs.readFileSync(path.join(exported.json.path,'generation-000000.tar.zst')),boat().exportBytes);
+  const archive=fs.readFileSync(path.join(exported.json.path,'Sandbox.tar'));
+  assert.equal(archive.toString("utf8",0,8),"base.txt");
+  assert.equal(archive.toString("utf8",512,521),"inherited");
+  assert.equal(archive.toString("utf8",1024,1032),"work.txt");
+  assert.equal(archive.toString("utf8",1536,1541),"after");
+  assert.equal(archive.length,3072);
   boat().exportBadDigest=true;
   assert.equal((await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'})).status,503);
   boat().exportBadDigest=false;boat().exportMissingBase=true;
@@ -287,7 +311,7 @@ test('a checkout lets in the one computer it is for: neither another key the ser
     const earlier=await invited(second.id);
     assert.deepEqual({another,earlier},{another:false,earlier:false},'invited without a place: a second key for a checkout for one, or one for an earlier version’s checkout');
     // Taking the plan of one that never joined again, once it ended, opens a place for it.
-    await deliver(creem().setStatus(second.subscription,'canceled'));await minuteJob();
+    await deliver(creem().refund(second.subscription));await minuteJob();
     const again=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly',resubscribe:second.id});assert.equal(again.status,201,again.text);
     await pay(again.json.checkoutUrl);
     await until(async()=>{await minuteJob();return invitation(second.id)!==null;},'the sandbox paid again is invited',30000,200);
@@ -407,6 +431,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
 
     // Exported as one file: streamed, every chunk checked, then saved and verified.
     const exportRoute=`kuvo/account/rentals/${rental}/export`;
+    stoppedDisk(true);
     const streamed=await ask('GET',`${exportRoute}/file`,undefined,60000);
     assert.equal(streamed.status,200,streamed.text);
     assert.equal(streamed.type,'application/x-tar');
@@ -417,8 +442,9 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
       const name=head.subarray(0,100).toString().replace(/\0.*$/s,'');const size=parseInt(head.subarray(124,136).toString().replace(/\0.*$/s,'').trim(),8);
       entries.push({name,bytes:streamed.bytes.subarray(at+512,at+512+size)});at+=512+Math.ceil(size/512)*512;
     }
-    assert.deepEqual(entries.map(entry=>entry.name),['README.txt','generation-000000.tar.zst']);
-    assert.deepEqual(entries[1].bytes,boat().exportBytes);
+    assert.deepEqual(entries.map(entry=>entry.name),['base.txt','work.txt']);
+    assert.deepEqual(entries[0].bytes,Buffer.from('inherited'));
+    assert.deepEqual(entries[1].bytes,Buffer.from('after'));
     const saved=await ask('POST',`${exportRoute}/saved`,{bytes:streamed.bytes.length,path:file});
     assert.equal(saved.status,200,saved.text);
     assert.equal(saved.json.state,'saved');assert.match(saved.json.words,/^✓ Saved \(.+, verified\)$/);
@@ -426,7 +452,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     // A chunk that doesn't check out stops the stream before its end, and says so.
     boat().exportBadDigest=true;
     const broken=await ask('GET',`${exportRoute}/file`,undefined,60000).catch(error=>({error}));
-    assert.ok(broken.error||broken.bytes.length<streamed.bytes.length,'the stream stopped short');
+    assert.ok(broken.error || broken.status===503,'corruption refuses the export');
     boat().exportBadDigest=false;
     await until(async()=>{const shown=(await row())?.sandbox?.export;return shown?.state==='failed'&&shown.words==='Download failed'&&shown.retryLabel==='Try Again';},'the row says the download failed',10000,100);
   } finally {
@@ -853,29 +879,33 @@ test('a sandbox sleeps with the Mac connected and following Work Queue copies af
   } finally { line?.close(); await pair.cleanup(); }
 });
 
-test('a sandbox drains after a minute idle while another computer follows its sessions', {timeout:180000}, async t => {
+test('a sandbox drains after a minute idle while another computer follows its sessions', {timeout:180000}, async () => {
   const beats={seconds:60}, broker=await brokerSaying(beats);
-  t.after(broker.close);
-  const session='ses_idleGuest', started=Date.now();
-  const pair=await grantedPair('following-sessions',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'broker'},
-    undefined,guest=>guest.agents.seed(session,{directory:guest.home,title:'On the sandbox'}));
-  const {main,guest,machine}=pair;
-  t.after(pair.cleanup);
-  const sidebar=await thinClient(main.running().record).follow({sessions:'kuvo/setup/sessions/list/events'});
-  t.after(sidebar.close);
-  const glance=await thinClient(guest.running().record).follow({queue:'kuvo/work-queue/events?owner=all&glance=1'});
-  t.after(glance.close);
-  await until(()=>sidebar.state.sessions?.sessions?.[session] && glance.state.queue?.items,
-    'the main received the rented session over the relay and the guest opened its queue',30000);
-  assert.equal(beats.accepted.drained,false);
-  await until(()=>{
-    clock.at=Date.now();
-    return beats.accepted?.drained;
-  },'the broker accepted the idle guest’s drain request',90000,250);
-  assert.ok(beats.accepted.at>=started+60000);
-  assert.equal(beats.accepted.deadline,null);
-  await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
-    'the provider stopped the guest with both subscriptions open',15000,250);
+  let pair, sidebar, glance;
+  try {
+    const session='ses_idleGuest', started=Date.now();
+    pair=await grantedPair('following-sessions',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'broker'},
+      undefined,guest=>guest.agents.seed(session,{directory:guest.home,title:'On the sandbox'}));
+    const {main,guest,machine}=pair;
+    sidebar=await thinClient(main.running().record).follow({sessions:'kuvo/setup/sessions/list/events'});
+    glance=await thinClient(guest.running().record).follow({queue:'kuvo/work-queue/events?owner=all&glance=1'});
+    await until(()=>sidebar.state.sessions?.sessions?.[session] && glance.state.queue?.items,
+      'the main received the rented session over the relay and the guest opened its queue',30000);
+    assert.equal(beats.accepted.drained,false);
+    await until(()=>{
+      clock.at=Date.now();
+      return beats.accepted?.drained;
+    },'the broker accepted the idle guest’s drain request',90000,250);
+    assert.ok(beats.accepted.at>=started+60000);
+    assert.equal(beats.accepted.deadline,null);
+    await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
+      'the provider stopped the guest with both subscriptions open',15000,250);
+  } finally {
+    // End the followers and heartbeat sender before useService tears down the broker.
+    await Promise.all([sidebar?.close(), glance?.close()]);
+    await pair?.cleanup();
+    await broker.close();
+  }
 });
 
 test('a sandbox sleeps after the idle time its broker gives: never while it says null, after a minute when it says 60', {timeout:300000}, async () => {
@@ -972,7 +1002,9 @@ for (const share of [false,true]) test(share
     assert.equal(placement.error,null);
     assert.equal(run(placement.directory,'rev-parse','HEAD'),run(made.folder,'rev-parse','HEAD'));
     const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===placement.directory);
-    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder});
+    const original=(await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder);
+    assert.ok(original.id);
+    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder,id:original.id});
 
     const checkEnv=()=>{
       assert.equal(placement.env.copied,true);
@@ -1054,7 +1086,9 @@ test('a Mac project with no remote and unsaved work is copied to the sandbox ove
     assert.equal(fs.existsSync(path.join(placement.directory,'.env')),false);
     assert.equal(run(placement.directory,'status','--porcelain'),run(made.folder,'status','--porcelain'));
     const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===placement.directory);
-    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder});
+    const original=(await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder);
+    assert.ok(original.id);
+    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder,id:original.id});
 
     // A commit and an edit on the Mac: asked again, only those go.
     write(path.join(made.folder,'src','m7.js'),source(7)+'// changed\n');run(made.folder,'commit','-qam','change m7');
@@ -1134,7 +1168,7 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     // The Mac goes away: the project can't come yet, and the session starts anyway.
     await main.stop();
     await until(async()=>(await guest.ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===mainKey&&row.reach==='away'),'the sandbox saw the Mac away',60000,300);
-    const start={project:{from:mainKey,source:made.folder},model:{providerID:'grok-cli',id:'acp-test'}};
+    const start={project:{from:mainKey,source:made.folder},model:{providerID:providers.agy,id:'acp-test'}};
     const pending=await guest.ask('POST','kuvo/sessions',{...start,worktree:true});
     assert.equal(pending.status,409,pending.text);
     assert.equal(pending.json.info,undefined);
@@ -1394,3 +1428,99 @@ test('a session started, a message sent and a bot moved to a sleeping sandbox ea
     assert.equal(heard(),1);
   } finally { await provider.stop(); await pair.cleanup(); }
 });
+
+test('opening a file on a sleeping rental wakes it once without giving the broker a file path', {timeout:180000}, async () => {
+  const pair = await grantedPair('file-wake', {KUVO_TEST_RENTAL_IDLE_MS:'10000'});
+  const provider = followProvider(pair);
+  try {
+    const file = path.join(pair.guest.env.HOME, 'opening a file.txt');
+    write(file, 'still here');
+    await until(async () => !pair.guest.running() && (await pair.row())?.sandbox?.standby, 'confirmed standby', 90000, 300);
+    // Via.open_intent, then file_for_open on the reconnected computer.
+    const wake = await pair.main.ask('POST', `kuvo/computers/${pair.key}/connect`, {});
+    assert.equal(wake.status, 202, wake.text);
+    await until(async () => pair.guest.running() && (await pair.row())?.reach === 'connected', 'file open reconnected', 60000, 250);
+    const uri = encodeURIComponent(pathToFileURL(file).href);
+    const read = await pair.guest.ask('GET', `kuvo/file?uri=${uri}&max=1024&withMode=1`);
+    assert.equal(read.status, 200);
+    assert.equal(read.bytes.toString(), 'still here');
+    const resumes = boat().calls.filter(c => c.path.endsWith('/resume'));
+    assert.equal(resumes.length, 1);
+    assert.deepEqual(Object.keys(resumes[0].body).sort(), ['ttlSeconds','type']);
+  } finally { await provider.stop(); await pair.cleanup(); }
+});
+
+async function standbyTools(check) {
+  const lead='ses_leadStandby';
+  const pair=await grantedPair('standby-reads',{KUVO_TEST_RENTAL_IDLE_MS:'10000'},main=>{
+    main.agents.seed(lead,{directory:main.home,title:'Lead'});
+  },guest=>{
+    const directory=path.join(guest.env.HOME,'notes');
+    fs.mkdirSync(directory,{recursive:true});
+    write(path.join(guest.home,'box','projects.json'),JSON.stringify({projects:[{directory,name:'notes'}]}));
+    guest.agents.seed('ses_notes',{directory,title:'Notes',messages:[
+      {id:'msg_1',type:'user',text:'Write the release notes.',time:{created:1}},
+      {type:'idle',outcome:'succeeded',time:{created:2}},
+    ]});
+  });
+  const provider=followProvider(pair);
+  const tool=async(name,args={})=>{
+    const answer=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name,arguments:args},150000);
+    assert.equal(answer.status,200,answer.text);
+    assert.equal(answer.json.isError,false,answer.json.text);
+    return answer.json.text;
+  };
+  const asleep=()=>until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.standby,'confirmed standby',90000,300);
+  const resumes=()=>boat().calls.filter(c=>c.path.endsWith('/resume')).length;
+  try {
+    await until(async()=>/ses_notes/.test(await tool('list_agents')),'the sandbox announced its session',30000,300);
+    await asleep();
+    await check({lead,pair,tool,asleep,resumes});
+  } finally { await provider.stop(); await pair.cleanup(); }
+}
+
+test('an agent letter to a session on standby wakes its computer and arrives once', {timeout:180000}, () => standbyTools(async ({pair,tool,resumes}) => {
+  await tool('send_message',{to:'ses_notes',text:'Add the new flag.'});
+  const messages=()=>pair.guest.agents.prompts().filter(text=>text.includes('Add the new flag.'));
+  await until(()=>messages().length,'the letter reached its session',60000,250);
+  assert.equal(resumes(),1);
+  assert.equal(messages().length,1);
+}));
+
+test('direct requests on standby wake just the computer asked, while browsing leaves it asleep', {timeout:360000}, () => standbyTools(async ({lead,pair,tool,asleep,resumes}) => {
+  await tool('list_sessions',{all:true});
+  assert.match(await tool('computers_read',{computer:'Sandbox'}),/on standby/);
+  assert.match(await tool('list_agents'),/ses_notes.*standby.*(ago|now)/);
+  assert.equal(resumes(),0);
+  assert.match(await tool('list_models',{computer:'Sandbox'}),/antigravity\/acp-test/);
+  assert.equal(resumes(),1);
+  await asleep();
+  assert.match(await tool('list_projects',{computer:'Sandbox'}),/notes: /);
+  assert.equal(resumes(),2);
+  await asleep();
+  assert.match(await tool('read_conversation',{of:'ses_notes'}),/Write the release notes/);
+  assert.equal(resumes(),3);
+
+  // The account can still list a sandbox after the plan ends. It must stay stopped.
+  assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
+  await until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.state==='ended','ended',60000,300);
+  assert.match(await tool('computers_read',{computer:'Sandbox'}),/Ended/);
+  const unavailable=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name:'list_models',arguments:{computer:'Sandbox'}});
+  assert.equal(unavailable.json.isError,true);
+  assert.doesNotMatch(unavailable.json.text,/Nothing can wake|on standby|off or offline/);
+  assert.equal(resumes(),3);
+}));
+
+test('changing a session queue on standby wakes its owner before forwarding the change', {timeout:300000}, () => standbyTools(async ({pair,resumes,asleep}) => {
+  const hold=await pair.main.ask('POST','kuvo/sessions/ses_notes/queue/hold',{},150000);
+  assert.equal(hold.status,200,hold.text);
+  assert.deepEqual(hold.json,{held:[],paused:false},'an empty queue has nothing to hold');
+  assert.equal(resumes(),1);
+  await asleep();
+  const wake={due:Math.floor(Date.now()/1000)+7200,note:'Finish the release notes.'};
+  const changed=await pair.main.ask('POST','kuvo/wakes/ses_notes',wake,150000);
+  assert.equal(changed.status,200,changed.text);
+  const saved=await pair.guest.ask('GET','kuvo/wakes/ses_notes');
+  assert.deepEqual(saved.json.wakes.map(row=>row.note),[wake.note]);
+  assert.equal(resumes(),2);
+}));

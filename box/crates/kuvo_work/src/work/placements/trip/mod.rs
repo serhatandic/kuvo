@@ -1,0 +1,449 @@
+//! A placement made for one trip. Its initial copy and later differences
+//! have the same format. Only the source selects the session's directory.
+mod git;
+#[cfg(test)]
+mod tests;
+use super::{pack, source};
+use git::Git;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub digest: String,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub git: Option<Trees>,
+    pub files: BTreeMap<String, File>,
+    /// Paths protected locally. Never infer deletion from their absence.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub left: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trees {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub index: String,
+    pub work: String,
+}
+
+/// Git packs carry the commit history and the changed blobs only. Sending
+/// trees for the index and working files would repeat every sibling name
+/// on a one-line edit. Rebuild each tree from the changes and verify its ID.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Changes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup: Option<git::Setup>,
+    pub trees: Trees,
+    pub index: BTreeMap<String, Option<File>>,
+    pub work: BTreeMap<String, Option<File>>,
+}
+
+impl Trees {
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.head
+            .as_deref()
+            .into_iter()
+            .chain([self.index.as_str(), self.work.as_str()])
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Disk {
+    pub windows: bool,
+    pub case_sensitive: bool,
+    pub git: bool,
+    pub path_limit: Option<usize>,
+}
+impl Default for Disk {
+    fn default() -> Self {
+        Self {
+            windows: cfg!(windows),
+            case_sensitive: true,
+            git: true,
+            path_limit: None,
+        }
+    }
+}
+
+fn damaged() -> io::Error {
+    io::Error::other("The project copy is incomplete or damaged.")
+}
+fn utf8(bytes: &[u8]) -> io::Result<&str> {
+    std::str::from_utf8(bytes)
+        .map_err(|_| io::Error::other("This project has a file name that isn’t valid UTF-8."))
+}
+fn private(path: &str) -> bool {
+    path.split('/')
+        .any(|part| source::env_like(&part.to_ascii_lowercase()))
+}
+fn skip(path: &str) -> bool {
+    private(path) || path.split('/').any(pack::skipped)
+}
+
+pub(super) fn valid(path: &str) -> bool {
+    pack::safe_path(path)
+        && !path.contains(['\\', '\0'])
+        && path
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
+}
+
+fn windows_name(s: &str) -> bool {
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    !device && !s.ends_with(['.', ' ']) && !s.chars().any(|c| c < ' ' || "<>:\"\\|?*".contains(c))
+}
+
+impl Disk {
+    pub fn here(staging: &Path) -> io::Result<Self> {
+        let probe = tempfile::tempdir_in(staging)?;
+        fs::write(probe.path().join("Case"), [])?;
+        let case_sensitive = !probe.path().join("case").try_exists()?;
+        let git = !kuvo_services::git::safe::asks_to_install()
+            && Git::at(staging).run(&["--version"]).is_ok();
+        Ok(Self {
+            case_sensitive,
+            git,
+            path_limit: cfg!(windows).then(|| 259usize.saturating_sub(staging.as_os_str().len())),
+            ..Self::default()
+        })
+    }
+
+    pub fn check<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> io::Result<()> {
+        let mut seen = BTreeMap::new();
+        for (i, path) in names.into_iter().enumerate() {
+            if i >= pack::MAX_ENTRIES {
+                return Err(pack::too_many());
+            }
+            if !valid(path) {
+                return Err(damaged());
+            }
+            if self.windows && !path.split('/').all(windows_name) {
+                return Err(io::Error::other(format!(
+                    "Windows can’t keep the file {path}."
+                )));
+            }
+            if self
+                .path_limit
+                .is_some_and(|n| path.encode_utf16().count() > n)
+            {
+                return Err(io::Error::other(
+                    "This project has paths too long for the other computer.",
+                ));
+            }
+            if !self.case_sensitive {
+                for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
+                    let prefix = &path[..end];
+                    let key = prefix.nfc().collect::<String>().to_lowercase();
+                    if let Some(first) = seen.insert(key, prefix)
+                        && first != prefix
+                    {
+                        return Err(io::Error::other(format!(
+                            "This disk can’t keep both {first} and {prefix}. Their names differ only in capitals."
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
+    if !fs::symlink_metadata(folder)?.is_dir() {
+        return Err(damaged());
+    }
+    fs::create_dir_all(cache)?;
+    let mut left = BTreeSet::new();
+    if folder.join(".git").try_exists()? {
+        let trees = git::capture(folder, cache, disk, &mut left)?;
+        return Ok(Snapshot {
+            git: Some(trees),
+            files: BTreeMap::new(),
+            left,
+        });
+    }
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![String::new()];
+    let mut bytes = 0u64;
+    while let Some(prefix) = dirs.pop() {
+        for entry in fs::read_dir(folder.join(&prefix))? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| damaged())?;
+            if skip(&name) || name.eq_ignore_ascii_case(".git") {
+                continue;
+            }
+            let path = format!("{prefix}{name}");
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                dirs.push(format!("{path}/"));
+                continue;
+            }
+            if !kind.is_file() {
+                left.insert(path);
+                continue;
+            }
+            if !valid(&path) || files.len() >= pack::MAX_ENTRIES {
+                return Err(pack::too_many());
+            }
+            let meta = entry.metadata()?;
+            bytes = bytes.checked_add(meta.len()).ok_or_else(pack::too_big)?;
+            pack::Budget::Copy.check(bytes)?;
+            let mode = if cfg!(windows) {
+                "unknown"
+            } else if pack::executable(&entry.path()) {
+                "100755"
+            } else {
+                "100644"
+            };
+            let digest = pack::digest_of(&entry.path())?;
+            let content = cache.join(&digest);
+            if !content.try_exists()? {
+                let mut src = kuvo_os::files::open_plain(&entry.path())?;
+                let mut tmp = tempfile::NamedTempFile::new_in(cache)?;
+                io::copy(&mut src, &mut tmp)?;
+                if !pack::verified(tmp.path(), &digest)? {
+                    return Err(damaged());
+                }
+                tmp.persist_noclobber(content).map_err(|e| e.error)?;
+            }
+            files.insert(
+                path,
+                File {
+                    digest,
+                    mode: mode.into(),
+                },
+            );
+        }
+    }
+    disk.check(files.keys().map(String::as_str))?;
+    Ok(Snapshot {
+        git: None,
+        files,
+        left,
+    })
+}
+
+impl Snapshot {
+    pub fn pack(
+        &self,
+        folder: &Path,
+        cache: &Path,
+        prior: Option<&Self>,
+        into: &Path,
+    ) -> io::Result<pack::Built> {
+        let stage = tempfile::tempdir_in(cache)?;
+        let bundle = stage.path().join("objects");
+        let payloads = stage.path().join("files");
+        let mut manifest = pack::Manifest {
+            format_version: 2,
+            git: self.git.is_some(),
+            deletions: true,
+            ..Default::default()
+        };
+        if let Some(trees) = &self.git {
+            let have = prior.and_then(|p| p.git.as_ref());
+            let git = Git::scratch(folder, cache)?;
+            let changes = git.delta(trees, have)?;
+            manifest.bundle = git.send_changes(&changes, have, &bundle)?;
+            manifest.remote = changes
+                .setup
+                .as_ref()
+                .and_then(|setup| setup.origin.clone());
+            manifest.trip = Some(changes);
+        } else {
+            let before = prior.map(|p| &p.files);
+            for (path, file) in &self.files {
+                if before.and_then(|files| files.get(path)) == Some(file) {
+                    continue;
+                }
+                let dest = payloads.join(path);
+                fs::create_dir_all(dest.parent().ok_or_else(damaged)?)?;
+                fs::hard_link(cache.join(&file.digest), dest)?;
+                manifest.files.insert(
+                    path.clone(),
+                    pack::Entry {
+                        digest: file.digest.clone(),
+                        sent: true,
+                        env: false,
+                        exec: file.mode == "100755",
+                    },
+                );
+            }
+            for path in before
+                .into_iter()
+                .flat_map(|files| files.keys())
+                .filter(|p| !self.files.contains_key(*p))
+            {
+                manifest.files.insert(
+                    path.clone(),
+                    pack::Entry {
+                        digest: pack::DELETED.into(),
+                        sent: false,
+                        exec: false,
+                        env: false,
+                    },
+                );
+            }
+        }
+        let (id, size) = pack::write_pack(
+            into,
+            &manifest,
+            manifest.bundle.then_some(bundle.as_path()),
+            &payloads,
+            pack::Sending::Copy,
+        )?;
+        let built = pack::Built { id, size };
+        built.check(pack::Budget::Copy)?;
+        Ok(built)
+    }
+}
+
+/// Make an independent repository in a new folder, including when reusing
+/// objects in an older placement. Never check anything out in the older copy.
+pub fn receive(
+    archive: &Path,
+    folder: &Path,
+    prior: Option<(&Path, &Snapshot)>,
+) -> io::Result<Snapshot> {
+    let parent = folder.parent().ok_or_else(damaged)?;
+    let scratch = tempfile::tempdir_in(parent)?;
+    let unpacked = scratch.path().join("unpacked");
+    pack::unpacking(
+        archive,
+        &unpacked,
+        &AtomicBool::new(false),
+        pack::Budget::Copy,
+    )?;
+    let manifest: pack::Manifest =
+        serde_json::from_reader(fs::File::open(unpacked.join("manifest.json"))?)?;
+    if manifest.format_version != 2 || manifest.git != manifest.trip.is_some() {
+        return Err(damaged());
+    }
+    fs::create_dir(folder)?;
+    if let Some(changes) = manifest.trip {
+        let git = Git::at(folder);
+        git.run(&["init", "--quiet"])?;
+        if let Some((old, base)) = prior
+            && let Some(have) = &base.git
+        {
+            let seed = scratch.path().join("seed");
+            Git::at(old).send(have, None, &seed)?;
+            git.import(&seed)?;
+        }
+        if manifest.bundle {
+            git.import(&unpacked.join("bundle"))?;
+        }
+        git.restore(&changes, prior.and_then(|(_, s)| s.git.as_ref()))?;
+        let trees = changes.trees;
+        git.install(&trees)?;
+        let setup = match (changes.setup, prior) {
+            (Some(setup), _) => setup,
+            (None, Some((old, _))) => git::Setup::read(&Git::at(old), &trees)?,
+            _ => return Err(damaged()),
+        };
+        setup.install(&git, &trees)?;
+        return Ok(Snapshot {
+            git: Some(trees),
+            files: BTreeMap::new(),
+            left: Default::default(),
+        });
+    }
+    let mut files = prior.map(|(_, p)| p.files.clone()).unwrap_or_default();
+    let mut sent = BTreeSet::new();
+    for (path, entry) in manifest.files {
+        if !valid(&path) || private(&path) || entry.env {
+            return Err(damaged());
+        }
+        if entry.digest == pack::DELETED {
+            files.remove(&path);
+            continue;
+        }
+        if !entry.sent || !pack::valid_id(&entry.digest) {
+            return Err(damaged());
+        }
+        sent.insert(path.clone());
+        files.insert(
+            path,
+            File {
+                digest: entry.digest,
+                mode: if entry.exec { "100755" } else { "100644" }.into(),
+            },
+        );
+    }
+    Disk::here(folder)?.check(files.keys().map(String::as_str))?;
+    for (path, file) in &files {
+        let from = if sent.contains(path) {
+            unpacked.join("files")
+        } else {
+            prior.ok_or_else(damaged)?.0.to_owned()
+        };
+        if super::live::behind_link(&from, path) || !pack::verified(&from.join(path), &file.digest)?
+        {
+            return Err(damaged());
+        }
+        let mut src = kuvo_os::files::open_plain(&from.join(path))?;
+        let mut staging = tempfile::NamedTempFile::new_in(scratch.path())?;
+        io::copy(&mut src, &mut staging)?;
+        let staged = staging.into_temp_path();
+        if !pack::verified(&staged, &file.digest)?
+            || !super::live::put_new(folder, path, &staged, file.mode == "100755")?
+        {
+            return Err(damaged());
+        }
+    }
+    Ok(Snapshot {
+        git: None,
+        files,
+        left: Default::default(),
+    })
+}
+
+/// The only way to read a private overlay. The caller obtains consent from
+/// the local project, never from a peer. No values enter the placement archive.
+pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs::File>> {
+    if !consent
+        || !valid(name)
+        || !source::env_like(&name.to_ascii_lowercase())
+        || super::live::behind_link(folder, name)
+    {
+        return Ok(None);
+    }
+    if folder.join(".git").try_exists()? {
+        let git = Git::at(folder);
+        let status = git.run(&["--literal-pathspecs", "ls-files", "-v", "-z", "--", name])?;
+        if let Some(flag) = status.first()
+            && !git::hidden(*flag)
+        {
+            return Ok(None);
+        }
+    }
+    kuvo_os::files::open_plain(&folder.join(name)).map(Some)
+}

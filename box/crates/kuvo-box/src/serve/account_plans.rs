@@ -1311,9 +1311,13 @@ impl Account {
         let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}{tail}")).ok()?;
         let mut request = match body { Some(body) => self.http.as_ref()?.post(url).json(&body), None => self.http.as_ref()?.get(url) };
         if let Some((name, value)) = self.main_computer(&scope) { request = request.header(name, value); }
-        let mut response = request.bearer_auth(&session.token).send().await.ok()?.error_for_status().ok()?;
+        let response = request.bearer_auth(&session.token).send().await.ok()?;
+        if tail == EXPORT_TAIL && response.status() == StatusCode::UNPROCESSABLE_ENTITY {
+            return Some(json!({"error":"export_key_missing"}));
+        }
+        let mut response = response.error_for_status().ok()?;
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
-        let mut bytes = Vec::new();
+        let mut bytes = zeroize::Zeroizing::new(Vec::new());
         while let Some(part) = response.chunk().await.ok()? {
             let limit = if tail == EXPORT_TAIL { 8 * 1024 * 1024 } else { 64 * 1024 };
             if bytes.len() + part.len() > limit { return None; }
@@ -1330,16 +1334,24 @@ impl Account {
         if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
             return Err(kuvo_server::Refusal::new(StatusCode::CONFLICT, "This rental is not in its export window."));
         }
-        self.rental_call(scope, id, EXPORT_TAIL, None).await.ok_or_else(unavailable)
+        let answer = self.rental_call(scope, id, EXPORT_TAIL, None).await.ok_or_else(unavailable)?;
+        if answer["error"] == "export_key_missing" {
+            return Err(kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "A key needed to open part of this sandbox is missing. No export was saved."));
+        }
+        Ok(answer)
     }
 
     async fn export_download(&self, scope: String, id: String, unavailable: &'static str) -> Result<super::rental_export::Download, kuvo_server::Refusal> {
-        let manifest = self.export_manifest(&scope, &id, unavailable).await?;
+        let manifest = self.export_manifest(&scope, &id, unavailable).await
+            .inspect_err(|_| eprintln!("Sandbox export failed requesting its manifest"))?;
         let account = self.clone();
         super::rental_export::Download::new(manifest, move || {
             let (account, scope, id) = (account.clone(), scope.clone(), id.clone());
             async move { account.export_manifest(&scope, &id, unavailable).await.ok() }
-        }).map_err(|_| kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, unavailable))
+        }).map_err(|_| {
+            eprintln!("Sandbox export failed validating its manifest");
+            kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, unavailable)
+        })
     }
 
     /// A release box enrolls the rented computers its account has (the service makes them only
@@ -1921,7 +1933,7 @@ pub fn register(registry: &mut Registry, account: &Account) {
             let id = call.param("id").unwrap_or_default().to_owned();
             let download = account.export_download(scope, id, UNAVAILABLE).await?;
             // (`generations`: the files it holds, named for the archives the route first had.)
-            let (path, generations) = download.save(&account.home, call.cancel).await.map_err(|_| unavailable())?;
+            let (path, generations) = download.save(&account.home, call.cancel).await.map_err(export_failure)?;
             Ok(RouteReply::json::<200>(serde_json::from_value(json!({"path":path,"generations":generations})).map_err(|_| unavailable())?))
         }
     });
@@ -1929,7 +1941,16 @@ pub fn register(registry: &mut Registry, account: &Account) {
 
 /// The account service's export of a rental, in the provider-neutral shape `rental_export` reads
 /// (its `MANIFEST_FORMAT`).
-pub(super) const EXPORT_TAIL: &str = "/export?format=chunks-v1";
+pub(super) const EXPORT_TAIL: &str = "/export?format=chunks-v2";
+
+fn export_failure(error: std::io::Error) -> kuvo_server::Refusal {
+    let reason = if error.kind() == std::io::ErrorKind::StorageFull {
+        "There isn’t enough space for the export. Free some space and try again."
+    } else {
+        "Part of the sandbox couldn’t be opened or verified. No export was saved."
+    };
+    kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, reason)
+}
 
 /// A plan-ended rental's export as one stream, which an app on this computer saves to the file its
 /// user picked; then what it saved, checked; and cancelling it.
@@ -1947,9 +1968,10 @@ fn register_export_file(registry: &mut Registry, account: &Account) {
                 return Err(refused(StatusCode::CONFLICT, "This rental is not in its export window."));
             }
             // (Taken before the first wait, so two at once can't both begin.)
-            let reserved = account.exports.reserve(&id).ok_or_else(|| refused(StatusCode::CONFLICT, "This export is under way already."))?;
+            let mut reserved = account.exports.reserve(&id).ok_or_else(|| refused(StatusCode::CONFLICT, "This export is under way already."))?;
             let download = account.export_download(scope, id, UNAVAILABLE).await?;
-            let archive = super::rental_export::Archive::prepare(download);
+            let space = call.request.headers.get("x-kuvo-export-space").and_then(|h| h.to_str().ok()).and_then(|s| s.parse().ok());
+            let archive = account.exports.prepare(&mut reserved, download, &account.home, space).await.map_err(export_failure)?;
             let total = archive.total();
             let mut reply = RouteReply::stream::<200>("application/x-tar", account.exports.stream(reserved, archive));
             reply.headers_mut().insert(http::header::CONTENT_LENGTH, total.into());

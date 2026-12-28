@@ -714,6 +714,16 @@ Daily backups and paired restores are retired. Keep the checks for removals alre
 
 ### Publishing a moved conversation
 
+A session's project pack is a placement archive with `formatVersion: 2`.
+Older placement readers accept only v1. Git projects carry one branch tip
+(possibly detached or unborn), Git objects and the index and working-tree
+changes against the previous trees or the commit. The receiver rebuilds both
+trees and checks their IDs before checkout. Plain folders carry only new
+contents and changed or deleted entries. Git history and tracked settings
+travel with the branch. Untracked private settings and edits hidden from Git
+stay outside the pack. An optional setup carries a clean origin, the branch
+upstream and fallback author settings. Ordinary placement packs stay v1.
+
 The source journal's optional `progressAt` dates its latest saved part count.
 It bounds a restart's wait. A repeated offer can get `ready.received`, the
 number of contiguous parts kept from zero. Older senders ignore it, and a

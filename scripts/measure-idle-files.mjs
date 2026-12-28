@@ -1,7 +1,7 @@
 // What a box with nothing to do still does with its files, and what one short turn costs: files
 // opened, looked at and settled on the disk, conversation databases opened, and who asks for each.
 //
-//   KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh box node scripts/measure-idle-files.mjs
+//   KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh observe node scripts/measure-idle-files.mjs
 //
 // The box is real (a debug one, which names its calls), in a home of its own with 1,000 finished
 // conversations; the agent and the relay are stand-ins. Only on a Mac. `--who 12` names more

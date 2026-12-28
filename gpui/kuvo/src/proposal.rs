@@ -51,8 +51,22 @@ pub(crate) struct Lines {
     pub id: SharedString,
     /// Whether it says which text it is: one of several.
     pub titled: bool,
+    /// The same of a text with its headings and lists ([`says_which`]).
+    pub labelled: bool,
     pub whole: bool,
     pub toggle: Press,
+}
+
+/// Whether the long text at `at` says which it is: another stands over it, or it's one of two (a
+/// bot's new job and its old one). A bot's only job needs no label.
+pub(crate) fn says_which(all: &[&Proposed], at: usize) -> bool {
+    all[..at].iter().any(|change| change.style != ProposedStyle::Title && change.fact.is_none())
+        || all.iter().filter(|change| change.style == ProposedStyle::Markdown).count() > 1
+}
+
+/// Whether `change` is what another on its card takes the place of: it's drawn quiet.
+pub(crate) fn replaced(change: &Proposed) -> bool {
+    change.key == "was"
 }
 
 /// `card` with what `change` sets, to read.
@@ -75,7 +89,9 @@ pub(crate) fn part(card: AskFrame, change: &Proposed, lines: Lines, cx: &App) ->
         }
         ProposedStyle::Markdown => {
             let id = SharedString::from(format!("{}-text", lines.id));
-            card.text(folded(now, FIRST, lines, move |text| kuvo_ui::markdown::Markdown::new(id, &text).into_any_element()))
+            let (labelled, quiet) = (lines.labelled, replaced(change));
+            let text = folded(now, FIRST, lines, move |text| kuvo_ui::markdown::Markdown::new(id, &text).quiet(quiet).into_any_element());
+            if labelled { card.labelled(change.title.clone(), text) } else { card.text(text) }
         }
         _ => card.labelled(change.title.clone(), folded(now, FOLDED, lines, |text| div().child(text).into_any_element())),
     }
@@ -143,8 +159,9 @@ pub(crate) fn changed(record: &ProposalRecord, records: Option<&Records>, whole:
     };
     // (Lines that aren't so any more aren't shown as what it is now.)
     if past.is_none() && !record.undone {
-        for change in &record.changes {
-            card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: record.changes.len() > 1, whole, toggle: toggle.clone() }, cx);
+        let all: Vec<_> = record.changes.iter().collect();
+        for (at, change) in all.iter().enumerate() {
+            card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: all.len() > 1, labelled: says_which(&all, at), whole, toggle: toggle.clone() }, cx);
         }
     }
     let Some(records) = records else { return card.into_any_element() };
@@ -259,8 +276,9 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
     }
     let mut card = card.line(record.line.clone());
     let bands = record.changes.iter().filter(|change| change.style == ProposedStyle::Diff).count();
-    for change in &record.changes {
-        card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: bands > 1, whole, toggle: toggle.clone() }, cx);
+    let all: Vec<_> = record.changes.iter().collect();
+    for (at, change) in all.iter().enumerate() {
+        card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: bands > 1, labelled: says_which(&all, at), whole, toggle: toggle.clone() }, cx);
     }
     // Several made together: how each of them goes, and its chat once it's listed.
     for row in &record.rows {

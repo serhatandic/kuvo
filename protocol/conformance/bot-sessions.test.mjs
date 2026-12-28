@@ -431,6 +431,9 @@ describe("a bot and the sessions it starts", () => {
   });
 
   test("a question while something it started still runs reaches the bot at once", async () => {
+    // We call the tool for the bot. Its turn ends only once the call returns,
+    // or the question is still open at turn end and earns a reminder.
+    claude.script("[Session asks]…", [{ until: "ship-answered" }, result(["$UUID"])]);
     const session = await start("Build and ask", [
       bash("tool_long", "cargo build --release"), started("t_long", "tool_long"), live(["t_long"]),
       canUse("askbg", "AskUserQuestion", { questions: [{ question: "Ship it now?", header: "Ship", options: [{ label: "Yes" }, { label: "No" }], multiSelect: false }] }, "toolu_askbg"),
@@ -449,10 +452,12 @@ describe("a bot and the sessions it starts", () => {
     assert.ok((await claude.work()).sessions[session], "the build still runs");
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Yes" })).isError, false);
+    claude.go("ship-answered");
     await answerReaches("askbg", { "Ship it now?": "Yes" });
     await claude.idles(session, 2);
     // Claude now continues on the background completion as its own turn, and asks again there:
     // that reaches the bot at once too.
+    claude.script("[Session asks]…", [{ until: "keep-answered" }, result(["$UUID"])]);
     claude.script("Claude Code reported these background task notifications:", [
       canUse("askAfter", "AskUserQuestion", { questions: [{ question: "Keep the release build?", header: "Keep", options: [{ label: "Yes" }, { label: "No" }], multiSelect: false }] }, "toolu_askAfter"),
       { reply: "askAfter" }, { until: "completion-report-ends" }, say("The build finished and its output was verified."), result(["$UUID"]),
@@ -464,6 +469,7 @@ describe("a bot and the sessions it starts", () => {
       () => `Its ask in a turn it began by itself never reached the bot.\n${wakes(session).join("\n---\n")}`, 15000, 100);
     const second = /\(ask (\S+?)\)/.exec(again)[1];
     assert.equal((await tool("answer_ask", { session, ask: second, reason: "Keep", answer: "Yes" })).isError, false);
+    claude.go("keep-answered");
     claude.go("completion-report-ends");
     await answerReaches("askAfter", { "Keep the release build?": "Yes" });
     await claude.idles(session, 4);
@@ -474,6 +480,7 @@ describe("a bot and the sessions it starts", () => {
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.deepEqual(notices(wakes, session).slice(0, 3), ["asks", "asks", "finished"], `told:\n${wakes(session).join("\n---\n")}`);
+    assert.deepEqual(wakes(session).filter(line => line.startsWith("[Session asks]")), [wake, again]);
     const phrases = ["Waiting on the build.", "received Ship it now?", "The build finished and its output was verified.", "received Keep the release build?"];
     assert.deepEqual(phrases.map(words => reports().split(words).length - 1), [1, 1, 1, 1], reports());
     assert.deepEqual(phrases.map(words => reports().indexOf(words)), phrases.map(words => reports().indexOf(words)).sort((a, b) => a - b), reports());
@@ -1849,17 +1856,22 @@ describe("idle lead priorities", () => {
     const failed = await h.start("Fail", [say("Starting"), result(["$UUID"], "error_during_execution", { errors: ["failed"] })]);
     assert.deepEqual((await h.turns(3))[2].metadata.kuvo.note?.sessions, [failed]);
     const questions = [{ question: "Which one?", header: "Pick", options: [{ label: "A" }, { label: "B" }] }];
-    const asking = await h.start("Ask", [canUse("pick", "AskUserQuestion", { questions }, "toolu_pick"), { reply: "pick" }, result(["$UUID"])]);
-    assert.deepEqual((await h.turns(4))[3].metadata.kuvo.note?.sessions, [asking]);
+    // Ask only for questions here. The bot leaves this one unanswered, so
+    // both its first delivery and the reminder must get ahead of the schedule.
+    const asking = await h.start("Ask", [canUse("pick", "AskUserQuestion", { questions }, "toolu_pick"), { reply: "pick" }, result(["$UUID"])], { wake: "asks" });
+    const [question, reminder] = (await h.turns(5)).slice(3);
+    assert.deepEqual(question.metadata.kuvo.note?.sessions, [asking]);
+    assert.match(question.text, /Which one\?/);
+    assert.equal(reminder.text, question.text);
     const now = await h.ask("POST", `kuvo/wakes/${session}/now`, { wake: h.schedule(3600) });
     assert.equal(now.status, 200, now.text);
-    const manual = (await h.turns(5))[4];
+    const manual = (await h.turns(6))[5];
     assert.ok(manual.metadata.kuvo.wake);
     assert.notEqual(manual.id, wake.id);
     assert.deepEqual(h.pending().map(i => i.id), [wake.id]);
     const sent = await h.ask("POST", `kuvo/sessions/${session}/queue/${wake.id}/now`);
     assert.equal(sent.status, 200, sent.text);
-    assert.equal((await h.turns(6))[5].id, wake.id);
+    assert.equal((await h.turns(7))[6].id, wake.id);
     assert.ok(Date.now() < wake.metadata.kuvo.routineAt);
   });
 });

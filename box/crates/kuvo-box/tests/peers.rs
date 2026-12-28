@@ -4411,6 +4411,29 @@ mod work {
         assert_eq!(retry, None);
     }
 
+    #[test]
+    fn answers_without_an_ask_id_never_replay_but_expiry_is_reported() {
+        use kuvo_peers::calls::{Calls, Home, Outgoing, PeerState};
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let mut outbox = Calls::open(&run);
+        let allow = || request(Tool::AnswerAsk, json!({"session":BILLING,"decision":"allow"}));
+        let expired = outbox
+            .enqueue(key(2), LEAD.into(), allow(), true, false, NOW - 86_400_001)
+            .unwrap();
+        outbox
+            .enqueue(key(2), LEAD.into(), allow(), true, false, NOW)
+            .unwrap();
+        drop(outbox);
+
+        // Neither answer can be sent after restart. Only the expired one has a result due.
+        let mut reopened = Calls::open(&run);
+        let (work, _) = reopened
+            .round(NOW, true, |_| PeerState::Online, |_| Home::Local)
+            .unwrap();
+        assert!(matches!(work.as_slice(), [Outgoing::Failed(failure)] if failure.id == expired));
+    }
+
     #[tokio::test]
     async fn an_away_computer_keeps_its_last_work_rows_and_the_stop_reaches_it_on_return() {
         let _turn = beside_others().await;

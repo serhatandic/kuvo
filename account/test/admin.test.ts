@@ -8,7 +8,7 @@ import { SIGNIN_RULES } from "../src/signin.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { raiseAlert } from "../src/spikes.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
-  mail, minuteJob, pay, restart, setCapacity, sign, signIn, startSignIn, testEnv, verify, useService } from "./http.ts";
+  mail, minuteJob, pay, registerMachine, restart, setCapacity, sign, signIn, startSignIn, testEnv, verify, useService } from "./http.ts";
 
 const origin = "http://localhost:8791";
 const web = { OWNER_EMAIL: ADMIN_EMAIL, TURNSTILE_SECRET: "test", TURNSTILE_SITE_KEY: "site", MAILER: "resend", RESEND_API_KEY: "test" };
@@ -411,19 +411,82 @@ describe("owner panel", () => {
     assert.deepEqual(sold(), [paid.subscriptionId]);
   });
 
-  it("rechecks deferred payments before providing access", async () => {
+  async function deferredPayment() {
     const { toggle } = await browser();
     await toggle("on");
     await setCapacity(2);
-    const checkout = await hold(await signIn("canceled@example.test"), "starter");
+    const token = await signIn("deferred@example.test");
+    const setupId = "set_abcdefghijklmnopqrstuv";
+    const checkout = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId } });
+    assert.equal(checkout.status, 201);
     db().run("UPDATE holds SET offered_in = NULL");
     await toggle("off");
     const id = await pay(checkout.json.checkoutUrl);
-    creem().sub(id).status = "canceled"; // The cancellation event never arrived.
-    await toggle("on");
+    const subscription = async () => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
+    assert.equal((await subscription()).sandbox, null);
+    const reopen = async () => assert.equal((await toggle("on")).status, 303);
+    return { id, token, subscription, reopen };
+  }
+
+  it("a deferred payment canceled without an event serves the paid month and never renews", async () => {
+    const { id, token, subscription, reopen } = await deferredPayment();
+    const end = creem().sub(id).periodEnd;
+    creem().setStatus(id, "canceled");
+    await reopen();
     await minuteJob();
-    assert.deepEqual(db().all("SELECT id FROM sandboxes"), []);
-    assert.equal(db().get<{status: string}>("SELECT status FROM subscriptions WHERE id=?", id)?.status, "canceled");
+    const plan = await subscription();
+    assert.equal(plan.status, "canceled");
+    assert.equal(plan.periodEnd, new Date(end).toISOString());
+    assert.equal(plan.sandbox.endsAt, plan.periodEnd, "the buyer sees the last paid day");
+    assert.equal(plan.sandboxes.length, 1);
+    assert.equal(boat().machines.size, 1);
+    await registerMachine(plan.sandbox.id);
+    const paid = async () => (await call("GET", "/v1/rentals/" + plan.sandbox.id, { token })).json.paid;
+    clock.at = end - 1;
+    assert.equal(await paid(), true);
+    clock.at = end;
+    assert.equal(await paid(), false);
+    assert.equal((await subscription()).sandbox.endsAt, plan.periodEnd, "the date stays visible until the minute job marks it ended");
+    await minuteJob();
+    assert.equal(await paid(), false);
+    assert.equal((await subscription()).sandbox.state, "ended");
+    clock.advance(DAY);
+    await minuteJob();
+    assert.equal((await subscription()).sandbox.state, "ended");
+    assert.equal(creem().sub(id).status, "canceled");
+    assert.equal(creem().payments.size, 1);
+  });
+
+  for (const reversal of ["refunded", "charged back", "charged back while still active"] as const) it(`a deferred payment ${reversal} without an event never creates a sandbox or machine`, async () => {
+    const { id, subscription, reopen } = await deferredPayment();
+    if (reversal === "refunded") creem().refund(id);
+    else {
+      if (reversal === "charged back") creem().setStatus(id, "canceled");
+      [...creem().payments.values()][0]!.status = "chargedBack";
+    }
+    await reopen();
+    await minuteJob();
+    await restart();
+    await deliver(creem().updated(id));
+    await minuteJob();
+    assert.deepEqual([db().all("SELECT id FROM sandboxes").length, boat().machines.size], [0, 0]);
+    assert.equal(boat().calls.some(c => c.method === "POST" && c.path === "/sandboxes"), false);
+    assert.equal((await subscription()).sandbox, null);
+  });
+
+  it("a deferred payment already canceled when sales reopen waits for its charge to be visible", async () => {
+    const { id, subscription, reopen } = await deferredPayment();
+    await deliver(creem().setStatus(id, "canceled"));
+    const [charge] = creem().payments.values();
+    creem().payments.clear();
+    await reopen();
+    await minuteJob();
+    assert.equal((await subscription()).sandbox, null);
+    assert.equal(boat().machines.size, 0);
+    creem().payments.set(charge!.id, charge!);
+    await minuteJob();
+    assert.equal((await subscription()).sandboxes.length, 1);
+    assert.equal(boat().machines.size, 1);
   });
 
   it("requests from the app cannot replace an owner panel code or consume its email allowance", async () => {

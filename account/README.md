@@ -170,7 +170,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   and answers arriving out of order still end at Creem's latest state. A sandbox exists only once
   Creem says `active` (a trial has paid nothing). A new purchase gets its sandbox even after its hold
   ran out (counted and shown as over capacity). Renewals move the paid period on; a failed
-  payment keeps the sandbox running and mails a portal link; when Creem gives up (`unpaid`,
+  payment keeps the sandbox through retries and mails a portal link; when Creem gives up (`unpaid`,
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
@@ -184,11 +184,16 @@ Installed boxes read these answers and drop fields they don't know, so add field
   One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
   (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
   renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
-  cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job reads back
-  any subscription whose period ended an hour ago without word. Payments arriving while the
+  cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
+  at the end of the paid period and retries hourly. While a renewal is unconfirmed
+  or payment is being retried, compute stops at the paid boundary and the disk stays.
+  A confirmed end, stop and usable export manifest start the three days for export. A missing renewal
+  event alone starts neither an export deadline nor deletion. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
-  to cancel and refund if sales will stay closed. On reopening, the minute job checks the
-  subscription again before fulfilling the order, even if no further webhook arrives.
+  to cancel and refund if sales will stay closed. Before fulfilling a deferred order,
+  the service checks both the subscription and its payments, even if no further webhook
+  arrives. A cancellation preserves the remaining paid time. A full refund or chargeback
+  leaves no paid time from that charge. If the charge is still missing, the order waits.
   Resubscribe only restores the requested disk. If it can no longer be restored, or an old
   subscription renews with no live sandboxes left, Kuvo requests immediate cancellation
   and checks again after an hour if needed. The owner reviews the charge and refunds any
@@ -241,16 +246,15 @@ Installed boxes read these answers and drop fields they don't know, so add field
   join end the same way, without a pause. A paid one is refunded by itself (`src/refunds.ts`): its
   subscription is cancelled at once at Creem (so it never renews), then each payment for a period
   it never ran in is refunded (`POST /v1/refunds`, whole payments only), chosen once and kept on the
-  rental, including charges still pending at cancellation. Kuvo checks the amount and period
-  when those settle. An unconfirmed cancellation alerts the admin to stop renewal and blocks
+  rental. An incomplete list, pending charge or lone decline keeps the selection open.
+  The service retries and alerts the admin once after 14 days without a settled charge. An unconfirmed cancellation alerts the admin to stop renewal and blocks
   refunds until cancellation is confirmed. Kuvo reads each payment before requesting a refund
   and never asks twice while Creem has it on its way. Its owner's
   app says the payment was refunded only once Creem confirms it. A refund Creem won't make is tried
   again (10 minutes, doubling, at most 6 hours) and alerts the admin (`refund_failed`); fix it in
   Creem's dashboard and the next try sees it. Each payment is kept as asked before Creem is asked,
   so an answer lost to a timeout or a 5xx is never asked again: the admin is alerted, and the next
-  reads confirm it (only a plain no, failed, canceled or a 4xx, is asked again). Nothing refunded
-  for a paid rental also alerts the admin, with what Creem listed. A refunded rental is never made again: fixed, its owner
+  reads confirm it (only a plain no, failed, canceled or a 4xx, is asked again). A refunded rental is never made again: fixed, its owner
   buys again. A grant isn't refunded, and a restart of the service tries it (and any other failed
   rental not refunded) again from a fresh claim: fix the cause (usually the key's scopes, or a
   setting), restart, then end the provider's pause. One whose subscription bills other sandboxes
@@ -582,8 +586,8 @@ which the stand-in `test/fake-boat.ts` answers with):
 | Lease (keep-alive) | `PATCH /sandboxes/:id {ttlSeconds}`: boat stops it that long from now unless renewed; the service renews two hours at a time each minute the guest heartbeats, never past the paid period |
 | Stop | `POST /sandboxes/:id/stop` → 202 (saving its disk) or 200 (already stopped) |
 | Start | `POST /sandboxes/:id/resume {type, ttlSeconds}` → 202; `409 sandbox_stopping` while a stop finishes |
-| Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202, can't be undone |
-| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour); each generation becomes one file of the export, `generation-NNNNNN.tar.zst`, base first; the whole chain with every chunk's size and digest, or nothing; boat's inventory (no size or digest) is left out |
+| Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202 pending. Keep the machine ID until a read confirms removal |
+| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download`. The buyer receives the signed final inventory link, the whole chain in order, each chunk's size, digest and link, and the opening information for sealed layers. Only the buying computer builds the archive. |
 | Alarms | `GET /limits` (with `BOAT_ACCOUNT_KEY`): `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
 
 Errors are `{ok: false, code, error: {code, message, details}}`; every 429 carries `Retry-After`,
@@ -643,7 +647,7 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_ACCOUNT_KEY` | A boat key that can read the account (`account.read`): `GET /limits` (the funds, start and capacity checks each minute), `GET /me`, and at start `GET /api-keys` (whether `BOAT_API_KEY` has `network.write`). Only ever read calls, and never a sandbox call. On the server it's the Vault item `BOAT_SUPER_KEY`. Unset: those checks are off, nothing is paused for it, and the admin gets one alert, `boat account key not set: limits unchecked` |
 | `BOAT_TEMPLATE` | The saved image every rental starts from (`kuvo-rental`, made by `boat-template/build.mjs`). Without it rentals are off, and the log says so |
 | `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
-| `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the first refused host |
+| `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the failed check without the address |
 
 For boat's OVH buckets, one pattern covers the base bucket and new numbered shards.
 
@@ -677,10 +681,9 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
   sandbox back on it. After confirmed deletion the place becomes available on a standing grant again.
   A granted Medium or Large includes the work licence, as a paid one does.
-- `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
-  the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
-(up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a
-  revoke) deletes it at the next minute instead.
+- `POST /v1/admin/grants/:id/revoke` ends the plan. The machine stops and the owner
+  gets three days to export once the export is available. Older callers may still
+  send `{"erase": true}`. This cannot shorten retention.
 - `GET /v1/admin/grants` lists grants, how much of each is used, and their sandboxes' states.
 
 ### The template
@@ -873,8 +876,8 @@ unless it says root):
     lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
     is `completed` and every download host matches `BOAT_EXPORT_HOSTS`; a refused host is named in
-    the account log). Then revoke
-    again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
+    the account log). Once retention and the final checks finish, verify that
+    boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
 
 **The image with each release** (only real boat can show these):
@@ -909,14 +912,21 @@ ended one says `resumable`: whether Resubscribe brings it back now (its machine 
 over for good, and its grant still standing or its plan on sale), apart from whether a new one is on
 sale.
 
-`GET /v1/rentals/:id/export?format=chunks-v1` (an ended plan's stopped machine, inside its export
+`GET /v1/rentals/:id/export?format=chunks-v2` (an ended plan's stopped machine, inside its export
 window) gives the files the owner's box downloads, whatever provider holds the disk, naming none:
-`{format: "chunks-v1", entries: [{name, size, chunks: [{size, sha256, url}]}]}`, each file its chunks'
+`{format: "chunks-v2", entries: [{name, size, chunks: [{size, sha256, url}]}]}`, each file its chunks'
 bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a signed, time-limited
 https link. The service checks every provider's manifest whole before passing it on
 (`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
-files, 8192 chunks and 1 TiB) and never fetches the bytes. The format is always named: without it, or with
-another, the answer is 400 `invalid_request`.
+files, 8192 chunks and 1 TiB) and never fetches the bytes. The format must be named.
+For `layout: "tar-zstd"`, entries are consecutive snapshot layers. `expiresInSeconds` is the
+provider's lifetime for these links when supplied. `inventory` names the latest
+snapshot and the signed URL of its final file list. A layer's `sourceId` comes from the original
+storage path, which a cloned image keeps even if its snapshot ID changes. Sizes and digests cover the
+downloaded bytes. When sealed, each entry carries `seal: {snapshotId, key}` for that layer only.
+Only the owning setup's signed-in computer session receives this response. Never log, store or
+forward it. Missing or inconsistent seals fail the whole export. Legacy `chunks-v1` still works
+for plain exports and receives HTTP 426 `export_update_required` for sealed snapshots.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
@@ -928,18 +938,20 @@ secret and carries the guest's next wake deadline and whether it has drained. A 
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's
 array; an older box sends neither, and what was last said stays. While the last heartbeat says
 it's main, the erase at the export window's end waits, at most 7 more days, and the owner is
-mailed once to open Kuvo. A heartbeat saying it isn't lets the next minute erase it,
+mailed once to open Kuvo. A heartbeat saying it isn't ends the hold,
 but a stopped rental can't send one, so the owner's computers end the hold instead (see
-`Kuvo-Main-Computer` below). A chargeback or an asked-for erase (a full refund, a revoke with
-erase) never waits.
+`Kuvo-Main-Computer` below). All plans have the same deletion checks, including refunds and
+revocations. A fresh billing read can authorize removal only after a further day
+following the export window. An open checkout or a queued renewal blocks it.
+An unresolved disk check backs off to six hours and alerts the admin after 14 days.
+See [retention](../docs/architecture/sandboxes-boat.md).
 
 `Kuvo-Main-Computer: <setupId> <computerKey>` (the key base64url, as `computerKey`) may go on any
 signed-in call. It names the computer holding that setup's main now, and the owner's own computers
 send it on their account calls (they hold the account's sign-in; a rental never does, and the
 bearer authenticates the claim). A rental of this account and that setup whose plan has ended
 (inside its export window, or held past it) and that isn't that computer is no longer main: it's
-stopped and can't take main back, so it's erased at its window's end with no hold, or at the next
-minute if its hold has started. It never changes a live rental, even asleep, or another setup's;
+stopped and can't take main back, so the hold ends and the usual deletion checks apply. It never changes a live rental, even asleep, or another setup's;
 after a resubscribe only the rental's own signed heartbeat says it's main again. A malformed value
 is ignored. A computer sends it only on the relay's word (the holder of a lease that hasn't lapsed),
 never from its own records, as one back from away may still take itself for main.
@@ -948,7 +960,7 @@ never from its own records, as one back from away may still take itself for main
 over: one of the owner's computers asks when it can't take main back because this rental took it
 while it was away and stopped since (only the rental has what it wrote as main). It's started only
 while its last heartbeat said it's main and it's still kept (its export window, or its erase held),
-never after a chargeback or an asked-for erase; one start at a time (asked again meanwhile, nothing
+never after a chargeback or a committed deletion; one start at a time (asked again meanwhile, nothing
 more), at most one every 30 minutes (429), each for at most 10 minutes, and it's stopped at the next
 minute once its own heartbeat says it's main no more (a computer's header naming the new main
 doesn't stop it sooner: it runs on until it has heard that one took over). It may do no work, export waits for it to stop again
