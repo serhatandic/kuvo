@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { bench } from "./bench.mjs";
 import { request, until, write } from "./adapter.mjs";
+import { makeZip } from "./stand-ins/browser-source-stand-in.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { saveSettings, settingsOf } from "./settings-store.mjs";
 
@@ -196,6 +197,50 @@ for (const [source, fixture, file] of sources) {
     if (withChats) assert.equal((await chats(call, done.bots[0].botId)).length, 1);
   });
 }
+
+test("The Grok Bot export skill's example ZIP brings every routine over as the right wake-up", { timeout: 90000 }, async t => {
+  const skill = fs.readFileSync(new URL("../../catalog/skills/kuvo-export/SKILL.md", import.meta.url), "utf8");
+  const example = skill.match(/^```json\r?\n([\s\S]*?)^```/m)?.[1];
+  assert.ok(example, "Show a complete kuvo-import.json in the export skill.");
+  const [bot] = JSON.parse(example).agents;
+  const { home, account, ask } = await lab(t);
+  const zip = path.join(account, "kuvo-bots-2026-12-28.zip");
+  write(zip, makeZip([{ name: "kuvo-import.json", data: example }]));
+  const preview = await ask("POST", "preview", { source: "file", path: zip });
+  const done = await applyAndWait(ask, options(preview));
+  assert.equal(done.bots[0].state, "imported", JSON.stringify(done));
+  const wakes = await until(() => {
+    const { wakes } = wakesOf(home, done.bots[0].botId);
+    return wakes.length && wakes;
+  }, "The example bot has no wake-ups.");
+  assert.equal(wakes.length, bot.routines.length);
+  const byName = Object.fromEntries(bot.routines.map(({ name, instruction }) => {
+    const wake = wakes.find(w => w.note === instruction);
+    assert.ok(wake, name);
+    return [name, wake];
+  }));
+  assert.equal(byName.Weekdays?.repeat, "weekdays@0900", "The weekday round should arrive at 9.");
+  // The test computer uses UTC. Day intervals keep the clock time of their first wake-up.
+  const time = new Date(byName.Days.due * 1000).toISOString().slice(11, 16).replace(":", "");
+  assert.deepEqual(Object.fromEntries(Object.entries(byName).map(([name, w]) => [name, w.repeat])), {
+    Minutes: "15m", Hours: "2h", Days: "3d@" + time,
+    Daily: "1d@0700", Weekdays: "weekdays@0900", Weekly: "1w@Wed1605",
+    "Cron minutes": "20m", "Cron hours": "6h", "Cron daily": "1d@1025",
+    "Cron weekdays": "weekdays@0800", "Cron weekly": "1w@Sun1445",
+  });
+  // Cron steps start on a clock boundary, unlike free-running intervals.
+  assert.equal(byName["Cron minutes"].due % (20 * 60), 0);
+  assert.equal(byName["Cron hours"].due % (6 * 3600), 0);
+  const items = preview.bots[0].items;
+  assert.deepEqual(items.filter(i => i.kind === "channel" && i.state === "skipped").map(i => i.name),
+    bot.channels.map(c => c.name));
+  assert.deepEqual(items.filter(i => i.kind === "secret").map(i => i.name), bot.secretNames);
+  const servers = Object.values(settingsOf(home).mcp.servers);
+  assert.equal(servers.length, bot.mcpServers.length);
+  assert.ok(servers.every(s => s.disabled));
+  assert.deepEqual(servers.find(s => s.type === "local").command, [bot.mcpServers[0].command]);
+  assert.equal(servers.find(s => s.type === "remote").url, bot.mcpServers[1].url);
+});
 
 test("Import a local OpenBot database without changing it or copying chat history", { timeout: 90000 }, async t => {
   const { home, account, ask } = await lab(t);

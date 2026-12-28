@@ -125,9 +125,30 @@ The fixtures are invented, not copied from anyone's real account.
 
 Persona becomes the bot's job and instructions. Imported memory lives in `memory/kuvo-import.md`,
 referenced by its normal MEMORY.md. Skill packages go through the regular skill package writer
-into the bot's own skills (`skills.md`, "A bot's own skills"); its job doesn't mention them. Wake-ups go in the database like any other, on the computer's
-clock; intervals and simple daily, weekday and weekly schedules; schedules that Kuvo cannot
-represent exactly, scripts, checks, paused or special triggers stay behind.
+into the bot's own skills (`skills.md`, "A bot's own skills"); its job doesn't mention them.
+
+Wake-ups use the importing computer's clock. The export skill's manifest gives a working
+example of each schedule. Only active, repeating prompts come over, up to 50 wake-ups per
+bot. The reader takes `prompt`, `instruction` or `payload.message` in that order. It skips
+paused or disabled routines, scripts, checks, system events, non-agent tasks and schedules
+with `window` or `endsAt`. It ignores time zone and start fields, so the exporter must
+convert times and omit routines that would lose a constraint.
+
+- An interval of 5–525,600 whole minutes starts afresh at import. Use `amount` with
+  `unit` of `minutes`, `hours` or `days`. The reader also accepts `minutes`, `intervalMinutes`,
+  `everyMinutes` or `everyMs` divisible by 60,000. Multiples of 24 hours keep the local
+  clock time of the first wake-up on subsequent days.
+- Calendar schedules use `kind` (or `type`) and `time` in `HH:MM` or `HHMM`.
+  `daily` takes all days by default. An optional `weekdays` array can be empty, all
+  seven days, Monday to Friday or a single day. `weekdays` as the kind means Monday to
+  Friday. `weekly` requires one `weekday` from 0 (Sunday) to 6 (Saturday).
+- Five-field cron can be the schedule string or its `expr`, `expression` or `cron` field.
+  `*/N * * * *` takes divisors of 60 from 5 through 60. `0 */N * * *` takes divisors of
+  24 below 24. Both start on a local clock boundary and then repeat by elapsed time.
+  Fixed times take a numeric minute and hour, two stars and a day of `*`, `1-5`,
+  `MON-FRI`, `mon-fri` or 0–7 (0 and 7 are Sunday). The hour-step parser claims
+  `0 H * * *` even for a numeric hour. Export that case as `daily`.
+
 MCP integrations go into the computer's regular settings with `disabled: true`; credential
 values, headers, URL paths/query/credentials and free-form command arguments do not come over.
 Re-enter the address and arguments and add the named keys before turning them on. No provider

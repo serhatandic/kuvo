@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- The Grok Bot export instructions now include daily, weekday and weekly routines and simple cron schedules.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
 
