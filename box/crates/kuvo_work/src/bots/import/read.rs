@@ -1,6 +1,7 @@
 //! Source readers: an allowlist of files, never extraction or execution.
 use super::{BotPlan, Content, Plan, State};
 use crate::wakes::clock;
+use jiff::tz::TimeZone;
 use kuvo_services::skills::store::{named_package, pack_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -318,6 +319,25 @@ pub(super) struct Secrets {
     values: BTreeSet<String>,
 }
 impl Secrets {
+    // Keep the values in one filter for the whole source, but only shared names
+    // and this agent's own names belong in its Vault reminders.
+    fn agent_names(&mut self, agent: &Value, auth: &Value) -> BTreeSet<String> {
+        let shared = std::mem::take(&mut self.names);
+        self.scan_inner(agent, true);
+        // The bot's own key is an ID. A server's key is a credential, even
+        // when it belongs to a bot later in the same transfer.
+        self.scan(&agent["mcpServers"]);
+        self.scan_auth(auth);
+        for k in rows(&agent["secretNames"])
+            .chain(rows(&agent["preferences"]["apiKeyNames"]))
+            .filter_map(Value::as_str)
+            .filter(|k| key_name(k))
+        {
+            self.names.insert(k.into());
+        }
+        std::mem::replace(&mut self.names, shared)
+    }
+
     fn add(&mut self, k: &str, v: &Value) {
         if key_name(k) {
             self.names.insert(k.into());
@@ -677,8 +697,10 @@ fn schedule(v: &Value) -> Option<(String, i64)> {
                 .flatten()
                 .map(|(e, s)| (e, -s));
         }
-        if let ["0", h, "*", "*", "*"] = p.as_slice() {
-            let n = h.strip_prefix("*/")?.parse::<u64>().ok()?;
+        if let ["0", h, "*", "*", "*"] = p.as_slice()
+            && let Some(step) = h.strip_prefix("*/")
+        {
+            let n = step.parse::<u64>().ok()?;
             return (n > 0 && n < 24 && 24 % n == 0)
                 .then(|| interval(n * 60))
                 .flatten()
@@ -705,7 +727,7 @@ fn schedule(v: &Value) -> Option<(String, i64)> {
     }
     None
 }
-fn routine(bot: &mut BotPlan, s: &Secrets, v: &Value) {
+fn routine(bot: &mut BotPlan, s: &Secrets, v: &Value, zone: &TimeZone) {
     let name = s.label(str_at(v, "name"), "Routine");
     let note = v["prompt"]
         .as_str()
@@ -730,16 +752,31 @@ fn routine(bot: &mut BotPlan, s: &Secrets, v: &Value) {
     if let Some((every, seconds)) =
         schedule(&v["schedule"]).filter(|_| !note.is_empty() && s.clean(note))
     {
+        let named = [&v["schedule"], v].into_iter().find_map(|obj| {
+            ["timezone", "timeZone", "time_zone", "tz"].into_iter()
+                .map(|key| str_at(obj, key).trim()).find(|name| !name.is_empty())
+        }).unwrap_or_default();
+        let Some(every) = super::schedules::local_time(&every, seconds, named, zone) else {
+            bot.skip("wake", &name, "Kuvo can’t keep this schedule exactly in your time zone.");
+            return;
+        };
+        let key = match v["key"].as_str().or(v["id"].as_str()).filter(|k| !k.is_empty()) {
+            Some(id) => super::text_digest(id),
+            None => super::text_digest(&format!("{name}\0{note}")),
+        };
         bot.add(
             "wake",
             &name,
             State::Ready,
             "Repeats on this computer's clock.",
-            Content::Wake {
+            Content::Wake(super::schedules::Routine {
+                key,
                 every,
                 seconds,
                 note: note.into(),
-            },
+                letters: None,
+                converted_for: (!named.is_empty()).then(|| zone.clone()),
+            }),
         );
     } else {
         bot.skip(
@@ -914,7 +951,7 @@ fn config_yaml(files: &mut Files, root: &str) -> Value {
         .and_then(|s| serde_norway::from_str(&s).ok())
         .unwrap_or_default()
 }
-fn hermes(files: &mut Files) -> Vec<BotPlan> {
+fn hermes(files: &mut Files, zone: &TimeZone) -> Vec<BotPlan> {
     let mut profiles = vec![(String::new(), "Hermes Agent".into())];
     profiles.extend(
         files
@@ -945,7 +982,7 @@ fn hermes(files: &mut Files) -> Vec<BotPlan> {
             } else {
                 &jobs["jobs"]
             }) {
-                routine(&mut bot, &s, j)
+                routine(&mut bot, &s, j, zone)
             }
             channels(&mut bot, &s, &c["platforms"]);
             channels(&mut bot, &s, &c["gateway"]);
@@ -954,39 +991,30 @@ fn hermes(files: &mut Files) -> Vec<BotPlan> {
         })
         .collect()
 }
-fn claw(files: &mut Files) -> Vec<BotPlan> {
-    let c = files.json("openclaw.json");
+fn claw(files: &mut Files, zone: &TimeZone) -> Vec<BotPlan> {
+    let mut c = files.json("openclaw.json");
     if !c.is_object()
         && files.text("workspace/SOUL.md").is_none()
         && files.text("workspace/AGENTS.md").is_none()
     {
         return vec![];
     }
+    let list = c.pointer_mut("/agents/list").filter(|v| rows(v).next().is_some())
+        .map(Value::take).unwrap_or_else(|| json!([{"id":"main","name":"OpenClaw"}]));
     let mut s = Secrets::from(files, "", &c);
-    let list = &c["agents"]["list"];
-    let fallback = json!([{"id":"main","name":"OpenClaw"}]);
     let jobs = files.json("cron/jobs.json");
-    for a in rows(if rows(list).next().is_some() {
-        list
-    } else {
-        &fallback
-    }) {
-        let id = str_at(a, "id");
-        if safe(id) && !id.contains('/') {
-            let auth = files.json(&format!("agents/{id}/agent/auth-profiles.json"));
-            s.scan_auth(&auth);
-        }
-    }
-    rows(if rows(list).next().is_some() {
-        list
-    } else {
-        &fallback
-    })
-    .filter_map(|a| {
+    let agents: Vec<_> = rows(&list).filter_map(|a| {
         let id = str_at(a, "id");
         if !safe(id) || id.contains('/') {
             return None;
         }
+        let auth = files.json(&format!("agents/{id}/agent/auth-profiles.json"));
+        Some((a, id, s.agent_names(a, &auth)))
+    }).collect();
+    let shared = std::mem::take(&mut s.names);
+    agents.into_iter().map(|(a, id, names)| {
+        s.names = names;
+        s.names.extend(shared.iter().cloned());
         let mut bot = BotPlan::new(id, &s.label(a["name"].as_str().unwrap_or(id), "OpenClaw"));
         let default = if id == "main" || a["default"] == true {
             "workspace".into()
@@ -1012,15 +1040,15 @@ fn claw(files: &mut Files) -> Vec<BotPlan> {
         skills(files, &join(&root, "skills"), &mut bot, &s, 0);
         skills(files, "skills", &mut bot, &s, 0);
         for j in rows(&jobs["jobs"]).filter(|j| j["agentId"].as_str().unwrap_or("main") == id) {
-            routine(&mut bot, &s, j)
+            routine(&mut bot, &s, j, zone)
         }
         channels(&mut bot, &s, &c["channels"]);
         finish(&mut bot, &s);
-        Some(bot)
+        bot
     })
     .collect()
 }
-fn maus(files: &mut Files) -> Vec<BotPlan> {
+fn maus(files: &mut Files, zone: &TimeZone) -> Vec<BotPlan> {
     let c = files.json("config.json");
     let mut s = Secrets::from(files, "", &c);
     let list = files.json("bots.json");
@@ -1078,7 +1106,7 @@ fn maus(files: &mut Files) -> Vec<BotPlan> {
             }
             skills(files, &join(&root, ".agents/skills"), &mut bot, &s, 0);
             for j in rows(&jobs["routines"]).filter(|j| j["botId"] == id) {
-                routine(&mut bot, &s, j)
+                routine(&mut bot, &s, j, zone)
             }
             channels(&mut bot, &s, &c["channels"]);
             finish(&mut bot, &s);
@@ -1086,19 +1114,24 @@ fn maus(files: &mut Files) -> Vec<BotPlan> {
         })
         .collect()
 }
-fn manifest(files: &mut Files, source: Source) -> ReadResult<Vec<BotPlan>> {
+fn manifest(files: &mut Files, source: Source, zone: &TimeZone) -> ReadResult<Vec<BotPlan>> {
     let (file, format) = if source == Source::OpenBot {
         ("openbot-transfer.json", "openbot-instance-transfer")
     } else {
         ("kuvo-import.json", "kuvo-bot-import")
     };
-    let c = files.json(file);
+    let mut c = files.json(file);
     if c["format"] != format || c["version"] != 1 {
         return Err("That import format or version is not supported.".into());
     }
+    let agents = c["agents"].take();
     let mut s = Secrets::from(files, "", &c);
+    let names: Vec<_> = rows(&agents).map(|a| s.agent_names(a, &Value::Null)).collect();
+    let shared = std::mem::take(&mut s.names);
     let mut bots = Vec::new();
-    for a in rows(&c["agents"]) {
+    for (a, names) in rows(&agents).zip(names) {
+        s.names = names;
+        s.names.extend(shared.iter().cloned());
         let id = str_at(a, "key");
         if !safe(id) || id.contains('/') {
             continue;
@@ -1120,7 +1153,7 @@ fn manifest(files: &mut Files, source: Source) -> ReadResult<Vec<BotPlan>> {
         docs(files, &root, &mut bot, &s);
         skills(files, &join(&root, "skills"), &mut bot, &s, 0);
         for j in rows(&a["routines"]) {
-            routine(&mut bot, &s, j)
+            routine(&mut bot, &s, j, zone)
         }
         channels(&mut bot, &s, &c["channels"]);
         channels(&mut bot, &s, &a["channels"]);
@@ -1129,19 +1162,12 @@ fn manifest(files: &mut Files, source: Source) -> ReadResult<Vec<BotPlan>> {
         {
             chats(files, &root, index, &mut bot, &s);
         }
-        for k in rows(&a["secretNames"])
-            .chain(rows(&a["preferences"]["apiKeyNames"]))
-            .filter_map(Value::as_str)
-            .filter(|k| key_name(k))
-        {
-            s.names.insert(k.into());
-        }
         finish(&mut bot, &s);
         bots.push(bot);
     }
     Ok(bots)
 }
-fn openbot_folder(files: &mut Files, account: &Path) -> ReadResult<Vec<BotPlan>> {
+fn openbot_folder(files: &mut Files, account: &Path, zone: &TimeZone) -> ReadResult<Vec<BotPlan>> {
     let p = files
         .path("openbot.db")
         .ok_or("Choose the folder containing openbot.db, or a Transfer ZIP.")?;
@@ -1188,8 +1214,27 @@ fn openbot_folder(files: &mut Files, account: &Path) -> ReadResult<Vec<BotPlan>>
             }
         }
     }
+    // Some projections keep the zone beside the schedule, others inside schedule_json.
+    // Only use known column names. Older projections need neither column.
+    let zone_column = |table: &str, alias: &str| {
+        let Ok(q) = db.prepare(&format!("SELECT * FROM {table} LIMIT 0")) else {
+            return "NULL".to_string();
+        };
+        ["timezone", "time_zone", "tz"].into_iter()
+            .find(|name| q.column_names().any(|col| col.eq_ignore_ascii_case(name)))
+            .map(|name| format!("NULLIF({alias}.{name}, '')"))
+            .unwrap_or_else(|| "NULL".into())
+    };
+    let routines_sql = format!(
+        "SELECT CAST(r.routine_id AS TEXT),r.name,r.instruction,r.active,t.schedule_json,COALESCE({},{})
+         FROM projection_agent_routines r JOIN projection_routine_triggers t ON r.routine_id=t.routine_id
+         WHERE r.agent_id=?1 AND length(r.instruction)+length(t.schedule_json)<=2097152 LIMIT 50",
+        zone_column("projection_routine_triggers", "t"),
+        zone_column("projection_agent_routines", "r"),
+    );
     let channel_rows = json!(channel_rows);
-    let mut bots = Vec::new();
+    let mut s = Secrets::from(files, "", &servers);
+    let mut records = Vec::new();
     for row in agents {
         let (id, t) = row.map_err(|_| "OpenBot's agents could not be read.")?;
         if !files.charge(t.len()) {
@@ -1197,8 +1242,14 @@ fn openbot_folder(files: &mut Files, account: &Path) -> ReadResult<Vec<BotPlan>>
         }
         let a: Value =
             serde_json::from_str(&t).map_err(|_| "OpenBot's agent could not be read.")?;
-        let mut s = Secrets::from(files, "", &a);
-        s.scan(&servers);
+        let names = s.agent_names(&a, &Value::Null);
+        records.push((id, a, names));
+    }
+    let mut bots = Vec::new();
+    let shared = std::mem::take(&mut s.names);
+    for (id, a, names) in records {
+        s.names = names;
+        s.names.extend(shared.iter().cloned());
         let mut bot = BotPlan::new(&id, &s.label(str_at(&a, "name"), "OpenBot"));
         mcp(&mut bot, &mut s, &servers);
         channels(&mut bot, &s, &channel_rows);
@@ -1217,7 +1268,23 @@ fn openbot_folder(files: &mut Files, account: &Path) -> ReadResult<Vec<BotPlan>>
                 }
             }
         }
-        if let Ok(mut q)=db.prepare("SELECT r.name,r.instruction,r.active,t.schedule_json FROM projection_agent_routines r JOIN projection_routine_triggers t ON r.routine_id=t.routine_id WHERE r.agent_id=?1 AND length(r.instruction)+length(t.schedule_json)<=2097152 LIMIT 50"){if let Ok(rr)=q.query_map([&id],|r|Ok(json!({"name":r.get::<_,String>(0)?,"instruction":r.get::<_,String>(1)?,"active":r.get::<_,bool>(2)?,"schedule":serde_json::from_str::<Value>(&r.get::<_,String>(3)?).unwrap_or_default()}))){for v in rr.flatten(){routine(&mut bot,&s,&v)}}}
+        if let Ok(mut q) = db.prepare(&routines_sql)
+            && let Ok(entries) = q.query_map([&id], |row| {
+                let schedule: Value = serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default();
+                Ok(json!({
+                    "key": row.get::<_, String>(0)?,
+                    "name": row.get::<_, String>(1)?,
+                    "instruction": row.get::<_, String>(2)?,
+                    "active": row.get::<_, bool>(3)?,
+                    "schedule": schedule,
+                    "timezone": row.get::<_, Option<String>>(5)?,
+                }))
+            })
+        {
+            for entry in entries.flatten() {
+                routine(&mut bot, &s, &entry, zone);
+            }
+        }
         // Read only the chosen folder, or the normal OpenBot workspace root on this computer.
         let requested = Path::new(str_at(&a, "workspacePath"));
         let contained = if let Files::Folder(base, _, _) = files {
@@ -1291,7 +1358,7 @@ pub fn sniff(path: &Path) -> ReadResult<Source> {
     }
     Err("Kuvo can’t read that file. Choose a Grok Bot export or an OpenBot transfer file.".into())
 }
-pub fn read(source: Source, path: &Path, account: &Path) -> ReadResult<Plan> {
+pub fn read(source: Source, path: &Path, account: &Path, zone: &TimeZone) -> ReadResult<Plan> {
     if !path.is_absolute() {
         return Err("Choose a full path on this computer.".into());
     }
@@ -1309,17 +1376,17 @@ pub fn read(source: Source, path: &Path, account: &Path) -> ReadResult<Plan> {
         _ => None,
     };
     let mut bots = match source {
-        Source::Hermes => hermes(&mut files),
-        Source::OpenClaw => claw(&mut files),
-        Source::OpenMausBot => maus(&mut files),
+        Source::Hermes => hermes(&mut files, zone),
+        Source::OpenClaw => claw(&mut files, zone),
+        Source::OpenMausBot => maus(&mut files, zone),
         Source::OpenBot => {
             if files.text("openbot-transfer.json").is_some() {
-                manifest(&mut files, source)?
+                manifest(&mut files, source, zone)?
             } else {
-                openbot_folder(&mut files, account)?
+                openbot_folder(&mut files, account, zone)?
             }
         }
-        Source::GrokBot => manifest(&mut files, source)?,
+        Source::GrokBot => manifest(&mut files, source, zone)?,
     };
     if files.exhausted() {
         return Err("The selected source is too large to import at once.".into());

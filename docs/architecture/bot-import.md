@@ -61,7 +61,9 @@ left out for now and listed only under Details as skipped (`"Channels don’t co
 
 The box words what a client shows, and a client counts nothing. A bot's `state` is `new`, `update`
 (brought over before, with something it hasn't yet) or `upToDate`; `selected` is `true` for both
-`new` and `update` bots (updates are on by default) and `false` for `upToDate`. `chips` say what
+`new` and `update` bots by default and `false` for `upToDate`. A schedule difference from
+an older import with no stored routine digest leaves the update unchecked, with a note
+that choosing it will replace the schedule. `chips` say what
 comes over, non-zero only ("12 memories", "4 skills"), and for an update only what's missing
 ("+2 memories", "New persona"); none when up to date. `badge` ("Already in Kuvo") and `status`
 ("Up to date") mark one brought over before; an item it has already says so as its reason. `note`,
@@ -131,8 +133,8 @@ Wake-ups use the importing computer's clock. The export skill's manifest gives a
 example of each schedule. Only active, repeating prompts come over, up to 50 wake-ups per
 bot. The reader takes `prompt`, `instruction` or `payload.message` in that order. It skips
 paused or disabled routines, scripts, checks, system events, non-agent tasks and schedules
-with `window` or `endsAt`. It ignores time zone and start fields, so the exporter must
-convert times and omit routines that would lose a constraint.
+with `window` or `endsAt`. Start fields are ignored. The exporter must omit routines that
+would lose a constraint.
 
 - An interval of 5–525,600 whole minutes starts afresh at import. Use `amount` with
   `unit` of `minutes`, `hours` or `days`. The reader also accepts `minutes`, `intervalMinutes`,
@@ -146,8 +148,14 @@ convert times and omit routines that would lose a constraint.
   `*/N * * * *` takes divisors of 60 from 5 through 60. `0 */N * * *` takes divisors of
   24 below 24. Both start on a local clock boundary and then repeat by elapsed time.
   Fixed times take a numeric minute and hour, two stars and a day of `*`, `1-5`,
-  `MON-FRI`, `mon-fri` or 0–7 (0 and 7 are Sunday). The hour-step parser claims
-  `0 H * * *` even for a numeric hour. Export that case as `daily`.
+  `MON-FRI`, `mon-fri` or 0–7 (0 and 7 are Sunday). A numeric hour with minute 0
+  gives a fixed time, including `0 9 * * *` for 09:00 daily.
+
+The schedule or routine can name a time zone. With no name, the bot's clock applies.
+For different zones the reader converts a fixed difference, moving the day for a weekly
+repeat when necessary. The preview explains which routines stay behind if the zone is
+unknown, the offset can change, the weekday set would shift or a cron step would move off
+its boundary. Elapsed minute and hour intervals need no conversion.
 
 MCP integrations go into the computer's regular settings with `disabled: true`; credential
 values, headers, URL paths/query/credentials and free-form command arguments do not come over.
@@ -161,7 +169,8 @@ or runs a skill or routine.
 
 Only allowed files are read, with finite counts and sizes. ZIP entries are never extracted;
 unsafe paths, symlinks and repeated names are refused. Auth and environment files are inspected
-only to identify names and exclude known values. Credential-like text is skipped, not copied.
+only to identify names and exclude known values. The reader checks text against sensitive
+values across the source. Only the bot's own key names and shared names reach its reminders.
 No automatic filter can recognize an arbitrary secret hidden in natural language; the export skill
 requires review of the text before exporting, and users must remove incidental secrets.
 
@@ -177,3 +186,9 @@ are brought once each (the link keeps their IDs); a bot that came over without s
 persona's digest too: a persona the person changed in Kuvo, still the same at the source, isn't
 new, and an update leaves it as they have it. Consent is per preview; nothing from a new export
 runs without new consent.
+
+The link also records digests of each routine and the wake-up it produced. A changed
+schedule replaces the same wake-up. Its next due date can advance without making the import
+look new. An unchanged or locally edited wake-up stays in place, even when another part of
+the bot is updated. A conflict appears as skipped in the preview. The update checks for edits
+again while holding the wake-up writer's lock.

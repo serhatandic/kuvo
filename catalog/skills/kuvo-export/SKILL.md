@@ -42,7 +42,7 @@ Use empty arrays where appropriate.
         {"name":"Weekly", "instruction":"Review the week so far.", "active":true, "schedule":{"kind":"weekly","weekday":3,"time":"16:05"}},
         {"name":"Cron minutes", "instruction":"Check frost notes.", "active":true, "schedule":"*/20 * * * *"},
         {"name":"Cron hours", "instruction":"Review soil readings.", "active":true, "schedule":"0 */6 * * *"},
-        {"name":"Cron daily", "instruction":"Review watering.", "active":true, "schedule":"25 10 * * *"},
+        {"name":"Cron daily", "instruction":"Review watering.", "active":true, "schedule":"0 10 * * *"},
         {"name":"Cron weekdays", "instruction":"Check deliveries.", "active":true, "schedule":"0 8 * * 1-5"},
         {"name":"Cron weekly", "instruction":"List seeds to buy.", "active":true, "schedule":"45 14 * * 7"}
       ],
@@ -65,9 +65,10 @@ send system events, run only once, have a time window or end date, or require an
 beyond the schedule. Never drop a condition or approximate a schedule. Each bot can have
 50 wake-ups in total. If a limit would be exceeded, let the person choose what to keep.
 
-Give times in the person's own time zone. Kuvo uses the importing computer's clock and ignores
-time zone fields. Check with the person if the zones differ or are unclear. When converting,
-adjust the day as well and tell them the original and converted times and zones. If the match
+Give times in the person's own time zone. Kuvo uses the importing computer's clock.
+Check with the person if the zones differ or are unclear. When converting, adjust the day
+as well and tell them the original and converted times and zones. If you include `timezone`
+on the routine, give the zone of the exported time, such as `Asia/Tokyo`. If the match
 would break when clocks change, leave that routine out and explain why.
 
 - **Intervals** use a whole number of minutes, hours or days, from 5 minutes through 365 days.
@@ -80,8 +81,7 @@ would break when clocks change, leave that routine out and explain why.
   5, 6, 10, 12, 15, 20, 30 or 60. For `0 */N * * *`, N is 1, 2, 3, 4, 6, 8 or 12.
   These start on a clock boundary and repeat at that interval. For `minute hour * * day`,
   use minute 0–59 and hour 0–23. The day can be `*`, `1-5` (`MON-FRI` or `mon-fri`), or
-  one number 0–7 (both 0 and 7 mean Sunday). For a daily time on the hour such as
-  `0 7 * * *`, use the `daily` example above. Kuvo skips that cron string.
+  one number 0–7 (both 0 and 7 mean Sunday).
 
 ## Other fields and files
 
@@ -97,9 +97,8 @@ would break when clocks change, leave that routine out and explain why.
 - For each MCP server give its name and either a single executable name without spaces or
   a public HTTPS origin. Omit arguments, environment, headers, URL paths and parameters.
   Servers arrive turned off. The person finishes setup in Kuvo.
-- List channel names only, never connection data. Kuvo shows them as skipped. List needed key names
-  in `secretNames` so the person can add them to Kuvo's Vault. If bots need different keys,
-  put them in separate ZIPs with the same `sourceId` so their key reminders stay separate.
+- List channel names only, never connection data. Kuvo shows them as skipped. List each bot's
+  needed key names in its own `secretNames` so the person can add them to Kuvo's Vault.
 - Use at most 100 bots and 10,000 entries per ZIP. Stay under 64 MiB uncompressed and
   2 MiB for the manifest. Use unique paths even when ignoring case.
 

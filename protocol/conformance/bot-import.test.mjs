@@ -9,7 +9,7 @@ import test from "node:test";
 import { bench } from "./bench.mjs";
 import { request, until, write } from "./adapter.mjs";
 import { makeZip } from "./stand-ins/browser-source-stand-in.mjs";
-import { wakesOf } from "./wakes.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 import { saveSettings, settingsOf } from "./settings-store.mjs";
 
 const fixtures = fileURLToPath(new URL("./fixtures/bot-import/", import.meta.url));
@@ -225,7 +225,7 @@ test("The Grok Bot export skill's example ZIP brings every routine over as the r
   assert.deepEqual(Object.fromEntries(Object.entries(byName).map(([name, w]) => [name, w.repeat])), {
     Minutes: "15m", Hours: "2h", Days: "3d@" + time,
     Daily: "1d@0700", Weekdays: "weekdays@0900", Weekly: "1w@Wed1605",
-    "Cron minutes": "20m", "Cron hours": "6h", "Cron daily": "1d@1025",
+    "Cron minutes": "20m", "Cron hours": "6h", "Cron daily": "1d@1000",
     "Cron weekdays": "weekdays@0800", "Cron weekly": "1w@Sun1445",
   });
   // Cron steps start on a clock boundary, unlike free-running intervals.
@@ -240,6 +240,158 @@ test("The Grok Bot export skill's example ZIP brings every routine over as the r
   assert.ok(servers.every(s => s.disabled));
   assert.deepEqual(servers.find(s => s.type === "local").command, [bot.mcpServers[0].command]);
   assert.equal(servers.find(s => s.type === "remote").url, bot.mcpServers[1].url);
+});
+
+function exportBots(account, agents, openBot = false, settings = {}) {
+  const name = openBot ? "openbot-transfer.json" : "kuvo-import.json";
+  const format = openBot ? "openbot-instance-transfer" : "kuvo-bot-import";
+  const file = path.join(account, "bots.zip");
+  write(file, makeZip([{ name, data: JSON.stringify({ format, version: 1, sourceId: "test", agents, settings }) }]));
+  return { source: "file", path: file };
+}
+
+test("Daily cron runs at the hour as well as after it, alongside an hourly step", async t => {
+  const { account, ask, home } = await lab(t);
+  const routines = ["0 9 * * *", "15 9 * * *", "0 */2 * * *"].map(schedule => ({ instruction: schedule, schedule }));
+  const preview = await ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden", routines }]));
+  const done = await applyAndWait(ask, options(preview));
+  const wakes = await until(() => {
+    const { wakes } = wakesOf(home, done.bots[0].botId);
+    return wakes.length && wakes;
+  }, "The cron schedules never arrived.");
+  assert.deepEqual(Object.fromEntries(wakes.map(w => [w.note, w.repeat])), {
+    "0 9 * * *": "1d@0900", "15 9 * * *": "1d@0915", "0 */2 * * *": "2h",
+  });
+});
+
+for (const source of ["Grok Bot", "OpenBot"]) {
+  test(`${source} key reminders include only that bot's own and shared names while filtering the whole ZIP`, async t => {
+    const { account, ask, home } = await lab(t);
+    const agents = [
+      { key: "a", name: "First", secretNames: ["FIRST"], memories: [secret, "other-made-up-value"] },
+      { key: "b", name: "Second", preferences: { apiKeyNames: ["SECOND"] },
+        mcpServers: [{ name: "Notes", command: "notes", env: { NOTES: secret }, key: "other-made-up-value" }] },
+    ];
+    const settings = { mcpServers: [{ name: "Garden", command: "garden", envPassthrough: ["SHARED"] }] };
+    const preview = await ask("POST", "preview", exportBots(account, agents, source === "OpenBot", settings));
+    const names = items => items.map(i => i.name).sort();
+    const expected = { First: ["FIRST", "SHARED"], Second: ["NOTES", "SECOND", "SHARED", "key"] };
+    const first = preview.bots.find(b => b.name === "First");
+    assert.deepEqual(first.items.filter(i => i.kind === "memory").map(i => i.state), ["skipped", "skipped"]);
+    assert.deepEqual(Object.fromEntries(preview.bots.map(b => [b.name, names(b.items.filter(i => i.kind === "secret"))])), expected);
+    const done = await applyAndWait(ask, options(preview));
+    assert.deepEqual(Object.fromEntries(done.bots.map(b => [b.name, names(b.needs)])), expected);
+    await ask("POST", "run/done", {});
+    const { reminders } = await ask("GET", "reminders");
+    assert.deepEqual(Object.fromEntries(reminders.map(b => [b.name, names(b.items)])), expected);
+    for (const b of reminders) for (const item of b.items) {
+      assert.deepEqual(names(item.bots), item.name === "SHARED" ? ["First", "Second"] : [b.name]);
+    }
+    noSecret(home);
+  });
+}
+
+test("Reimport notices a changed time, keeps the wake-up and ignores its advancing due date", async t => {
+  const { account, ask, home } = await lab(t);
+  const preview = time => ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden",
+    routines: [{ name: "Round", instruction: "Check plants", schedule: { kind: "weekdays", time } }] }]));
+  const made = await applyAndWait(ask, options(await preview("09:00")));
+  const id = made.bots[0].botId;
+  const first = await until(() => wakesOf(home, id).wakes[0], "Missing weekday wake-up.");
+  const later = first.due + 7 * 86400;
+  setWakes(home, id, { wakes: { [later + "-" + first.letters + "-" + first.repeat]: first.note } });
+  assert.equal((await preview("09:00")).bots[0].state, "upToDate");
+  const changed = await preview("11:00");
+  assert.equal(changed.bots[0].state, "update");
+  assert.equal((await applyAndWait(ask, options(changed, "update"))).bots[0].state, "updated");
+  assert.deepEqual(wakesOf(home, id).wakes.map(w => [w.letters, w.repeat]), [[first.letters, "weekdays@1100"]]);
+  assert.equal((await preview("11:00")).bots[0].state, "upToDate");
+});
+
+test("Reimport keeps the person's edited wake-up even when another item changes", async t => {
+  const { account, ask, home } = await lab(t);
+  const preview = (time, memories) => ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden", memories,
+    routines: [{ key: "round", instruction: "Check plants", schedule: { kind: "daily", time } }] }]));
+  const made = await applyAndWait(ask, options(await preview("09:00", [])));
+  const id = made.bots[0].botId;
+  const first = await until(() => wakesOf(home, id).wakes[0], "Missing daily wake-up.");
+  setWakes(home, id, { wakes: { [(first.due + 3600) + "-" + first.letters + "-1d@1000"]: "Keep this edit" } });
+  const edited = wakesOf(home, id).wakes;
+  assert.equal((await preview("09:00", [])).bots[0].state, "upToDate");
+  for (const time of ["09:00", "11:00"]) {
+    const next = await preview(time, [time]);
+    assert.equal(next.bots[0].state, "update");
+    assert.equal((await applyAndWait(ask, options(next, "update"))).bots[0].state, "updated");
+    assert.deepEqual(wakesOf(home, id).wakes, edited);
+  }
+});
+
+test("Reimport asks before replacing an older schedule and learns an exact match without resetting it", async t => {
+  const { account, ask, home } = await lab(t);
+  const preview = (hour, memories = []) => ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden", memories,
+    routines: [{ name: "Round", instruction: "Check plants", schedule: `15 ${hour} * * *` }] }]));
+  const made = await applyAndWait(ask, options(await preview(9)));
+  const id = made.bots[0].botId;
+  const first = await until(() => wakesOf(home, id).wakes[0], "Missing daily wake-up.");
+  const file = path.join(home, "bots", id, "import-link.json");
+  const old = JSON.parse(fs.readFileSync(file));
+  delete old.wake_stamps;
+  write(file, JSON.stringify(old));
+  const changed = await preview(11);
+  assert.equal(changed.bots[0].state, "update");
+  assert.equal(changed.bots[0].selected, false);
+  assert.match(changed.bots[0].note, /replace/i);
+  const same = await preview(9, ["New memory"]);
+  assert.equal((await applyAndWait(ask, options(same, "update"))).bots[0].state, "updated");
+  assert.deepEqual(wakesOf(home, id).wakes, [first]);
+  const later = await preview(11, ["New memory"]);
+  assert.equal(later.bots[0].selected, true);
+  assert.equal((await applyAndWait(ask, options(later, "update"))).bots[0].state, "updated");
+  assert.deepEqual(wakesOf(home, id).wakes.map(w => [w.letters, w.repeat]), [[first.letters, "1d@1115"]]);
+});
+
+test("Reimport distinguishes routines with the same name and protects an edit after preview", async t => {
+  const { account, ask, home } = await lab(t);
+  const preview = rows => ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden",
+    routines: rows.map(([instruction, hour]) => ({ name: "Round", instruction, schedule: `15 ${hour} * * *` })) }]));
+  const made = await applyAndWait(ask, options(await preview([["A", 9], ["B", 10]])));
+  const id = made.bots[0].botId;
+  const wakes = await until(() => {
+    const list = wakesOf(home, id).wakes;
+    return list.length === 2 && list;
+  }, "Missing a round.");
+  // Reverse the database order, so the first changed time belongs to the second wake.
+  const [one, two] = wakes;
+  const changed = [[two.note, 11], [one.note, 12]];
+  const earlier = await preview(changed);
+  setWakes(home, id, { wakes: { [one.name]: "Edited locally" } });
+  assert.equal((await applyAndWait(ask, options(earlier, "update"))).bots[0].state, "failed");
+  const fresh = await preview(changed);
+  assert.equal((await applyAndWait(ask, options(fresh, "update"))).bots[0].state, "updated");
+  assert.deepEqual(wakesOf(home, id).wakes.map(w => [w.letters, w.note, w.repeat]),
+    [[one.letters, "Edited locally", one.repeat], [two.letters, two.note, "1d@1115"]]);
+});
+
+test("Named time zones convert exactly or explain why the schedule stayed behind", async t => {
+  const { account, ask, home } = await lab(t);
+  // The importing computer uses UTC. Tokyo is nine hours ahead all year.
+  const routines = [
+    { name: "Round", instruction: "Morning", timezone: "Asia/Tokyo", schedule: { kind: "weekly", weekday: 1, time: "04:00" } },
+    { name: "Seasonal", instruction: "Later", schedule: { kind: "daily", time: "09:00", tz: "America/New_York" } },
+    { name: "Unknown", instruction: "Early", timeZone: "Not/AZone", schedule: "15 8 * * *" },
+    { name: "Shift", instruction: "Days", timezone: "Asia/Tokyo", schedule: "15 6 * * 1-5" },
+  ];
+  const preview = await ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden", routines }], true));
+  const items = preview.bots[0].items.filter(i => i.kind === "wake");
+  assert.match(items[0].detail, /Sunday at 19:00/);
+  for (const item of items.slice(1)) {
+    assert.equal(item.state, "skipped", item.name);
+    assert.match(item.reason, /time zone/i);
+  }
+  const done = await applyAndWait(ask, options(preview));
+  const id = done.bots[0].botId;
+  await until(() => wakesOf(home, id).wakes.length, "Missing converted wake-up.");
+  assert.deepEqual(wakesOf(home, id).wakes.map(w => w.repeat), ["1w@Sun1900"]);
 });
 
 test("Import a local OpenBot database without changing it or copying chat history", { timeout: 90000 }, async t => {
@@ -280,6 +432,15 @@ test("Import a local OpenBot database without changing it or copying chat histor
   assert.equal(Object.values(settingsOf(home).mcp.servers)[0].disabled, true);
   assert.ok(preview.bots[0].items.some(i => i.kind === "secret" && i.name === "GARDEN_TOKEN"));
   noSecret(home);
+
+  // Older projections above have no zone column. A newer one may supply it alongside the trigger.
+  const zoned = new DatabaseSync(file);
+  zoned.exec("ALTER TABLE projection_routine_triggers ADD COLUMN timezone TEXT");
+  zoned.prepare("UPDATE projection_routine_triggers SET schedule_json=?, timezone=?")
+    .run(JSON.stringify({ kind: "daily", time: "09:30" }), "Asia/Tokyo");
+  zoned.close();
+  const again = await ask("POST", "preview", { source: "open-bot", path: selected });
+  assert.match(again.bots[0].items.find(i => i.kind === "wake").detail, /00:30/);
 });
 
 test("One bot failing leaves the others, and Try Again brings only that bot", { timeout: 90000 }, async t => {
