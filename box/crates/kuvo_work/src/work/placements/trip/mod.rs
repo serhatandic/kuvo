@@ -53,6 +53,74 @@ pub struct Changes {
     pub work: BTreeMap<String, Option<File>>,
 }
 
+/// For an onward trip only. A third computer can reconstruct the
+/// original comparison point from the differences, without a list of
+/// everything in the first computer's folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Earlier {
+    git: Option<Trees>,
+    files: BTreeMap<String, Option<File>>,
+}
+
+impl Earlier {
+    fn between(
+        original: &Snapshot,
+        now: &Snapshot,
+        folder: &Path,
+        cache: &Path,
+    ) -> io::Result<Self> {
+        let mut files = BTreeMap::new();
+        let (old, current) = match (&original.git, &now.git) {
+            (Some(a), Some(b)) => {
+                let git = Git::scratch(folder, cache)?;
+                (
+                    if original.files.is_empty() {
+                        git.tree(&a.work)?
+                    } else {
+                        original.files.clone()
+                    },
+                    git.tree(&b.work)?,
+                )
+            }
+            (None, None) => (original.files.clone(), now.files.clone()),
+            _ => return Err(damaged()),
+        };
+        for name in old.keys().chain(current.keys()) {
+            if old.get(name) != current.get(name) {
+                files.insert(name.clone(), old.get(name).cloned());
+            }
+        }
+        Ok(Self {
+            git: original.git.clone(),
+            files,
+        })
+    }
+
+    fn save(self, path: &Path, mut files: BTreeMap<String, File>) -> io::Result<()> {
+        for (name, digest) in self.files {
+            if !valid(&name) || self.git.is_none() && private(&name) {
+                return Err(damaged());
+            }
+            if let Some(file) = digest {
+                if self.git.is_some() {
+                    git::check_oid(&file.digest)?;
+                } else if !pack::valid_id(&file.digest) {
+                    return Err(damaged());
+                }
+                files.insert(name, file);
+            } else {
+                files.remove(&name);
+            }
+        }
+        let original = Snapshot {
+            git: self.git,
+            files,
+            left: Default::default(),
+        };
+        kuvo_store::files::write_atomic(path, &serde_json::to_vec(&original)?)
+    }
+}
+
 impl Trees {
     fn ids(&self) -> impl Iterator<Item = &str> {
         self.head
@@ -405,11 +473,25 @@ impl Snapshot {
         prior: Option<&Self>,
         into: &Path,
     ) -> io::Result<pack::Built> {
+        self.pack_from(folder, cache, prior, into, None, false)
+    }
+    pub fn pack_from(
+        &self,
+        folder: &Path,
+        cache: &Path,
+        prior: Option<&Self>,
+        into: &Path,
+        original: Option<&Self>,
+        digests: bool,
+    ) -> io::Result<pack::Built> {
         let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(cache)?;
         let bundle = stage.path().join("objects");
         let payloads = stage.path().join("files");
         let mut manifest = pack::Manifest {
             format_version: 2,
+            original: original
+                .map(|old| Earlier::between(old, self, folder, cache))
+                .transpose()?,
             git: self.git.is_some(),
             deletions: true,
             ..Default::default()
@@ -417,8 +499,23 @@ impl Snapshot {
         if let Some(trees) = &self.git {
             let have = prior.and_then(|p| p.git.as_ref());
             let git = Git::scratch(folder, cache)?;
-            let changes = git.delta(trees, have)?;
-            manifest.bundle = git.send_changes(&changes, have, &bundle)?;
+            let mut changes = git.delta(trees, if digests { None } else { have })?;
+            changes.from_head |= digests;
+            let committed = if digests {
+                have.and_then(|s| s.head.as_ref()).map(|id| Trees {
+                    head: Some(id.clone()),
+                    index: id.clone(),
+                    work: id.clone(),
+                    branch: None,
+                })
+            } else {
+                None
+            };
+            manifest.bundle = git.send_changes(
+                &changes,
+                if digests { committed.as_ref() } else { have },
+                &bundle,
+            )?;
             manifest.remote = changes
                 .setup
                 .as_ref()
@@ -479,6 +576,15 @@ pub fn receive(
     folder: &Path,
     prior: Option<(&Path, &Snapshot)>,
 ) -> io::Result<Snapshot> {
+    receive_with_base(archive, folder, prior, None)
+}
+
+fn receive_with_base(
+    archive: &Path,
+    folder: &Path,
+    prior: Option<(&Path, &Snapshot)>,
+    origin: Option<&Path>,
+) -> io::Result<Snapshot> {
     let parent = folder.parent().ok_or_else(damaged)?;
     let scratch = tempfile::Builder::new()
         .prefix("trip-")
@@ -518,6 +624,9 @@ pub fn receive(
             _ => return Err(damaged()),
         };
         setup.install(&git, &trees)?;
+        if let Some(prior) = manifest.original {
+            prior.save(origin.ok_or_else(damaged)?, git.tree(&trees.work)?)?;
+        }
         return Ok(Snapshot {
             git: Some(trees),
             files: BTreeMap::new(),
@@ -547,6 +656,9 @@ pub fn receive(
         );
     }
     Disk::here(folder)?.check(files.keys().map(String::as_str))?;
+    if let Some(prior) = manifest.original {
+        prior.save(origin.ok_or_else(damaged)?, files.clone())?;
+    }
     for (path, file) in &files {
         let from = if sent.contains(path) {
             unpacked.join("files")

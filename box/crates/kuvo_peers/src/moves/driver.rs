@@ -575,11 +575,11 @@ impl Driver {
             } else {
                 kuvo_engine::ProjectTrip {
                     id: row.id.clone(),
+                    home: self.engine.project_places().is_some_and(|p|p.trips().returning(&folder,&row.peer)),
                     folder,
                     peer: row.peer.clone(),
                     sessions,
                     env: request.env,
-                    home: false,
                 }
             };
             row.extra.insert("trip".into(), json!(trip));
@@ -1985,6 +1985,9 @@ impl Driver {
         for id in row.sessions.iter().rev() {
             session.remove_retired(id).await.map_err(io::Error::other)?;
         }
+        if row.extra.contains_key("trip") && let Some(places)=self.engine.project_places(){
+            places.trips().retired(&row.thing).await?;
+        }
         session_notes::discard(self.run_dir(), &row.sessions, None)?;
         left::keep(self.run_dir(), row, &backup, self.reader.now())?;
         wake_folder::forget(self.run_dir(), row)
@@ -2617,7 +2620,7 @@ impl Driver {
                 .ok_or(io::ErrorKind::WouldBlock)?;
             let directory = places.trips().receive(&row.peer, trip, &root)?;
             row.extra
-                .insert("trip".into(), json!({"id":trip,"folder":directory}));
+                .insert("trip".into(), json!({"id":trip,"folder":directory,"home":places.trips().home(&directory).is_none()}));
             for field in ["left", "stops"] {
                 row.extra.insert(field.into(), t[field].clone());
             }
@@ -2885,6 +2888,10 @@ impl Driver {
                     }
                 }
             }
+            if let Some(id)=row.extra.get("trip").and_then(|t|t["id"].as_str()) {
+                let places=self.engine.project_places().ok_or(io::ErrorKind::WouldBlock)?;
+                places.trips().arrived(id,&row.thing).await?;
+            }
             self.tell_moved(&engine, row).await;
             engine
                 .activate_queues(&row.id, &unpaused)
@@ -2925,9 +2932,11 @@ impl Driver {
             ));
         }
         if row.extra.contains_key("trip") {
-            words.push_str(
-                " The project is in its own folder. Its dependencies have not been installed here.",
-            );
+            if row.extra["trip"]["home"]==true {
+                words.push_str(" The conversation is home again. Read the current project files before continuing.");
+            }else{
+                words.push_str(" The project is in its own folder. Its dependencies have not been installed here.");
+            }
             if let Some(left) = row
                 .extra
                 .get("left")

@@ -236,7 +236,15 @@ pub(super) async fn one(engine: &Engine, session: &Session) -> Result<Confirmati
         None => Vec::new(),
     };
     let clean = Only::of_all(engine, &[session], &records).await;
-    Ok(describe(&[session], 1, &there(&rows), &records, &clean))
+    let mut confirm=describe(&[session],1,&there(&rows),&records,&clean);
+    if let Some(words)=away(engine,session).await?{confirm.message.push_str(&words);}
+    Ok(confirm)
+}
+
+async fn away(engine:&Engine,session:&Session)->Result<Option<String>,Refusal>{
+    let Some(places)=engine.project_places()else{return Ok(None)};
+    places.trips().deleting(Path::new(session.directory())).await
+        .map_err(|_|Refusal::new(StatusCode::CONFLICT,"Kuvo couldn’t check the changes in the project. Try again."))
 }
 
 /// What deleting the sessions `ids` takes with them. `each`: each one as it was read too (`Each`),
@@ -267,12 +275,19 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -
     let records = records(engine).await?;
     let clean = Only::of_all(engine, &deleting, &records).await;
     let there = there(&rows);
+    let mut folders = BTreeMap::new();
+    for session in &deleting {
+        if !folders.contains_key(session.directory()) {
+            folders.insert(session.directory(),away(engine,session).await?);
+        }
+    }
     let mut own = None;
     if each {
         count = deleting.len();
         let mut words = BTreeMap::new();
         for session in &deleting {
-            let confirm = describe(&[*session], 1, &there, &records, &clean);
+            let mut confirm = describe(&[*session], 1, &there, &records, &clean);
+            if let Some(words)=&folders[session.directory()] {confirm.message.push_str(words);}
             let beside = Beside::of(&rows, &session.id);
             let was = as_read(session, &confirm, working.contains(session.id.as_str()), &beside);
             let used = beside.used.iter().copied().chain([session.used()]).collect::<Option<Vec<_>>>()
@@ -281,7 +296,9 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -
         }
         own = Some(words);
     }
-    Ok(Several { all: describe(&deleting, count, &there, &records, &clean), each: own })
+    let mut all=describe(&deleting, count, &there, &records, &clean);
+    for words in folders.values().flatten(){all.message.push_str(words);}
+    Ok(Several {all,each:own})
 }
 
 async fn records(engine: &Engine) -> Result<Records, Refusal> {

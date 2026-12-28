@@ -514,6 +514,7 @@ impl Placements {
     /// The project a session here works in, as its page tells it; none for one that isn't in a
     /// placement.
     pub async fn session_project(&self, session: &str, local: bool) -> Option<Value> {
+        if let Some(project)=self.trip_view(session){return Some(project);}
         let placement = self.all().into_iter().find(|p| p.sessions.iter().any(|s| s == session))?;
         let told = self.told_one(&placement.id, local).await?;
         let here = self.link.get().and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
@@ -524,6 +525,9 @@ impl Placements {
         project.insert("computer".into(), json!(here.unwrap_or_else(|| "here".into())));
         project.insert("placement".into(), json!(placement.id));
         project.insert("from".into(), json!(placement.from));
+        if kuvo_peers::moves::project_moves() && let Some(dir)=&placement.directory && let Some(home)=self.placed_home(Path::new(dir)){
+            project.insert("home".into(),home);
+        }
         project.insert("bringBack".into(), self.placement_bring_told(&placement));
         Some(Value::Object(project))
     }
@@ -1845,7 +1849,7 @@ impl kuvo_engine::ProjectPlaces for Placements {
     }
 
     fn holds(&self, session: &str) -> bool {
-        self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.holds() && p.sessions.iter().any(|s| s == session)))
+        self.landing_held(session) || self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.holds() && p.sessions.iter().any(|s| s == session)))
     }
 
     fn placed(&self, session: &str) -> bool {

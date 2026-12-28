@@ -4,6 +4,7 @@ mod compare;
 mod repository;
 mod write;
 pub use repository::import;
+pub(super) use repository::import_from;
 #[cfg(test)]
 mod tests;
 
@@ -209,17 +210,17 @@ impl Landing {
         let before = self.current(&git, here)?;
         let mut left = here.left.clone();
         left.extend(base.left.iter().cloned());
+        let reduced = self
+            .cache
+            .parent()
+            .is_some_and(|d| d.join("digests").is_file());
         let (old, incoming) = match (&base.git, &away.git) {
             (None, None) if plain => (
                 git.plain_map(&base.files, true)?,
-                git.plain_map(&away.files, false)?,
+                git.plain_map(&away.files, reduced)?,
             ),
             (Some(a), Some(c)) if !plain => {
-                let original = if self
-                    .cache
-                    .parent()
-                    .is_some_and(|d| d.join("digests").is_file())
-                {
+                let original = if reduced {
                     base.files.clone()
                 } else {
                     git.tree(&a.work)?

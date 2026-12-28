@@ -867,6 +867,9 @@ fn agent_patch(patch: Value) -> crate::AgentSessionPatch {
 
 /// A deleted conversation's wake-ups and saved queue go with it.
 async fn forget(engine: &Engine, id: &str) {
+    if let Some(places)=engine.project_places() && places.trips().retired(id).await.is_err() {
+        eprintln!("Keeping the session’s project copy until it can go to the trash.");
+    }
     if let Err(error) = change_wakes(engine, id, |home, id| wakes::Database::of(home).write(|tables| tables.remove_place(id))).await {
         eprintln!("Removing the deleted conversation's wake-ups: {error}");
     }

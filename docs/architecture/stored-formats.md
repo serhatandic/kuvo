@@ -726,6 +726,20 @@ records after a restart. Older versions ignore the directory. A new version
 stops when the record is newer. A move cancellation is an empty marker.
 A partial copy expires after one day.
 
+The same record can have an origin, with a random return token, the computer,
+the project name and the original trip. Only the local departure supplies the
+real folder and its file identity. For a third computer, original.json is the
+base reconstructed from the differences carried by that pack. outcome.json
+v1 carries the result and its time. A newer or unreadable record cannot
+authorize a landing. The latest- marker for the folder holds the ID for Undo,
+session- points a switched conversation to its trip, quiet acknowledges the
+landing on the next message and retired is the time in seconds when the last session left a copy.
+
+The digests marker records that the original bytes expired. Closed marks
+a retired departure once no sessions need it. A pack may have an inverse
+delta for the original comparison or `from_head` to reconstruct both
+trees from the commit when the destination no longer has the base.
+
 Home prepares a landing in `run/trips/<trip>/landing/`. A v2 `state.json`
 selects `land.json`, `undo.json` or `put-back.json`. Each plan records the
 folder identity, before and after Git trees, branch tips and report. The

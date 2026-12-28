@@ -9,6 +9,16 @@ pub fn import(
     base: &Snapshot,
     archive: &Path,
 ) -> io::Result<Snapshot> {
+    import_from(folder, cache, base, archive, None)
+}
+
+pub(in crate::work::placements::trip) fn import_from(
+    folder: &Path,
+    cache: &Path,
+    base: &Snapshot,
+    archive: &Path,
+    original: Option<&Path>,
+) -> io::Result<Snapshot> {
     let scratch = tempfile::Builder::new().prefix("trip-").tempdir_in(cache)?;
     let unpacked = scratch.path().join("incoming");
     pack::unpacking(
@@ -58,6 +68,14 @@ pub fn import(
             );
         }
     }
+    if let Some(path) = original {
+        let files = if let Some(git) = &incoming.git {
+            Git::scratch(folder, cache)?.tree(&git.work)?
+        } else {
+            incoming.files.clone()
+        };
+        manifest.original.ok_or_else(damaged)?.save(path, files)?;
+    }
     Ok(incoming)
 }
 
@@ -86,7 +104,19 @@ impl Landing {
             };
         }
         if away.index != base.index {
-            let old = git.tree(&base.index)?;
+            // A reduced base can lose staged-only blobs. When home
+            // keeps its own index, preserve every distinct incoming stage.
+            let old = if !take
+                && self
+                    .cache
+                    .parent()
+                    .is_some_and(|d| d.join("digests").is_file())
+                && git.run(&["cat-file", "-e", &base.index]).is_err()
+            {
+                Map::new()
+            } else {
+                git.tree(&base.index)?
+            };
             let incoming = git.tree(&away.index)?;
             let changed = old
                 .keys()

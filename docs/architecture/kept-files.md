@@ -259,7 +259,13 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/moves/*/` | by others | — | The move is over |
 | `run/moves/mov_*.cancel` | one each | 1 KB | The move is over |
 | `run/trips/mov_*.json` | one each | 32 KB | A day unfinished, otherwise while away and one week for Undo |
-| `run/trips/*/{first,base}.json` | one each | 256 MB | While away and one week for Undo |
+| `run/trips/session-*` | one each | 1 KB | While the session is here and during Undo |
+| `run/trips/*/{digests,closed}` | one each | 1 KB | Until the comparison base expires |
+| `run/trips/*/quiet` | one each | 1 KB | Until Undo expires |
+| `run/trips/latest-*` | one each | 1 KB | Through the latest landing’s Undo week |
+| `run/trips/*/outcome.json` | one each | 16 KB | Until deleted or a week after landing |
+| `run/trips/*/retired` | one each | 1 KB | A week in the trash |
+| `run/trips/*/{first,base,original}.json` | one each | 256 MB | While away and one week for Undo |
 | `run/trips/*/{sending,sent,pending}.json` | one each | 4 KB | A day after copying |
 | `run/trips/*/` | by others | — | Unfinished for a day, while away, or the Undo week |
 | `run/trips/*/landing/state.json` | one each | 4 KB | A week after landing or the next landing here |

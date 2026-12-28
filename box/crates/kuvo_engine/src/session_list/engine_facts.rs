@@ -21,6 +21,7 @@ const WORKTREES: &str = "SELECT worktree.directory, project.worktree FROM worktr
 
 #[derive(Default)]
 pub(super) struct EngineFacts {
+    pub(super) places:Option<Arc<dyn crate::ProjectPlaces>>,
     pub(super) databases: Arc<Databases>,
     linked: BTreeMap<PathBuf, PathBuf>,
 }

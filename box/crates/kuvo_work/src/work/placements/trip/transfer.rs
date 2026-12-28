@@ -1,7 +1,9 @@
 //! A trip uses the placement link for both passes. The remote end chooses
 //! its own directory. Only its final receipt admits a conversation there.
+mod home;
 use super::super::{Placements, Pull};
 use super::*;
+use home::Origin;
 use kuvo_engine::{LeftBehind, ProjectTrip, ProjectTrips, TripPreview};
 use kuvo_peers::{
     directory::ComputerKey,
@@ -14,6 +16,14 @@ use std::time::Duration;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    origin: Option<Origin>,
+    #[serde(default)]
+    identity: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    stays: Option<LeftBehind>,
     version: u8,
     peer: String,
     sessions: Vec<String>,
@@ -66,8 +76,12 @@ fn refused(reason: Unanswered) -> io::Error {
         _ => unavailable(),
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stays: Option<LeftBehind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed: Option<Seed>,
     private: bool,
@@ -233,19 +247,52 @@ async fn disk(
     link: &Link,
     key: ComputerKey,
     folder: Option<&Path>,
-) -> io::Result<(Disk, u64, Option<Seed>)> {
+    origin: Option<&str>,
+) -> io::Result<(Disk, u64, Option<Seed>, bool)> {
+    let mut query = json!({"tripDisk":folder});
+    if let Some(trip) = origin {
+        query["returnTo"] = trip.into();
+    }
     let answer = link
-        .ask(key, json!({"tripDisk":folder}), Duration::from_secs(5))
+        .ask(key, query, Duration::from_secs(5))
         .await
         .map_err(refused)?;
     Ok((
         serde_json::from_value(answer["disk"].clone())?,
         answer["room"].as_u64().ok_or_else(damaged)?,
         serde_json::from_value(answer["seed"].clone())?,
+        answer["digests"] == true,
     ))
 }
 
 impl ProjectTrips for Placements {
+    fn returning(&self, folder: &Path, peer: &str) -> bool {
+        self.origin_at(folder).is_some_and(|o| o.computer == peer)
+    }
+    fn arrived<'a>(&'a self, id: &'a str, session: &'a str) -> Answering<'a, io::Result<()>> {
+        Box::pin(async move {
+            let row = record(&root(&self.home, id)?)?;
+            if row.home {
+                self.home_action(id, "arrive").await?;
+            }
+            self.show_trip(id, session, &row)?;
+            Ok(())
+        })
+    }
+    fn quiet(&self, session: &str) {
+        self.quiet_landing(session);
+    }
+    fn home(&self, folder: &Path) -> Option<(String, Value)> {
+        let o = self.origin_at(folder)?;
+        Some((o.directory.clone(), o.public()))
+    }
+    fn deleting<'a>(&'a self, folder: &'a Path) -> Answering<'a, io::Result<Option<String>>> {
+        Box::pin(self.leaving_files(folder))
+    }
+    fn retired<'a>(&'a self, session: &'a str) -> Answering<'a, io::Result<()>> {
+        Box::pin(self.trip_retired(session))
+    }
+
     fn inspect<'a>(
         &'a self,
         folder: &'a Path,
@@ -258,7 +305,7 @@ impl ProjectTrips for Placements {
                 if !link.reachable(&key) {
                     return None;
                 }
-                let (disk, room, _) = disk(link, key, None).await.ok()?;
+                let (disk, room, _, _) = disk(link, key, None, None).await.ok()?;
                 Some((peer, disk, room))
             });
             let disks = futures_util::future::join_all(probes)
@@ -267,7 +314,14 @@ impl ProjectTrips for Placements {
                 .flatten()
                 .collect();
             let (home, folder) = (self.home.clone(), folder.to_owned());
-            blocking(move || preview(&home, &folder, disks)).await
+            let origin = self.origin_at(&folder);
+            let mut report = blocking(move || preview(&home, &folder, disks)).await?;
+            if let Some(o) = origin {
+                report.name = o.project;
+                report.home = Some(o.computer);
+                report.env.clear();
+            }
+            Ok(report)
         })
     }
     fn send<'a>(
@@ -278,21 +332,29 @@ impl ProjectTrips for Placements {
         Box::pin(async move {
             let link = link(self)?;
             let key = decode_exact(&trip.peer).ok_or_else(damaged)?;
-            let (disk, room, seed) = disk(
+            let original = self.trip_at(&trip.folder);
+            let (disk, room, seed, digests) = disk(
                 link,
                 key,
                 (!last && !trip.home).then_some(trip.folder.as_path()),
+                original
+                    .as_ref()
+                    .filter(|_| !last && trip.home)
+                    .map(|(_, o)| o.trip.as_str()),
             )
             .await?;
             let (places, t) = (self.clone(), trip.clone());
-            let pass = blocking(move || places.build_pass(&t, last, &disk, seed)).await?;
+            let pass = blocking(move || places.build_pass(&t, last, &disk, seed, digests)).await?;
             if pass.pack.size > room {
                 return Err(io::Error::other(
                     "There isn’t enough room on the other computer.",
                 ));
             }
             let permit = self.permit(trip, key, last)?;
+            let kept = record(&root(&self.home, &trip.id)?)?;
             let offer = Offer {
+                origin: kept.origin,
+                stays: (trip.home && last && pass.left.left_count > 0).then(|| pass.left.clone()),
                 private: permit.is_some(),
                 seed: pass.seed,
                 id: trip.id.clone(),
@@ -316,6 +378,10 @@ impl ProjectTrips for Placements {
                     self.set_copy_env(dir, answer, false);
                 }
                 let mut kept = record(&at)?;
+                if !kept.ready && kept.origin.as_ref().is_some_and(|o| o.trip == trip.id) {
+                    let (folder, at) = (trip.folder.clone(), at.clone());
+                    blocking(move || home::lifetime::reduce(&folder, &at, 1 << 30)).await?;
+                }
                 kept.ready = true;
                 write(&at.with_extension("json"), &kept)?;
             }
@@ -347,10 +413,21 @@ impl ProjectTrips for Placements {
             || kept.source
             || kept.peer != peer
             || !kept.sessions.iter().any(|s| s == session)
-            || kept.folder != at.join("work")
+            || !kept.home && kept.folder != at.join("work")
             || !fs::symlink_metadata(&kept.folder)?.is_dir()
         {
             return Err(damaged());
+        }
+        if kept.home {
+            let (_, original) = home::original(
+                &self.home,
+                kept.origin.as_ref().ok_or_else(damaged)?,
+                &kept.sessions,
+            )?;
+            if original.folder != kept.folder || home::identity(&kept.folder)? != original.identity
+            {
+                return Err(damaged());
+            }
         }
         Ok(kept.folder)
     }
@@ -363,6 +440,7 @@ impl Placements {
         last: bool,
         disk: &Disk,
         mut seed: Option<Seed>,
+        digests: bool,
     ) -> io::Result<Pass> {
         let at = root(&self.home, &t.id)?;
         files::create_private_dirs(&at)?;
@@ -381,6 +459,10 @@ impl Placements {
             let row = Record {
                 version: 1,
                 peer: t.peer.clone(),
+                origin: Some(self.departure(t)?),
+                identity: home::identity(&t.folder)?,
+                from: String::new(),
+                stays: None,
                 sessions: t.sessions.clone(),
                 folder: t.folder.clone(),
                 created: now(),
@@ -401,9 +483,16 @@ impl Placements {
             }
         }
         let cache = at.join("base");
-        let shot = capture(&t.folder, &cache, disk)?;
+        let mut shot = capture(&t.folder, &cache, disk)?;
+        if let Some((id, _)) = self.trip_at(&t.folder) {
+            let arrival = root(&self.home, &id)?;
+            let delivered: Snapshot = read(&arrival.join("base.json"))?;
+            shot.carry(&t.folder, &cache, &delivered, &arrival.join("base"))?;
+        }
         let prior = if last {
             Some(read::<Snapshot>(&at.join("first.json"))?)
+        } else if t.home {
+            Some(self.comparison(&t.folder)?)
         } else if let Some(candidate) = &seed
             && shot.git.is_some()
         {
@@ -415,7 +504,23 @@ impl Placements {
             seed = None;
         }
         let making = at.join("packing");
-        let built = shot.encode(&t.folder, &cache, prior.as_ref(), &making)?;
+        let onward = if last
+            && self
+                .origin_at(&t.folder)
+                .is_some_and(|o| !t.home || o.placement.is_some())
+        {
+            Some(self.comparison(&t.folder)?)
+        } else {
+            None
+        };
+        let built = shot.pack_from(
+            &t.folder,
+            &cache,
+            prior.as_ref(),
+            &making,
+            onward.as_ref(),
+            digests,
+        )?;
         let dest = pack::pack_path(&self.home, &built.id);
         files::create_private_dirs(dest.parent().ok_or_else(damaged)?)?;
         files::replace_synced(&making, &dest)?;
@@ -459,11 +564,36 @@ impl Placements {
                     placement: p.id,
                 })
             });
-            return Ok(json!({"disk":disk,"room":room,"seed":seed}));
+            let mut answer = json!({"disk":disk,"room":room,"seed":seed});
+            if let Some(id) = ask["returnTo"].as_str()
+                && root(&self.home, id)?.join("digests").try_exists()?
+            {
+                answer["digests"] = true.into();
+            }
+            return Ok(answer);
         }
         let offer: Offer = serde_json::from_value(ask["tripPack"].clone())?;
         let at = root(&self.home, &offer.id)?;
         let peer = encode(&from);
+        let origin = offer.origin.clone().ok_or_else(damaged)?;
+        let view = link(self)?.reader().view();
+        let returning = view.roster.here.map(|k| encode(&k)).as_ref() == Some(&origin.computer);
+        let name = view
+            .roster
+            .member(&from)
+            .map(|p| p.name.clone())
+            .ok_or_else(damaged)?;
+        drop(view);
+        let original = if returning {
+            if offer.private || offer.seed.is_some() {
+                return Err(damaged());
+            }
+            home::placement::admit(&self.home, &offer, &peer)?;
+            let (_, local) = home::original(&self.home, &origin, &offer.sessions)?;
+            Some(local)
+        } else {
+            None
+        };
         if offer.sessions.is_empty()
             || offer.sessions.len() > 21
             || offer
@@ -486,16 +616,27 @@ impl Placements {
                 version: 1,
                 peer: peer.clone(),
                 sessions: offer.sessions.clone(),
-                folder: at.join("work"),
+                folder: original
+                    .as_ref()
+                    .map_or_else(|| at.join("work"), |r| r.folder.clone()),
+                origin: Some(origin.clone()),
+                identity: String::new(),
+                from: name,
+                stays: None,
                 created: now(),
                 source: false,
                 ready: false,
-                home: false,
+                home: returning,
             };
             files::write_new(&path, &serde_json::to_vec(&row)?)?;
             row
         };
-        if row.source || row.peer != peer || row.sessions != offer.sessions {
+        if row.source
+            || row.peer != peer
+            || row.sessions != offer.sessions
+            || row.home != returning
+            || row.origin.as_ref() != Some(&origin)
+        {
             return Err(damaged());
         }
         let built = &offer.pack;
@@ -524,81 +665,93 @@ impl Placements {
                     Pull::Failed(s) => io::Error::other(s),
                     _ => unavailable(),
                 })?;
-            let (folder, last) = (at.clone(), offer.last);
-            let reuse = offer
-                .seed
-                .as_ref()
-                .map(|seed| {
-                    let old = self
-                        .get(&seed.placement)
-                        .filter(|p| p.from == peer && !offer.last)
-                        .ok_or_else(damaged)?;
-                    Ok::<_, io::Error>((
-                        PathBuf::from(old.directory.ok_or_else(damaged)?),
-                        seed.head.clone(),
-                    ))
-                })
-                .transpose()?;
-            let (staging, work) = blocking(move || {
-                let first = reuse
+            if returning {
+                let engine = self.engine.get().ok_or_else(unavailable)?;
+                let _folder = engine.folders().enter(&row.folder).await?;
+                let (home, send, peer) = (self.home.clone(), offer.clone(), row.from.clone());
+                blocking(move || home::receive_return(&home, &send, &peer, &archive)).await?;
+            } else {
+                let (folder, last) = (at.clone(), offer.last);
+                let reuse = offer
+                    .seed
                     .as_ref()
-                    .map(|(path, _)| path.clone())
-                    .unwrap_or_else(|| folder.join("first"));
-                let work = folder.join(if last { "work" } else { "first" });
-                let prior = if last {
-                    Some(read::<Snapshot>(&folder.join("first.json"))?)
-                } else if let Some((path, head)) = reuse {
-                    Some(committed(&path, &head)?)
-                } else {
-                    None
-                };
-                let staging = tempfile::Builder::new()
-                    .prefix("trip-")
-                    .tempdir_in(&folder)?;
-                let new = staging.path().join("project");
-                let snapshot =
-                    receive(&archive, &new, prior.as_ref().map(|p| (first.as_path(), p)))?;
-                if last {
-                    let saved = folder.join("base");
-                    if let Some(trees) = &snapshot.git {
-                        Git::scratch(&new, &saved)?.retain(trees)?;
+                    .map(|seed| {
+                        let old = self
+                            .get(&seed.placement)
+                            .filter(|p| p.from == peer && !offer.last)
+                            .ok_or_else(damaged)?;
+                        Ok::<_, io::Error>((
+                            PathBuf::from(old.directory.ok_or_else(damaged)?),
+                            seed.head.clone(),
+                        ))
+                    })
+                    .transpose()?;
+                let (staging, work) = blocking(move || {
+                    let first = reuse
+                        .as_ref()
+                        .map(|(path, _)| path.clone())
+                        .unwrap_or_else(|| folder.join("first"));
+                    let work = folder.join(if last { "work" } else { "first" });
+                    let prior = if last {
+                        Some(read::<Snapshot>(&folder.join("first.json"))?)
+                    } else if let Some((path, head)) = reuse {
+                        Some(committed(&path, &head)?)
                     } else {
-                        let copy = capture(&new, &saved, &Disk::default())?;
-                        if copy.files.len() != snapshot.files.len()
-                            || copy.files.iter().any(|(n, f)| {
-                                snapshot.files.get(n).is_none_or(|s| s.digest != f.digest)
-                            })
-                        {
-                            return Err(damaged());
+                        None
+                    };
+                    let staging = tempfile::Builder::new()
+                        .prefix("trip-")
+                        .tempdir_in(&folder)?;
+                    let new = staging.path().join("project");
+                    let snapshot = super::receive_with_base(
+                        &archive,
+                        &new,
+                        prior.as_ref().map(|p| (first.as_path(), p)),
+                        Some(&folder.join("original.json")),
+                    )?;
+                    if last {
+                        let saved = folder.join("base");
+                        if let Some(trees) = &snapshot.git {
+                            Git::scratch(&new, &saved)?.retain(trees)?;
+                        } else {
+                            let copy = capture(&new, &saved, &Disk::default())?;
+                            if copy.files.len() != snapshot.files.len()
+                                || copy.files.iter().any(|(n, f)| {
+                                    snapshot.files.get(n).is_none_or(|s| s.digest != f.digest)
+                                })
+                            {
+                                return Err(damaged());
+                            }
                         }
                     }
+                    write(
+                        &folder.join(if last { "base.json" } else { "first.json" }),
+                        &snapshot,
+                    )?;
+                    Ok((staging, work))
+                })
+                .await?;
+                let new = staging.path().join("project");
+                if offer.private && offer.last {
+                    self.put_private(from, &offer.id, &new).await?;
                 }
-                write(
-                    &folder.join(if last { "base.json" } else { "first.json" }),
-                    &snapshot,
-                )?;
-                Ok((staging, work))
-            })
-            .await?;
-            let new = staging.path().join("project");
-            if offer.private && offer.last {
-                self.put_private(from, &offer.id, &new).await?;
-            }
-            // The staged directory is never used by an agent before the
-            // ready receipt. Recover a rename interrupted before that save.
-            let pending = at.join("pending.json");
-            if work.try_exists()? {
-                let previous: pack::Built = read(&pending)?;
-                if previous != *built {
-                    return Err(damaged());
+                // The staged directory is never used by an agent before the
+                // ready receipt. Recover a rename interrupted before that save.
+                let pending = at.join("pending.json");
+                if work.try_exists()? {
+                    let previous: pack::Built = read(&pending)?;
+                    if previous != *built {
+                        return Err(damaged());
+                    }
+                } else {
+                    write(&pending, built)?;
+                    files::replace_synced(&new, &work)?;
                 }
-            } else {
-                write(&pending, built)?;
-                files::replace_synced(&new, &work)?;
             }
             write(&receipt, built)?;
         }
         if offer.last && !row.ready {
+            row.stays = offer.stays;
             row.ready = true;
             write(&path, &row)?;
         }
@@ -784,15 +937,16 @@ impl Placements {
                 continue;
             };
             let Ok(kept) = record(&at) else { continue };
-            if !kept.ready {
-                // No session can have been admitted into an unfinished copy.
-                let _ = files::remove_tree_synced(&at.join("first"));
-                let _ = files::remove_tree_synced(&at.join("work"));
-                drop(_transfer);
-                if files::remove_tree_synced(&at).is_ok() {
-                    let _ = files::remove_file_synced(&path);
+            match self.expire_trip(id, &kept, now) {
+                Ok(true) => {
+                    drop(_transfer);
+                    if files::remove_tree_synced(&at).is_ok() {
+                        let _ = files::remove_file_synced(&path);
+                    }
+                    continue;
                 }
-                continue;
+                Err(_) => continue,
+                Ok(false) => {}
             }
             if !at.join("first.json").exists() && !at.join("sending.json").exists() {
                 continue;
@@ -865,6 +1019,8 @@ mod tests {
             seed: None,
             sessions: vec![format!("ses_{}", "x".repeat(32))],
             private: false,
+            origin: Some(Origin::example()),
+            stays: None,
             pack: pack::Built {
                 id: "f".repeat(64),
                 size: 4_000_000_000,
@@ -875,12 +1031,24 @@ mod tests {
         let query = size(json!({"tripDisk":null}));
         let probe = size(json!({"disk":Disk::default(),"room":1234567890123u64,"seed":null}));
         let request = size(json!({"tripPack":offer}));
+        let home = size(offer.origin.as_ref().unwrap().public());
+        let back = size(json!({"tripDisk":null,"returnTo":offer.id}));
+        let mut with_files = offer.clone();
+        with_files.stays = Some(LeftBehind {
+            left: (0..20)
+                .map(|n| format!("website/links/symlink-{n:04}"))
+                .collect(),
+            left_count: 2500,
+        });
+        let with_files = size(json!({"tripPack":with_files}));
+        eprintln!("Home row {home}, return probe {back}, offer with 2500 skipped {with_files}");
+        assert!(home < 180 && back < 100 && with_files < 1150);
         let ack = size(json!({"received":offer.pack.id}));
         let private = size(json!({"tripEnv":{"id":offer.id,"name":"web/.env.local","at":1048576}}));
         let chunk = size(json!({"chunk":"x".repeat(ENV_CHUNK*4/3),"length":1048576}));
         eprintln!(
             "trip bytes: disk {query}/{probe}, offer {request}/{ack}, settings {private}/{chunk}"
         );
-        assert!(query + probe < 256 && request + ack < 512 && private < 128 && chunk < 33000);
+        assert!(query + probe < 256 && request + ack < 600 && private < 128 && chunk < 33000);
     }
 }

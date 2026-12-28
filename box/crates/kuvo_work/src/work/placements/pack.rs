@@ -171,6 +171,8 @@ pub struct Manifest {
     pub bundle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trip: Option<super::trip::Changes>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub original: Option<super::trip::Earlier>,
     /// Each [`DELETED`] file is one deleted there. Older computers say it too of a file they were
     /// told of that's again as its commit has it.
     #[serde(default)]
@@ -451,6 +453,7 @@ async fn build_for(home: &Path, directory: &str, from: &str, ask: &Ask, sending:
         remote: facts.remote.clone(),
         bundle: bundled,
         trip: None,
+        original:None,
         deletions: true,
         files,
     };

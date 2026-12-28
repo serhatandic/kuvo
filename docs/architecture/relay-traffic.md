@@ -25,9 +25,10 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,
-the second compressed pack was 293 bytes unchanged and 438 bytes for one
-edit. A new ignore rule with one excluded file took 450 bytes. Its entry
-stayed unchanged. These are the payloads before the placement link frames. The test
+the second compressed pack was 293 bytes unchanged and 439 bytes for one
+edit. A new ignore rule with one excluded file took 451 bytes. Its entry
+stayed unchanged. A third computer received the difference and the
+original comparison in 569 bytes. These are the payloads before the placement link frames. The test
 keeps them below 1,024 and 2,048 bytes respectively. Neither the working
 tree nor the index sends all its names again.
 
@@ -35,7 +36,9 @@ For 2,500 conversations the project part of the chooser is 967 bytes,
 including the full count. A settings question is only shown if every
 name fits. The project link tests count JSON payloads before framing. A disk probe
 takes 17 bytes and its answer 110. A final offer for one conversation
-with a 4 GB pack takes 227 bytes, its receipt 79. Reuse names one
+with a 4 GB pack takes 440 bytes, its receipt 79. The home pointer
+takes 112 bytes, a return probe 57. A return offer naming 20 of 2,500
+files left away takes 1,056 bytes. Reuse names one
 placement and commit. A request for 24 KiB of approved settings takes 84
 bytes and its answer 32,797, including base64. A sparse checkout with
 2,500 protected paths and 30 edits names 20 of those edits in 242 bytes
