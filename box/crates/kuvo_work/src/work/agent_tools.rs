@@ -549,6 +549,16 @@ impl Work {
         }
         let engine = self.list.engine().bot_engine();
         let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
+        // A subagent's tools run on behalf of its root. It can't quote a request
+        // from that other conversation as one made to it.
+        let mut indirect;
+        let args = if args.contains_key("user_request") && caller.as_ref().is_some_and(|c| Some(c.session.as_str()) != session) {
+            indirect = args.clone();
+            indirect.remove("user_request");
+            &indirect
+        } else {
+            args
+        };
         // A group chat's seat (from an earlier release) is refused here, once, for every tool
         // it may not use.
         if let Some(why) = caller
