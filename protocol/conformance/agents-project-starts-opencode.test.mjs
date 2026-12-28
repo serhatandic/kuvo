@@ -270,6 +270,7 @@ for (const [version, executable] of releases) {
     fs.symlinkSync(beside, path.join(outer, "vendor/link"));
     for (const folder of [inside, path.join(outer, "vendor/link")]) {
       const session = await h.open(folder);
+      // Check for unapproved starts that arrive after the first answer.
       const turn = async words => { await session.send(words); await session.ends(); await new Promise(resolve => setTimeout(resolve, 1000)); return h.started(); };
       assert.deepEqual(await turn("Hi."), [], folder);
       const { asks, held, entries } = await h.standing(folder);
@@ -346,6 +347,7 @@ for (const [version, executable] of releases) {
         const folder = h.project(word, Object.fromEntries(Object.entries(row.files).map(([file, text]) => [file, text.replaceAll("@MARK@", h.mark(word))])));
         for (const [file, text] of Object.entries(row.files)) if (text.startsWith("#!")) fs.chmodSync(path.join(folder, file), 0o755);
         const session = await h.open(folder);
+        // An unapproved process can start after the turn has ended.
         const turn = async words => { await session.send(words); await session.ends(); await new Promise(resolve => setTimeout(resolve, 1000)); return h.has(word); };
         const { entries, held } = await h.standing(folder);
         if (held !== Boolean(row.entry)) wrong.push(`${row.name}: ${held ? "held" : "not held"}`);
@@ -385,6 +387,7 @@ for (const [version, executable] of releases) {
       ["POST", `api/session/${theirs.id}/prompt`, { prompt: { text: "Hi." }, text: "Hi." }, named],
       ["GET", `api/session/${theirs.id}/permission`],
     ]) said.push([route.split("?")[0].replace(theirs.id, "x"), (await ask(method, route, body, more)).status]);
+    // Catch a late start caused by a read from the other computer.
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.deepEqual(h.started(), [], JSON.stringify(said));
     for (const [route, status] of said.filter(([route]) => route.startsWith("api/session"))) assert.ok([404, 409].includes(status), `${route} ${status}`);

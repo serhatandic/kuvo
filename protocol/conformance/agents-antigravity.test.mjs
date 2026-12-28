@@ -609,6 +609,7 @@ describe("A command Antigravity leaves running", () => {
       const cpu = () => process.platform === "win32" ? 0 : execFileSync("ps", ["-o", "time=", "-p", String(acp.listener.pid)], { encoding: "utf8" })
         .trim().split(":").reduce((total, part) => total * 60 + Number(part), 0);
       const before = cpu();
+      // Measure CPU use over five seconds with the command running.
       await new Promise((done) => setTimeout(done, 5000));
       await going("With the command running");
       assert.ok(cpu() - before < 2.5, `The box was busy ${(cpu() - before).toFixed(1)} s of the 5 s it waited.`);
@@ -621,6 +622,7 @@ describe("A command Antigravity leaves running", () => {
       await until(async () => texts(await acp.rows(second)).join("").includes("Something else done."), "The second never said it was done.");
       record(secondNative, [{ type: "USER_INPUT", created_at: secondAt, content: "Something else" }, { type: "PLANNER_RESPONSE", content: "Something else done." }]);
       await acp.idles(second);
+      // Give a late cleanup from the second conversation time to affect the first.
       await new Promise((done) => setTimeout(done, 3000));
       await going("After a second conversation");
       assert.equal(acp.started("agy").length, 1, "agy was started again");
@@ -672,6 +674,7 @@ describe("A command Antigravity leaves running", () => {
       const reviewed = await until(async () => toolCalls(await acp.rows(session)).find((tool) => tool.name === "shell"), "The subagent's transcript was never followed.", 20000);
       assert.equal(reviewed.state.input.command, "echo reviewed");
       const agy = acp.started("agy")[0].pid;
+      // The parent must stay active while its subagent is working.
       await new Promise((done) => setTimeout(done, 4000));
       assert.equal(idles(await acp.rows(id)).length, 0, "The turn ended with the subagent at work.");
       assert.ok((() => { try { process.kill(agy, 0); return true; } catch { return false; } })(), "agy was stopped.");
@@ -734,6 +737,7 @@ describe("A command Antigravity leaves running", () => {
       assert.ok(acp.heard().some((line) => line.answeredEarly !== undefined), "agy wasn't asked mid-wait");
       const stepsAfter = [...steps, { type: "USER_INPUT", created_at: new Date().toISOString(), content: "What's 2+2" }, { type: "PLANNER_RESPONSE", content: "4" }];
       record(native, stepsAfter);
+      // Allow another scan of the saved turn to catch a premature end.
       await new Promise((done) => setTimeout(done, 2500));
       await going("After the message");
 
@@ -745,6 +749,7 @@ describe("A command Antigravity leaves running", () => {
       assert.equal(acp.sent("session/cancel").length, 0, "It was stopped");
       const stepsLater = [...stepsAfter, { type: "USER_INPUT", created_at: new Date().toISOString(), content: "And 3+3" }, { type: "PLANNER_RESPONSE", content: "6" }];
       record(native, stepsLater);
+      // Keep the command active across another scan after the second message.
       await new Promise((done) => setTimeout(done, 2500));
       await going("After the second");
       // Each answer in a row of its own, after its message.
