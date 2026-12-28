@@ -20,8 +20,14 @@ pub enum Stands {
     Unknown,
 }
 
-/// What this app says counts for as long as this is kept.
+/// What's followed on this computer's line, for as long as this is kept.
 pub struct Following(#[allow(dead_code)] Watch);
+
+impl Following {
+    pub(crate) fn new(watch: Watch) -> Self {
+        Self(watch)
+    }
+}
 
 impl BoxClient {
     /// `asks` hears each time the box wants to know how you stand, with how long after the last

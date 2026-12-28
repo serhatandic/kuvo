@@ -33,6 +33,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
 - Search and + on top of the sidebar are larger, on a soft fill instead of an outline, and the magnifying glass is redrawn everywhere.
 - The bots and group chats pinned on top of the sidebar are larger and share its width evenly. A selected or pointed-at one has the same edges as a row in the list under it, and room around its face and name.
+- The update card says what’s happening with this app’s own update as it goes: whether it’s being made ready, needs a restart or couldn’t update, and why. Restart to Update is in the card too, and Settings says it in the same words.
 - A bot can be made of plush, be a sticker or be a small display (Matrix), with the color, shape and face it has. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. Every bot stays flat until you do.
 - When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
 - While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.

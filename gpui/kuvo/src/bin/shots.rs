@@ -10298,7 +10298,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "restart-held", "restart-held-full", "fleet-phase-5-app-older", "fleet-phase-5-app-ready", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "restart-held", "restart-held-full", "fleet-phase-5-app-older", "fleet-phase-5-app-ready", "went-back", "went-back-panel", "went-back-group", "went-back-queue",
+        "app-unheard", "app-behind", "app-looking", "app-preparing", "app-ready", "app-held", "app-failed", "app-back", "app-cannot", "app-own-behind", "app-own-preparing", "app-failed-computer-first", "app-ready-computer-first", "app-settings-preparing", "app-settings-ready", "app-settings-held", "app-settings-failed", "app-settings-back", "app-settings-cannot"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -10342,6 +10343,38 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 });
             } else if let Some(fleet) = slug.strip_prefix("fleet-") {
                 stand_in.fleet_sample(fleet.ends_with("failed"), fleet == "header-done", NOW);
+            }
+            // The open app a version behind computers that are up to date (or still at it), as its own update goes.
+            if let Some(state) = slug.strip_prefix("app-") {
+                let (newest, older) = ("0.8.0-beta.106", "0.8.0-beta.105");
+                stand_in.fleet_release(if state.ends_with("computer-first") { 0 } else { 5 }, newest, older);
+                let updater = if state.starts_with("own-") { kuvo::updates::stand_in::StandIn::new(older, Some(NOW)) } else { kuvo::updates::stand_in::StandIn::installed(older, Some(NOW)) };
+                {
+                    use kuvo_box::update_menu::AppStep;
+                    let mut facts = updater.facts.borrow_mut();
+                    match state.trim_start_matches("settings-").trim_start_matches("own-").trim_end_matches("-computer-first") {
+                        "unheard" => facts.step = AppStep::Unheard,
+                        "looking" => facts.step = AppStep::Looking,
+                        "preparing" => (facts.step, facts.busy, facts.can_check) = (AppStep::Preparing, true, false),
+                        "ready" => facts.ready = Some(newest.into()),
+                        "held" => (facts.ready, facts.held) = (Some(newest.into()), Some("This Mac’s disk is full, so the update couldn’t go in. Free up some space, then choose Restart to Update.".into())),
+                        "failed" => facts.notice = Some("There isn’t enough space on this disk for Kuvo’s new version: 412 MB more are needed. It goes on by itself once there is.".into()),
+                        "back" => facts.back = Some((newest.into(), format!("Kuvo {newest} didn’t open, so you’re back on beta.105."))),
+                        "cannot" => (facts.can, facts.can_check) = (kuvo::updates::Can::Not(kuvo::updates::NOT_THIS_BUILD.into()), false),
+                        _ => {}
+                    }
+                    if state == "settings-cannot" {
+                        facts.can = kuvo::updates::Can::Not("Kuvo’s updater is missing from the app. Download Kuvo again to get updates.".into());
+                    }
+                }
+                cx.update(|cx| {
+                    kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);
+                    cx.set_global(kuvo::reopen::Restarts { go: std::rc::Rc::new(|_, _| Ok(())) });
+                    // (What it says once over the page was read and closed.)
+                    if state.ends_with("back") {
+                        kuvo::yours::change(kuvo::yours::Change::WentBackSeen(newest.into()), cx);
+                    }
+                });
             }
             // How each computer's update stands, and this Mac's own Kuvo stopped (2026-12-21): one
             // computer, Studio, behind an app that has the newest.
@@ -10512,6 +10545,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     }
                     match slug {
                         "fleet-header-updating" | "fleet-header-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
+                        _ if slug.starts_with("app-settings-") => home.workspace().clone().update(cx, |workspace, cx| workspace.show_setting("yours/updates", window, cx)),
+                        _ if slug.starts_with("app-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         _ if slug.starts_with("fleet-phase-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         "state-no-answer" => {
                             mac.set_down(true);
@@ -10575,7 +10610,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 })?;
                 cx.run_until_parked();
             }
-            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || state.is_some() || slug.starts_with("usage-note") {
+            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("app-") || state.is_some() || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.run_until_parked();

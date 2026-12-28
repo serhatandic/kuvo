@@ -496,6 +496,11 @@
       "area": "box",
       "description": "This computer's desktop app as its box knows it: where a Mac's is, whether it's open or updating; on Windows and Linux, how its update stands (`update`)."
     },
+    "GET kuvo/box/app/events": {
+      "relayBytes": 409600,
+      "area": "box",
+      "description": "The same as it changes, for the desktop app open on this computer: at once, then each time its `update` does. Never asked by another computer."
+    },
     "POST kuvo/box/app": {
       "relayBytes": 32768,
       "area": "box",
