@@ -117,6 +117,7 @@ async function costs(t, many, past) {
     const answer = await act();
     assert.ok(answer.status < 300, `${what}: ${answer.status} ${answer.text?.slice(0, 300)}\n${logs()}`);
     await level();
+    // Equal rows don't end the bill. Count late receipts and retries before testing for quiet.
     await delay(1500);
     await quiet();
     cost[what] = queueSaid.map(row => `${row.from} ${row.kind} ${row.bytes}`);
@@ -130,6 +131,7 @@ async function costs(t, many, past) {
   // The initial snapshots can span several parts. No further request for the queue is due.
   assert.deepEqual(queueSaid.filter(row => !["steps", "part"].includes(row.kind)).map(row => row.kind), ["held"], JSON.stringify(queueSaid));
   delete cost["the first change"];
+  // Five seconds with no edit is itself a traffic sample.
   await measure("nothing", async () => { await delay(5000); return { status: 200 }; });
   await measure("a read", () => ask.Lab("GET", "kuvo/work-queue?owner=all&counts=1", undefined, app));
   await measure("a status", () => edit("Studio", 1, { status: "done" }));
@@ -416,6 +418,7 @@ for (const lost of [false, true]) {
     });
     await start("Lab");
     await until(() => held.length, () => "No merge sent. " + logs(), 30000);
+    // Keep the first page in flight long enough to catch a second send before its receipt.
     await delay(12000);
     release();
     assert.equal(held.filter(packet => packet.payload.length >= 10000).length, 1, "The same page was sent twice.");
@@ -656,6 +659,7 @@ for (const late of [false, true]) test("the whole queue comes once from a beta 1
   for (let n = 0; n < 6; n++) {
     await edit({ title: "Changed " + n });
     await level();
+    // Leave a full exchange between edits to catch a repeated copy while deletion is pending.
     await delay(15000);
   }
   assert.ok(wholes.length <= 1, again());
@@ -664,6 +668,7 @@ for (const late of [false, true]) test("the whole queue comes once from a beta 1
   await start("Studio");
   await until(() => !rows().some(row => row.id === old.id), () => "The deletion never got there. " + logs(), 60000);
   await level();
+  // A later exchange must also stay within the two-copy budget after recovery.
   await delay(20000);
   assert.ok(wholes.length <= 2, again());
 });
@@ -682,6 +687,7 @@ test("a permanent deletion from another setup hides nothing here, and the whole 
     const answer = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { title: "Changed " + n }, { "x-kuvo-from": "app" });
     assert.equal(answer.status, 200, answer.text);
     await level();
+    // Catch a full copy on the next exchange even if this edit arrived promptly.
     await delay(15000);
   }
   assert.equal(rows().length, 2);
@@ -750,6 +756,7 @@ test("a main whose list went missing says so while nobody is online, and gets it
   // Also after another start: the new database is there by then.
   for (let n = 0; n < 2; n++) {
     await start("Studio");
+    // Give Studio a chance to take over incorrectly while no peer can restore the list.
     await delay(12000);
     for (const answer of [await ask.Studio("GET", "kuvo/work-queue?owner=all", undefined, app), await ask.Studio("POST", "kuvo/work-queue/items", { operation: "op-" + n, title: "New" }, app)]) {
       assert.equal(answer.status, 500, answer.text);
