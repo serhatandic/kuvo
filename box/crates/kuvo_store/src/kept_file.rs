@@ -64,6 +64,9 @@ mod tests {
         assert!(!again.save(b"two").unwrap());
         // What another wrote, or removed, is put right.
         std::fs::write(&path, b"six").unwrap();
+        // (Later than the last save, also where the disk's clock moves only every few milliseconds.)
+        let saved = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(saved + std::time::Duration::from_secs(1)).unwrap();
         assert!(again.save(b"two").unwrap());
         std::fs::remove_file(&path).unwrap();
         assert!(again.save(b"two").unwrap());
