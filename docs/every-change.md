@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- On a new sandbox or computer, Overview offers your plans to sign in to as soon as Kuvo confirms no agent is signed in.
 - The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.

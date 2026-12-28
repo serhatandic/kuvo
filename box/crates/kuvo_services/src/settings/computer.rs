@@ -3,23 +3,13 @@ use super::*;
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
 use crate::mac_permissions::{self, Screen};
 
-fn idle(mut catalog: Value, signed_in: Option<bool>) -> Option<computer::NoAgent> {
-    if !catalog["engineDown"].is_null() && signed_in == Some(false) {
-        // The resident checked the providers on disk. The other agents still
-        // have to be known and idle, just as when the catalog was complete.
-        catalog["engineDown"] = Value::Null;
-    }
-    computer::no_agent(&catalog)
-}
-
 pub async fn read(ctx: &Context) -> Value {
-    let (info, setup, work, permissions, approval, accounts) = tokio::join!(
+    let (info, setup, work, permissions, approval) = tokio::join!(
         ctx.detail("kuvo/info"),
         ctx.detail("kuvo/setup"),
         ctx.detail("kuvo/work/settings"),
         ctx.detail("kuvo/box/permissions"),
-        ctx.detail("kuvo/approval"),
-        ctx.detail("kuvo/accounts/catalog?layout=rows&passive=1")
+        ctx.detail("kuvo/approval")
     );
     let value = |answer: &Option<Result<Value, String>>| answer.clone().and_then(Result::ok);
     let info = value(&info).unwrap_or_default();
@@ -37,6 +27,9 @@ pub async fn read(ctx: &Context) -> Value {
     let alone = setup_read.as_ref().is_some_and(|setup| setup["computers"].as_array().is_none_or(|computers| computers.len() < 2));
     let others = (!alone).then(|| value(&approval).and_then(|approval| approval["otherComputers"].as_bool()).ok_or(()));
     let rented = kuvo_setup::leaving::rented(&ctx.settings.home);
+    // Read both from the same publication. The passive catalog only has unexpired probe
+    // results, and some agents (Antigravity) never cache a probe.
+    let local = &ctx.settings.peers.view().local;
     let mut page = computer::page(&Computer {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
@@ -49,7 +42,7 @@ pub async fn read(ctx: &Context) -> Value {
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
         browser: *ctx.settings.browser.borrow(),
-        idle: value(&accounts).and_then(|catalog| idle(catalog, ctx.settings.peers.view().local.agent_signed_in)),
+        idle: local.accounts.as_ref().and_then(|accounts| computer::no_agent(local.agent_signed_in, &accounts.rows)),
         rented,
     });
     // The same rows are used on a read, while it is pending and on a refusal.
@@ -67,10 +60,9 @@ pub async fn read(ctx: &Context) -> Value {
             );
         }
     }
-    for (id, title, part) in [("permissions", "System permissions", permissions), ("accounts", "Coding agents", accounts)] {
-        if let Some(Err(why)) = part {
-            page["groups"].as_array_mut().unwrap().push(json!({"id":id,"rows":[tabs::status(id,title,Some(&why))]}));
-        }
+    if let Some(Err(why)) = permissions {
+        let status = tabs::status("permissions", "System permissions", Some(&why));
+        page["groups"].as_array_mut().unwrap().push(json!({"id":"permissions","rows":[status]}));
     }
     // (What's beside its name or off Settings isn't on the page: an agent is told whose it is.)
     if ctx.for_agent
@@ -310,26 +302,21 @@ mod tests {
     fn only_a_computer_certain_to_have_no_agent_signed_in_says_so() {
         use computer::{NoAgent, no_agent};
         let agent = |id: &str, state: &str| json!({"id":id,"state":state,"section":"codingAgents"});
-        let catalog = |agents: Vec<Value>, engine: Vec<Value>| json!({"agents":agents,"engine":engine});
-        let out = || vec![agent("opencode-agent", "signedOut"), agent("claude-code", "signedOut"), agent("codex-cli", "ended"), agent("cursor", "notInstalled")];
-        assert_eq!(no_agent(&catalog(out(), vec![json!({"id":"openai","state":"signedOut"}), json!({"id":"github-work-queue","state":"signedIn"})])), Some(NoAgent::SignedOut));
-        assert_eq!(no_agent(&catalog(vec![agent("codex-cli", "notInstalled"), agent("antigravity", "notInstalled")], vec![])), Some(NoAgent::NotInstalled));
+        let out = [agent("opencode-agent", "signedOut"), agent("claude-code", "signedOut"), agent("codex-cli", "ended"), agent("cursor", "notInstalled")];
+        assert_eq!(no_agent(Some(false), &out), Some(NoAgent::SignedOut));
+        assert_eq!(no_agent(None, &out), None);
+        assert_eq!(no_agent(Some(true), &out), None);
+        assert_eq!(no_agent(Some(false), &[]), None);
+        assert_eq!(no_agent(Some(false), &[agent("codex-cli", "notInstalled"), agent("antigravity", "notInstalled")]), Some(NoAgent::NotInstalled));
         for one in ["signedIn", "unchecked", "of a newer Kuvo"] {
-            let mut agents = out();
+            let mut agents = out.to_vec();
             agents.push(agent("antigravity", one));
-            assert_eq!(no_agent(&catalog(agents, vec![])), None, "{one}");
+            assert_eq!(no_agent(Some(false), &agents), None, "{one}");
         }
-        assert_eq!(no_agent(&catalog(out(), vec![json!({"id":"openai","state":"signedIn"})])), None);
-        assert_eq!(no_agent(&json!({"agents":[],"engine":[]})), None);
-        assert_eq!(no_agent(&json!({"agents":out(),"engine":[],"agentsDown":{"message":"Starting"}})), None);
-        // (OpenCode's providers are only known while it runs: they matter where it's installed.)
-        let down = |agents: Vec<Value>| json!({"agents":agents,"engine":[],"engineDown":{"reason":"notRunning"}});
-        assert_eq!(no_agent(&down(out())), None);
-        assert_eq!(super::idle(down(out()), Some(false)), Some(NoAgent::SignedOut));
-        assert_eq!(super::idle(down(out()), Some(true)), None);
-        assert_eq!(super::idle(down(out()), None), None);
-        assert_eq!(super::idle(down(vec![agent("opencode-agent", "unchecked")]), Some(false)), None);
-        assert_eq!(no_agent(&down(vec![agent("opencode-agent", "notInstalled"), agent("codex-cli", "signedOut")])), Some(NoAgent::SignedOut));
+        let mut installing = agent("codex-cli", "notInstalled");
+        installing["metadata"] = json!({"programInstall":{"state":"installing"}});
+        assert_eq!(no_agent(Some(false), &[installing]), None);
+        assert_eq!(no_agent(Some(false), &[agent("opencode-agent", "signedOut"), agent("openai", "signedIn")]), None);
 
         let said = page(|computer| computer.idle = Some(NoAgent::SignedOut));
         let row = group(&said, "agents")[0].clone();

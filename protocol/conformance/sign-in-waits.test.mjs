@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { provider, scriptedCodex, seedCodexAuth } from "./codex.mjs";
 import { savedLine, savedQueue, saveQueue } from "./line.mjs";
 import { feedOf } from "./agent-feed.mjs";
@@ -199,7 +199,7 @@ for (const via of ["key", "page"]) test("another plan by " + via + " takes over 
 });
 
 import { result, scriptedClaude } from "./claude.mjs";
-import { seedClaudeAuth } from "./stand-ins/claude-stand-in.mjs";
+import { seedClaudeAuth, standInClaude } from "./stand-ins/claude-stand-in.mjs";
 
 // The adapters read local sign-in metadata. A partial file isn't evidence of a sign-out.
 for (const [agent, start, files] of [
@@ -365,6 +365,93 @@ test("a rejected sign-in stops a turn again after one continuation", { timeout: 
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { standInCodex } from "./codex.mjs";
+import { rentedSandbox } from "./rented-sandbox.mjs";
+import { accountStore, runOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
+
+const signInOffer = page => page.groups.find(group => group.id === "agents")?.rows.find(row => row.id === "no-agent");
+
+async function followOverview(t, box) {
+  const stream = await openLine(box.listener, "?lines=1", "kuvo/settings/tabs/overview/events", headers, 30000);
+  t.after(() => stream.close());
+  assert.equal(stream.status, 200);
+  const frames = stream.frames();
+  return async shown => {
+    for (;;) {
+      const tab = (await frames.next()).value;
+      const page = tab.sections[0];
+      if (page && tab.retryAfter === 10000 && (shown === undefined || !!signInOffer(page) === shown)) return page;
+    }
+  };
+}
+
+test("an unreadable sign-in keeps the offer off Overview until the file is readable", { timeout: 60000 }, async t => {
+  const box = await scriptedCodex({ signedIn: null });
+  t.after(() => box.close());
+  const file = path.join(box.env.CODEX_HOME, "auth.json");
+  const session = "ses_overview";
+  box.seed(session, { permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+  write(file, "{");
+  await box.start();
+  const overview = await followOverview(t, box);
+  assert.equal(signInOffer(await overview()), undefined);
+  write(file, "{}");
+  assert.equal(signInOffer(await overview(true)).section, "accounts");
+  const agent = await read(box, "agent-tools", { name: "settings_read", arguments: { page: "computer" }, session });
+  assert.equal(agent.isError, false, agent.text);
+  assert.match(agent.text, /\n- no-agent:/);
+  assert.equal(box.heard().length, 0);
+});
+
+test("a new sandbox offers sign-in on its first Overview before anyone opens Accounts", {
+  timeout: 60000, skip: process.platform === "win32" && "The sandbox image uses a Unix OpenCode executable",
+}, async t => {
+  const { guestEnv } = await rentedSandbox(t);
+  const { computer, relay } = await bench(t, { agents: true });
+  const studio = await computer("Studio"), box = await computer("Lab");
+  seedPeerSetup(studio.home, relay.url);
+  const { member, save } = seedPeerSetup(box.home, relay.url, 2);
+  save("run/rental-broker.json", {
+    rental: guestEnv.KUVO_RENTAL_ID, computer: member.key, enrolled: true,
+    setup: readJSON(path.join(box.home, "run/link.json")).setup.id,
+    broker: Buffer.alloc(32, 7).toString("base64url"), nonce: 0, revision: 0, demand_revision: 0,
+  });
+  studio.agents.signOut();
+  box.agents.signOut();
+  const root = box.agents.root;
+  Object.assign(box.env, guestEnv, { CODEX_HOME: path.join(root, ".codex"), KUVO_CODEX_ROOT: root,
+    CLAUDE_CONFIG_DIR: path.join(root, ".claude") });
+  standInClaude({ root, signedIn: false });
+  standInCodex(root, { signedIn: null });
+  write(path.join(box.home, "tools/opencode/opencode"), `#!/bin/sh\n${runOpenCode}\n`, { mode: 0o755 });
+  [studio.listener, box.listener] = await Promise.all([studio.start().ready(), box.start().ready()]);
+  const overview = await followOverview(t, box);
+  assert.equal(signInOffer(await overview(true)).section, "accounts");
+  // Both residents have checked every sign-in, including the unopened provider store.
+  await until(async () => (await read(studio, "models/offered?signIns=1")).nobody, "Sign-ins never settled");
+  const passive = await read(box, "accounts/catalog?layout=rows&passive=1");
+  const states = Object.fromEntries(passive.agents.map(row => [row.id, row.state]));
+  assert.equal(passive.engineDown?.reason, "notRunning");
+  assert.equal(states.antigravity, "unchecked");
+  assert.equal(signInOffer(await read(box, "settings/computer"))?.section, "accounts", JSON.stringify(states));
+
+  // A plan just added on Studio reaches this computer without opening Accounts on either.
+  studio.agents.signIn();
+  await until(async () => (await read(box, "accounts/catalog?agents=1&used=1&versions=known"))
+    .usedElsewhere?.some(plan => plan.id === "antigravity"), "The other computer’s plan never arrived", 30000);
+  const plans = await read(box, "accounts/catalog?ahead=1&used=1");
+  assert.deepEqual(plans.usedElsewhere, [{ id: "antigravity", side: "agents" }]);
+  for (const id of ["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent"]) {
+    const row = plans.agents.find(row => row.id === id);
+    assert.equal(row?.state, "signedOut", id);
+    if (id === "antigravity") assert.ok(row.actions.some(action => action.id === "signIn"));
+  }
+  assert.equal(plans.engineDown, undefined);
+  assert.equal(fs.existsSync(accountStore(root)), false);
+  assert.equal(fs.existsSync(path.join(box.home, "data/opencode/opencode.db")), false);
+  signIn(box);
+  await overview(false);
+  assert.equal(signInOffer(await read(box, "settings/computer")), undefined);
+});
 
 test("only the picker asking for sign-ins gets the other computer's names, and a new conversation waits here", { timeout: 120000 }, async t => {
   const { computer, relay } = await bench(t, { agents: true });
