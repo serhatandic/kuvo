@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If your computer interrupted a check for an installed agent, Kuvo checks again when you send a message.
 - A computer that reconnects while the Library is changing can catch up without downloading the whole list again.
 - Kuvo uses fewer messages to keep the Work Queue up to date across computers while agents work.
 - Keeping Insights open uses less data when another computer records new calls.

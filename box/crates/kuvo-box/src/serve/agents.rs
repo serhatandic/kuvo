@@ -360,6 +360,13 @@ impl Models {
 }
 
 impl AgentModelSource for Models {
+    fn recheck_program<'a>(&'a self, id: &'a str) -> CatalogRead<'a, bool> {
+        Box::pin(async move {
+            let Some(provider) = Provider::parse(id) else { return Ok(false) };
+            Ok(self.agents.look_again(Some(provider.kind)).await)
+        })
+    }
+
     fn login_mark<'a>(&'a self, id: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async move {
             let roster = self.agents.roster();

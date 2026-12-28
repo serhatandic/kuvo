@@ -14,6 +14,10 @@ pub trait AgentModelSource: Send + Sync {
     fn sign_in<'a>(&'a self, _provider: &'a str, _refresh: bool) -> CatalogRead<'a, Option<crate::signed::Reading>> {
         Box::pin(async { Ok(None) })
     }
+    /// A prompt needs this agent. Did a program that failed its earlier check recover?
+    fn recheck_program<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
     /// Identify a refused sign-in even after the agent has marked it expired.
     fn login_mark<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async { Ok(None) })
