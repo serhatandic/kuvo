@@ -19,7 +19,30 @@ pub enum Read {
     Now,
 }
 
+type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, Refusal>> + Send>>;
+pub(crate) type ReadThere = std::sync::Arc<
+    dyn Fn(String, Option<String>, Option<String>) -> Answer + Send + Sync
+>;
+
 impl Engine {
+    pub fn with_read_marks<F, Fut>(mut self, mark: F) -> Self
+    where
+        F: Fn(String, Option<String>, Option<String>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<u64, Refusal>> + Send + 'static,
+    {
+        self.read_there = Some(std::sync::Arc::new(move |computer, session, project|
+            Box::pin(mark(computer, session, project))));
+        self
+    }
+
+    /// A computer selector always refers to a kept peer copy. Never fall
+    /// through to writing the local session when the selector is invalid.
+    pub async fn mark_there(&self, computer: String, session: Option<String>, project: Option<String>) -> Result<u64, Refusal> {
+        let mark = self.read_there.as_ref().ok_or_else(||
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer’s conversations aren’t available here yet."))?;
+        mark(computer, session, project).await
+    }
+
     /// `id` read up to the turn that ended at `idle` (ms; none: its latest), on the coding agents,
     /// as a client reads the conversation it shows.
     pub async fn mark_read(&self, id: &str, idle: Option<u64>) -> Result<Read, Refusal> {
@@ -51,6 +74,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         let list = list.clone();
         async move {
             let session = id(&call)?;
+            if let Some(computer) = crate::query(&call.request.path, "computer") {
+                let marked = engine.mark_there(computer, Some(session), None).await?;
+                return Ok(RouteReply::json::<200>(route::Status200 { read: marked > 0 }));
+            }
             match engine.mark_read(&session, None).await? {
                 Read::Missing => Err(Refusal::new(
                     StatusCode::NOT_FOUND,

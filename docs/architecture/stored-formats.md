@@ -828,7 +828,26 @@ Before removing the first original, the source records both the completed backup
 - A payload-bearing or prepared-removal move needs a peer that acknowledges byte verification and format-aware relocation. The destination re-checks bytes at activation and on replay after a lost reply, and an interrupted import clears only its own files.
 - Wipe readiness binds the current names and bytes, and is re-checked by a fresh check just before erasure; a missing or changed file withholds the erase, and an incomplete export stops in review without a wipe grant. The readiness hash has its own domain. An updated primary withdraws unversioned grants rather than resending them; the withdrawn generation still accepts a late authenticated completion, while cancel and revise stay closed because the grant may have reached the source.
 
+## Read marks on standby
+
+`run/peers/<key>/copies.db` keeps `read-turns-v1` in the existing row format.
+Each session has one end time and an applied flag. The limit is 50,000 sessions
+per computer. A newer end replaces the previous one. A receipt covers only the
+end it answered. Applied rows go when the owner's list catches up, and all rows
+go with computer removal. Older releases leave this named copy alone.
+
+Peers advertising `sandbox.read-marks` accept a memory request for
+`POST sessions/read` containing at most 128 session IDs and their unread end
+times. Only a matching live unread turn is marked. A guest's scheduled check
+may receive `reads: true` in the ordinary bot deletion answer while those
+marks are pending. Older guests ignore the field and receive no new requests.
+
 ## Insights origins
+
+- `sandbox.work` peers can finish a guest copy with a temporary `closing` token on Insights
+  mail. The offer (`action: closing`), pulls, pages and final `closed` receipt share that
+  token. Use the existing page format and cursor transaction. Neither token nor receipt
+  is kept on disk. Earlier versions receive only ordinary Insights mail.
 
 - Each Insights event keeps its original key, computer and observed account, so a retired computer's history survives. The link publishes historical origin keys and labels from accepted computer history; removal saves the display name (older retirements fall back to a rename, a removal record, or the key prefix). Coverage and plan-limit readings, the peer envelope and every page sender still need current membership.
 - A change in the historical origin set restarts each peer stream at zero. The optional SQLite state key `export-epoch` keeps the previous release’s stream epoch for the same index, setup, local identity and historical origins. Adding another reader starts only its own copy at zero. Older senders ignore the key and can replay history after a roster change. A `pull` says `packed` if its sender reads packed pages (compressed records); a release before them never says so and gets plain ones, and nothing packed is stored. An accepted origin wins a duplicate-key conflict, historical copies prefer complete observations, and an observed account, once set, stays pinned.

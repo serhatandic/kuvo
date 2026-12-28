@@ -416,13 +416,9 @@ impl Letters {
             let host = (!here)
                 .then(|| view.roster.member(&key).and_then(|peer| peer.host()))
                 .flatten();
-            // A posted message needs its current owner, even if the sender restarted.
-            // Leave the original letter due until the guest returns. Sending while it
-            // sleeps would spend the first attempt and delay delivery by a minute.
-            if host.is_some() && view.relay_connected && view.wakes_by_itself(&key) && view.listed_away(&key, wall)
-                && each.letter.note.is_none() && each.letter.answers.is_none() && each.letter.read.is_none()
-            {
-                self.ownership.wake_rental(key, false).await;
+            // Demand belongs to the act of posting. Delivery, recovery and news
+            // never cause a second start or send mail into a stopped guest.
+            if !here && view.on_standby(&key, wall) {
                 continue;
             }
             if !here

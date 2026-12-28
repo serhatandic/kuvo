@@ -467,14 +467,24 @@ impl Placements {
         }
         let key = decode_exact::<32>(computer).filter(|key| link.reader().view().roster.member(key).is_some())
             .ok_or((404, "There's no such computer in this setup.".to_owned()))?;
-        // (Picked to start in: one on standby is woken for it.)
-        link.wake_for(&key).await;
-        if !link.reachable(&key) {
-            return Err((503, "That computer isn't answering now.".to_owned()));
-        }
-        let theirs = link.ask(key, json!({"projects": {}}), FACTS_WITHIN).await
-            .map_err(|_| (503, "That computer isn't answering now.".to_owned()))?;
-        let theirs = theirs["projects"].as_array().cloned().unwrap_or_default();
+        let view = link.reader().view();
+        let now = link.reader().now();
+        let theirs = if view.on_standby(&key, now) {
+            let (lists, _) = view.list_origins(now).find(|(_, origin)| origin.computer.id == computer)
+                .ok_or((503, "This computer is on standby. Its projects haven’t arrived here yet.".to_owned()))?;
+            lists.projects.iter().map(|project| {
+                let mut facts = serde_json::to_value(&project.facts).unwrap_or_default();
+                facts["directory"] = json!(project.directory);
+                facts
+            }).collect::<Vec<_>>()
+        } else {
+            if !link.reachable(&key) {
+                return Err((503, "That computer isn't answering now.".to_owned()));
+            }
+            let answer = link.ask(key, json!({"projects": {}}), FACTS_WITHIN).await
+                .map_err(|_| (503, "That computer isn't answering now.".to_owned()))?;
+            answer["projects"].as_array().cloned().unwrap_or_default()
+        };
         let mut rows: Vec<Value> = theirs.iter().map(|project| row(project, computer)).collect();
         for project in &own {
             let directory = project["directory"].as_str().unwrap_or_default();
@@ -1337,7 +1347,7 @@ impl Placements {
     /// what's there of it already, and only whole.
     pub(crate) async fn bring_file(&self, from: &str, file: &pack::Built, folder: &Path) -> Result<PathBuf, NotBrought> {
         let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(from)) else { return Err(NotBrought::Away) };
-        link.wake_for(&key).await;
+        // Attachment transfer also runs on background retries. Wait for presence.
         let mut pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
         if matches!(pulled, Err(Pull::Gone)) {
             // (It may have come damaged.)
@@ -1774,7 +1784,7 @@ impl Placements {
         }
         let link = self.link.get().ok_or((503, "This computer isn't connected to your others yet.".to_owned()))?;
         let key = decode_exact::<32>(computer).ok_or((404, "There's no such computer in this setup.".to_owned()))?;
-        link.wake_for(&key).await;
+        link.before_work(&key).await.map_err(|error| (503, error.to_string()))?;
         let asked = json!({"action": {"placement": id, "action": if action == "look" { "look" } else { action }}});
         match link.ask(key, asked, FACTS_WITHIN).await {
             Ok(answer) => Ok(answer),

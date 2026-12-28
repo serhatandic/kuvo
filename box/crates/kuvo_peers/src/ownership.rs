@@ -100,12 +100,39 @@ pub struct Handle {
 /// Every reader of this computer's lists shares them (`Reader::wake_status`).
 pub(crate) type Wakes = Arc<Mutex<BTreeMap<ComputerKey, Wake>>>;
 
+#[derive(Clone)]
 pub(crate) struct Wake {
-    began: Instant,
+    began: tokio::time::Instant,
     at: i64,
-    last: Instant,
-    /// The wake was asked for and refused (the service or relay said no): given up on at once.
-    refused: bool,
+    last_heard: Option<i64>,
+    // Shared from before the broker request starts, including while it is in flight.
+    accepted: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+impl Wake {
+    fn answered(&self, heard: Option<i64>) -> bool {
+        heard != self.last_heard && heard.is_some_and(|at| at >= self.at)
+    }
+
+    fn refused(&self) -> bool {
+        *self.accepted.borrow() == Some(false) || self.began.elapsed() >= WakeStatus::WORK_WAITS
+    }
+
+    async fn accepted(mut self) -> bool {
+        self.accepted.wait_for(Option::is_some).await.is_ok_and(|answer| *answer == Some(true))
+    }
+}
+
+/// A refusal before sending any part of the work. A new user attempt is safe.
+#[derive(Debug, thiserror::Error)]
+#[error("Couldn’t wake {0}.")]
+pub struct WakeFailed(String);
+
+impl From<WakeFailed> for kuvo_server::Refusal {
+    fn from(error: WakeFailed) -> Self {
+        Self::json(http::StatusCode::SERVICE_UNAVAILABLE,
+            json!({"reason":"wakeFailed", "message":error.to_string()}))
+    }
 }
 
 /// A rented computer being woken where the user acted: its first seconds, then slower than usual,
@@ -117,25 +144,24 @@ pub enum WakeStatus {
     Delayed,
     Retry,
 }
-/// While work waits for a rented computer to wake, its wake is asked for again this often.
-const WAKE_ASKED_AGAIN: Duration = Duration::from_secs(30);
-
 impl Reader {
     /// How the waking of a rented computer goes; none where none was asked for, or it's over.
     pub(crate) fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
         let view = self.view();
-        let mut wakes = self.wakes.lock().unwrap();
-        let wake = wakes.get(&peer)?;
+        let wake = self.wakes.lock().unwrap().get(&peer)?.clone();
         // Provider running is not proof that an authenticated Kuvo peer is answering; a word
         // from it since the wake was asked is, and that wake is over then, even if it has gone
         // back to sleep since (its work done in a few seconds, before anyone looked).
         let id = encode(&peer);
         let heard = view.announced.get(&id).and_then(|said| said.heard);
-        if heard.is_some_and(|at| at >= wake.at) {
-            wakes.remove(&peer);
+        if wake.answered(heard) && (view.away(&peer) ||
+            (view.work_admitted(&id) && self.work_announced_to(&peer)))
+        {
+            // Keep this attempt available to a caller waiting for a later
+            // capability. The next spell of sleep replaces it.
             return None;
         }
-        if wake.refused {
+        if wake.refused() {
             return Some(WakeStatus::Retry);
         }
         Some(WakeStatus::after(wake.began.elapsed()))
@@ -148,7 +174,7 @@ impl WakeStatus {
     /// After this long a wake is said to be taking longer than usual.
     pub const DELAYED_AFTER: Duration = Duration::from_secs(15);
     /// After this long it's given up on, and can be tried again.
-    pub const RETRY_AFTER: Duration = Duration::from_secs(120);
+    pub const RETRY_AFTER: Duration = Self::WORK_WAITS;
     /// The Computers row's quiet word while it wakes.
     pub const ROW: &'static str = "Waking…";
     /// The label of the way to try again, once it's given up on.
@@ -493,23 +519,23 @@ impl Handle {
         ) || request.validate().is_err()
             || (self.accepted)().id.as_deref() != Some(&request.setup)
             || self.reader.view().roster.member(&peer).is_none()
-            || !self.is_rental(&peer)
+            || !self.active_rental(&peer)
         {
             return CustodyStatus::Refused;
         }
         // (Its files are brought from here: it's woken for them, and takes the message itself.)
         if request.names_files() {
-            self.wake_rental_after_refusal(peer).await;
+            self.wake_rental(peer, false).await;
             return CustodyStatus::Refused;
         }
         match self.custody.as_ref() {
             Some(custody) => {
                 let status = custody.hold(peer, request).await;
-                if status == CustodyStatus::Held {
+                if status == CustodyStatus::Held && !self.answering(&peer) {
                     self.mark_wake(peer);
                 }
                 // (Not known: the relay may have it, and only its answer was lost.)
-                if status != CustodyStatus::Refused {
+                if status != CustodyStatus::Refused && self.answering(&peer) {
                     self.tell_held(peer);
                 }
                 status
@@ -527,6 +553,7 @@ impl Handle {
             let until = Instant::now() + TELL_HELD_FOR;
             while Instant::now() < until {
                 let (Some(relay), Some(host)) = (&handle.relay, handle.reader.view().roster.member(&peer).and_then(Member::host)) else { return };
+                if !handle.answering(&peer) { return; }
                 let mail = json!({"at": handle.reader.now(), "custodyHeld": true});
                 let (away, passed_on) = tokio::sync::oneshot::channel();
                 // (An answer either way comes with the relay's word that it's done with this.)
@@ -562,128 +589,137 @@ impl Handle {
     }
 
     fn mark_wake(&self, peer: ComputerKey) {
-        self.mark_wake_as(peer, false);
+        // Custody acceptance already requests a start. Join it for subsequent actions.
+        let accepted = tokio::sync::watch::channel(Some(true)).1;
+        let view = self.reader.view();
+        let last_heard = view.announcement(&encode(&peer)).and_then(|said| said.heard);
+        let mut wakes = self.reader.wakes.lock().unwrap();
+        wakes.retain(|key, _| view.roster.member(key).is_some());
+        if wakes.get(&peer).is_some_and(|wake| !wake.answered(last_heard) && !wake.refused()) { return; }
+        wakes.insert(peer, Wake {
+            began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted,
+        });
     }
 
-    fn mark_wake_as(&self, peer: ComputerKey, refused: bool) {
-        let now = Instant::now();
+    /// Reserve the attempt *before* I/O. Every client of this resident observes the same
+    /// outcome. Closing a dialog cannot cancel another caller's wake. The relay and broker
+    /// coalesce simultaneous demand by setup and recipient from different computers.
+    fn attempt(&self, peer: ComputerKey, retry: bool) -> Option<Wake> {
+        let custody = self.custody.clone()?;
         let view = self.reader.view();
         let mut wakes = self.reader.wakes.lock().unwrap();
-        wakes.retain(|key, wake| {
-            view.roster.member(key).is_some() && wake.began.elapsed() < Duration::from_secs(300)
-        });
-        wakes
-            .entry(peer)
-            .and_modify(|wake| {
-                if wake.refused && !refused {
-                    // (Asked again after a refusal: this wake begins now.)
-                    wake.began = now;
-                    wake.at = self.reader.now();
-                }
-                wake.last = now;
-                wake.refused = refused;
-            })
-            .or_insert(Wake {
-                began: now,
-                at: self.reader.now(),
-                last: now,
-                refused,
-            });
-    }
-
-    /// Sign wake demand with the nearest computer's accepted setup identity, not an account token.
-    pub async fn wake_rental(&self, peer: ComputerKey, retry: bool) -> bool {
-        let view = self.reader.view();
-        let id = encode(&peer);
-        let heard = view.announced.get(&id).and_then(|said| said.heard);
-        // Conversation standing has a grace period for cached copies. Wake demand follows
-        // the same authenticated reach evidence as the Computers row, without that delay.
-        if !view.reach.peer_is_away(&id, heard, self.reader.now()) && heard.is_some() {
-            return false;
-        }
-        if retry {
-            self.reader.wakes.lock().unwrap().retain(|key, wake| {
-                *key != peer || (!wake.refused && wake.began.elapsed() < WakeStatus::RETRY_AFTER)
-            });
-        }
-        self.wake_rental_after_refusal(peer).await
-    }
-
-    pub async fn wake_rental_after_refusal(&self, peer: ComputerKey) -> bool {
-        if !self.is_rental(&peer) || self.rental_ended(&peer) {
-            return false;
-        }
-        // One ask at a time: a wake asked for in the last ten seconds is under way, and one
-        // refused in the last minute is only asked again by Try Again (`wake_rental` with retry).
-        if let Some(wake) = self.reader.wakes.lock().unwrap().get(&peer) {
-            let quiet = if wake.refused { Duration::from_secs(60) } else { Duration::from_secs(10) };
-            if wake.last.elapsed() < quiet {
-                return !wake.refused;
+        wakes.retain(|key, _| view.roster.member(key).is_some());
+        let last_heard = view.announcement(&encode(&peer)).and_then(|said| said.heard);
+        if let Some(previous) = wakes.get(&peer) {
+            let finished = previous.answered(last_heard);
+            if !finished && !(retry && previous.refused()) {
+                return Some(previous.clone());
             }
         }
-        let Some(custody) = &self.custody else {
-            return false;
-        };
-        let accepted = custody.wake(peer).await;
-        // A refused wake is said where the user acted, as one that couldn't wake it.
-        self.mark_wake_as(peer, !accepted);
-        accepted
+        let (answer, accepted) = tokio::sync::watch::channel(None);
+        let wake = Wake { began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted };
+        wakes.insert(peer, wake.clone());
+        tokio::spawn(async move {
+            let _ = answer.send(Some(custody.wake(peer).await));
+        });
+        Some(wake)
     }
 
-    /// A rented computer on standby: whether work sent to it now should wake it first (it's
-    /// rented, its plan hasn't ended and it isn't answering).
+    /// The original Connect route answers as soon as the broker accepts.
+    pub(crate) async fn wake_rental(&self, peer: ComputerKey, retry: bool) -> bool {
+        if !self.sleeping_rental(&peer) { return false; }
+        let Some(wake) = self.attempt(peer, retry) else { return false };
+        !wake.refused() && wake.accepted().await
+    }
+
     pub fn sleeping_rental(&self, peer: &ComputerKey) -> bool {
-        self.is_rental(peer) && !self.rental_ended(peer) && !self.answering(peer)
+        !self.answering(peer) && self.active_rental(peer)
+    }
+
+    pub(crate) fn active_rental(&self, peer: &ComputerKey) -> bool {
+        self.is_rental(peer) && !self.rental_ended(peer)
+            && self.reader.view().rental_plans.as_ref().is_none_or(|plans|
+                plans.get(peer).is_some_and(|plan| plan.live()))
     }
 
     fn answering(&self, peer: &ComputerKey) -> bool {
-        self.members().iter().any(|member| member.key == Some(*peer) && member.reachable)
+        let view = self.reader.view();
+        let id = encode(peer);
+        let heard = view.announcement(&id).and_then(|said| said.heard);
+        view.relay_connected && heard.is_some() && !view.reach.peer_is_away(&id, heard, self.reader.now())
     }
 
-    /// Wakes a rented computer on standby for work sent to it now (a session started there, a
-    /// bot moved there) and waits until it's ready for it, at most `wait`: it answers, and has
-    /// told this computer since the wake that it takes `needs` (what it said before it slept
-    /// doesn't count: it takes that work only once it has started again). Nothing is sent
-    /// meanwhile, so what follows goes once. True once it's ready; false for one that isn't
-    /// rented, whose plan ended, whose wake was refused, or that wasn't ready in time.
-    pub async fn wake_and_wait(&self, peer: ComputerKey, needs: &[&str], wait: Duration) -> bool {
-        if !self.is_rental(&peer) || self.rental_ended(&peer) {
-            return false;
-        }
-        let since = self.reader.now();
-        let ready = || {
-            let view = self.reader.view();
-            let id = encode(&peer);
-            let told = view.announcement(&id).and_then(|said| said.received_at.or(said.heard));
-            // (And this computer sees it as back, so that what follows is sent now: sent while
-            // it still looked away, it would wait for a retry and might find it asleep again.)
-            self.answering(&peer)
-                && !view.away(&peer)
-                && view.work_admitted(&id)
-                && self.reader.work_announced_to(&peer)
-                && told.is_some_and(|at| at >= since)
-                && needs.iter().all(|feature| view.advertises(&peer, feature))
-        };
-        let deadline = tokio::time::Instant::now() + wait;
-        let mut reader = self.reader.clone();
-        let mut asked: Option<tokio::time::Instant> = None;
-        loop {
-            // (Asked again now and then while it starts: one ask lost on the way isn't the end.)
-            if asked.is_none_or(|at| at.elapsed() >= WAKE_ASKED_AGAIN) {
-                asked = Some(tokio::time::Instant::now());
-                if !self.wake_rental_after_refusal(peer).await {
-                    return false;
+    fn recent_wake(&self, peer: &ComputerKey) -> Option<Wake> {
+        self.reader.wakes.lock().unwrap().get(peer).filter(|wake| !wake.refused()).cloned()
+    }
+
+    pub fn awaiting_work(&self, peer: &ComputerKey) -> bool {
+        self.sleeping_rental(peer) || self.recent_wake(peer).is_some() || self.reader.view().awaits_reads(peer)
+    }
+
+    /// Admission for an immediate action, before allocating a call or sending its first byte.
+    /// Reads and durable changes wait for ordinary presence. They never enter this path.
+    pub async fn before_work(&self, peer: ComputerKey, needs: &[&str]) -> Result<(), WakeFailed> {
+        // A first heartbeat can restore reach before the guest and this box have
+        // advertised all their services to each other. Join the same wait then too.
+        let join = if self.sleeping_rental(&peer) {
+            None
+        } else if let Some(wake) = self.recent_wake(&peer) {
+            Some(wake)
+        } else {
+            // Another computer or the scheduler may have started it. The
+            // guest is already answering, so wait without another wake.
+            let mut reader = self.reader.watch();
+            let view = reader.view();
+            if !view.awaits_reads(&peer) { return Ok(()); }
+            let failed = || WakeFailed(view.roster.member(&peer).map_or_else(|| "the sandbox".into(), |m| m.name.clone()));
+            return tokio::time::timeout(WakeStatus::WORK_WAITS, async {
+                while reader.view().awaits_reads(&peer) {
+                    reader.changed().await.map_err(|_| failed())?;
                 }
+                if !self.answering(&peer) || !self.active_rental(&peer) { return Err(failed()); }
+                Ok(())
+            }).await.unwrap_or_else(|_| Err(failed()));
+        };
+        self.wait_for_work(peer, needs, true, join).await
+    }
+
+    /// The same admission after a live guest explicitly fenced a call. Its journal owns
+    /// any retry of that call, with the original ID.
+    pub(crate) async fn after_fence(&self, peer: ComputerKey, needs: &[&str]) -> Result<(), WakeFailed> {
+        self.wait_for_work(peer, needs, false, None).await
+    }
+
+    async fn wait_for_work(&self, peer: ComputerKey, needs: &[&str], retry: bool, join: Option<Wake>) -> Result<(), WakeFailed> {
+        let mut reader = self.reader.watch();
+        let view = reader.view();
+        let failed = || WakeFailed(view.roster.member(&peer).map_or_else(|| "the sandbox".into(), |m| m.name.clone()));
+        if !self.active_rental(&peer) { return Err(failed()); }
+        let wake = join.or_else(|| self.attempt(peer, retry)).ok_or_else(failed)?;
+        let until = wake.began + WakeStatus::WORK_WAITS;
+        let since = wake.at;
+        let setup = self.setup_id();
+        let id = encode(&peer);
+        let ready = async {
+            if !wake.accepted().await { return Err(failed()); }
+            loop {
+                let current = reader.view();
+                if current.roster.member(&peer).is_none() || current.rental_ended(&peer) || self.setup_id() != setup {
+                    return Err(failed());
+                }
+                // Reuse the start of the shared attempt, not the time this waiter joined.
+                let told = current.announcement(&id).and_then(|said| said.received_at.max(said.heard));
+                if self.answering(&peer) && !current.away(&peer) && current.work_admitted(&id)
+                    && reader.work_announced_to(&peer) && told.is_some_and(|at| at >= since)
+                    && !current.awaits_reads(&peer)
+                    && needs.iter().all(|feature| current.advertises(&peer, feature))
+                {
+                    return Ok(());
+                }
+                reader.changed_or_agents_told().await.map_err(|_| failed())?;
             }
-            let next = deadline.min(tokio::time::Instant::now() + Duration::from_secs(1));
-            let _ = tokio::time::timeout_at(next, reader.changed()).await;
-            if ready() {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-        }
+        };
+        tokio::time::timeout_at(until, ready).await.unwrap_or_else(|_| Err(failed()))
     }
 
     pub fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
@@ -902,7 +938,7 @@ impl Handle {
                 &request.action,
                 Action::Deliver { .. } | Action::Submit { .. }
             )
-            && self.is_rental(&peer);
+            && self.active_rental(&peer);
         let away = rental
             && self
                 .members()
@@ -912,8 +948,12 @@ impl Handle {
             match self.hold_if_rental(peer, &request).await {
                 CustodyStatus::Held => return Err(Failed::Custody),
                 CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
-                CustodyStatus::Refused => {}
+                CustodyStatus::Refused => return Err(Failed::Unsent(Error::Unreachable)),
             }
+        }
+        if self.sleeping_rental(&peer) {
+            // Receipt and outcome queries wait for presence too.
+            return Err(Failed::Unsent(Error::Unreachable));
         }
         let held_request = rental.then(|| request.clone());
         let (relay, mut events, host, mails, awaited) = match self.outgoing(peer, request) {

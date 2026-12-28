@@ -9,6 +9,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
+- You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
+
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.

@@ -160,7 +160,7 @@ impl MarketplaceService {
         app: &InstalledApp,
         mut body: Value,
     ) -> (u16, Value) {
-        if !c.available {
+        if !c.available && !c.standby {
             return no(503, "That computer is away.");
         }
         if !c.supports_fleet || (app.installation.is_some() && !c.supports_app_snapshot) {
@@ -305,6 +305,15 @@ impl MarketplaceService {
         let mut computers = self.peers.computers(&self.computer_name);
         computers.sort_by_key(|c| !c.here);
         futures_util::future::join_all(computers.iter().map(|c| async move {
+            if c.standby {
+                return ComputerConnection {
+                    key: c.key.clone(),
+                    name: c.name.clone(),
+                    connection: self.last_said(app, c).unwrap_or_else(|| Connection::of(ConnectionState::Checking)),
+                    skipped: false,
+                    left_out: false,
+                };
+            }
             let known = just.filter(|_| !c.here).map(|(key, connection)| {
                 if *key == c.key { return connection.clone(); }
                 self.last_said(app, c).unwrap_or_else(|| Connection::of(Self::never_asked(app, c).unwrap_or(ConnectionState::Checking)))

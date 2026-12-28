@@ -60,6 +60,7 @@ struct Kept {
 /// counts only as it's read here: the moves they tell of, and how each stands. Their agents at
 /// work, told again and again, don't make the list whole again.)
 struct MadeFrom {
+    read_marks: Arc<crate::setup_lists::read_marks::Marks>,
     list: Option<LocalList>,
     local: Computer,
     roster: Arc<crate::directory::Roster>,
@@ -81,6 +82,7 @@ impl MadeFrom {
         let copies = copies(view);
         let listed_elsewhere = copies.iter().flat_map(|(_, copy)| &copy.value.sessions).map(|row| row.id.clone()).collect();
         Self {
+            read_marks: view.read_marks.clone(),
             list: view.local.list.clone(),
             local: view.roster.local(),
             roster: Arc::clone(&view.roster),
@@ -99,7 +101,8 @@ impl MadeFrom {
     /// Whether everything but this computer's rows is as it was made from.
     fn same_besides_rows(&self, view: &View, now: Millis) -> bool {
         let list = view.local.list.as_ref();
-        Arc::ptr_eq(&self.roster, &view.roster)
+        Arc::ptr_eq(&self.read_marks, &view.read_marks)
+            && Arc::ptr_eq(&self.roster, &view.roster)
             && Arc::ptr_eq(&self.move_notices, &view.move_notices)
             && self.list.as_ref().map(|list| &list.epoch) == list.map(|list| &list.epoch)
             && self.local == view.roster.local()

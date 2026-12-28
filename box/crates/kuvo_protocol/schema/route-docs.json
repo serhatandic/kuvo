@@ -48,7 +48,7 @@
     "POST kuvo/bot-import/reminders/dismiss": {"relayBytes": 409600},
     "GET kuvo/file/preview": {"relayBytes": 4194304},
     "POST kuvo/agents/api/session/:id/edit-resend": {"relayBytes": 32768},
-    "GET kuvo/projects/remove": {"relayBytes": 2048000, "paths": {"directory": "place"}},
+    "GET kuvo/projects/remove": {"relayBytes": 2048000, "paths": {"directory": "place"}, "description": "With sandbox.work, ask for confirm=kept to preview while the owner sleeps, then confirm=live after waking it to check all warnings before removing anything."},
     "GET kuvo/removal": {"relayBytes": 409600},
     "POST kuvo/removal": {"relayBytes": 32768},
     "GET kuvo/work-queue/preferences": {"relayBytes": 475136},
@@ -449,7 +449,7 @@
     "POST kuvo/computers/:key/connect": {
       "relayBytes": 32768,
       "area": "box",
-      "description": "Reach an away peer again now; it's listed `connecting` for 20 seconds meanwhile."
+      "description": "Reach a computer again. With `sandbox.work`, `?wait=work` waits up to 90 seconds for a rented computer to take a direct request."
     },
     "GET kuvo/info": {
       "relayBytes": 2048000,
@@ -1464,7 +1464,7 @@
     "GET kuvo/moves/places": {
       "relayBytes": 409600,
       "area": "moves",
-      "description": "Your other computers a bot, chat or group chat could move to now, with why not, and what stays here."
+      "description": "Where a bot, chat or group chat can move. With `sandbox.work`, `from` names another source for a menu only. After a provisional confirmation, wake and recheck with the source. Ask again if the words change."
     },
     "GET kuvo/moves/receipt": {
       "relayBytes": 409600,
@@ -1752,7 +1752,7 @@
     "GET kuvo/sessions/:id/actions": {
       "relayBytes": 409600,
       "area": "sessions",
-      "description": "What a session's menu offers now, each with any confirm in the box's words; `held` while it moves."
+      "description": "The session menu, with `held` while it moves. With `sandbox.work`, `from` names the owner of a saved row. Confirm a deletion provisionally, then check the owner’s live question and ask again if it differs."
     },
     "POST kuvo/sessions/:id/archive": {
       "relayBytes": 409600,
@@ -1767,7 +1767,7 @@
     "POST kuvo/sessions/:id/read": {
       "relayBytes": 409600,
       "area": "sessions",
-      "description": "Read up to where its last turn ended, as a client opens it, wherever it lives on this box; `read` false where there was nothing new. What it asks still waits on you."
+      "description": "Read up to where its last turn ended, as a client opens it, wherever it lives on this box; `read` false where there was nothing new. What it asks still waits on you. With sandbox.read-marks, computer names the sleeping owner of the saved turn."
     },
     "POST kuvo/sessions/:id/rename": {
       "relayBytes": 409600,
@@ -1802,7 +1802,7 @@
       "relayBytes": 409600,
       "paths": {"project": "place"},
       "area": "sessions",
-      "description": "Mark All as Read: every conversation and group chat on this box marked read. Computers with sessions.read.project accept ?project=<local directory key>; group chats aren't filed under projects. Do not send a scope to older computers."
+      "description": "Mark All as Read: every conversation and group chat on this box marked read. Computers with sessions.read.project accept ?project=<local directory key>; group chats aren't filed under projects. Do not send a scope to older computers. With sandbox.read-marks, computer names the sleeping owner of saved unread turns."
     },
     "GET kuvo/sessions/glance/events": {
       "relayBytes": 2048000,

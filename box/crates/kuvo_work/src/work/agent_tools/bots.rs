@@ -395,6 +395,12 @@ impl Work {
                 Ok(found) => found,
                 Err(why) => return refused(why),
             };
+            if let Some(peer) = &found.there && let Some(note) = self.standby_copy(peer) {
+                let row = self.all_bots().into_iter().find(|row| row["id"] == found.id);
+                let job = row.as_ref().and_then(|row| row["job"].as_str()).unwrap_or_default();
+                return said(format!("{} ({}) on {} ({note}). {job} Only the last listing is kept here.",
+                    found.name, found.id, name_of(peer)));
+            }
             let given = Map::from_iter([("bot".to_owned(), json!(found.id))]);
             return match self.bots_do(found.there.as_ref(), caller, "read", given).await {
                 Ok(read) => said(read["text"].as_str().unwrap_or_default()),
