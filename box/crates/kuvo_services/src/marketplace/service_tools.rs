@@ -74,6 +74,14 @@ struct Service {
     said: String,
 }
 
+fn switched(payload: &Value) -> Result<(String, String, bool), String> {
+    match act_of(payload)? {
+        Act::TurnOn { id, title } => Ok((id, title, true)),
+        Act::TurnOff { id, title } => Ok((id, title, false)),
+        _ => Err("This can’t be undone any more.".into()),
+    }
+}
+
 fn act_of(payload: &Value) -> Result<Act, String> {
     serde_json::from_value(payload.clone()).map_err(|_| "Kuvo couldn't read this proposal.".to_owned())
 }
@@ -255,11 +263,14 @@ impl MarketplaceService {
         Ok(Came::Ask(connect_draft(None, None, name.unwrap_or(site), url.to_string(), key, true, reason)))
     }
 
-    /// `service_change`: turning off is done at once, the rest asks.
-    pub async fn change_service(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    /// Only a switch that keeps the sign-in can skip a card.
+    pub async fn change_service(&self, args: &serde_json::Map<String, Value>, requested: bool) -> Result<Came, String> {
         let word = |field: &str| args.get(field).and_then(Value::as_str).map(str::trim).filter(|given| !given.is_empty());
         let service = self.service(word("service").ok_or("Give service: its id, as service_read lists it.")?, word("computer")).await?;
         let reason = word("why").map(str::to_owned);
+        // Another computer may only know the original card flow.
+        let requested = requested && (service.app.is_some() || self.peers.computers(&self.computer_name)
+            .iter().any(|computer| computer.here && computer.key == service.computer));
         let Service { id, title, app, computer_name, state, .. } = service;
         // (One with a sign-in of its own is asked about before it's turned off.)
         let signs_in = app.as_ref().is_some_and(|app| app.auth != "open" && app.vault_header.is_none());
@@ -271,19 +282,13 @@ impl MarketplaceService {
                 Ok(Came::Ask(connect_draft(Some(id), None, title, app.url, app.auth == "token", false, reason)))
             }
             "turn_off" if state == "off" => Ok(Came::Said(format!("{title} is off on {computer_name} already."))),
-            "turn_off" if signs_in => Ok(Came::Ask(remove_draft(id, title, true, reason))),
-            "turn_off" => {
-                self.switch(&id, None, false).await.map_err(message)?;
-                let told = format!("Turned off {title} on {computer_name}: no agent there can use it from its next message. The user sees that here, with Undo.");
-                Ok(Came::Done(AtOnce {
-                    kind: KIND, title: title.clone(), words: format!("Turned off on {computer_name}"), line: None, look: None, undo: "Undo", show: None, changes: Vec::new(),
-                    open: Some(format!("service:{id}")), payload: json!(Act::TurnOff { id, title }),
-                }, told))
-            }
+            "turn_off" if signs_in && !requested => Ok(Came::Ask(remove_draft(id, title, true, reason))),
+            "turn_off" => self.switch_now(id, title, computer_name, false).await,
             "turn_on" if state != "off" => Ok(Came::Said(format!("{title} is on already: {computer_name} {}.", match state { "sign-in" => "needs a sign-in for it, which service_change asks for with sign_in", "on" => "can use it", _ => "just can't reach it now" }))),
             // (Removed from this computer, its sign-in went too: signing in brings it back.)
             "turn_on" => match app.filter(|app| signs_in && self.installations.removed_here(app)) {
                 Some(app) => Ok(Came::Ask(connect_draft(Some(id), None, title, app.url, app.auth == "token", false, reason))),
+                None if requested => self.switch_now(id, title, computer_name, true).await,
                 None => Ok(Came::Ask(Draft {
                     kind: KIND, key: id.clone(), title: title.clone(), quiet: false, reason, declined: format!("{title} stays off."), declined_words: "Stays off".into(),
                     payload: json!(Act::TurnOn { id, title }),
@@ -294,10 +299,63 @@ impl MarketplaceService {
         }
     }
 
+    // Only the digest is kept. A server's configuration can contain secrets.
+    // Changing the switch itself must leave this identity alone.
+    fn switch_identity(&self, id: &str) -> Option<String> {
+        let identity = if let Some((computer, server)) = custom::local_id(id) {
+            if !self.peers.computers(&self.computer_name).iter().any(|other| other.here && other.key == computer) { return None; }
+            let SettingsRead::Ok(settings) = self.config.read_settings() else { return None };
+            let mut config = settings.get("mcp")?.get("servers")?.get(server)?.clone();
+            let fields = config.as_object_mut()?;
+            for field in ["disabled", "title", "icon", "logo", "description"] { fields.remove(field); }
+            config
+        } else {
+            let app = self.require_app(id).ok()?;
+            // Same identity as InstallationsStore::local_choice. A title,
+            // icon or description update leaves that installation in place.
+            json!([app.id, app.url, app.installation, self.installations.removed_here(&app)])
+        };
+        Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes()))
+    }
+
+    fn checked_switch(&self, payload: &Value) -> Result<(String, String, bool), String> {
+        let act = switched(payload)?;
+        if let Some(was) = payload["identity"].as_str()
+            && self.switch_identity(&act.0).as_deref() != Some(was)
+        {
+            return Err("This service changed since, so it stays as it is.".into());
+        }
+        Ok(act)
+    }
+
+    /// This switch leaves the installation and any sign-in in place.
+    async fn switch_now(&self, id: String, title: String, computer: String, on: bool) -> Result<Came, String> {
+        let identity = self.switch_identity(&id);
+        if identity.is_none() && (on || custom::local_id(&id).is_none()) {
+            return Err("Kuvo couldn’t check this service. Read it again before changing it.".into());
+        }
+        let switched = self.switch(&id, None, on).await.map_err(message)?;
+        let words = if on { format!("On again on {computer}") } else { format!("Turned off on {computer}") };
+        let mut told = format!("Turned {} {title} on {computer}.", if on { "on" } else { "off" });
+        if on && matches!(switched, switch::Switched::Shared(_, connection) if matches!(connection.state, fleet::ConnectionState::NotSignedIn | fleet::ConnectionState::Refused)) {
+            told.push_str(" It needs the user to sign in. Use service_change with sign_in.");
+        } else if !on {
+            told = format!("Turned off {title} on {computer}: no agent there can use it from its next message.");
+        }
+        let open = Some(format!("service:{id}"));
+        let act = if on { Act::TurnOn { id, title: title.clone() } } else { Act::TurnOff { id, title: title.clone() } };
+        let mut payload = json!(act);
+        if let Some(identity) = identity { payload["identity"] = json!(identity); }
+        Ok(Came::Done(AtOnce {
+            kind: KIND, title, words, line: None, look: None, undo: "Undo", show: None, changes: Vec::new(),
+            open, payload,
+        }, format!("{told} The user sees that here, with Undo.")))
+    }
+
     /// Takes back what `change_service` did at once.
     pub async fn undo_service_change(&self, payload: &Value) -> Result<(), String> {
-        let Act::TurnOff { id, .. } = act_of(payload)? else { return Err("There's nothing to undo.".into()) };
-        self.switch(&id, None, true).await.map(|_| ()).map_err(message)
+        let (id, _, on) = self.checked_switch(payload)?;
+        self.switch(&id, None, !on).await.map(|_| ()).map_err(message)
     }
 
     /// Whether a service of the person's is off where `id` says, as far as that's known here.
@@ -521,10 +579,11 @@ impl ProposalKind for ServiceProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
-            let Act::TurnOff { id, title } = act_of(payload).map_err(conflict)? else { return Err(conflict("This can't be undone any more.")) };
-            self.0.switch(&id, None, true).await.map_err(refusal)?;
+            let (id, title, on) = self.0.checked_switch(payload).map_err(conflict)?;
+            self.0.switch(&id, None, !on).await.map_err(refusal)?;
+            let state = if on { "off" } else { "on" };
             Ok(Done {
-                line: format!("You turned {title} on again."), words: "Turned on again".into(), told: format!("The user undid that: {title} is on again."),
+                line: format!("You turned {title} {state} again."), words: format!("Turned {state} again"), told: format!("The user undid that: {title} is {state} again."),
                 open: Some(format!("service:{id}")), ..Done::default()
             })
         })
@@ -532,16 +591,18 @@ impl ProposalKind for ServiceProposals {
 
     fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async move {
-            let Act::TurnOff { id, .. } = act_of(payload).map_err(conflict)? else { return Err(conflict("This can't be undone any more.")) };
-            if self.0.is_off(&id) == Some(!back) { return Ok(None); }
-            self.0.switch(&id, None, back).await.map(|_| Some(Value::Null)).map_err(refusal)
+            let (id, _, on) = self.0.checked_switch(payload).map_err(conflict)?;
+            let want = on != back;
+            if self.0.is_off(&id) == Some(!want) { return Ok(None); }
+            self.0.switch(&id, None, want).await.map(|_| Some(Value::Null)).map_err(refusal)
         })
     }
 
     fn past(&self, payload: &Value) -> Option<String> {
-        let Act::TurnOff { id, .. } = act_of(payload).ok()? else { return None };
+        let (id, _, on) = switched(payload).ok()?;
         if self.0.missing(&id) { return Some("Removed since".into()); }
-        (self.0.is_off(&id) == Some(false)).then(|| "Turned on since".into())
+        if self.0.checked_switch(payload).is_err() { return Some("Changed since".into()); }
+        (self.0.is_off(&id) == Some(on)).then(|| if on { "Turned off since".into() } else { "Turned on since".into() })
     }
 
     fn settled<'a>(&'a self, payload: &'a Value) -> Later<'a, Option<Done>> {

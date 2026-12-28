@@ -1,7 +1,6 @@
 //! `settings_read` and `settings_change`: a computer's settings, as its own pages have them, and
 //! the app's own. What an agent may change by itself is decided by the computer they're on
-//! (`kuvo_services::settings`), from the setting alone: a conversation's mode, or whoever its agent
-//! says asked, changes nothing. The line with Undo, and the card, are in the conversation here.
+//! (`kuvo_services::settings`). Only a verified request can skip a reversible value’s card. The line with Undo, and the card, are in the conversation here.
 
 use std::sync::Arc;
 
@@ -159,7 +158,7 @@ impl Work {
         })
     }
 
-    pub(super) fn settings_change_tool<'a>(&'a self, caller: Option<&'a Caller>, args: &'a Map<String, Value>) -> Later<'a, Said> {
+    pub(super) fn settings_change_tool<'a>(&'a self, caller: Option<&'a Caller>, args: &'a Map<String, Value>, requested: bool) -> Later<'a, Said> {
         Box::pin(async move {
             let (Some(settings), Some(_)) = (self.agent_settings.get(), &self.proposing) else {
                 return refused(STARTING);
@@ -173,7 +172,8 @@ impl Work {
                 Err(why) => return refused(why),
             };
             let Some(peer) = peer else {
-                return match settings.change(args).await {
+                let change = if requested { settings.requested_change(args) } else { settings.change(args) };
+                return match change.await {
                     Asked::Done(did) => self.settings_done(settings, caller, None, *did).await,
                     Asked::Refused(why) => refused(why),
                     Asked::Card(wanted) => {
@@ -244,6 +244,7 @@ impl Work {
 fn without_computer(args: &Map<String, Value>) -> Map<String, Value> {
     let mut args = args.clone();
     args.remove("computer");
+    args.remove("user_request");
     args.remove("why");
     args
 }

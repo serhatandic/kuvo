@@ -14,4 +14,4 @@ pub fn page(work: &Value) -> Value {
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
-pub const MARKS: &[super::marks::Marked] = &[super::marks::asks("projects-folder", None)];
+pub const MARKS: &[super::marks::Marked] = &[super::marks::requested("projects-folder")];

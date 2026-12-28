@@ -271,6 +271,10 @@ impl Kept {
         let mut sessions = BTreeMap::new();
         let mut left = Vec::new();
         let mut archived_touched = false;
+        // The ordinary sidebar and waiting counts both keep these cuts. They
+        // contain IDs, counts and the latest time, never the titles. A grouped
+        // sidebar also filters Chats by who started each conversation.
+        let mut recut = self.listed != Beside::All || !gone.is_empty();
         // (Sessions whose sub-sessions may have changed with these rows.)
         let mut touched = BTreeSet::new();
         for (id, row) in changed {
@@ -282,6 +286,10 @@ impl Kept {
             if was == Some(&facts) {
                 continue;
             }
+            recut |= was.is_none_or(|was| {
+                in_chats(was) != in_chats(&facts) || in_pinned(was) != in_pinned(&facts)
+                    || was.pinned != facts.pinned || was.updated != facts.updated
+            });
             for (set, on) in [
                 (&mut self.unread, facts.unread.is_some()),
                 (&mut self.asked, facts.asked.is_some()),
@@ -372,7 +380,11 @@ impl Kept {
         let cut = |ids: &BTreeSet<String>| {
             cut_list(ids.iter().filter_map(|id| line.sessions.get_key_value(id)), FIRST_SHOWN)
         };
-        let (mut chats, pinned) = (Some(cut(&self.chats)), cut(&self.pinned));
+        let (mut chats, pinned) = if recut {
+            (Some(cut(&self.chats)), Some(cut(&self.pinned)))
+        } else {
+            (line.chats.clone(), line.pinned.clone())
+        };
         let mut unread = Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
             session: target.session, root: target.root, project: target.project, unread: target.unread.into(), by_bot: None,
         }).collect());
@@ -388,7 +400,7 @@ impl Kept {
         let whole = SidebarLine {
             unread_sessions: unread,
             chats,
-            pinned: Some(pinned),
+            pinned,
             at: format!("{}.{}", list.epoch, list.seq),
             full: Some(true),
             gone: None,

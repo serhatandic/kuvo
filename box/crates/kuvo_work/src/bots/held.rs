@@ -755,7 +755,7 @@ impl Bots {
             .flatten()
     }
 
-    fn owned_elsewhere(&self, bot: &str) -> bool {
+    pub(crate) fn owned_elsewhere(&self, bot: &str) -> bool {
         let view = self.inner.peers.view();
         view.owner_of(RecordScope::Bot, bot, self.inner.peers.now())
             .is_some_and(|owner| !owner.local)

@@ -894,8 +894,12 @@ async function makeChange(deps: Deps, change: Change, apply: Apply, ask: () => P
     answer = await ask();
   } catch (error) {
     try {
-      if (!mayHaveHappened(error)) await settleChange(deps, id, apply);
-      else {
+      if (!mayHaveHappened(error)) {
+        // A refused quantity change was a single write. Nothing needs undoing, even if
+        // a later read fails or the billed count was already lower than our own.
+        if (change.units_to !== null) deps.db.run("DELETE FROM subscription_changes WHERE subscription_id = ?", id);
+        else await settleChange(deps, id, apply);
+      } else {
         const sub = await deps.creem.subscription(id);
         if (happened(change, sub)) return apply(sub);
         deps.db.run("UPDATE subscription_changes SET retry_at = ?2 WHERE subscription_id = ?1", id, deps.clock.now() + LOST_WAIT);
@@ -1085,13 +1089,18 @@ function ownSubscription(deps: Deps, who: Signedin, id: string): SubscriptionRow
 
 // Check at dispatch, after waiting in the subscription queue and again
 // between the two provider calls an upgrade can need.
-async function callCreem<T>(deps: Deps, who: Signedin, work: () => Promise<T>): Promise<T> {
+async function callCreem<T>(deps: Deps, who: Signedin, work: () => Promise<T>, action?: "cancel" | "change"): Promise<T> {
   requireActiveSession(deps, who);
   try {
     return await work();
   } catch (error) {
     console.error("a Creem call failed", error);
-    throw Object.assign(new ApiError("payments_unavailable"), { cause: error });
+    let code: ErrorCode = "payments_unavailable";
+    if (action && error instanceof CreemError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
+      // Older apps already explain a missing item, product or price on the cancel-one route.
+      code = action === "cancel" && error.status === 404 ? "not_found" : "subscription_change_refused";
+    }
+    throw Object.assign(new ApiError(code), { cause: error });
   }
 }
 
@@ -1119,7 +1128,7 @@ async function cancelWhole(deps: Deps, who: Signedin, id: string, apply: Apply):
     return;
   }
   if (status === "canceled") throw new ApiError("subscription_ended");
-  const sub = await callCreem(deps, who, () => deps.creem.cancel(id, "scheduled"));
+  const sub = await callCreem(deps, who, () => deps.creem.cancel(id, "scheduled"), "cancel");
   deps.db.transaction(() => {
     apply(sub);
     // (It isn't renewed, so a change that was cut off needn't be put back.)
@@ -1143,7 +1152,7 @@ export async function cancelSandbox(deps: Deps, who: Signedin, id: string, sandb
       return first?.id === sandboxId && !others.length;
     };
     if (alone() && ownSubscription(deps, who, id).status !== "scheduled_cancel") return cancelWhole(deps, who, id, apply);
-    if (!granted) await callCreem(deps, who, () => settleChange(deps, id, apply));
+    if (!granted) await callCreem(deps, who, () => settleChange(deps, id, apply), "change");
     const renewing = renewingSandboxes(deps, id);
     const row = ownSubscription(deps, who, id);
     if (!renewing.some((s) => s.id === sandboxId)) {
@@ -1156,12 +1165,12 @@ export async function cancelSandbox(deps: Deps, who: Signedin, id: string, sandb
     if (!runs({ status: row.status, periodEnd: row.period_end }, deps.clock.now())) throw new ApiError("subscription_ended");
     if (granted) return cancelGrantedSandbox(deps, id, sandboxId);
     const units = renewing.length - 1;
-    const { itemId, periodEnd } = await callCreem(deps, who, () => deps.creem.subscription(id));
+    const { item, periodEnd } = await callCreem(deps, who, () => deps.creem.subscription(id), "cancel");
     // (Its renewal is being charged, for all of them: what's paid for, and so until when it runs, isn't known.)
-    if (itemId === null || periodEnd === null || periodEnd <= deps.clock.now()) throw new ApiError("payments_unavailable");
+    if (item === null || periodEnd === null || periodEnd <= deps.clock.now()) throw new ApiError("payments_unavailable");
     const change: Change = { subscription_id: id, product_from: row.product_id, product_via: null, product_to: null, extra_units: 0, sandbox_id: sandboxId, units_to: units, ends_at: periodEnd };
     noteChange(deps, change);
-    await makeChange(deps, change, apply, () => callCreem(deps, who, () => deps.creem.setUnits(id, itemId, units)));
+    await makeChange(deps, change, apply, () => callCreem(deps, who, () => deps.creem.setUnits(id, item, units), "cancel"));
   });
   return subscriptionView(deps, ownSubscription(deps, who, id));
 }
@@ -1195,7 +1204,7 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
   const targetId = productId(deps.config, target);
   await inTurn(deps, id, async (apply) => {
     const earlier = changeOf(deps, id);
-    await callCreem(deps, who, () => settleChange(deps, id, apply));
+    await callCreem(deps, who, () => settleChange(deps, id, apply), "change");
     const row = ownSubscription(deps, who, id);
     if (row.status !== "active" && row.status !== "trialing") throw new ApiError("subscription_ended");
     if (targetId === row.product_id) {
@@ -1225,8 +1234,8 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
       return change;
     });
     await makeChange(deps, change, apply, async () => {
-      if (change.product_via !== null) await callCreem(deps, who, () => deps.creem.changeProduct(id, running, "proration-none"));
-      return callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, upgrade ? "proration-charge-immediately" : "proration-none"));
+      if (change.product_via !== null) await callCreem(deps, who, () => deps.creem.changeProduct(id, running, "proration-none"), "change");
+      return callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, upgrade ? "proration-charge-immediately" : "proration-none"), "change");
     });
   });
   return subscriptionView(deps, ownSubscription(deps, who, id));

@@ -181,9 +181,14 @@ Installed boxes read these answers and drop fields they don't know, so add field
   another billing period always goes through. A change is written down (`subscription_changes`) before Creem
   is asked: after a lost answer or a restart the subscription is read back, and what Creem has decides
   whether it's done, whether the plan waiting before it is put back, and whether its units are let go.
-  One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
-  (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
-  renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
+  Cancelling one sandbox of several lowers Creem's `units` with nothing charged or refunded.
+  The [seat update](https://docs.creem.io/features/seat-based-billing) sends the item's current
+  `price_id` from a fresh subscription read, or its current `product_id` if the price is absent.
+  The sandbox runs until the end paid for when cancellation was requested (`sandboxes.ends_at`),
+  even when confirmation comes after a renewal. If Creem bills fewer than still run, the owner is alerted.
+  A definitive refusal leaves the sandbox renewing and clears the pending quantity change.
+  A missing product or price returns `not_found` (404) on cancellation. Other permanent refusals
+  of subscription changes return `subscription_change_refused` (409). A subscription
   cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
   at the end of the paid period and retries hourly. While a renewal is unconfirmed
   or payment is being retried, compute stops at the paid boundary and the disk stays.
@@ -218,9 +223,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   a day: their checkouts reserve nothing, and all of them can still buy. Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
-  provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
-  pause only that provider, as does the admin's switch for it; sandboxes stop selling only when
-  every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  provider's alarms pause only that provider, as does the admin's switch for it. Sandboxes stop
+  selling only when every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  Boat checks for refused starts, starts near its limits and funds below a week of compute for
+  all live rentals. While `new_rentals` is `test`, it skips the reserve and ignores any open
+  balance pause. That pause applies again immediately when testing ends. Only the admin ends it.
   A run of failures pauses every provider (kind `failures`): paid sandboxes that couldn't be made
   for 2 different accounts within 24 hours (counted once failed for good, after their own tries,
   with a refund owed or made; never a grant, one still being made or slow, or one its buyer

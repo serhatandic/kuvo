@@ -687,7 +687,7 @@ fn worktree_repositories(folder: &Path, home: &Path) -> Vec<PathBuf> {
 /// git forgets the worktrees whose folders are gone; nothing else in the repository changes.
 fn prune_worktrees(repository: &Path) {
     // (No program the repository's own settings name is run.)
-    let _ = Command::new("git")
+    let _ = kuvo_os::git::command()
         .arg("-C")
         .arg(repository)
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.bareRepository=explicit"])

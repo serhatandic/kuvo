@@ -340,7 +340,6 @@ impl Writer {
             let mut setup = self.setup.clone();
             let mut peers = self.peers.clone();
             let mut view = peers.view();
-            let mut sessions = self.sessions.clone();
             let mut written = store::writes();
             let run = self.store.root.parent().expect("Work Queue under run");
             let mut lease_files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
@@ -396,6 +395,8 @@ impl Writer {
                         if !changed { return; }
                         true
                     }
+                    // Ownership changes can reroute pending work. Conversation
+                    // titles and activity are followed by the queue views alone.
                     changed = peers.changed() => {
                         if changed.is_err() { return; }
                         let current = peers.view();
@@ -411,10 +412,6 @@ impl Writer {
                             }
                         }
                         changed
-                    }
-                    changed = sessions.changed_beyond_moments() => {
-                        if !changed { return; }
-                        true
                     }
                     message = next_mail(&mut incoming) => {
                         match message.as_deref().map(|message| queue_mail(relay.as_ref(), message)) {
@@ -461,6 +458,7 @@ impl Writer {
         if self.store.check_ready().is_err() {
             return None;
         }
+        timer_fires::fired(Timer::WorkQueueRound);
         let result = self.upkeep(relay, exchange).await;
         let now = kuvo_store::now_ms();
         match result {

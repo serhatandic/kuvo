@@ -139,8 +139,8 @@ function retryAfter(header: string | null, body: any): number {
 export class BoatClient {
   private refused = false;
   private readonly config: BoatConfig;
-  private readonly weeklySpend: () => number;
-  constructor(config: BoatConfig, weeklySpend = () => 0) { this.config = config; this.weeklySpend = weeklySpend; }
+  private readonly weeklySpend: () => number | null;
+  constructor(config: BoatConfig, weeklySpend: () => number | null = () => 0) { this.config = config; this.weeklySpend = weeklySpend; }
 
   private async request(method: string, path: string, body?: object, headers: Record<string, string> = {}, key: Key = "sandbox"): Promise<any> {
     const bearer = key === "account" ? this.config.accountKey : this.config.apiKey;
@@ -409,7 +409,7 @@ export class BoatClient {
       // Included hours are counted in the default size ($0.036 an hour); they end with boat's billing period.
       const forecast = this.weeklySpend();
       const credit = (Number(limits.planIncluded?.vmHoursRemaining) || 0) * 0.036;
-      if (typeof limits.wallet?.balanceDollars === "number" && limits.wallet.balanceDollars + credit < forecast) {
+      if (forecast !== null && typeof limits.wallet?.balanceDollars === "number" && limits.wallet.balanceDollars + credit < forecast) {
         alarms.push({ kind: "balance", reason: "Boat funds below seven days of reserved compute" });
       }
       if (limits.starts?.unlimited !== true && ["minute", "hour", "day"].some(window => {
@@ -480,6 +480,7 @@ async function mapped<T>(call: string, work: Promise<T>, operation?: "create" | 
 /** boat behind the seam: machines that sleep and wake, a lease, and a disk to refresh weekly. */
 export class BoatProvider implements SandboxProvider {
   readonly id = "boat";
+  readonly ignoresBalancePause = ownerTesting;
   readonly capabilities: ProviderCapabilities = { sleep: true, leaseTtl: true, stoppedRefreshDays: 7, resize: true, export: true };
   readonly client: BoatClient;
   constructor(client: BoatClient) { this.client = client; }
@@ -519,8 +520,13 @@ export class BoatProvider implements SandboxProvider {
   checkAccess(): Promise<KeyAlarm[]> { return this.client.checkAccess(); }
 }
 
-/** What a week of every live boat rental costs, in dollars, at the default size's rate. */
-function weeklySpend(db: Db): number {
+function ownerTesting(db: Db): boolean {
+  return !!db.get("SELECT 1 FROM owner_settings WHERE id = 1 AND new_rentals = 'test'");
+}
+
+/** A week of every live boat rental in dollars, or no reserve while only the owner can buy. */
+function weeklySpend(db: Db): number | null {
+  if (ownerTesting(db)) return null;
   const units = db.get<{ units: number }>(`SELECT COALESCE(SUM(s.units),0) AS units FROM sandboxes s
     JOIN holds h ON h.id = s.hold_id WHERE s.state = 'live' AND h.provider = 'boat'`)?.units ?? 0;
   return 7 * 24 * 0.018 * units;

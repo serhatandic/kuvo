@@ -158,7 +158,7 @@ pub use session_move::{
 };
 pub use start_session::{
     GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartStep, StartSteps, asks_with_its_tool,
-    letter_hint, reports_to, session_note, started_by,
+    letter_hint, project_named, reports_to, session_note, started_by,
 };
 pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};

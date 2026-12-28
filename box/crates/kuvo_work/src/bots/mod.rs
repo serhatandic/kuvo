@@ -15,6 +15,7 @@ pub mod job;
 pub mod kit;
 pub mod list;
 mod make;
+pub(crate) use make::new_id;
 mod memory;
 mod model_follow;
 mod model_names;

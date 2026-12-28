@@ -316,21 +316,15 @@ async fn git_with(
     args: &[&str],
     intent: Intent,
     env: &[(&str, &str)],
-) -> Option<String> {
-    let out = safe::run(folder, args, intent, env, Duration::from_secs(60))
-        .await
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+) -> Result<String, String> {
+    safe::run(folder, args, intent, env, Duration::from_secs(60))
+        .await.and_then(kuvo_os::git::text)
 }
 
 async fn git(folder: &Path, args: &[&str]) -> Option<String> {
-    git_with(folder, args, Intent::Own, &[]).await
+    git_with(folder, args, Intent::Own, &[]).await.ok()
 }
-async fn asked(folder: &Path, args: &[&str]) -> Option<String> {
-    git_with(folder, args, Intent::Asked, &[]).await
-}
+
 const BY_KUVO: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "Kuvo"),
     ("GIT_AUTHOR_EMAIL", "kuvo-code@localhost"),
@@ -340,20 +334,19 @@ const BY_KUVO: &[(&str, &str)] = &[
 
 /// An empty first commit for a new repository, leaving the staged index alone.
 pub async fn first_commit(project: &Path) -> bool {
+    ensure_commit(project).await.is_ok()
+}
+
+async fn ensure_commit(project: &Path) -> Result<(), String> {
+    let run = async |args: &[&str]| git_with(project, args, Intent::Own, &[]).await;
     let verify = ["rev-parse", "--verify", "--quiet", "HEAD"];
-    if git(project, &verify).await.is_some() {
-        return true;
+    if run(&verify).await.is_ok() {
+        return Ok(());
     }
-    if git(project, &["for-each-ref", "--count=1", "--format=x"])
-        .await
-        .as_deref()
-        != Some("")
-    {
-        return false;
+    if !run(&["for-each-ref", "--count=1", "--format=x"]).await?.is_empty() {
+        return Err("This branch has no commits yet. Make a first commit, then start a session in a worktree.".into());
     }
-    let Some(empty) = git(project, &["mktree"]).await else {
-        return false;
-    };
+    let empty = run(&["mktree"]).await?;
     let args = [
         "-c",
         "user.useConfigOnly=true",
@@ -362,25 +355,25 @@ pub async fn first_commit(project: &Path) -> bool {
         "-m",
         "Initial commit",
     ];
-    let commit = match git(project, &args).await {
-        Some(commit) => Some(commit),
-        None => git_with(project, &args, Intent::Own, BY_KUVO).await,
-    };
-    if let Some(commit) = commit {
-        let _ = git(
-            project,
-            &[
-                "update-ref",
-                "-m",
-                "commit (initial): Initial commit",
-                "HEAD",
-                &commit,
-                "",
-            ],
-        )
-        .await;
+    let made = async {
+        let commit = match run(&args).await {
+            Ok(commit) => commit,
+            Err(_) => git_with(project, &args, Intent::Own, BY_KUVO).await?,
+        };
+        run(&[
+            "update-ref",
+            "-m",
+            "commit (initial): Initial commit",
+            "HEAD",
+            &commit,
+            "",
+        ]).await
+    }.await;
+    // A concurrent first commit can win even when our update failed.
+    match run(&verify).await {
+        Ok(_) => Ok(()),
+        Err(why) => Err(made.err().unwrap_or(why)),
     }
-    git(project, &verify).await.is_some()
 }
 
 pub struct Git;
@@ -390,21 +383,16 @@ impl kuvo_engine::WorktreeGit for Git {
         folder: &'a Path,
         args: &'a [&'a str],
         requested: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move {
-            if requested {
-                asked(folder, args).await
-            } else {
-                git(folder, args).await
-            }
-        })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>> {
+        let intent = if requested { Intent::Asked } else { Intent::Own };
+        Box::pin(git_with(folder, args, intent, &[]))
     }
 
     fn first_commit<'a>(
         &'a self,
         project: &'a Path,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-        Box::pin(first_commit(project))
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(ensure_commit(project))
     }
 
     fn as_is<'a>(
@@ -1467,4 +1455,42 @@ mod sweep_tests {
         assert!(records.restorable.is_empty(), "the kept one let go");
         assert_eq!(agents.0.load(Ordering::SeqCst), 2, "the conversations listed once, and once more before anything kept goes");
     }
+}
+
+/// Git for Windows needs long paths both for Kuvo's checkout and inside agent commands.
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn a_session_start_can_check_out_and_edit_long_paths_without_changing_git_settings() {
+    use std::process::Command;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("repo");
+    let name = format!("{}/{}/note.txt", "a".repeat(105), "b".repeat(105));
+    let file = project.join(&name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "before").unwrap();
+    let setup = |args: &[&str]| {
+        let output = Command::new("git").current_dir(&project)
+            .args(["-c", "core.longpaths=true", "-c", "user.name=T", "-c", "user.email=t@localhost"])
+            .args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    setup(&["init", "-q"]);
+    setup(&["config", "core.longpaths", "false"]);
+    setup(&["add", "."]);
+    setup(&["commit", "-qm", "first"]);
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_worktree_git(Arc::new(Git));
+    let tree = engine.create_worktree(&project).await.ok().expect("checked out");
+    let root = Path::new(tree["root"].as_str().unwrap());
+    assert!(root.join(&name).as_os_str().len() > 260);
+    std::fs::write(root.join(&name), "after").unwrap();
+    assert_eq!(git(root, &["diff", "--name-only"]).await.as_deref(), Some(name.as_str()));
+    let out = Command::new("git").env_clear().envs(kuvo_agents::login_path::agent_environment())
+        .current_dir(root).args(["checkout", "--", &name]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(root.join(&name)).unwrap(), "before");
+    let config = Command::new("git").current_dir(&project)
+        .args(["config", "--local", "core.longpaths"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&config.stdout).trim(), "false");
+    assert!(git(&project, &["worktree", "remove", root.to_str().unwrap()]).await.is_some());
 }

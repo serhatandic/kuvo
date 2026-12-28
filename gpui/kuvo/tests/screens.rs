@@ -2129,12 +2129,30 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     for action in ["now", "edit", "remove"] {
         assert!(bounds(cx, &format!("{action}-waiting-{id}")).is_none(), "{action} can't be done any more");
     }
-    // It reads it: the box's queue no longer lists it, and the conversation doesn't have
-    // it yet. It stays, as it was, until its copy comes.
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [] })).unwrap(), cx));
+    // Even a complete queue can leave it out before its page arrives.
+    for complete in [false, true] {
+        view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({
+            "paused": false, "bar": { "idle": {}, "running": {} }, "complete": complete, "items": []
+        })).unwrap(), cx));
+        cx.run_until_parked();
+        assert!(bounds(cx, "reaches-after-step").is_some());
+        view.read_with(cx, |view, _| {
+            let entry = &view.entries()[at_once];
+            assert_eq!(entry.key(), id);
+            assert!(matches!(entry, Entry::Outgoing { words, .. } if words == "Also check the oven"));
+        });
+    }
+    // The first page with the message replaces the waiting copy, even mid-turn.
+    let mut received = read_now(&client, "ses_recipes").unwrap();
+    received.running = true;
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(received), cx));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |view, _| view.entries().iter().position(|entry| entry.key() == id)), Some(at_once), "never gone between the queue and the conversation");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.entries().iter().filter(|entry| entry.key() == id).count(), 1);
+        assert!(matches!(&view.entries()[at_once], Entry::Message(message) if message.id() == id));
+    });
     assert!(bounds(cx, "at-next-step").is_none(), "nothing to take back now");
+    assert!(bounds(cx, "reaches-after-step").is_none());
 
     // Another, still waiting for the next step: its Remove asks its box to take it back.
     cx.simulate_input("And the timer");

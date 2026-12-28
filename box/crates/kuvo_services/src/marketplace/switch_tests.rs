@@ -44,7 +44,7 @@ async fn following(svc: &Arc<MarketplaceService>) -> impl FnMut() -> futures_uti
 }
 
 async fn tool(svc: &Arc<MarketplaceService>, act: &str) -> Came {
-    svc.change_service(json!({ "service": "token-example", "do": act }).as_object().unwrap()).await.unwrap()
+    svc.change_service(json!({ "service": "token-example", "do": act }).as_object().unwrap(), false).await.unwrap()
 }
 
 /// Studio, Desk and Lab with one integration that takes a token, each signed in to it.
@@ -404,4 +404,36 @@ async fn what_was_under_way_as_it_was_turned_off_doesnt_turn_it_on() {
     assert_eq!(call(2).await.unwrap().status(), 200, "with the renewed token: another renewal would wait for good");
     relay.stop().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn requested_switches_and_their_undos_leave_the_sign_in_alone() {
+    let three = Three::signed_in().await;
+    let desk = three.on("Desk");
+    let change = |act: &str| json!({ "service": "token-example", "do": act });
+    let mut steps = Vec::new();
+    for (act, off) in [("turn_off", true), ("turn_on", false)] {
+        assert!(matches!(tool(desk, act).await, Came::Ask(_)));
+        let args = change(act);
+        let Came::Done(step, _) = desk.change_service(args.as_object().unwrap(), true).await.unwrap() else { panic!("no Undo") };
+        assert_eq!(step.undo, "Undo");
+        steps.push(step.payload);
+        assert_eq!(given(three.root.path(), "Desk", "token-example").is_null(), off);
+        assert_eq!(three.kept("Desk").await.as_deref(), Some(SECRET));
+        assert!(matches!(desk.change_service(args.as_object().unwrap(), true).await.unwrap(), Came::Said(_)));
+    }
+    // A label edit doesn't install a different service.
+    let renamed = desk.installations.save(|mut state| {
+        let app = state.apps.iter_mut().find(|a| a.id == "token-example").unwrap();
+        app.title = "Renamed example".into();
+        Ok(state)
+    }).await;
+    assert!(matches!(renamed, SaveOutcome::Saved { .. }));
+    for (payload, off) in steps.iter().rev().zip([true, false]) {
+        desk.undo_service_change(payload).await.unwrap();
+        assert_eq!(given(three.root.path(), "Desk", "token-example").is_null(), off);
+        assert_eq!(three.kept("Desk").await.as_deref(), Some(SECRET));
+    }
+    assert!(matches!(desk.change_service(change("remove").as_object().unwrap(), true).await.unwrap(), Came::Ask(_)));
+    three.stop().await;
 }

@@ -493,7 +493,7 @@ fn text_item(
     kind: &str,
     name: &str,
     text: String,
-    persona: bool,
+    content: impl FnOnce(String) -> Content,
 ) {
     if text.trim().is_empty() {
         return;
@@ -507,17 +507,13 @@ fn text_item(
         name,
         State::Ready,
         "Ready to import.",
-        if persona {
-            Content::Persona(text)
-        } else {
-            Content::Memory(text)
-        },
+        content(text),
     );
 }
 fn docs(files: &mut Files, root: &str, bot: &mut BotPlan, s: &Secrets) {
     for n in ["SOUL.md", "AGENTS.md", "IDENTITY.md"] {
         if let Some(t) = files.text(&join(root, n)) {
-            text_item(bot, s, "persona", n, t, true)
+            text_item(bot, s, "persona", n, t, Content::Persona)
         }
     }
     for n in [
@@ -527,14 +523,14 @@ fn docs(files: &mut Files, root: &str, bot: &mut BotPlan, s: &Secrets) {
         "memories/USER.md",
     ] {
         if let Some(t) = files.text(&join(root, n)) {
-            text_item(bot, s, "memory", n, t, false)
+            text_item(bot, s, "memory", n, t, Content::Memory)
         }
     }
     for d in ["memory", "memories"] {
         for n in files.children(&join(root, d)) {
             if n.ends_with(".md") && !matches!(n.as_str(), "MEMORY.md" | "USER.md") {
                 if let Some(t) = files.text(&join(&join(root, d), &n)) {
-                    text_item(bot, s, "memory", &s.label(&n, "Daily memory"), t, false)
+                    text_item(bot, s, "memory", &s.label(&n, "Daily memory"), t, Content::Memory)
                 }
             }
         }
@@ -1072,7 +1068,7 @@ fn maus(files: &mut Files, zone: &TimeZone) -> Vec<BotPlan> {
                 "role",
             ] {
                 if let Some(t) = a[k].as_str() {
-                    text_item(&mut bot, &s, "persona", k, t.into(), true)
+                    text_item(&mut bot, &s, "persona", k, t.into(), Content::Persona)
                 }
             }
             docs(files, &root, &mut bot, &s);
@@ -1142,12 +1138,12 @@ fn manifest(files: &mut Files, source: Source, zone: &TimeZone) -> ReadResult<Ve
         mcp(&mut bot, &mut s, &a["mcpServers"]);
         for k in ["title", "description", "instructions"] {
             if let Some(t) = a[k].as_str() {
-                text_item(&mut bot, &s, "persona", k, t.into(), true)
+                text_item(&mut bot, &s, "persona", k, t.into(), Content::Persona)
             }
         }
         for m in rows(&a["memories"]) {
             if let Some(t) = m.as_str().or(m["text"].as_str()) {
-                text_item(&mut bot, &s, "memory", "Memory", t.into(), false)
+                text_item(&mut bot, &s, "memory", "Memory", t.into(), |text| Content::Note(source, text))
             }
         }
         docs(files, &root, &mut bot, &s);
@@ -1255,7 +1251,7 @@ fn openbot_folder(files: &mut Files, account: &Path, zone: &TimeZone) -> ReadRes
         channels(&mut bot, &s, &channel_rows);
         for k in ["title", "description", "instructions"] {
             if let Some(t) = a[k].as_str() {
-                text_item(&mut bot, &s, "persona", k, t.into(), true)
+                text_item(&mut bot, &s, "persona", k, t.into(), Content::Persona)
             }
         }
         if let Ok(mut q) =
@@ -1264,7 +1260,7 @@ fn openbot_folder(files: &mut Files, account: &Path, zone: &TimeZone) -> ReadRes
             if let Ok(rr) = q.query_map([&id], |r| r.get::<_, String>(0)) {
                 for t in rr.flatten() {
                     if !files.charge(t.len()){return Err("The source is too large.".into())}
-                    text_item(&mut bot, &s, "memory", "Memory", t, false)
+                    text_item(&mut bot, &s, "memory", "Memory", t, |text| Content::Note(Source::OpenBot, text))
                 }
             }
         }

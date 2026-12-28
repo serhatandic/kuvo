@@ -307,6 +307,23 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
+## A requested bot on another computer
+
+`kuvo_peers::calls::tests::requested_bot_mail_cost` budgets the four mail envelopes of a
+successful request on the first try. The example uses 5,000 bot rows, 10,000 earlier messages
+and a 226-byte job. Creation also names the project and model and sets one weekday wake-up.
+The first four counts are encoded JSON bytes before compression and link framing. The last
+column includes compression and link headers, with limits of 1,200 and 1,050 bytes respectively.
+
+| Change | Request | Answer | Two acknowledgements | Total JSON | Four packed frames |
+|---|---:|---:|---:|---:|---:|
+| Create Scout | 735 | 336 | 194 | 1,265 | 1,090 |
+| Replace the job | 574 | 264 | 194 | 1,032 | 970 |
+
+The conversation sends the input once, to the owner alone. The owner resolves the plan
+and keeps the previous job. A lost answer can be looked up by id. There is no periodic
+traffic. These figures exclude retries and ordinary bot activity and list updates.
+
 ## A question for the agent that started a session
 
 An ask here costs no relay mail when the starter is here. With a starter elsewhere,
@@ -762,6 +779,22 @@ Separate requests in the same fixture measure the following exposures.
   answers without truncating an older reader's data.
 
 ### Sign-in choices
+
+The existing `models.told` catalog keeps the picker's order within each provider.
+The default account comes first, then any additional models in account ID order.
+Changing the order of replies leaves the catalog and its fingerprint unchanged.
+The newest catalog for a provider decides what's offered, even if every model is
+hidden or retiring. Older senders through beta 106 omitted the marks and sorted the
+list as text. A receiver uses those rows as sent.
+
+In `the_model_list_costs_only_its_names_levels_and_true_marks`, 12 Codex models,
+6 Claude Code models and 20 models from each of three OpenCode providers take
+10,785 bytes of JSON including the fingerprint, up from 10,741. Two `hidden` marks
+and one `retiring` mark add 44 bytes. The packed mail frame with fixed timestamps
+and message number takes 856 bytes, up from 828, before relay addressing.
+At 2,118 models the same marks take the JSON from 279,547 to 279,591 bytes.
+No history travels with it. `the_same_models_never_go_twice_however_often_a_computer_connects`
+checks that neither reconnecting nor changing conversations resends the catalog.
 
 Only a picker requesting `signIns=1` gets `toSignIn`. Two copies of a full 2,000-model catalog
 produce one 238,194-byte JSON array (the newest names only), measured after encoding the route

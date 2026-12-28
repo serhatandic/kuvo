@@ -370,7 +370,7 @@ impl Work {
         }
     }
 
-    pub(super) async fn move_session_tool(&self, caller: Option<&Caller>, origin: Option<&str>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn move_session_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>) -> Said {
         let (Some((proposals, _)), Some(caller)) = (&self.proposing, caller) else {
             return refused("Only a conversation on this computer can ask to move one.");
         };
@@ -425,14 +425,8 @@ impl Work {
             return refused("Kuvo couldn’t confirm which sessions this bot can take. Check its sessions and try again.");
         }
         let summary = if take { companions_words(companions) } else { String::new() };
-        let request = text(args, "user_request").filter(|_| origin == Some(caller.session.as_str()));
-        let requested = match kuvo_services::direct::request(
-            self.list.engine(), &self.home, self.settings.is_mac(), &caller.session,
-            &caller.data, "move_session", request,
-        ).await {
-            Ok(id) => id.filter(|_| !place["project"]["env"].is_object() && !(take && companions["settings"].is_array())),
-            Err(why) => return refused(why),
-        };
+        // The verified request authorizes a move, never a choice of private files.
+        let requested = request.filter(|_| !place["project"]["env"].is_object() && !(take && companions["settings"].is_array()));
         let direct = requested.is_some();
         let mut bytes = [0; 12];
         if let Some(message) = requested {
