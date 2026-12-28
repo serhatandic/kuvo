@@ -700,17 +700,6 @@ impl Calls {
                 }
                 continue;
             }
-            if call.call.unbound_answer() {
-                if !self.tries.contains_key(id.as_str()) || !online || state != PeerState::Online {
-                    self.remove(&id)?;
-                    continue;
-                }
-                // Never replay it on reconnect. A reply to the first send can
-                // still arrive and satisfy its waiter.
-                if call.sent_to.is_some() {
-                    continue;
-                }
-            }
             let moved = matches!(home(&call.from), Home::Peer(_));
             let reason = if now.saturating_sub(call.at) > call.call.lifetime() {
                 Some(FailureReason::Expired {
@@ -731,6 +720,19 @@ impl Calls {
                     work.push(Outgoing::Failed(Failure::new(id, key, call, reason)));
                 }
                 continue;
+            }
+            // The live-only rule governs sending. An expired or moved call
+            // still owes its caller the failure above, even after a restart.
+            if call.call.unbound_answer() {
+                if !self.tries.contains_key(id.as_str()) || !online || state != PeerState::Online {
+                    self.remove(&id)?;
+                    continue;
+                }
+                // Never replay it on reconnect. A reply to the first send can
+                // still arrive and satisfy its waiter.
+                if call.sent_to.is_some() {
+                    continue;
+                }
             }
             earlier(&mut next, call.at.saturating_add(call.call.lifetime()).saturating_add(1));
             if matches!(state, PeerState::Unknown | PeerState::Held)
