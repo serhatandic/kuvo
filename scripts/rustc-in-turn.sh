@@ -10,7 +10,7 @@ set -eu
 # The compiler's strip (rust-objcopy) finds the toolchain's LLVM only with its lib folder named, and
 # macOS drops DYLD_ variables on the way through sh and lockf. Without it the programs keep their
 # symbols, and Cargo only warns.
-KUVO_RUSTC_LIB=$(dirname "$1")/../lib
+[ -n "${KUVO_RUSTC_LIB:-}" ] || KUVO_RUSTC_LIB=$("$1" --print sysroot)/lib
 export KUVO_RUSTC_LIB
 case " $* " in
     *" --crate-name kuvo_protocol "* | *" --crate-name kuvo_engine "* | *" --crate-name kuvo_agents "* | \
