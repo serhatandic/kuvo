@@ -1,4 +1,4 @@
-"""Drive a round in disposable Git checkouts. Only the compilers are stand-ins."""
+"""Drive the real round scripts in disposable Git checkouts with stand-in tools."""
 import os
 from pathlib import Path
 import select
@@ -37,6 +37,13 @@ class Round(unittest.TestCase):
         """)
         program(self.root / "scripts/cargo-box.sh", """
             if [ "$1" = test ]; then
+                case "$3" in
+                    empty) echo "test result: ok. 0 passed; 0 failed"; exit 0;;
+                    crash)
+                        echo 'error: test failed, to rerun pass `-p crash --test peers`'
+                        echo '  process stopped by SIGABRT'
+                        exit 101;;
+                esac
                 if [ -p "$HOME/started" ]; then
                     echo "$*" >>"$HOME/commands"
                     echo "$3" >"$HOME/started"
@@ -60,7 +67,20 @@ class Round(unittest.TestCase):
                 if [ -f "$HOME/interrupt" ]; then exit 17; fi
             done
         """)
-        program(self.root / "scripts/cargo-locked.sh", "echo 'test result: ok. 2 passed; 0 failed'")
+        program(self.root / "scripts/cargo-locked.sh", """
+            echo 'test result: ok. 2 passed; 0 failed'
+            if [ -f "$HOME/app-crash" ]; then
+                echo "process didn't exit successfully: /tmp/debug/deps/window_test-123abc (signal: 9)"
+                exit 101
+            fi
+        """)
+        program(self.root / "scripts/heavy.sh", """
+            if [ -f "$HOME/helper-red" ]; then
+                echo '✘ Test run with 1 test failed after 0.1 seconds.'
+                exit 1
+            fi
+            echo '✔ Test run with 2 tests in 1 suite passed after 0.1 seconds.'
+        """)
         (self.root / "gpui").mkdir()
         (self.root / "gpui/Cargo.toml").touch()
         self.runner = self.home / "run.sh"
@@ -70,7 +90,20 @@ class Round(unittest.TestCase):
             done
             echo "$H|$CR|$CO" >> "$HOME/ran"
             mac_fixtures() { return 0; }
-            conf() { for name in $CO; do echo "CONF $name exit=0" >> "$S"; done; }
+            conf() {
+                for name in $CO; do
+                    case "$name" in
+                        lost) exit 0;;
+                        red) result="exit=1 pass 2 fail 1 cancelled 0 skipped 0 FAILED";;
+                        none) result="exit=0 pass 0 fail 0 cancelled 0 skipped 1 NO_TESTS";;
+                        short) result="exit=0";;
+                        *) result="exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS";;
+                    esac
+                    echo "CONF $name $result" >> "$S"
+                    if [ "$name" = twice ]; then echo "CONF $name $result" >> "$S"; fi
+                done
+                return "${STREAM_EXIT:-0}"
+            }
             set +eu
             . scripts/round-tests.sh
         """)
@@ -78,7 +111,7 @@ class Round(unittest.TestCase):
         (self.root / "box/Cargo.toml").touch()
         folder = self.root / "protocol/conformance"
         folder.mkdir(parents=True)
-        for case in ("x", "y", "settings-everywhere", "app-routes"):
+        for case in ("x", "y", "settings-everywhere", "app-routes", "lost", "red", "none", "short", "twice"):
             (folder / f"{case}.test.mjs").touch()
         self.git("init", "-q")
         self.git("add", ".")
@@ -105,7 +138,7 @@ class Round(unittest.TestCase):
         self.build("routes", KUVO_HEAVY_PRIORITY="high")
         check = f"merged={self.head[:12]}\nbuilt=0\ncheck=0\ndone=1\n"
         (self.logs / "merge1.log").write_text(check)
-        with self.run_round("1", "kuvo_engine other", "x", "2", "other", "y x", APP="1") as job:
+        with self.run_round("1", "kuvo_engine other", "x", "2", "other", "y x", APP="1", HELPER_TESTS="1") as job:
             self.assertEqual(job.stdout.readline().strip(), f"head={self.head}")
             self.commit()
             (self.logs / "merge2.log").write_text(check)
@@ -118,6 +151,7 @@ class Round(unittest.TestCase):
         lines = (self.logs / "after-1/summary.log").read_text().splitlines()
         self.assertEqual(lines[-1], "DONE")
         self.assertIn("APP exit=0 passed=2 failed=0", lines)
+        self.assertIn("HELPER exit=0 Test run with 2 tests in 1 suite passed after 0.1 seconds.", lines)
         self.assertCountEqual([line.split()[1] for line in lines if line.startswith("CONF ")],
                               ["x", "y", "settings-everywhere", "app-routes"])
         self.assertCountEqual([line.split()[1] for line in lines if line.startswith("RUST ")],
@@ -142,17 +176,80 @@ class Round(unittest.TestCase):
             finally:
                 release.write(b"go\n")
                 out = job.communicate(timeout=20)[0]
-            self.assertEqual(job.returncode, 0, out)
+            self.assertNotEqual(job.returncode, 0, out)
         self.assertCountEqual(active, ["kuvo-box", "broken", "last", "kuvo_store"])
         self.assertIn("test -p kuvo-box --features agent-runtime-fixture --tests --no-fail-fast",
                       (self.home / "commands").read_text().splitlines())
         lines = (self.logs / "after-7/summary.log").read_text().splitlines()
         self.assertIn("RUST broken exit=101 passed=0 failed=1", lines)
         self.assertIn("RUSTFAIL broken test a_real_failure ... FAILED", lines)
+        self.assertIn("CONF x exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS", lines)
         self.assertCountEqual([line.split()[1] for line in lines if line.startswith("RUST ")], active)
         self.assertLess(lines.index("RUST last exit=0 passed=1 failed=0"),
                         lines.index("RUST kuvo-box exit=0 passed=1 failed=0"))
         self.assertEqual(lines[-1], "DONE")
+
+    def failed_round(self, crates, scenarios, **env):
+        (self.logs / "merge8.log").write_text(f"merged={self.head}\nbuilt=0\ncheck=0\ndone=1\n")
+        with self.run_round("8", crates, scenarios, **env) as job:
+            out = job.communicate(timeout=15)[0]
+            self.assertNotEqual(job.returncode, 0, out)
+        lines = (self.logs / "after-8/summary.log").read_text().splitlines()
+        self.assertRegex(lines[-2], r"^ROUND exit=[1-9]")
+        self.assertEqual(lines[-1], "DONE")
+        return lines
+
+    def test_crash_names_the_binary_even_without_failed_assertions(self):
+        lines = self.failed_round("crash", "x")
+        self.assertIn("RUST crash exit=101 passed=0 failed=0", lines)
+        self.assertIn("RUSTFAIL crash ABORT peers SIGABRT", lines)
+        self.assertIn("RUST kuvo_store exit=0 passed=1 failed=0", lines)
+
+    def test_zero_exit_without_tests_is_red(self):
+        lines = self.failed_round("empty", "")
+        self.assertIn("RUST empty exit=0 passed=0 failed=0 NO_TESTS", lines)
+        self.assertIn("CONF none exit=0 pass 0 fail 0 cancelled 0 skipped 1 NO_TESTS",
+                      self.failed_round("", "none"))
+
+    def test_missing_workers_cannot_borrow_an_earlier_result(self):
+        folder = self.logs / "after-8"
+        folder.mkdir()
+        (folder / "summary.log").write_text("RUST absent exit=0 passed=1 failed=0\n"
+                                            "CONF lost exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS\nDONE\n")
+        # Drop one crate and let one of the two scenario streams disappear silently.
+        skip = self.home / "xargs"
+        skip.write_text(f'#!/bin/sh\ngrep -v "^absent$" | {shutil.which("xargs")} "$@"\n')
+        skip.chmod(0o700)
+        lines = self.failed_round("absent", "lost x y")
+        self.assertIn("MISSING RUST absent", lines)
+        self.assertIn("MISSING CONF lost", lines)
+        self.assertIn("MISSING CONF y", lines)
+        self.assertIn("CONF x exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS", lines)
+
+    def test_red_scenario_and_failed_stream_are_each_fatal(self):
+        lines = self.failed_round("", "red x y")
+        self.assertIn("CONF y exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS", lines)
+        self.failed_round("", "x", STREAM_EXIT="9")
+
+    def test_a_result_must_be_complete_and_appear_once(self):
+        self.assertIn("CONF short exit=0", self.failed_round("", "short"))
+        self.assertIn("DUPLICATE CONF twice", self.failed_round("", "twice"))
+
+    def test_missing_files_do_not_prevent_the_other_checks(self):
+        lines = self.failed_round("", "gone x also-gone")
+        for name in ("gone", "also-gone"):
+            self.assertIn(f"MISSING CONF {name}", lines)
+        self.assertIn("CONF x exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS", lines)
+
+    def test_app_crash_and_helper_failure_still_run_the_scenarios(self):
+        (self.home / "app-crash").touch()
+        lines = self.failed_round("", "x", APP="1")
+        self.assertIn("APPFAIL ABORT window_test", lines)
+        self.assertIn("CONF app-routes exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS", lines)
+        (self.home / "helper-red").touch()
+        lines = self.failed_round("", "y", HELPER_TESTS="1")
+        self.assertTrue(any(line.startswith("HELPER exit=1 ") for line in lines))
+        self.assertIn("CONF y exit=0 pass 1 fail 0 cancelled 0 skipped 0 PASS", lines)
 
     def test_round_rejects_new_unexplained_waits_before_building(self):
         scenario = self.root / "protocol/conformance/x.test.mjs"
