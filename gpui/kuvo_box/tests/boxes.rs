@@ -11,7 +11,7 @@ use kuvo_box::boxes::{Boxes, Options, Pairing, Reach, Timing};
 use kuvo_box::link::stand_in::{Host, RELAY_URL, Relay};
 use kuvo_box::link::{Keeper, Kept, MemoryKeeper, keys};
 use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
-use kuvo_box::{Error, gate};
+use kuvo_box::{BoxClient, Error, gate};
 use serde_json::{Value, json};
 
 /// What a stand-in box does when it's asked to pair a device: its status and answer.
@@ -237,8 +237,9 @@ fn rented(setup: &Setup) -> (Boxes, String, impl Fn(bool)) {
     boxes.settle();
     let (macbook, on) = (setup.macbook.clone(), boxes.clone());
     let asleep = move |asleep: bool| {
+        let mut list = list.clone();
         list["computers"][2]["reach"] = json!(if asleep { "away" } else { "connected" });
-        *macbook.computers.lock().unwrap() = list.clone();
+        *macbook.computers.lock().unwrap() = list;
         on.read_list().unwrap();
     };
     (boxes, key, asleep)
@@ -265,6 +266,10 @@ impl Setup {
 
 const SOON: Duration = Duration::from_secs(20);
 
+fn work(client: &BoxClient) -> kuvo_box::Result<Value> {
+    client.value(&Request::post("work", json!({})))
+}
+
 #[test]
 fn looking_at_a_sleeping_rented_computer_never_wakes_it() {
     let setup = Setup::new();
@@ -273,7 +278,7 @@ fn looking_at_a_sleeping_rented_computer_never_wakes_it() {
     let owner = boxes.nearest().unwrap().peer_for_owner(&key, "devbox");
     assert!(Arc::ptr_eq(&peer.transport(), &owner.transport()), "owner view shares the stable transport");
     assert!(!owner.asleep());
-    peer.post::<Value>("work", json!({})).unwrap();
+    work(&peer).unwrap();
     assert!(setup.wakes(&key).is_empty(), "one that's awake is just asked");
 
     asleep(true);
@@ -294,7 +299,7 @@ fn everything_asked_of_a_sleeping_computer_waits_on_one_wake_and_goes_once() {
     let (asked, answer) = setup.hold_wake();
     let ask = || {
         let owner = owner.clone();
-        std::thread::spawn(move || owner.post::<Value>("work", json!({})))
+        std::thread::spawn(move || work(&owner))
     };
     let first = ask();
     asked.recv_timeout(SOON).expect("its wake is asked");
@@ -320,7 +325,7 @@ fn a_wake_that_failed_sends_nothing_and_only_asking_again_wakes_again() {
     asleep(true);
     let (_asked, answer) = setup.hold_wake();
     answer.send((503, json!({"reason":"wakeFailed","message":"Couldn’t wake devbox."}))).unwrap();
-    let error = owner.post::<Value>("work", json!({})).unwrap_err();
+    let error = work(&owner).unwrap_err();
     assert!(kuvo_box::boxes::wake_failed(&error));
     assert_eq!(error.to_string(), "Couldn’t wake devbox.");
     assert_eq!(setup.worked(), 0);
@@ -329,7 +334,7 @@ fn a_wake_that_failed_sends_nothing_and_only_asking_again_wakes_again() {
     let _ = owner.get::<Value>("whoami");
     assert_eq!(setup.wakes(&key).len(), 1, "never again by itself");
 
-    owner.post::<Value>("work", json!({})).unwrap();
+    work(&owner).unwrap();
     assert_eq!((setup.wakes(&key).len(), setup.worked()), (2, 1));
 }
 

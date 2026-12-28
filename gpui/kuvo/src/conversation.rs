@@ -373,7 +373,7 @@ pub struct ConversationView {
     /// This computer's box, which it's read through (another computer's included).
     nearest: BoxClient,
     /// The user opened it, and it hasn't been read since ([`Self::opened_by_user`]).
-    wanted: bool,
+    asked_for: bool,
     live: bool,
     hide: Option<Task<()>>,
     paused: bool,
@@ -592,7 +592,7 @@ impl ConversationView {
             copied: None,
             client: client.clone(),
             nearest: nearest.clone(),
-            wanted: false,
+            asked_for: false,
             live,
             hide: None,
             paused: false,
@@ -2306,17 +2306,17 @@ impl ConversationView {
     /// computer sleeps, that's woken for it, once. One that opens by itself, as the window does
     /// again where it was, wakes nothing.
     pub(crate) fn opened_by_user(&mut self, cx: &mut Context<Self>) {
-        self.wanted = true;
+        self.asked_for = true;
         self.wake_to_read(cx);
     }
 
     fn wake_to_read(&mut self, cx: &mut Context<Self>) {
         let Some(away) = &self.away else {
             // (Read now, or not said yet: only what was read has nothing left to wake for.)
-            self.wanted &= !self.read;
+            self.asked_for &= !self.read;
             return;
         };
-        if !std::mem::take(&mut self.wanted) || !(away.standby && away.missing) {
+        if !std::mem::take(&mut self.asked_for) || !(away.standby && away.missing) {
             return;
         }
         let there = self.nearest.peer_for_owner(&away.computer.id, &away.computer.name);
@@ -2335,7 +2335,7 @@ impl ConversationView {
                     view.problem = None;
                     view.cached = true;
                     view.away = None;
-                    view.wanted = true;
+                    view.asked_for = true;
                     view.show_away_line(cx);
                     view.follow_messages(cx);
                     cx.notify();

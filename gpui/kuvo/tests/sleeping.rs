@@ -4,6 +4,7 @@
 use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+use kuvo::stand_in::insights::Sample;
 use kuvo::stand_in::moves::Scenario;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -502,7 +503,7 @@ fn opening_the_app_its_pages_and_its_menus_wakes_nothing(cx: &mut TestAppContext
     let (here, owner) = sleeping();
     let before = owner.seen().len();
     let (workspace, cx) = open(cx, here.clone());
-    for area in [Area::Bots, Area::Queue, Area::Settings, Area::Sessions] {
+    for area in [Area::Bots, Area::Queue, Area::Insights, Area::Settings, Area::Sessions] {
         workspace.update_in(cx, |workspace, window, cx| workspace.show_area(area, window, cx));
         cx.run_until_parked();
     }
@@ -570,4 +571,26 @@ fn a_box_that_cant_keep_whats_read_leaves_a_sleeping_computer_alone(cx: &mut Tes
     assert!(unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
     assert_eq!(here.seen_at("POST", "kuvo/sessions/read").len(), 1, "only this computer's own");
     assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));
+}
+
+// MARK: Insights
+
+/// How old its figures are comes from its box here, and asking them to be counted again leaves it
+/// asleep.
+#[gpui::test]
+fn insights_shows_a_sleeping_computers_usage_without_waking_it(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    here.set_insights(Sample::ComputerAsleep { heard: true });
+    let (workspace, cx) = open(cx, here.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Insights, window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "insights-total-cost") && shown(cx, "insights-computers-0"));
+    // It handed over all it used before it slept: there's nothing to say about it.
+    here.set_insights(Sample::Full);
+    click(cx, "insights-refresh");
+    cx.executor().advance_clock(Duration::from_secs(21));
+    cx.run_until_parked();
+    assert!(shown(cx, "insights-total-cost") && !shown(cx, "insights-computers"));
+    assert_eq!(here.wakes_asked(DEVBOX), 0);
+    assert!(owner.seen_at("GET", "kuvo/agents/api/kuvo/insights/summary").is_empty());
 }

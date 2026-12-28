@@ -180,8 +180,8 @@ impl Workspace {
         self.removals_asked += 1;
         let asked = self.removals_asked;
         cx.spawn(async move |this, cx| {
-            let ask = removing.clone();
-            let result = cx.background_executor().spawn(async move { client.project_removal(&ask.folder, ask.on(), said) }).await;
+            let (folder, on) = (removing.folder.clone(), removing.on.clone());
+            let result = cx.background_executor().spawn(async move { client.project_removal(&folder, on.as_deref().map_or(ProjectOn::Here, ProjectOn::Computer), said) }).await;
             this.update(cx, |this, cx| {
                 let open = this.removing_project.as_ref().map(|open| open.key.as_str());
                 let still = if again { open == Some(removing.key.as_str()) } else { open.is_none() };

@@ -1272,9 +1272,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     // A rented computer that sleeps: what was confirmed wakes it, it didn’t wake, and it’s up and says
     // something else than what was confirmed (`asleep_asks`, `asleep_confirms`).
+    Screen { slug: "asleep-move-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-sessions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-sessions-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2100,6 +2104,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-loading", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-updating", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-asleep", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-asleep-late", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-asleep-never", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -3838,6 +3845,9 @@ fn asleep_confirms(workspace: &mut Workspace, slug: &str, window: &mut Window, c
     match slug.split('-').nth(1) {
         Some("move") => {
             let view = workspace.moves().clone();
+            if slug.starts_with("asleep-move-sessions") {
+                view.update(cx, |view, cx| view.tick_sessions(false, cx));
+            }
             window.defer(cx, move |window, cx| view.update(cx, |view, cx| view.submit(window, cx)));
         }
         Some("remove") => {
@@ -8478,7 +8488,12 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("asleep-") => {
                 stand_in.share_setup_lists();
                 if screen.slug.starts_with("asleep-move-") {
-                    mira_on_devbox(&stand_in).set_move_scenario(MoveScenario::Ready);
+                    let owner = mira_on_devbox(&stand_in);
+                    owner.set_move_scenario(MoveScenario::Ready);
+                    if screen.slug.starts_with("asleep-move-sessions") {
+                        owner.set_move_sessions(mira_sessions(if screen.slug.ends_with("-again") { "bot-move-sessions-staying" } else { "bot-move-sessions-on" }));
+                        owner.keep_move_sessions(mira_sessions("bot-move-sessions-on"));
+                    }
                 }
                 devbox_away(&stand_in, true);
                 stand_in.hold_wakes();
@@ -8760,6 +8775,10 @@ fn main() -> anyhow::Result<()> {
             // (Another computer's latest on its way, and those that are offline.)
             "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
             "insights-computer-away" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(1)),
+            // (A rented one that sleeps: all it used is here, or is from when it was last heard.)
+            "insights-asleep" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Full),
+            "insights-asleep-late" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputerAsleep { heard: true }),
+            "insights-asleep-never" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputerAsleep { heard: false }),
             "insights-computers-away" | "insights-computers-away-narrow" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(2)),
             "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back" => {
                 stand_in.share_setup_lists();
@@ -9768,13 +9787,15 @@ fn main() -> anyhow::Result<()> {
                     window.refresh();
                 })?;
                 cx.run_until_parked();
-                if screen.slug.ends_with("-again") {
+                if screen.slug.ends_with("-again") && screen.slug != "asleep-move-sessions-again" {
                     devbox_knows_more(&stand_in);
                 }
-                cx.update_window(any, |root, window, cx| {
-                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_confirms(workspace, screen.slug, window, cx));
-                    window.refresh();
-                })?;
+                if !screen.slug.ends_with("-idle") {
+                    cx.update_window(any, |root, window, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_confirms(workspace, screen.slug, window, cx));
+                        window.refresh();
+                    })?;
+                }
                 cx.run_until_parked();
                 match screen.slug.rsplit('-').next() {
                     Some("failed") => stand_in.fail_wake("key_devbox", "Couldn’t wake devbox."),
