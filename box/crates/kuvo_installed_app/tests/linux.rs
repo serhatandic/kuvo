@@ -3,6 +3,9 @@
 
 #![cfg(unix)]
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
@@ -290,7 +293,7 @@ fn an_app_that_is_open_as_its_removed_is_still_known() {
     let program = app.version_folder("0.8.0").join("kuvo");
     fs::remove_file(&program).unwrap();
     // (A whole program, which waits for its input: this test's own.)
-    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    test_program::copy(std::env::current_exe().unwrap(), &program).unwrap();
     let mut open = Run::new(&program).args(["--ignored", "--exact", "waits"]).spawn().unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(10);
     while !app.is_open() && std::time::Instant::now() < until {

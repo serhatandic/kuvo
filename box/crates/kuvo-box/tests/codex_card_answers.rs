@@ -3,6 +3,9 @@
 //! This uses the Unix holder fixture (short socket paths and separate release executables).
 #![cfg(unix)]
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use kuvo_agents::{
     accounts::AgentKind,
     codex::CodexFactory,
@@ -86,7 +89,7 @@ fn legacy_scenario(ambiguous: bool) {
     let original = env::current_exe().unwrap();
     let trial = root.path().join("replacement");
     fs::hard_link(&original, &trial)
-        .or_else(|_| fs::copy(&original, &trial).map(drop))
+        .or_else(|_| test_program::copy(&original, &trial))
         .unwrap();
     let mut first = launch(&original, root.path(), "first");
     assert_eq!(report(&mut first), "legacy answered");
@@ -139,7 +142,7 @@ fn scenario(case: Case) {
     fs::create_dir(&trial_dir).unwrap();
     let trial = trial_dir.join(original.file_name().unwrap());
     fs::hard_link(&original, &trial)
-        .or_else(|_| fs::copy(&original, &trial).map(drop))
+        .or_else(|_| test_program::copy(&original, &trial))
         .unwrap();
     let mut first = launch(
         &original,

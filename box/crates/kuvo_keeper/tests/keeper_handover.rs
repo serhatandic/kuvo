@@ -3,6 +3,9 @@
 //! a feed of the test's own (or one nobody answers); nothing outside the test's own folder.
 #![cfg(unix)]
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     fs,
     io::{Read as _, Write as _},
@@ -149,7 +152,7 @@ impl Drop for Scratch {
 
 fn executable(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
+    test_program::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
