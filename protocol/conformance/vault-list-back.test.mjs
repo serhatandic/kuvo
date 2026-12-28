@@ -92,6 +92,7 @@ for (const away of [false, true]) test(away
   }
   await until(() => !values(main).includes(gone.id) && !values(desk).includes(gone.id), "the removed one's password stayed", 60_000);
   if (!away) {
+    // Include late repair traffic after both copies look right.
     await new Promise(done => setTimeout(done, 8_000));
     const settled = carried();
     const sent = { messages: settled.messages - start.messages, bytes: settled.bytes - start.bytes };
