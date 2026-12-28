@@ -15,7 +15,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## Buttons, fields and choices
 
 - `caption` provides the title bar’s app menu button and the Windows and Linux window controls.
-- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was; `Button::hanging` for a quiet Back under words, its chevron in line with their edge. `Button::in_place` with `loading` turns where its words were and keeps its width, for a button beside a field or at a row's end.
+- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::soft` for a round one that stands by itself over a list (Search and + on top of the sidebar); `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was; `Button::hanging` for a quiet Back under words, its chevron in line with their edge. `Button::in_place` with `loading` turns where its words were and keeps its width, for a button beside a field or at a row's end.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.
 - `Stepper`: a small whole number picked with − and + between a least and a most (how many computers to buy). `.large()` beside a large button.

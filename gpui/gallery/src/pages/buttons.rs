@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, ShownState, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, IconSize, ShownState, StyledType, TypeSize,
     theme::{radius, space},
 };
 
@@ -153,6 +153,13 @@ fn icon_only(cx: &App) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(space::S2)
+                .children([None, Some(ShownState::Hovered), Some(ShownState::Pressed), Some(ShownState::Focused)].into_iter().enumerate().map(|(at, shown)| {
+                    let button = Button::icon_only(("io-soft", at), IconName::Search, "Search").soft().pill().icon_size(IconSize::Medium);
+                    match shown { Some(state) => button.shown(state), None => button.dot(c.warning) }
+                }))
+                .child(Button::icon_only("io-soft-new", IconName::Plus, "New").soft().pill().icon_size(IconSize::Round))
+                .child(Button::icon_only("io-soft-open", IconName::Plus, "New").soft().pill().icon_size(IconSize::Round).selected(true))
+                .child(Button::icon_only("io-soft-off", IconName::Plus, "New").soft().pill().icon_size(IconSize::Round).disabled(true))
                 .child(Button::icon_only("io-plus", IconName::Plus, "Attach").style(ButtonStyle::Secondary).pill())
                 .child(Button::icon_only("io-mic", IconName::Mic, "Dictate").style(ButtonStyle::Secondary).pill())
                 .child(Button::icon_only("io-send", IconName::ArrowUp, "Send").accent().pill())

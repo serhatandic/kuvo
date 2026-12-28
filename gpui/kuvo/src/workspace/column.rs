@@ -122,8 +122,7 @@ impl Workspace {
     pub(crate) fn column_buttons(&self, plain: bool, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let waits = self.sidebar_shown() && self.waiting_out_of_sight();
         let search = Button::icon_only("open-search", IconName::Search, "Search")
-            .map(|button| if plain { button.ghost() } else { button.outlined().pill() })
-            .size(ButtonSize::Row)
+            .map(|button| if plain { button.ghost().size(ButtonSize::Row) } else { button.soft().pill().icon_size(IconSize::Medium) })
             .tooltip(if waits { "Search · A session is waiting on you" } else { "Search" })
             .when(waits, |button| button.accessible_name("Search, a session is waiting on you").dot(cx.theme().colors.warning))
             .on_click(cx.listener(|this, _, window, cx| {

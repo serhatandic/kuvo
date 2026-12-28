@@ -925,7 +925,7 @@ impl RenderOnce for PopoverMenu {
             }
         };
         let trigger = match self.trigger {
-            Trigger::Button(button) => button.on_click(by_key).into_any_element(),
+            Trigger::Button(button) => button.menu_open(open.is_some()).on_click(by_key).into_any_element(),
             Trigger::Row(row) => row.on_click(by_key).into_any_element(),
             Trigger::Element(element) => element,
         };

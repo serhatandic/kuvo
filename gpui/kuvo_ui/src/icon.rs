@@ -30,6 +30,8 @@ pub enum IconSize {
     XLarge,
     /// 20 px: cards and empty states.
     Card,
+    /// 24 px: a mark that's small in its file, as large as those beside it (the round +'s).
+    Round,
 }
 
 impl IconSize {
@@ -47,6 +49,7 @@ impl IconSize {
             Self::Large => px(18.),
             Self::XLarge => px(22.),
             Self::Card => px(20.),
+            Self::Round => px(24.),
         }
     }
 
@@ -62,7 +65,7 @@ impl IconSize {
         self.stroke_px() * 16. / f32::from(self.pixels())
     }
 
-    const ALL: [IconSize; 7] = [Self::Indicator, Self::XSmall, Self::Nav, Self::Medium, Self::Large, Self::XLarge, Self::Card];
+    const ALL: [IconSize; 8] = [Self::Indicator, Self::XSmall, Self::Nav, Self::Medium, Self::Large, Self::XLarge, Self::Card, Self::Round];
 }
 
 macro_rules! icons {
@@ -97,6 +100,7 @@ macro_rules! icons {
                     IconSize::Large => match self { $(IconName::$variant => concat!("icons/18/", $file, ".svg"),)* },
                     IconSize::XLarge => match self { $(IconName::$variant => concat!("icons/22/", $file, ".svg"),)* },
                     IconSize::Card => match self { $(IconName::$variant => concat!("icons/20/", $file, ".svg"),)* },
+                    IconSize::Round => match self { $(IconName::$variant => concat!("icons/24/", $file, ".svg"),)* },
                 }
             }
 

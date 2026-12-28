@@ -4,7 +4,7 @@
 use gpui::{AnyElement, AppContext as _, InteractiveElement as _, IntoElement as _, ParentElement as _, actions, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_ui::{
-    Button, ButtonSize, IconName,
+    Button, ButtonSize, IconName, IconSize,
     menu::{Menu, MenuEntry, PopoverMenu},
 };
 
@@ -17,7 +17,7 @@ actions!(kuvo, [NewBot, NewGroupChat, BringBotsOver]);
 pub fn button(client: &BoxClient, reached: bool, plain: bool) -> AnyElement {
     let held = client.gate().is_held();
     let (chats, imports) = (client.advertises(kuvo_box::group_chats::FEATURE), client.imports_bots());
-    let button = Button::icon_only("new-menu", IconName::Plus, "New").map(|button| if plain { button.ghost() } else { button.outlined().pill() }).size(ButtonSize::Row).tooltip("New").disabled(held);
+    let button = Button::icon_only("new-menu", IconName::Plus, "New").map(|button| if plain { button.ghost().size(ButtonSize::Row) } else { button.soft().pill().icon_size(IconSize::Round) }).tooltip("New").disabled(held);
     if held {
         return div().debug_selector(|| "new-menu".into()).child(button).into_any_element();
     }

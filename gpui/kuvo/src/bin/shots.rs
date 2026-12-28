@@ -2517,6 +2517,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "column-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-help", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
+    Screen { slug: "column-search-pointer", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::settings) },
     Screen { slug: "column-queue", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::queue) },
     Screen { slug: "column-queue-smallest", width: 720., height: 480., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::queue) },
@@ -2822,6 +2823,7 @@ fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "contrast-menu-highlighted" => &["new-menu", "key:down"],
+        "column-search-pointer" => &["over:open-search"],
         "column-more" => &["column-more"],
         "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
@@ -9753,8 +9755,15 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
-                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(*pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
+                // ("over:": only pointed at.)
+                let (pressed, over) = pressed.strip_prefix("over:").map_or((*pressed, false), |name| (name, true));
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
                 cx.update_window(any, |_, window, cx| {
+                    if over {
+                        mouse(window, cx, PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                        return;
+                    }
                     mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                     mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
                     window.refresh();
