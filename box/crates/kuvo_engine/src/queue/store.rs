@@ -24,11 +24,15 @@ pub(crate) struct ActiveLimit {
 #[derive(Clone)]
 pub(crate) struct QueueStore {
     messages: Arc<Messages>,
+    choosing: Arc<Mutex<BTreeSet<String>>>,
+    pub(crate) awaits_model: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     /// Each change goes through it, any number at once; alone in it is what no queue may change
     /// under (`archive_guard`, `leave`).
     gate: Arc<RwLock<()>>,
     /// Those being deleted (`Leaving`): nothing more goes into their queues.
     leaving: Arc<Mutex<BTreeSet<String>>>,
+    /// Only fresh sign-in readings. A true value also permits an explicit retry.
+    checked: Arc<Mutex<BTreeMap<String, bool>>>,
     pub(super) changes: watch::Sender<u64>,
     /// The list need not read the queue on unrelated message edits.
     limit_changes: watch::Sender<u64>,
@@ -53,7 +57,7 @@ impl Drop for Leaving {
     }
 }
 
-fn locked(all: &Mutex<BTreeSet<String>>) -> MutexGuard<'_, BTreeSet<String>> {
+fn locked<T>(all: &Mutex<T>) -> MutexGuard<'_, T> {
     all.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -90,8 +94,11 @@ impl QueueStore {
     pub(crate) fn open(home: &Path) -> Self {
         Self {
             messages: Messages::of(home),
+            choosing: Arc::default(),
+            awaits_model: Arc::default(),
             gate: Arc::default(),
             leaving: Arc::default(),
+            checked: Arc::default(),
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
             limits_unkept: broadcast::channel(256).0,
@@ -100,10 +107,49 @@ impl QueueStore {
         }
     }
 
+    pub(super) fn begin_choice(&self, session: &str) -> bool {
+        locked(&self.choosing).insert(session.to_owned())
+    }
+
+    pub(crate) fn choosing(&self, session: &str) -> bool {
+        locked(&self.choosing).contains(session)
+    }
+
+    pub(super) fn end_choice(&self, session: &str) {
+        locked(&self.choosing).remove(session);
+        self.notify();
+        self.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    pub(super) fn checked(&self, session: &str, can_retry: Option<bool>) {
+        let mut known = locked(&self.checked);
+        let changed = match can_retry {
+            Some(retry) => known.insert(session.to_owned(), retry) != Some(retry),
+            None => known.remove(session).is_some(),
+        };
+        if changed {
+            self.notify();
+            self.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+    }
+
+    pub(super) fn sign_in_waiting(&self, session: &str) -> bool {
+        locked(&self.checked).contains_key(session)
+    }
+
+    fn read_queue(&self, db: &Connection, session: &str) -> Result<Queue, Error> {
+        let mut queue = load(db, session)?;
+        let checked = locked(&self.checked).get(session).copied();
+        queue.unread_sign_in = queue.held_for_sign_in() && (queue.plan().is_some() || checked.is_none());
+        queue.can_retry_sign_in = checked == Some(true) && queue.sign_in().is_some() && !self.choosing(session);
+        Ok(queue)
+    }
+
     pub(super) async fn index(&self) -> io::Result<Index> {
-        self.messages.read(|db| {
+        let store = self.clone();
+        self.messages.read(move |db| {
             rows::wholes(db, Of::Queue)?.into_iter().map(|(session, _)| {
-                let queue = load(db, &session)?;
+                let queue = store.read_queue(db, &session)?;
                 Ok((session, queue))
             }).collect()
         }).await
@@ -111,18 +157,19 @@ impl QueueStore {
 
     pub(crate) async fn get(&self, session: &str) -> io::Result<Queue> {
         let session = session.to_owned();
-        self.messages.read(move |db| load(db, &session)).await
+        let store = self.clone();
+        self.messages.read(move |db| store.read_queue(db, &session)).await
     }
 
     pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
-        self.put(session, Queue::release).await.map(drop)
+        self.put(session, Queue::resume).await.map(drop)
     }
 
     pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, ActiveLimit>> {
         let now = disk::now();
         Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
             let paused = queue.is_paused();
-            queue.limit_stop.filter(|stop| paused && !stop.due(now)).map(|stop| {
+            queue.hold.limit().filter(|stop| paused && !stop.due(now)).map(|stop| {
                 let resets_at = if stop.cap.is_some() { None } else { stop.resets_at };
                 (id, ActiveLimit { resets_at, stopped_at: stop.stopped_at })
             })
@@ -193,8 +240,10 @@ impl QueueStore {
         // (Those who follow it are told even where who asked is gone.)
         let saved = tokio::spawn(async move {
             let _among = among;
+            let reader = store.clone();
+            let id = session.clone();
             let (before, queue, value) = store.messages.change(move |db| {
-                let before = load(db, &session)?;
+                let before = reader.read_queue(db, &session)?;
                 let mut queue = before.clone();
                 let value = edit(&mut queue, db)?;
                 queue.expire(disk::now());
@@ -206,8 +255,11 @@ impl QueueStore {
             if queue != before {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("queue-saved");
+                if before.held_for_sign_in() && !queue.held_for_sign_in() {
+                    locked(&store.checked).remove(&id);
+                }
                 store.notify();
-                if before.limit_stop != queue.limit_stop || before.limit_stop.is_some() && before.is_paused() != queue.is_paused() {
+                if before.hold != queue.hold || (queue.ordered || queue.held_for_sign_in()) && before.waiting != queue.waiting {
                     store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
                 }
             }
@@ -251,16 +303,21 @@ impl QueueStore {
     ) -> io::Result<bool> {
         let (id, mut prompt) = (session.to_owned(), prompt.clone());
         let words = words.unwrap_or(&prompt.text).to_owned();
+        let choosing = self.choosing(session);
+        let awaits_model = self.awaits_model.clone();
         let (_, kept) = self.change(session, false, move |queue, db| {
             // (Once in its agent's line, that keeps it.)
             if queue.contains(&prompt.id) || rows::in_line(db, &id, &prompt.id)? {
                 return Ok(true);
             }
+            if locked(&awaits_model).contains_key(&id) {
+                queue.hold_first();
+            }
             let arriving = queue.arriving(&prompt.id);
             // At a limit, what's sent waits behind the rest, the person's too, unless sent now: a
             // try would only end at the limit again.
             let limited = queue.holds_sends(disk::now()) && !prompt.send_now;
-            let releasing = queue.limit_stop.as_ref().is_some_and(|stop| stop.releasing);
+            let releasing = queue.hold.limit().is_some_and(|stop| stop.releasing);
             // One switch answers every waiting conversation, including paused bots.
             // Check the hold in this transaction so an answer cannot steer past it.
             if queue.stopped_by_you() && prompt.metadata.as_ref()
@@ -268,6 +325,8 @@ impl QueueStore {
             {
                 prompt.delivery = Delivery::Queue;
             }
+            queue.ordered |= choosing;
+            let force = force || queue.ordered;
             let steers = prompt.delivery == Delivery::Steer && !arriving && !limited;
             // (Behind those still waiting here, though nothing holds them any more: each turn's end
             // lets one go.)
@@ -279,7 +338,7 @@ impl QueueStore {
             if message_origin::persons_mark(prompt.metadata.as_ref()).is_none() {
                 prompt.mark_person(false);
             }
-            if arriving {
+            if arriving || queue.hold.account() || queue.ordered {
                 prompt.send_now = false;
             }
             // (Held for the limit, it waits its turn over the composer, not for a step under way.)
@@ -311,6 +370,11 @@ impl QueueStore {
             queue.held.retain(|held| *held != id);
             queue.order.retain(|ordered| *ordered != id);
             queue.came_held.retain(|held| *held != id);
+            if !sent && queue.waiting.is_empty() && queue.held.is_empty() && queue.order.is_empty()
+                && queue.hold.account() && queue.plan().is_none()
+                && queue.interrupted_at.is_none() {
+                queue.hold.wait = super::Wait::None;
+            }
         }).await
     }
 }

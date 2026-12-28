@@ -387,7 +387,7 @@ impl Bots {
         let engine = self.inner.engine.bot_engine();
         let model = match given_model {
             Some(model) => model,
-            None if primary.is_some() => Value::Null,
+            None if primary.is_some() || given.get("waits") == Some(&Value::Bool(true)) => Value::Null,
             None => match &engine {
                 Some(engine) => match reach::starting_model(engine).await {
                     Some(model) => model,
@@ -457,6 +457,9 @@ impl Bots {
         }
         drop(naming);
         let session = session.expect("made");
+        if model.is_null() {
+            self.inner.engine.wait_for_model(&session, None);
+        }
         // COMPAT(2027-03-11): Without an explicit start, older clients still get the
         // template or entered job as a draft. Goes when all supported clients opt in.
         let start_job = primary.is_none() && typed.is_some()
@@ -486,7 +489,11 @@ impl Bots {
             eprintln!("Kuvo could not take in the wake-ups of {id} yet: {error}");
         }
         self.changed();
-        Ok(json!({ "bot": self.listed_one(&id), "firstMessage": first }))
+        let mut result = json!({ "bot": self.listed_one(&id), "firstMessage": first });
+        if let Some(need) = self.inner.engine.model_needs(&model).await {
+            result["needs"] = need;
+        }
+        Ok(result)
     }
 
     /// What a bot made without a name is called for now, as none of your other bots is, nor one
@@ -558,13 +565,16 @@ impl Bots {
             "allow",
         );
         let rules = vec![own];
-        let body = json!({
+        let mut body = json!({
             "title": name,
             "location": {"directory": directory},
             "model": model,
             "permissions": rules,
             "metadata": {"kuvo": {"bot": id}},
         });
+        if primary.is_none() && model.is_null() {
+            body["metadata"]["kuvo"]["waitsForModel"] = true.into();
+        }
         let approvals = &self.inner.approvals;
         let approval = approvals.for_new_bot().map_err(fail)?;
         let (applied, _) = approvals.effective(approval);

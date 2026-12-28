@@ -356,13 +356,23 @@ impl Accounts {
     }
 
     pub async fn add(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {
+        let mut bytes = [0; 4];
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        self.add_slot(kind, hex::encode(bytes), label).await
+    }
+
+    /// Make a new empty home. Never adopt an existing folder by a peer-supplied ID.
+    pub(crate) async fn add_slot(&self, kind: AgentKind, id: String, label: Option<String>) -> io::Result<Account> {
+        if !valid_id(&id) || id == "default" {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let accounts = self.clone();
         tokio::task::spawn_blocking(move || {
             let _lock = accounts.lock()?;
             let mut records = accounts.read()?;
-            let mut bytes = [0; 4];
-            getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-            let id = hex::encode(bytes);
+            if records.iter().any(|row| row.kind == kind && row.id == id) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
             let account = Account {
                 kind,
                 id,

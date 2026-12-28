@@ -3,6 +3,15 @@ use super::*;
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
 use crate::mac_permissions::{self, Screen};
 
+fn idle(mut catalog: Value, signed_in: Option<bool>) -> Option<computer::NoAgent> {
+    if !catalog["engineDown"].is_null() && signed_in == Some(false) {
+        // The resident checked the providers on disk. The other agents still
+        // have to be known and idle, just as when the catalog was complete.
+        catalog["engineDown"] = Value::Null;
+    }
+    computer::no_agent(&catalog)
+}
+
 pub async fn read(ctx: &Context) -> Value {
     let (info, setup, work, permissions, approval, accounts) = tokio::join!(
         ctx.detail("kuvo/info"),
@@ -40,7 +49,7 @@ pub async fn read(ctx: &Context) -> Value {
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
         browser: *ctx.settings.browser.borrow(),
-        idle: value(&accounts).as_ref().and_then(computer::no_agent),
+        idle: value(&accounts).and_then(|catalog| idle(catalog, ctx.settings.peers.view().local.agent_signed_in)),
         rented,
     });
     // The same rows are used on a read, while it is pending and on a refusal.
@@ -316,6 +325,10 @@ mod tests {
         // (OpenCode's providers are only known while it runs: they matter where it's installed.)
         let down = |agents: Vec<Value>| json!({"agents":agents,"engine":[],"engineDown":{"reason":"notRunning"}});
         assert_eq!(no_agent(&down(out())), None);
+        assert_eq!(super::idle(down(out()), Some(false)), Some(NoAgent::SignedOut));
+        assert_eq!(super::idle(down(out()), Some(true)), None);
+        assert_eq!(super::idle(down(out()), None), None);
+        assert_eq!(super::idle(down(vec![agent("opencode-agent", "unchecked")]), Some(false)), None);
         assert_eq!(no_agent(&down(vec![agent("opencode-agent", "notInstalled"), agent("codex-cli", "signedOut")])), Some(NoAgent::SignedOut));
 
         let said = page(|computer| computer.idle = Some(NoAgent::SignedOut));

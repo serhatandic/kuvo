@@ -281,7 +281,8 @@ impl SessionStore {
 
     async fn begin_with_greeting(&self, new: NewSession, greeting: bool) -> io::Result<Map<String, Value>> {
         use sha1::{Digest, Sha1};
-        let kind = if greeting && new.model.is_null() {
+        let waiting = new.metadata.get("kuvo").is_some_and(|kuvo| kuvo["waitsForModel"] == true);
+        let kind = if (greeting || waiting) && new.model.is_null() {
             None
         } else {
             Some(new.model["providerID"].as_str()

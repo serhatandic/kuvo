@@ -203,6 +203,20 @@ impl WakeEngine {
         Ok(false)
     }
 
+    pub async fn repeat_waiting(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>) -> Result<(), Unreachable> {
+        if self.engine.update_waiting_wake(session, occurrence_id(session, occurrence), note.to_owned(), summary.map(str::to_owned))
+            .await.map_err(|error| Unreachable(error.to_string()))?
+        {
+            return Ok(());
+        }
+        // Sign-in or removal may have taken the old occurrence while this
+        // round waited for the turn. Keep the new one due in that case.
+        if self.takes_next_round(session, occurrence).await? != Some(true) {
+            return Err(Unreachable("Checking the previous wake-up.".into()));
+        }
+        Ok(())
+    }
+
     /// Whether a round of a wake-up that's due goes with its last, `occurrence`, which still waits
     /// for its turn. Not with one nobody can say was heard, or whose turn was turned away: that waits
     /// for the person, maybe for ever. None while its agent is still to be asked about it.

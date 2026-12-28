@@ -11,7 +11,7 @@ impl Engine {
         };
         if !rows
             .iter()
-            .any(|row| row["error"]["type"] == plan_refusal::KIND)
+            .any(|row| matches!(row["error"]["type"].as_str(), Some(plan_refusal::KIND | "signin" | "provider.auth")))
         {
             return;
         }
@@ -19,7 +19,7 @@ impl Engine {
             return;
         };
         let row = &mut rows[last];
-        if row["type"] != "idle" || row["error"]["type"] != plan_refusal::KIND {
+        if row["type"] != "idle" || !matches!(row["error"]["type"].as_str(), Some(plan_refusal::KIND | "signin" | "provider.auth")) {
             return;
         }
         let Ok(model) = serde_json::from_value::<ModelRef>(row["error"]["model"].clone()) else {
@@ -49,6 +49,7 @@ fn describe(
     agents: Option<&AgentCatalog>,
     providers: Option<&Catalog>,
 ) {
+    let signin = matches!(row["error"]["type"].as_str(), Some("signin" | "provider.auth"));
     let refused = &model.provider;
     let mut actions = Vec::new();
     let own = agents.and_then(|list| {
@@ -65,7 +66,7 @@ fn describe(
         });
     if let Some((side, name)) = source {
         let agent = name.split(" · ").next().unwrap_or(name);
-        row["line"] = format!("{agent} can’t use this account’s plan.").into();
+        if !signin { row["line"] = format!("{agent} can’t use this account’s plan.").into(); }
         actions.push(json!({"id":"signInAgain","label":"Sign In Again","account":refused,"name":name,"side":side}));
     }
     let mut offer = |name: &str, target: ModelRef| {
@@ -104,7 +105,7 @@ fn describe(
             }
         }
     }
-    row["metadata"]["kuvo"]["stop"] = json!({"kind":plan_refusal::KIND,"actions":actions});
+    row["metadata"]["kuvo"]["stop"] = json!({"kind":if signin { "signin" } else { plan_refusal::KIND },"actions":actions});
 }
 
 #[cfg(test)]

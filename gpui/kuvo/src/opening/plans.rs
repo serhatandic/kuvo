@@ -72,7 +72,14 @@ impl Turning {
 impl Opening {
     /// What Chief says over the plans, and what the way on is.
     pub fn says(&self, cx: &App) -> Says {
-        let said = self.sign_ins.read(cx).says(cx);
+        let sign_ins = self.sign_ins.read(cx);
+        let mut said = sign_ins.says(cx);
+        // (Its own words while there's nothing else to say.)
+        if let Some(words) = &self.told.words
+            && !said.wants && sign_ins.settled() && sign_ins.on_its_way(cx).is_none() && sign_ins.ready() == self.first_ready
+        {
+            said.words = words.to_string();
+        }
         match self.free.as_ref().filter(|_| !said.wants) {
             Some(FreeModel { state, words: Some(words), .. }) if *state != FreeState::Offered => {
                 let enough = said.enough || matches!(state, FreeState::Coming | FreeState::Given);
@@ -107,7 +114,7 @@ impl Opening {
         }
         let said = self.says(cx);
         let mut all = Vec::new();
-        all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title(TITLE, &lay, cx)));
+        all.extend(puts(still, (0., lay.title_y), lay.w, ease_out(time.ramp(0.2, 0.3)) * stay, title(self.title(), &lay, cx)));
         all.extend(self.his_words(time, stay, cx));
 
         // The example's three become the plans that ran them.

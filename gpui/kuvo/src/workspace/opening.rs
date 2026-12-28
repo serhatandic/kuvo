@@ -8,8 +8,11 @@ use kuvo_ui::{Button, ButtonSize, IconSize, Standing, row::NavRow, small::{spinn
 
 use super::*;
 use crate::first_jobs::{self, FirstJobs};
-use crate::opening::{self, Here, Opening};
-use crate::plan_list::sign_ins::SignIns;
+use crate::launch::{HERE, HERE_IN_WORDS};
+use crate::opening::{self, Here, Opening, Told};
+use crate::plan_list::sign_ins::{self, SignIns};
+use crate::plan_list::PlansAsked;
+use crate::settings::OnComputer;
 
 /// How long Chief's chat is waited for at most, once the way on was pressed.
 const WAITS: Duration = Duration::from_secs(10);
@@ -83,6 +86,10 @@ impl Workspace {
         let (free, here) = (self.free_model(cx), (self.box_state == BoxState::Connected).then(|| Here::Up(self.client.clone())));
         let came = view.read(cx).waits_for_came().then(|| self.what_came(cx)).flatten();
         view.update(cx, |opening, cx| {
+            // (What this computer's Kuvo says of itself isn't for another's plans.)
+            if opening.computer().is_some() {
+                return;
+            }
             if let Some(here) = here {
                 opening.follow(here, cx);
             }
@@ -119,11 +126,69 @@ impl Workspace {
             return;
         }
         let live = self.live;
-        let sign_ins = self.sign_ins.as_ref().map(|(sign_ins, _)| sign_ins.clone()).unwrap_or_else(|| cx.new(|cx| SignIns::new(live, cx)));
+        let sign_ins = sign_ins::of_the_window(&self.client, cx).unwrap_or_else(|| cx.new(|cx| SignIns::new(live, cx)));
         // (One may have been signed in to elsewhere since they were last read.)
         sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx));
         let view = cx.new(|cx| Opening::over_app(sign_ins, live, cx));
         self.take_opening(view, cx);
+    }
+
+    /// The plans of one of your computers over the app (none: the window's own), told by what
+    /// they're opened for: a first one there, or (`adds`) another account.
+    pub fn open_plans_on(&mut self, asked: &PlansAsked, cx: &mut Context<Self>) {
+        let (computer, adds) = (asked.on.as_deref(), asked.adds);
+        if self.opening.is_some() {
+            return;
+        }
+        let there = computer.map(|key| self.computer_there(key));
+        let (client, place, name) = match there {
+            None => (self.client.clone(), HERE_IN_WORDS.to_owned(), HERE.to_owned()),
+            Some(Some((client, name))) => (client, name.clone(), name),
+            // (It left your computers meanwhile: there's nothing to open.)
+            Some(None) => return,
+        };
+        let live = self.live;
+        let sign_ins = sign_ins::on(computer, &place, client, live, cx);
+        let told = Told {
+            title: Some(if adds { format!("Add an account on {name}.") } else { format!("Sign in on {name}.") }.into()),
+            words: Some(if adds { "Pick a plan. One you have can take a second account." } else { "Each computer has its own sign-ins. One is enough to start." }.into()),
+            adds,
+            computer: computer.map(str::to_owned),
+            goes_on: asked.goes_on.clone(),
+        };
+        let view = cx.new(|cx| Opening::over_app(sign_ins, live, cx).told(told, cx));
+        self.take_opening(view, cx);
+    }
+
+    /// The box of your computer `key`, wherever it stands (one asleep wakes for what it's asked),
+    /// and its name.
+    fn computer_there(&self, key: &str) -> Option<(BoxClient, String)> {
+        let Reading::Ready(computers) = &self.computers else { return None };
+        let computer = computers.iter().find(|computer| computer.key == key)?;
+        Some((self.client.peer(key).unwrap_or_else(|| self.client.peer_for_owner(key, &computer.name)), computer.name.clone()))
+    }
+
+    /// What was asked for on one of your computers, from its page or from Accounts.
+    pub(super) fn do_on_computer(&mut self, asked: &OnComputer, window: &mut Window, cx: &mut Context<Self>) {
+        // (Nothing new opens for one it can't start on now, rather than on another computer.)
+        if let OnComputer::NewSession(Some(on)) | OnComputer::NewBot(Some(on)) = asked
+            && !self.runs_on.iter().any(|row| row.computer.id == *on && !row.away)
+        {
+            return;
+        }
+        match asked {
+            OnComputer::Plans(asked) => self.open_plans_on(asked, cx),
+            OnComputer::NewSession(on) => {
+                self.landing.update(cx, |composer, cx| composer.pick_computer(on.clone(), cx));
+                self.new_session(None, window, cx);
+            }
+            OnComputer::NewBot(on) => {
+                self.open_in_bots("new", window, cx);
+                if let Some(bots) = self.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()) {
+                    bots.update(cx, |bots, cx| bots.new_bot(cx).update(cx, |page, cx| page.pick_computer(on.clone(), cx)));
+                }
+            }
+        }
     }
 
     // MARK: The app in its place
@@ -136,7 +201,7 @@ impl Workspace {
             cx.background_executor().timer(WAITS).await;
             this.update_in(cx, |this, window, cx| this.close_opening(true, window, cx)).ok();
         }));
-        self.keep_sign_ins(view.read(cx).sign_ins().clone(), cx);
+        self.keep_sign_ins(&view, cx);
         if view.read(cx).is_over_app() || view.read(cx).knows_app() {
             // (The app is back as it was.)
             crate::yours::change(crate::yours::Change::Welcomed, cx);
@@ -260,7 +325,7 @@ impl Workspace {
         let (view, left) = (over.view.clone(), over.leaves.is_some());
         let opening = view.read(cx);
         let comes_back = !left && !opening.is_over_app() && !opening.knows_app();
-        self.keep_sign_ins(opening.sign_ins().clone(), cx);
+        self.keep_sign_ins(&view, cx);
         self.opening_over(cx);
         if comes_back {
             (self.welcome, self.welcome_answered) = (Welcome::Unknown, false);
@@ -277,7 +342,7 @@ impl Workspace {
         self.onboarding_suppressed = true;
         self.welcome_is_known();
         if let Some(view) = self.opening().cloned() {
-            self.keep_sign_ins(view.read(cx).sign_ins().clone(), cx);
+            self.keep_sign_ins(&view, cx);
             self.opening_over(cx);
         }
         cx.notify();
@@ -286,7 +351,8 @@ impl Workspace {
     // MARK: What's still on its way
 
     /// What was asked for in the opening goes on, and the column says so while it does.
-    fn keep_sign_ins(&mut self, sign_ins: Entity<SignIns>, cx: &mut Context<Self>) {
+    fn keep_sign_ins(&mut self, opening: &Entity<Opening>, cx: &mut Context<Self>) {
+        let (sign_ins, on) = (opening.read(cx).sign_ins().clone(), opening.read(cx).computer().map(str::to_owned));
         let mut before = sign_ins.read(cx).signed_in();
         let watch = cx.observe(&sign_ins, move |this: &mut Self, sign_ins, cx| {
             let now = sign_ins.read(cx).signed_in();
@@ -297,19 +363,29 @@ impl Workspace {
             this.let_go_of_sign_ins(cx);
             cx.notify();
         });
-        self.sign_ins = Some((sign_ins, watch));
+        sign_ins::share(on.clone(), &sign_ins, cx);
+        self.sign_ins.retain(|(of, ..)| *of != on);
+        self.sign_ins.push((on, sign_ins, watch));
     }
 
     /// Nothing of it goes on any more.
     fn let_go_of_sign_ins(&mut self, cx: &mut Context<Self>) {
-        if self.opening.is_none() && self.sign_ins.as_ref().is_some_and(|(sign_ins, _)| sign_ins.read(cx).on_its_way(cx).is_none()) {
-            self.sign_ins = None;
+        if self.opening.is_none() {
+            self.sign_ins.retain(|(_, sign_ins, _)| sign_ins.read(cx).on_its_way(cx).is_some());
         }
+    }
+
+    /// The computer something is on its way on, by its key, and what: one that waits for the person
+    /// first.
+    fn comes(&self, cx: &App) -> Option<(Option<String>, (SharedString, bool))> {
+        let mut comes: Vec<_> = self.sign_ins.iter().filter_map(|(on, sign_ins, _)| Some((on.clone(), sign_ins.read(cx).on_its_way(cx)?))).collect();
+        comes.sort_by_key(|(on, (_, asks))| (!asks, on.is_some()));
+        comes.into_iter().next()
     }
 
     /// What's on its way, in a few words, and whether it waits for the person.
     pub(super) fn on_its_way(&self, cx: &App) -> Option<(SharedString, bool)> {
-        let own = self.sign_ins.as_ref().and_then(|(sign_ins, _)| sign_ins.read(cx).on_its_way(cx));
+        let own = self.comes(cx).map(|(_, comes)| comes);
         own.or_else(|| self.free_model(cx).filter(|free| free.state == FreeState::Coming).map(|_| ("Getting a free model…".into(), false)))
     }
 
@@ -320,7 +396,11 @@ impl Workspace {
         let c = &cx.theme().colors;
         let turns = if narrow { IconSize::Large } else { IconSize::Nav };
         let mark = if asks { status_dot(c.warning).into_any_element() } else { spinner("column-coming-turns", turns, c.text_muted).into_any_element() };
-        let open = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.open_plans(cx));
+        let on = self.comes(cx).and_then(|(on, _)| on);
+        let open = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match &on {
+            Some(on) => this.open_plans_on(&PlansAsked { on: Some(on.clone()), adds: true, goes_on: None }, cx),
+            None => this.open_plans(cx),
+        });
         let line = if narrow {
             Button::mark_only("column-coming", mark, words).size(ButtonSize::Medium).on_click(open).into_any_element()
         } else {

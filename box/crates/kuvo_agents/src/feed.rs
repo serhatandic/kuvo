@@ -15,7 +15,10 @@ pub struct FeedEvent {
 }
 
 #[derive(Clone)]
-pub struct Feed(broadcast::Sender<FeedEvent>, tokio::sync::watch::Sender<()>);
+pub struct Feed(
+    broadcast::Sender<FeedEvent>,
+    tokio::sync::watch::Sender<()>,
+);
 
 impl Default for Feed {
     fn default() -> Self {
@@ -61,7 +64,7 @@ impl Feed {
         self.0.subscribe()
     }
 
-    pub(crate) fn account_changes(&self) -> tokio::sync::watch::Receiver<()> {
+    pub fn account_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.1.subscribe()
     }
 }

@@ -22,7 +22,7 @@ use super::{PlanList, tile_name};
 
 /// What's called every provider that has no place of its own.
 pub(super) const OTHERS: &str = "Another provider";
-const WIDTH: f32 = 372.;
+pub(super) const WIDTH: f32 = 372.;
 /// How many of the other providers are listed before some are typed for.
 const LISTED: usize = 6;
 
@@ -62,9 +62,10 @@ impl Card {
 impl PlanList {
     pub(super) fn open_card(&mut self, card: Card, cx: &mut Context<Self>) {
         // (From here the field in it takes the keyboard.)
-        self.wants_focus = Some(self.sign_ins.read(cx).focus().clone());
-        if let Some(key) = card.key() {
-            self.sign_ins.update(cx, |sign_ins, cx| sign_ins.take_keyboard(key, cx));
+        self.wants_focus = Some(self.focus.clone());
+        if let Some(key) = card.key().map(str::to_owned) {
+            self.begin(&key);
+            self.sign_ins.update(cx, |sign_ins, cx| sign_ins.take_keyboard(&key, cx));
         }
         self.card = Some(card);
         cx.notify();
@@ -100,12 +101,13 @@ impl PlanList {
     /// signed in or given up is put away.
     pub fn follow_cards(&mut self, cx: &mut Context<Self>) {
         let sign_ins = self.sign_ins.read(cx);
-        let asking = sign_ins.asking(cx);
+        let mut asking = sign_ins.asking(cx);
+        asking.retain(|key| self.begun.as_ref().is_none_or(|begun| begun.contains(key)));
         let over = self.card.as_ref().and_then(Card::key).is_some_and(|key| {
             sign_ins.row_of(key, cx).is_none_or(|row| matches!(row.now, Now::In) || (self.asked.contains(key) && matches!(row.now, Now::Out { .. })))
         });
         if over && self.card.take().is_some() {
-            self.wants_focus = Some(sign_ins.focus().clone());
+            self.wants_focus = Some(self.focus.clone());
         }
         let keyed = sign_ins.keyed();
         self.asked.retain(|key| asking.contains(key));
@@ -165,12 +167,14 @@ impl PlanList {
             return;
         }
         let key = key.to_owned();
-        self.wants_focus = Some(self.sign_ins.read(cx).focus().clone());
+        self.wants_focus = Some(self.focus.clone());
+        self.begin(&key);
+        let from = self.focus.clone();
         self.sign_ins.update(cx, |sign_ins, cx| {
             if sign_ins.is_in(&key) {
                 sign_ins.cancel(&was, cx);
             } else {
-                sign_ins.instead(&was, &key, cx);
+                sign_ins.instead(&was, &key, from, cx);
             }
         });
         cx.notify();
@@ -228,13 +232,17 @@ impl PlanList {
     fn pick_other(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         let Some(Card { of: Of::Others { picked, search, .. }, .. }) = &mut self.card else { return };
         let was = std::mem::replace(picked, key.clone());
-        self.wants_focus = Some(if key.is_some() { self.sign_ins.read(cx).focus().clone() } else { search.focus_handle(cx) });
+        self.wants_focus = Some(if key.is_some() { self.focus.clone() } else { search.focus_handle(cx) });
+        if let Some(key) = &key {
+            self.begin(key);
+        }
+        let from = self.focus.clone();
         self.sign_ins.update(cx, |sign_ins, cx| {
             if let Some(was) = was.filter(|was| !sign_ins.is_in(was)) {
                 sign_ins.cancel(&was, cx);
             }
             if let Some(key) = key.filter(|key| !sign_ins.in_use(key)) {
-                sign_ins.act(&key, cx);
+                sign_ins.act_from(&key, from, cx);
             }
         });
         cx.notify();

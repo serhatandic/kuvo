@@ -825,7 +825,11 @@ impl BoxClient {
 
     /// Makes a bot on this box.
     pub fn make_bot(&self, new: &NewBot) -> Result<Made> {
-        let body = new.body(self.has_feature(MAKE_JOB).unwrap_or(false), self.has_feature(MAKE_UNNAMED).unwrap_or(false));
+        let mut body = new.body(self.has_feature(MAKE_JOB).unwrap_or(false), self.has_feature(MAKE_UNNAMED).unwrap_or(false));
+        // (Without its agent signed in there, it's made too: what's sent to it waits.)
+        if self.has_feature(crate::accounts::SIGN_IN_WAITS).unwrap_or(false) {
+            body["waits"] = json!(true);
+        }
         self.value(&Request::post("kuvo/bots", body))
     }
 

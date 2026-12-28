@@ -227,6 +227,14 @@ impl Agent for Codex {
         Box::pin(crate::generate::stoppable(move |stop| generate::answer(shared, prompt, model, stop)))
     }
 
+    fn login_identity(&self) -> BoxFuture<'_, Option<String>> {
+        self.account_identity()
+    }
+
+    fn login_mark(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(self.shared.program.login_mark())
+    }
+
     fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async {
             self.shared.program.identity().await.filter(|identity| {
@@ -855,4 +863,32 @@ fn codex_usage_window_length_takes_precedence_over_its_slot() {
         usage_window_slots([Some(10080), Some(300)]),
         vec![("primary", 1, 300), ("secondary", 0, 10080)]
     );
+}
+
+#[tokio::test]
+async fn refreshing_the_same_account_cannot_retry_a_refused_login() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = Home::new(root.path().join("home")).unwrap();
+    let folder = root.path().join("stand-in");
+    std::fs::create_dir(&folder).unwrap();
+    let account: Account = serde_json::from_value(json!({"kind":"codex","id":"work"})).unwrap();
+    let agent = CodexFactory::new(home, "unused".into(), None)
+        .create(&account, Some(folder.clone())).unwrap();
+    let save = |user: &str, refresh: u64| {
+        let claims = json!({"https://api.openai.com/auth":{
+            "chatgpt_account_id":"team", "chatgpt_user_id":user
+        }});
+        let token = format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let data = json!({"auth_mode":"chatgpt","tokens":{"account_id":"team","access_token":token},"last_refresh":refresh});
+        std::fs::write(folder.join("auth.json"), data.to_string()).unwrap();
+    };
+    save("one", 1);
+    let refused = agent.login_mark().await.unwrap();
+    save("one", 100);
+    assert_eq!(agent.login_mark().await.as_ref(), Some(&refused));
+    save("another", 1000);
+    assert_ne!(agent.login_mark().await.unwrap(), refused);
 }

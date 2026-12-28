@@ -6,7 +6,7 @@ use kuvo_box::areas::Level;
 use kuvo_box::settings_pages::{Action, Can, Kind, Page, Row as Described, State, Tone as Said};
 use serde_json::{Value, json};
 
-use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Pick, Push, Row, SheetOn, Step, Style, TitleAction, Tone, Trouble};
+use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Pick, Push, Row, Step, Style, TitleAction, Tone, Trouble};
 
 /// This app's own sheets a row may offer by name (the Vault's, on its own computer).
 pub const SHEETS: [&str; 2] = ["vault-import", "vault-export"];
@@ -127,6 +127,9 @@ fn layout_of(described: &Described) -> Option<&str> {
 pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
     let mut blocks = Vec::new();
     for group in &page.groups {
+        if drawing.section == "computer" && matches!(group.rows.as_slice(), [described] if described.id == NO_AGENT) {
+            continue;
+        }
         // What the page offers beside its title.
         if let [described] = group.rows.as_slice()
             && layout_of(described) == Some("pageAction")
@@ -575,6 +578,9 @@ fn in_trouble(described: &Described, id: &str) -> bool {
     troubles(described).any(|trouble| trouble["action"] == id)
 }
 
+/// The computer's row where no agent can work there: the app has its plans there instead.
+pub(super) const NO_AGENT: &str = "no-agent";
+
 /// Reads the page again, on the card of what can't be read (`settings_pages::damaged`).
 const READ_AGAIN: &str = "read-again";
 
@@ -601,7 +607,7 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
         _ if action.verified && !drawing.confirms => None,
         (_, Some(_)) => None,
         (Some(address), None) => opens(address, drawing.here).then(|| Act::Open(address.clone())),
-        (None, None) if let Some(account) = &action.account_action => Some(account_act(account, &action.title)),
+        (None, None) if let Some(account) = &action.account_action => Some(account_act(account)),
         (None, None) if action.id == READ_AGAIN => Some(Act::ReadAgain),
         (None, None) if action.copies.is_some() => action.copies.clone().map(Act::Copy),
         (None, None) if action.sheet.as_deref() == Some("remove-kuvo") => Some(Act::RemoveKuvo),
@@ -616,31 +622,21 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
     Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive"), detail: action.detail.clone(), checked: action.checked == Some(true), divider: action.divider, heading: action.heading.clone() }
 }
 
-/// An account's Sign In or Add Another Account: this app's own sheets, for the account the box names.
-pub(super) fn account_act(account: &kuvo_box::settings_pages::AccountAction, title: &str) -> Act {
-    let side = if account.side == "engine" { kuvo_box::accounts::Side::Engine } else { kuvo_box::accounts::Side::Agents };
-    let sheet_title = account.sheet_title.clone().unwrap_or_else(|| title.trim_end_matches('…').to_owned());
-    let (id, name) = (account.account.clone(), account.name.clone());
-    let on = SheetOn { computer: account.computer.clone(), note: account.note.clone(), mark: account.mark.clone() };
-    if account.kind == "addAccount" {
-        Act::AddAgent { account: id, name, sheet_title, on }
-    } else {
-        Act::SignIn { side, account: id, name, sheet_title, on }
-    }
+/// An account's Sign In, or another account on its computer.
+pub(super) fn account_act(account: &kuvo_box::settings_pages::AccountAction) -> Act {
+    let computer = account.computer.clone();
+    if account.kind == "addAccount" { Act::Plans { on: computer } } else { Act::SignIn { side: side_of(account), account: account.account.clone(), computer } }
 }
 
-/// The sheet that signs in to `account` on the window's computer, as Accounts offers it: on a row
-/// that has it there, in one's menu, or by Add Account….
-pub(super) fn sign_in_sheet(page: &Page, account: &str) -> Option<Act> {
-    let actions = || page.rows().flat_map(|row| &row.actions).flat_map(|action| std::iter::once(action).chain(&action.menu));
-    let own = actions().filter_map(|action| action.account_action.as_ref().map(|sheet| (sheet, action.title.as_str())));
-    let choices = actions().flat_map(|action| {
-        let fields = action.form.iter().flat_map(|form| &form.fields);
-        fields.flat_map(|field| &field.choices).filter_map(|choice| choice.account_action.as_ref()).map(|sheet| (sheet, action.title.as_str()))
-    });
-    own.chain(choices)
-        .find(|(sheet, _)| sheet.kind == "signIn" && sheet.account == account && sheet.computer.is_none())
-        .map(|(sheet, title)| account_act(sheet, title))
+fn side_of(account: &kuvo_box::settings_pages::AccountAction) -> kuvo_box::accounts::Side {
+    if account.side == "engine" { kuvo_box::accounts::Side::Engine } else { kuvo_box::accounts::Side::Agents }
+}
+
+/// Whether a row's own button signs in to `account` on `computer` (none: the window's). What's only
+/// in a menu is an older box's way to add an account.
+pub(super) fn offers_sign_in(page: &Page, side: kuvo_box::accounts::Side, account: &str, computer: Option<&str>) -> bool {
+    let own = page.rows().flat_map(|row| &row.actions).filter(|action| action.placement.as_deref() != Some("menu")).filter_map(|action| action.account_action.as_ref());
+    own.into_iter().any(|sheet| sheet.kind == "signIn" && sheet.account == account && side_of(sheet) == side && sheet.computer.as_deref() == computer)
 }
 
 /// The key of the row with the account `known` (`account-agents-codex-cli`; empty: whichever comes

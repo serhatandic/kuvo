@@ -56,6 +56,7 @@ either! {
     fn lookup(session:&str) -> Option<Value>;
     fn recent_messages(session:&str, limit:u8) -> Option<Vec<Value>>;
     fn settle(sessions:&[String]) -> ();
+    fn check_waits(sessions:&[String], accepts:bool) -> ();
     fn queue_snapshot(sessions:&[String]) -> BTreeMap<String,Value>;
     fn place_queues(sessions:&[String], queues:BTreeMap<String,Value>) -> Vec<String>;
     fn forget_queues(session:&str) -> ();
@@ -75,6 +76,12 @@ impl Session {
             Self::Agent(_) => Ok(()),
         }
     }
+    pub(super) async fn model_needs(&self, model: &Value) -> Option<Value> {
+        match self {
+            Self::Agent(port) => port.sessions.model_needs(model).await,
+        }
+    }
+
     pub(super) async fn destination_account(
         &self,
         provider: &str,

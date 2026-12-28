@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::accounts::{account_main_name, account_row, plan_chip, sign_in, versioned};
+use super::accounts::{account_main_name, account_row, plan_chip, sign_in};
 use super::everywhere::{self, NotTold, Telling};
 use super::in_words;
 use crate::display_words::listed;
@@ -298,9 +298,8 @@ enum Way {
     Not(&'static str),
 }
 
-/// How to sign in to `service` on a computer; `provider`: to that provider of OpenCode's (its id
-/// and name), instead of choosing one.
-fn way(computer: &Computer, service: &str, provider: Option<(&str, &str)>) -> Way {
+/// How to sign in to `service` on a computer.
+fn way(computer: &Computer, service: &str) -> Way {
     if let Some(why) = computer.why_not() {
         return Way::Not(why);
     }
@@ -321,9 +320,6 @@ fn way(computer: &Computer, service: &str, provider: Option<(&str, &str)>) -> Wa
         }
         sheet
     };
-    if let Some((id, name)) = provider {
-        return Way::Sheet(sheet("signIn", id, "engine", name));
-    }
     let offered = |id: &str| {
         computer.rows.into_iter().flatten()
             .filter(|entry| entry["side"] != "engine" && entry["service"] == service)
@@ -342,15 +338,10 @@ fn way(computer: &Computer, service: &str, provider: Option<(&str, &str)>) -> Wa
 }
 
 /// What a row's button or menu does about signing in on a computer.
-fn sign_in_action(id: String, title: &str, way: Way, note: Option<String>) -> Value {
+fn sign_in_action(id: String, title: &str, way: Way) -> Value {
     let mut action = json!({ "id": id, "title": title, "placement": "menu", "style": "default", "busyWords": "Signing in…" });
     match way {
-        Way::Sheet(mut sheet) => {
-            if let Some(note) = note {
-                sheet["note"] = note.into();
-            }
-            action["accountAction"] = sheet;
-        }
+        Way::Sheet(sheet) => action["accountAction"] = sheet,
         Way::Installs => action["busyWords"] = "Installing…".into(),
         Way::Not(why) => {
             action["can"] = json!({ "why": why });
@@ -467,21 +458,6 @@ fn account(account: &Account, service: &str, agent: &str, computers: &[Computer]
         None if troubles.is_empty() => text(&first.row, "line").to_owned(),
         None => String::new(),
     };
-    if !alone && first.who.is_some() {
-        let provider = engine.then(|| (text(first.entry, "id"), text(&first.row, "title")));
-        let mut heading = Some("Sign in on");
-        for (at, computer) in computers.iter().enumerate() {
-            if account.on.iter().any(|found| found.at == at) {
-                continue;
-            }
-            let way = if engine && computer.answers() && !computer.knows(true) { Way::Not("Couldn’t be read") } else { way(computer, service, provider) };
-            let mut action = sign_in_action(format!("signIn@{}", computer.id), computer.name, way, sign_in_as.clone());
-            if let Some(heading) = heading.take() {
-                action["heading"] = heading.into();
-            }
-            actions.push(action);
-        }
-    }
     let mut divider = actions.iter().any(|action| action["placement"] == "menu");
     let named = account.on.iter().find(|found| found.action("rename").is_some() && computers[found.at].answers());
     if let Some(found) = named {
@@ -544,7 +520,7 @@ fn row_id(account: &Account, service: &str, computers: &[Computer]) -> String {
 
 /// The sheet that signs in to `service` on `computer` now that it's installed there.
 pub fn sheet_after_install(computer: &Computer, service: &str) -> Option<Value> {
-    match way(computer, service, None) {
+    match way(computer, service) {
         Way::Sheet(sheet) => Some(sheet),
         _ => None,
     }
@@ -588,9 +564,11 @@ fn agents(computers: &[Computer]) -> Vec<(String, String, bool)> {
     agents
 }
 
+/// COMPAT(2027-06-27): the menu is for an app that has no plans of its own to open; one that has
+/// asks only which computer.
 /// "Add Account…": every agent, those not installed anywhere after the others, and which computer
 /// signs in first where there are several.
-fn add(agents: &[(String, String, bool)], computers: &[Computer], first_time: bool) -> Option<Value> {
+fn add(agents: &[(String, String, bool)], computers: &[Computer]) -> Option<Value> {
     let alone = computers.len() < 2;
     let mut menu = Vec::new();
     let mut heading = Some("Kuvo installs these for you");
@@ -601,11 +579,11 @@ fn add(agents: &[(String, String, bool)], computers: &[Computer], first_time: bo
         let title = if service == "opencode" { format!("{name} provider") } else { name.clone() };
         let id = format!("add-{service}");
         let mut action = if alone {
-            sign_in_action(id, &title, way(&computers[0], service, None), None)
+            sign_in_action(id, &title, way(&computers[0], service))
         } else {
             let choices: Vec<Value> = computers.iter().map(|computer| {
                 let mut choice = json!({ "id": computer.id, "title": computer.name });
-                match way(computer, service, None) {
+                match way(computer, service) {
                     Way::Sheet(sheet) => choice["accountAction"] = sheet,
                     Way::Installs => {
                         choice["aside"] = "Kuvo installs it first".into();
@@ -644,47 +622,7 @@ fn add(agents: &[(String, String, bool)], computers: &[Computer], first_time: bo
         return None;
     }
     let button = json!({ "id": "add", "title": "Add Account…", "placement": "button", "style": "default", "icon": "plus", "menu": menu });
-    Some(json!({ "id": "add-account", "title": "", "kind": "actions", "value": { "layout": "pageAction", "main": first_time }, "actions": [button] }))
-}
-
-/// The first time, on one computer: what's installed there and whether it can be used yet. None
-/// once every agent the person installed is signed in, or an account was added.
-fn first_time(computer: &Computer) -> Option<Value> {
-    let rows = computer.rows?;
-    if computer.unread.is_some() || rows.iter().any(|entry| entry["added"] == true || entry["side"] == "engine") {
-        return None;
-    }
-    let here: Vec<&Value> = rows.iter().filter(|entry| program(entry) && installed(entry) && entry["service"] != "opencode").collect();
-    let waits = |entry: &&Value| entry["state"] == "signedOut" && versioned(entry);
-    if here.iter().any(|entry| entry["state"] == "unchecked" || entry["metadata"]["unchecked"] == true) || (!here.is_empty() && !here.iter().any(waits)) {
-        return None;
-    }
-    let computers = std::slice::from_ref(computer);
-    let mut shown: Vec<&&Value> = here.iter().filter(|entry| entry["state"] != "signedOut" || versioned(entry)).collect();
-    shown.sort_by_key(|entry| rank(text(entry, "service")));
-    let mut rows: Vec<Value> = shown.into_iter().map(|entry| {
-        let (service, name) = (text(entry, "service"), text(entry, "name"));
-        if entry["state"] == "signedOut" {
-            let mut sign_in = sign_in_action("signIn".into(), "Sign In…", way(computer, service, None), None);
-            sign_in["placement"] = "button".into();
-            return json!({ "id": format!("agent-{service}"), "title": name, "line": "Installed. Sign in to use it.", "kind": "actions", "mark": service, "value": { "layout": "everyAccount" }, "actions": [sign_in] });
-        }
-        let has = Account { on: vec![Found::new(0, computer.here, entry)] };
-        let mut row = account(&has, service, name, computers);
-        if !broken(entry) {
-            row["line"] = match has.on[0].who {
-                None => "Signed in. Ready to use.".into(),
-                Some(_) => format!("Signed in as {}. Ready to use.", text(&row, "title")).into(),
-            };
-            row["title"] = name.into();
-            row["value"]["ready"] = true.into();
-        }
-        row
-    }).collect();
-    if rows.is_empty() {
-        rows.push(json!({ "id": "no-agent", "title": "No coding agent is installed yet", "line": "Add an account, and Kuvo installs its agent for you.", "kind": "status" }));
-    }
-    Some(json!({ "id": "first-time", "title": format!("On {}", computer.name), "rows": rows }))
+    Some(json!({ "id": "add-account", "title": "", "kind": "actions", "value": { "layout": "pageAction", "main": false }, "actions": [button] }))
 }
 
 /// Accounts that are no coding agent's (GitHub for Work Queue), each once.
@@ -713,15 +651,7 @@ fn apart(computers: &[Computer]) -> Vec<Value> {
         }
         let service = entry["service"].as_str().unwrap_or("github");
         merged(found).iter().map(|has| {
-            let mut row = account(has, service, text(entry, "name"), computers);
-            // (No agent installs it: it's signed in to on each computer from there.)
-            if let Some(actions) = row["actions"].as_array_mut() {
-                actions.retain(|action| !text(action, "id").starts_with("signIn@"));
-                if let Some(first) = actions.iter_mut().find(|action| action["placement"] == "menu") {
-                    first["divider"] = false.into();
-                }
-            }
-            row
+            account(has, service, text(entry, "name"), computers)
         }).collect()
     }).collect()
 }
@@ -730,11 +660,7 @@ fn apart(computers: &[Computer]) -> Vec<Value> {
 pub fn page(computers: &[Computer], down: &Value) -> Value {
     let mut groups = Vec::new();
     let known = agents(computers);
-    let first = match computers {
-        [one] if one.answers() && !down.is_object() => first_time(one),
-        _ => None,
-    };
-    if let Some(row) = add(&known, computers, first.is_some()).filter(|_| !down.is_object() || computers.len() > 1) {
+    if let Some(row) = add(&known, computers).filter(|_| !down.is_object() || computers.len() > 1) {
         groups.push(json!({ "id": "add", "rows": [row] }));
     }
     let said = lines(computers);
@@ -748,34 +674,35 @@ pub fn page(computers: &[Computer], down: &Value) -> Value {
         groups.push(json!({ "id": "agents-status", "rows": [{ "id": "coding-agents-unavailable", "title": why,
             "value": { "layout": "agentsDown" }, "kind": "actions", "tone": "warning", "actions": retry.into_iter().collect::<Vec<_>>() }] }));
     }
-    match first {
-        Some(first) => groups.push(first),
-        None => for (service, name, _) in &known {
-            let found: Vec<Found> = computers.iter().enumerate()
-                .flat_map(|(at, computer)| computer.rows.into_iter().flatten().map(move |entry| (at, computer, entry)))
-                .filter(|(_, _, entry)| match service.as_str() {
-                    "opencode" => entry["side"] == "engine",
-                    service => entry["side"] != "engine" && entry["service"] == service && installed(entry) && (entry["added"] == true || entry["state"] != "signedOut"),
-                })
-                .map(|(at, computer, entry)| Found::new(at, computer.here, entry))
-                .collect();
-            if found.is_empty() {
-                continue;
-            }
-            let mut rows: Vec<(bool, Value)> = merged(found).iter().map(|has| (has.on[0].who.is_none(), account(has, service, name, computers))).collect();
-            // (By name, those without one last.)
-            let provider = service == "opencode";
-            rows.sort_by_cached_key(|(nameless, row)| (*nameless && !provider, text(row, "title").to_lowercase(), text(&row["value"], "chip").to_lowercase()));
-            let mut rows: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
-            tell_apart(&mut rows);
-            groups.push(json!({ "id": format!("agent-{service}"), "title": name, "mark": service, "rows": rows }));
-        },
+    for (service, name, _) in &known {
+        let found: Vec<Found> = computers.iter().enumerate()
+            .flat_map(|(at, computer)| computer.rows.into_iter().flatten().map(move |entry| (at, computer, entry)))
+            .filter(|(_, _, entry)| match service.as_str() {
+                "opencode" => entry["side"] == "engine",
+                service => entry["side"] != "engine" && entry["service"] == service && installed(entry) && (entry["added"] == true || entry["state"] != "signedOut"),
+            })
+            .map(|(at, computer, entry)| Found::new(at, computer.here, entry))
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        let mut rows: Vec<(bool, Value)> = merged(found).iter().map(|has| (has.on[0].who.is_none(), account(has, service, name, computers))).collect();
+        // (By name, those without one last.)
+        let provider = service == "opencode";
+        rows.sort_by_cached_key(|(nameless, row)| (*nameless && !provider, text(row, "title").to_lowercase(), text(&row["value"], "chip").to_lowercase()));
+        let mut rows: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+        tell_apart(&mut rows);
+        groups.push(json!({ "id": format!("agent-{service}"), "title": name, "mark": service, "rows": rows }));
     }
     let other = apart(computers);
     if !other.is_empty() {
         groups.push(json!({ "id": "other", "title": "Other Accounts", "rows": other }));
     }
     if groups.iter().all(|group| matches!(text(group, "id"), "add" | "standing")) && computers.iter().any(|computer| computer.rows.is_some()) {
+        // (Nothing else to do on the page yet.)
+        if let Some(add) = groups.iter_mut().find(|group| group["id"] == "add") {
+            add["rows"][0]["value"]["main"] = true.into();
+        }
         groups.push(json!({ "id": "none", "apart": true, "rows": [{ "id": "no-account", "title": "No accounts yet", "line": "Add one, and your agents can work with it.", "kind": "status" }] }));
     }
     let mut page = json!({ "id": SECTION, "title": TITLE, "groups": groups });
@@ -889,12 +816,8 @@ mod tests {
         assert_eq!((&rows[0]["title"], &rows[0]["value"]["chip"]), (&json!("sam@example.com"), &json!("Max plan")));
         assert!(rows[0]["value"].get("where").is_none(), "nothing to say where every computer has it");
         assert_eq!(rows[1]["value"]["where"], "This Mac");
-        // Signing in where it's missing: on that computer, as that account.
-        let missing: Vec<_> = rows[1]["actions"].as_array().unwrap().iter().filter(|action| text(action, "id").starts_with("signIn@")).collect();
-        assert_eq!(missing.iter().map(|action| text(action, "title")).collect::<Vec<_>>(), ["devbox", "studio"]);
-        assert_eq!((&missing[0]["heading"], missing[1].get("heading")), (&json!("Sign in on"), None));
-        let sheet = &missing[0]["accountAction"];
-        assert_eq!((&sheet["computer"], &sheet["kind"], &sheet["account"], &sheet["note"]), (&json!("devbox"), &json!("addAccount"), &json!("claude-code"), &json!("Sign in as sam@work.example.")));
+        // (Signing in where it's missing is Add Account's.)
+        assert_eq!(rows[1]["actions"].as_array().unwrap().iter().map(|action| text(action, "id")).collect::<Vec<_>>(), ["rename", "signOut"]);
         // Two of three: those that have it are named, never the one without it.
         let two = drawn(&[at("mac", &mac[..1]), at("devbox", &devbox), at("studio", &[])]);
         let place = &group(&two, "agent-claude")[0]["value"];
@@ -1005,7 +928,6 @@ mod tests {
         let rows = group(&page, "agent-cursor");
         assert_eq!(rows.iter().map(|row| text(&row["value"], "where")).collect::<Vec<_>>(), ["This Mac", "devbox"]);
         assert_ne!(rows[0]["id"], rows[1]["id"]);
-        assert!(rows.iter().all(|row| !row["actions"].as_array().unwrap().iter().any(|action| text(action, "id").starts_with("signIn@"))), "nobody to sign in as");
     }
 
     #[test]
@@ -1047,20 +969,17 @@ mod tests {
         let page = drawn(&[at("mac", &mac), with(Standing::Away(Some("at 14:05")), Some(&[]))]);
         assert_eq!(said(&page), ["devbox isn’t answering. This is how it was at 14:05."]);
         assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "This Mac");
-        let there = action(&group(&page, "agent-codex")[0], "signIn@devbox").unwrap();
-        assert_eq!((&there["can"]["why"], there.get("accountAction")), (&json!("Not answering"), None));
         let page = drawn(&[at("mac", &mac), with(Standing::Away(None), None)]);
         assert_eq!(said(&page), ["devbox isn’t answering. Its accounts aren’t known yet."]);
         let page = drawn(&[at("mac", &mac), with(Standing::Older, None)]);
         assert_eq!(said(&page), ["devbox shows its accounts here once it updates."]);
         let page = drawn(&[at("mac", &mac), Computer { unread: Some("OpenCode didn’t answer"), ..at("devbox", &mac) }]);
         assert_eq!(said(&page), ["Some accounts on devbox couldn’t be read. OpenCode didn’t answer."]);
-        // What a computer couldn't say is never taken for missing there, nor offered.
+        // What a computer couldn't say is never taken for missing there.
         let with_key = [signed("codex", "sam@example.com", Some("Plus")), provider("openrouter", "OpenRouter", "API key · Team key")];
         let page = drawn(&[at("mac", &with_key), Computer { unread: Some("OpenCode didn’t answer"), ..at("devbox", &[]) }]);
         let key = &group(&page, "agent-opencode")[0];
         assert!(key["value"].get("where").is_none(), "{key:#}");
-        assert_eq!(action(key, "signIn@devbox").unwrap()["can"]["why"], "Couldn’t be read");
         assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "This Mac", "its agents did answer");
         let page = drawn(&[Computer { down: true, ..at("mac", &[]) }, at("devbox", &with_key)]);
         assert!(group(&page, "agent-codex")[0]["value"].get("where").is_none(), "This Mac may have it: {page:#}");
@@ -1115,23 +1034,19 @@ mod tests {
     }
 
     #[test]
-    fn the_first_time_says_what_is_installed_and_what_can_be_used() {
+    fn an_agent_nobody_signed_in_to_has_no_row_and_adding_one_leads() {
         let rows = [own("claude", "signedOut", &["signIn"]), signed("codex", "sam@example.com", Some("Plus")), own("opencode", "signedOut", &["signIn"])];
+        let main = |page: &Value| group(page, "add")[0]["value"]["main"] == true;
         let page = drawn(&[at("mac", &rows)]);
-        let first = group(&page, "first-time");
-        assert_eq!(first.iter().map(|row| (text(row, "title"), text(row, "line"))).collect::<Vec<_>>(), [("Claude Code", "Installed. Sign in to use it."), ("Codex", "Signed in as sam@example.com. Ready to use.")]);
-        assert_eq!((action(&first[0], "signIn").unwrap()["title"].as_str(), &first[1]["value"]["ready"]), (Some("Sign In…"), &json!(true)));
-        assert!(action(&first[1], "signOut").is_some());
-        assert_eq!(group(&page, "add")[0]["value"]["main"], true);
-        // Once each installed agent is signed in, it's the page as always.
-        let page = drawn(&[at("mac", &rows[1..])]);
         assert_eq!(group(&page, "agent-codex")[0]["title"], "sam@example.com");
+        assert!(!page.to_string().contains("Installed.") && !main(&page));
+        let page = drawn(&[at("mac", &rows[..1])]);
+        assert_eq!(group(&page, "none")[0]["title"], "No accounts yet");
+        assert!(main(&page));
         // One being read again isn't called signed out.
         let mut reading = rows.clone();
         reading[0]["metadata"]["unchecked"] = json!(true);
-        let page = drawn(&[at("mac", &reading)]);
-        assert!(!page.to_string().contains("Sign in to use it"));
-        assert_eq!(said(&page), ["Checking this Mac…"]);
+        assert_eq!(said(&drawn(&[at("mac", &reading)])), ["Checking this Mac…"]);
     }
 
     #[test]

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { announcedAgents } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
@@ -234,7 +234,7 @@ test("the model picker offers models that run and chooses a supported starting m
   const defaults = await request(record, "GET", route + "?for=defaults");
   assert.equal(defaults.status, 200, defaults.text);
   assert.deepEqual(defaults.json.models, [offered[1]]);
-  assert.deepEqual(defaults.json.starting, ready);
+  assert.equal(defaults.json.starting, null);
   assert.equal(defaults.json.scoped, true);
   const scoped = await request(record, "GET", route + "?session=ses_picker");
   assert.deepEqual(scoped.json.models, offered);
@@ -383,6 +383,8 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   assert.deepEqual(response.json.sessions, {
     ses_free: { model: free, name: "Free", runs: true, effectiveEffort: "default", provider: "opencode" },
     ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", provider: "codex", account: { id: "openai", name: "OpenAI" },
+      needs: { first: "key", side: "engine", why: "never", account: { id: "openai", name: "OpenAI", shortName: "OpenAI" },
+        words: "OpenAI isn’t signed in on {computer} yet." },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" } },
@@ -558,6 +560,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.deepEqual(start.ses_signIn, {
     model: copilot, name: "Base", runs: false, missing: "signIn", provider: "copilot",
     account: { id: "github-copilot", name: "GitHub Copilot" },
+    needs: { first: "signIn", side: "engine", why: "never", account: { id: "github-copilot", name: "GitHub Copilot", shortName: "GitHub Copilot" },
+      words: "GitHub Copilot isn’t signed in on {computer} yet." },
     refusal: "Base needs a sign-in to GitHub Copilot: sign in, or choose another model.",
     action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
   });
@@ -1274,4 +1278,67 @@ test("a model speed edit refuses a malformed model preference file", async t=>{
   const reply=await request(record,"POST","kuvo/models/speed",{providerID:"codex-cli",speed:"priority"});
   assert.equal(reply.status,503,reply.text);
   assert.equal(fs.readFileSync(file,"utf8"),kept);
+});
+
+test("a computer without accounts never starts on its free model until it is picked", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("only-free");
+  const free = onlyFreeModel(here);
+  const record = await here.start().ready();
+  const route = "kuvo/models/offered";
+  const answer = await request(record, "GET", route);
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(answer.json.models[0].free, true);
+  assert.equal(answer.json.starting, null);
+  assert.ok(answer.json.startChoice);
+  assert.deepEqual((await request(record, "GET", route + "?provider=opencode&model=free")).json.starting, free);
+});
+
+function onlyFreeModel(here) {
+  const free = reference("opencode", "free");
+  here.engine.providers.push({ id: "opencode" });
+  here.engine.models.push({ ...free, name: "One Free" });
+  here.engine.integrations.push({ id: "opencode", name: "OpenCode", methods: [{ type: "key" }], connections: [] });
+  here.engine.defaultModel = free;
+  return free;
+}
+
+test("beta 105 cannot spend a first-model wait on its own runnable free default", {
+  timeout: 90000, skip: noScripts || !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+}, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("rollback-free");
+  const free = onlyFreeModel(here);
+  const running = here.start();
+  const current = await running.ready();
+  const headers = { "x-kuvo-from": "app" };
+  const offered = await request(current, "GET", "kuvo/models/offered");
+  assert.equal(offered.json.models[0].free, true);
+  const made = await request(current, "POST", "kuvo/sessions", { folder:here.home, waits:true }, headers);
+  assert.equal(made.status, 200, made.text);
+  const chat = "kuvo/sessions/" + made.json.session;
+  const sent = await request(current, "POST", chat + "/send", { id:"msg_keep", words:"Wait for me", delivery:"steer" }, headers);
+  assert.equal(sent.json.waits, true, sent.text);
+  for (const action of ["/stop","/queue/resume"]) {
+    const result = await request(current, "POST", chat + action, {}, headers);
+    assert.equal(result.status, 200, result.text);
+  }
+  await running.stop();
+
+  const previous = here.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  const old = await previous.ready();
+  const fallback = await request(old, "GET", "kuvo/models/offered");
+  assert.deepEqual(fallback.json.starting, free);
+  const stillHeld = async record => {
+    const items = await until(async () => {
+      const reply = await request(record, "GET", chat + "/queue?items=1", undefined, headers);
+      assert.equal(reply.status, 200, reply.text);
+      assert.equal(reply.json.paused, true, reply.text);
+      return reply.json.items;
+    }, "The waiting queue was never read.");
+    assert.deepEqual(items.map(row => row.id), ["msg_keep"]);
+  };
+  await stillHeld(old);
+  await previous.stop();
+  await stillHeld(await here.start().ready());
 });

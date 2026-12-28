@@ -56,7 +56,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
         "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},
         "revision":"number","state":state,"end?":end,"createdAt?":"number","activityAt":"number",
-        "activity":"string","timeWords":"string","unread":"bool","attention?":"string","status":"string",
+        "activity":"string","timeWords":"string","unread":"bool","attention?":"string","open?":{"object":{"session":"string"}},"status":"string",
         "waitsForYou?":"number","waiting?":"bool",
         "freshness":freshness,"notice?":"string"
     }});

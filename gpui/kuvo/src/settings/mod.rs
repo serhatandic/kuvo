@@ -16,6 +16,7 @@
 mod defaults;
 mod described;
 mod old_sign_ins;
+mod plans;
 mod plan_notices;
 mod projects;
 pub mod form;
@@ -34,7 +35,7 @@ use std::{collections::HashMap, time::Duration};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, SharedString, Subscription, Task, Window, px};
 use kuvo_box::BoxClient;
-use kuvo_box::accounts::{Side as AccountSide, said};
+use kuvo_box::accounts::said;
 use kuvo_box::areas::Computer;
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_box::settings_pages::{Changed, Page, Section};
@@ -65,7 +66,6 @@ fn unanswered(error: &kuvo_box::Error) -> bool {
 pub(crate) fn not_confirmed() -> kuvo_box::Error {
     kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, field: None, older_box: false, action: None, until: None, retry_after: None })
 }
-use sign_in::SignIn;
 
 /// The widest a page's cards grow.
 pub(crate) const PAGE_WIDTH: f32 = 720.;
@@ -335,9 +335,9 @@ pub struct SettingsView {
     folder_picker: Option<FolderPicker>,
     /// New Folder… open in the folder chooser (drawn only while it's open).
     new_folder: Option<NewFolder>,
-    sign_in: Option<Entity<SignIn>>,
-    added_sign_in: Option<String>,
-    sign_in_closed: Option<Subscription>,
+    /// The plans on a computer's page, and what's signed in to at its row in Accounts.
+    plans: Option<plans::Plans>,
+    account_rows: plans::AccountRows,
     /// What was asked of Accounts from elsewhere (Chief's conversation, a plan's circle): done
     /// once it's read, while it's still the page on screen.
     asked_of_accounts: Option<AskedOfAccounts>,
@@ -531,6 +531,8 @@ enum Item {
     /// What a computer's Overview says over its own rows (your computers' view draws it): what
     /// needs you there, and its plan.
     ComputerPage,
+    /// The plans to sign in to on a computer where no agent can work yet (`plans.rs`).
+    Plans,
     ProjectReview(gpui::WeakEntity<crate::ask_card::AskCard>),
     /// A computer's own rows, still being asked for: their still shapes, in their places.
     Asking,
@@ -551,6 +553,16 @@ impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
 impl EventEmitter<ShowShortcuts> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
+impl EventEmitter<OnComputer> for SettingsView {}
+
+/// What the window does on one of your computers, by its key (none: its own).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnComputer {
+    /// Its plans, over the app: to sign in to a first one, or (`adds`) to add an account.
+    Plans(crate::plan_list::PlansAsked),
+    NewSession(Option<String>),
+    NewBot(Option<String>),
+}
 
 /// What a row opened, opened already: an address (a web page), or the permission whose list this
 /// Mac's own Kuvo opened in System Settings.
@@ -636,9 +648,8 @@ impl SettingsView {
             confirm: None,
             folder_picker: None,
             new_folder: None,
-            sign_in: None,
-            added_sign_in: None,
-            sign_in_closed: None,
+            plans: None,
+            account_rows: Default::default(),
             asked_of_accounts: None,
             form: None,
             form_events: None,
@@ -806,11 +817,6 @@ impl SettingsView {
 
     pub fn search_field(&self) -> &Entity<TextField> {
         &self.search
-    }
-
-    /// The sign-in under way, if its sheet is open.
-    pub fn sign_in(&self) -> Option<&Entity<SignIn>> {
-        self.sign_in.as_ref()
     }
 
     pub fn set_now(&mut self, now: f64) {
@@ -1020,9 +1026,6 @@ impl SettingsView {
         self.confirm = None;
         self.folder_picker = None;
         // (A sheet open over one computer's page never carries over to another's.)
-        self.sign_in = None;
-        self.added_sign_in = None;
-        self.sign_in_closed = None;
         self.form = None;
         self.why_skipped = false;
         self.logs = None;
@@ -1649,6 +1652,9 @@ impl SettingsView {
         if head != self.head {
             self.head = head;
         }
+        if self.settle_plans(embed && !silent, cx) {
+            items.push(Item::Plans);
+        }
         if embed {
             items.push(Item::ComputerPage);
         }
@@ -1757,7 +1763,10 @@ impl SettingsView {
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
                             Block::Asking { key, words } => items.push(Item::Asked { key, words }),
-                            Block::Title(offered) => if writes && let Some(Item::Title(_, action)) = items.iter_mut().find(|item| matches!(item, Item::Title(..))) {
+                            Block::Title(mut offered) => if writes && let Some(Item::Title(_, action)) = items.iter_mut().find(|item| matches!(item, Item::Title(..))) {
+                                if offered.key == "row-add-account" {
+                                    offered.step = self.add_account(offered.step);
+                                }
                                 *action = Some(offered);
                             },
                         }
@@ -2866,6 +2875,7 @@ impl SettingsView {
     }
 
     fn take_accounts(&mut self, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
+        self.let_go_of_signed_in(cx);
         // (Another computer's settings are open: kept for when they aren't.)
         if self.computer.is_some() {
             self.accounts = reading(read, &self.accounts);
@@ -2894,6 +2904,9 @@ impl SettingsView {
             self.form = None;
             self.form_events = None;
         }
+        if section == layout::EVERY_ACCOUNT && let Reading::Ready(page) = &page {
+            self.let_go_of_refusal(page);
+        }
         if section == layout::EVERY_ACCOUNT && self.computer.is_none() {
             self.accounts = page.clone();
         }
@@ -2916,13 +2929,19 @@ impl SettingsView {
         }
     }
 
-    /// The agent `account`'s sign-in on the window's computer, as Accounts opens it (for the
-    /// pictures).
-    #[cfg(feature = "stand-in")]
-    pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
-        let Reading::Ready(page) = &self.accounts else { return };
-        if let Some(act) = described::sign_in_sheet(page, account) {
-            self.act(act, cx);
+    /// What was refused of an account isn't said of it once `page` has it changed, or no longer has
+    /// it. (One of a computer still being asked may only not be there yet.)
+    fn let_go_of_refusal(&mut self, page: &Page) {
+        let Some(refused) = self.problem.as_ref().and_then(|problem| problem.row.as_deref()) else { return };
+        let Some(Reading::Ready(before)) = self.pages.get(layout::EVERY_ACCOUNT) else { return };
+        let is_it = |row: &&kuvo_box::settings_pages::Row| described::key(&row.id) == refused;
+        let Some(was) = before.rows().find(is_it) else { return };
+        let holds = match page.rows().find(is_it) {
+            Some(now) => now.revision == was.revision,
+            None => page.row("checking").is_some(),
+        };
+        if !holds {
+            self.problem = None;
         }
     }
 
@@ -2931,7 +2950,7 @@ impl SettingsView {
         if self.asked_of_accounts.is_none() {
             return;
         }
-        if self.sign_in.is_some() || self.place() != ACCOUNTS {
+        if self.place() != ACCOUNTS {
             self.asked_of_accounts = None;
             return;
         }
@@ -2950,8 +2969,9 @@ impl SettingsView {
 
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
         self.heard(&read, cx);
-        let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
-        self.put_page(section.to_owned(), reading(read, &before), cx);
+        // (As it was stays there meanwhile: what was refused of an account is held against it.)
+        let page = reading(read, self.pages.get(section).unwrap_or(&Reading::NotYet));
+        self.put_page(section.to_owned(), page, cx);
     }
 
     // MARK: Changes
@@ -3019,10 +3039,11 @@ impl SettingsView {
             }
             Ok(Changed::Stale { message, page }) => {
                 let key = described::key(row);
+                // (Said of the row as this page has it.)
+                self.put_page(section.to_owned(), Reading::Ready(page), cx);
                 if !self.items.iter().any(|item| matches!(item, Item::Row { row, .. } if row.key == key && self.can_save(row, cx))) {
                     self.refuse(row, message);
                 }
-                self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
             Err(error) => {
                 let key = described::key(row);
@@ -3107,7 +3128,7 @@ impl SettingsView {
             if !asks {
                 let row = match &act {
                     Act::Change { at, .. } | Act::Do { at, .. } | Act::Folder { at, .. } | Act::Form { at, .. } | Act::Code { at, .. } | Act::Send { at, .. } => Some(described::key(&at.row)),
-                    Act::SignIn { account, .. } | Act::AddAgent { account, .. } => Some(described::key(&format!("account-{account}"))),
+                    Act::SignIn { account, .. } => Some(described::key(&format!("account-{account}"))),
                     _ => None,
                 };
                 if let Some(key) = &self.computer {
@@ -3373,22 +3394,8 @@ impl SettingsView {
                 cx.emit(Pick { place, record: true });
             }
             Act::Found { place, row } => self.open_found(place, row, cx),
-            Act::SignIn { side, account, name, sheet_title, on } => self.open_sign_in_titled(side, &account, &name, sheet_title, on, cx),
-            Act::AddAgent { account, name, sheet_title, on } => {
-                let Some(client) = self.sheet_client(&on) else { return self.no_sheet(cx) };
-                let key = format!("account-{account}");
-                self.set_busy(&key, "Adding…");
-                self.run_on(client, key.clone(), move |client| client.add_agent_account(&account), move |this, result, cx| {
-                    this.done(&key);
-                    match result {
-                        Ok(account) => {
-                            this.open_sign_in_titled(AccountSide::Agents, &account, &name, sheet_title, on, cx);
-                            this.added_sign_in = Some(account);
-                        },
-                        Err(error) => this.problem = Some(Problem { words: said(&error), row: Some(key) }),
-                    }
-                }, cx);
-            }
+            Act::SignIn { side, account, computer } => self.sign_in_at(side, &account, computer, cx),
+            Act::Plans { on } => cx.emit(OnComputer::Plans(crate::plan_list::PlansAsked { on, adds: true, goes_on: None })),
             Act::Open(url) => {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::Settings, cx);
                 // (Said to the window, which helps a permission along where that's what it is.)
@@ -3612,7 +3619,7 @@ impl SettingsView {
                 FormEvent::SignIn(sheet) => {
                     this.form = None;
                     this.form_events = None;
-                    this.act(described::account_act(sheet, ""), cx);
+                    this.act(described::account_act(sheet), cx);
                 }
                 // (The form stays under the question: what's typed is still there after Cancel.)
                 FormEvent::Deletes(action) => {
@@ -3654,50 +3661,9 @@ impl SettingsView {
     fn lead_on(&mut self, page: &Page, cx: &mut Context<Self>) {
         let Some(next) = &page.next_action else { return };
         let offered = page.action(&next.row, &next.action).map(|(_, action)| action);
-        let title = offered.map(|action| action.title.as_str()).unwrap_or_default();
         if let Some(sheet) = next.account_action.as_ref().or_else(|| offered?.account_action.as_ref()) {
-            self.act(described::account_act(sheet, title), cx);
+            self.act(described::account_act(sheet), cx);
         }
-    }
-
-    /// The box a sign-in sheet signs in through: another computer's, where it says so.
-    fn sheet_client(&self, on: &rows::SheetOn) -> Option<BoxClient> {
-        match &on.computer {
-            Some(key) => self.computer_client(key).map(|(client, _)| client).or_else(|| self.home.peer(key)),
-            None => self.client.clone(),
-        }
-    }
-
-    fn no_sheet(&mut self, cx: &mut Context<Self>) {
-        self.problem = Some("That computer isn’t answering.".to_owned().into());
-        self.rebuild(cx);
-    }
-
-    fn open_sign_in_titled(&mut self, side: AccountSide, account: &str, name: &str, title: String, on: rows::SheetOn, cx: &mut Context<Self>) {
-        let Some(client) = self.sheet_client(&on) else { return self.no_sheet(cx) };
-        let signs_in = client.clone();
-        let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(on.mark).note(on.note));
-        // Closed, however it ended (a key may have gone in as it closed): Accounts read again.
-        self.sign_in_closed = Some(cx.subscribe(&sheet, move |this: &mut SettingsView, _, closed: &sign_in::Closed, cx| {
-            this.sign_in = None;
-            this.sign_in_closed = None;
-            let remove = this.added_sign_in.take().filter(|_| !closed.signed_in);
-            // (Its whole tab again, the unfinished account it added let go first.)
-            this.run_on(signs_in.clone(), "sign-in-closed", move |client| match remove {
-                Some(account) => client.remove_unfinished_agent_account(&account),
-                None => Ok(()),
-            }, |this, done, cx| {
-                if let Err(error) = &done { this.problem = Some(said(error).into()); }
-                if this.side == Side::Yours {
-                    return this.read_open(cx);
-                }
-                this.try_again_tab(cx);
-            }, cx);
-            cx.notify();
-        }));
-        sheet.update(cx, |sheet, cx| sheet.start(cx));
-        self.sign_in = Some(sheet);
-        cx.notify();
     }
 }
 

@@ -100,7 +100,9 @@ pub enum PanelEvent {
     /// Open this session's conversation in the window (a subagent's, to talk to it).
     OpenSession(String),
     /// A side chat's model's Sign In (or Install, Add Key): your accounts.
-    Accounts,
+    Accounts(Option<crate::rings::Accounts>),
+    /// The plans of one of your computers, over the app.
+    Plans(crate::plan_list::PlansAsked),
     Integration { id: String, computer: String },
 }
 
@@ -1054,7 +1056,8 @@ impl SidePanel {
                         cx.notify();
                     }
                     side_chat::SideChatEvent::Integration { id, computer } => cx.emit(PanelEvent::Integration { id: id.clone(), computer: computer.clone() }),
-                    side_chat::SideChatEvent::Accounts => cx.emit(PanelEvent::Accounts),
+                    side_chat::SideChatEvent::Plans(asked) => cx.emit(PanelEvent::Plans(asked.clone())),
+                    side_chat::SideChatEvent::Accounts(at) => cx.emit(PanelEvent::Accounts(at.clone())),
                 }));
                 conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.observe(&view, |_, _, cx| cx.notify()));
                 conversation.views.insert(tab.id, View::SideChat(view));

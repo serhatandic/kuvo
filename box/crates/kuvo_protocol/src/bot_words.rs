@@ -121,6 +121,10 @@ impl Doing<'_> {
     /// words next change (ms).
     fn line(&self, at: f64) -> Option<(Line, Option<i64>)> {
         let quiet = |words: String| Line { words, ..Line::default() };
+        if self.state == "needsYou" && self.asking == 0 {
+            let words = "Needs a sign-in".to_owned();
+            return Some((Line { waiting: Some(words.clone()), ..quiet(words) }, None));
+        }
         if self.state == "blocked" {
             let why = if self.blocked_by == Some("limit") { "Hit a usage limit" } else { "Stopped on an error" };
             return Some((quiet(why.into()), None));

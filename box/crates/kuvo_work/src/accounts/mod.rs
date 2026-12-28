@@ -16,4 +16,4 @@ pub use under_way::SigningIn;
 pub(crate) use sign_in::{owner, said};
 
 /// What the sign-in routes answer: Settings › Accounts in one read, and what to do first.
-pub const FEATURES: &[&str] = &["accounts.catalog", "sign-in.return", "sign-in.forward", "first.jobs"];
+pub const FEATURES: &[&str] = &["accounts.catalog", "sign-in.return", "sign-in.forward", "sign-in.waits", "first.jobs"];

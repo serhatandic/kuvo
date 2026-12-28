@@ -567,7 +567,7 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        if self.engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
+        if self.engine.agent_models.is_some() || self.engine.holds(session) {
             let Ok(message) = crate::send::new_id(&self.engine) else { return false; };
             let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description},"answersYou":true}});
             let prompt = crate::AgentLinePrompt {

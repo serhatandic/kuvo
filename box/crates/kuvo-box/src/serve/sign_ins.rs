@@ -69,7 +69,7 @@ mod tests {
         let follow = async {
             loop {
                 engine.opencode_accounts_known().await;
-                engine.has_signed_in_provider().await;
+                engine.checked_provider_sign_in().await;
                 reads.send_modify(|reads| *reads += 1);
                 again.changed().await.unwrap();
             }
@@ -80,7 +80,7 @@ mod tests {
                 // OpenCode's database changes with every message, and others read it too.
                 open().execute("INSERT INTO message VALUES('words')", []).unwrap();
                 for _ in 0..3 {
-                    engine.has_signed_in_provider().await;
+                    engine.checked_provider_sign_in().await;
                 }
                 open().execute("INSERT INTO credential VALUES(?1, 'openai', 'mine', 'secret', 1, 1)", [format!("cred_{change}")]).unwrap();
             }

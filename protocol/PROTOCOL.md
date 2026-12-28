@@ -1029,6 +1029,40 @@ every client, and with no client connected.
   Now, Steer or a message of yours sent as `steer` unpauses it, also while the stopped run is still
   ending; a letter, a wake-up or a note doesn't. Steer into a run that goes on, its queue held
   without a Stop, sends that one message and leaves the rest held.
+- An account checked on this computer can add `needs` to an entry of `kuvo/sessions/models` and
+  to a held queue. It gives the `account` (id, name, shortName and optional label), `side` (agents or
+  engine), `first` (install, signIn or key), `why` (never or ended) and `words` with a `{computer}`
+  placeholder. Missing means there is no confirmed need. The existing refusal and action remain.
+  A send or draft waits in the conversation with Edit and Remove. Signing into that slot releases
+  all its waits in order, except those a person paused or a week old. A stopped turn resumes once.
+  A sign-in start or addKey can name a session in `for` to change its plan on success. An unknown
+  session returns 404. POST and GET `kuvo/free-model` take `for` in the body and query respectively.
+  Supply a session ID to change it or `new` to get a model for creation. A `given` result has the
+  model reference. Without a target the choice belongs to Chief as before.
+- `kuvo/models/offered?signIns=1` adds `toSignIn` (needs and model names grouped by account),
+  optionally `startsOn` (the model and its needs), and `nobody: true` only once all computers
+  report no sign-in. Keep `signInsRevision` with the list per computer and picker scope. A
+  subsequent request with `signIns=1&signInsRevision=<revision>` gets `signInsUnchanged: true`
+  and the same revision in place of `toSignIn` if the list matches. Only reuse the cached list
+  for this answer. Omit the revision when the list isn't cached. A changed list comes in full
+  with its new revision. The existing `models` remains for models usable here. A free model must be
+  chosen explicitly. POST `kuvo/bots` (201) and `kuvo/sessions` (200) can return `needs` beside
+  the created conversation. With `waits: true` a person can start before choosing any model and
+  send messages for the first account signed in here.
+- `GET kuvo/accounts/catalog?used=1` may include `usedElsewhere`, up to six account IDs and
+  their sides, most computers first. Empty means none, omitted means still unknown.
+- `sign-in.waits` covers the account, queue, picker and creation fields above. A waiting bot
+  says `needsYou`. Its first unattended arrival or interrupted turn gets one notice. The latest
+  occurrence of a repeating wake replaces its previous text in place. Group attention can include
+  `open: {session}` for that bot. A move offers `needs` beside the confirmation where its target
+  can wait. Only a source that sees this feature on the destination adds `signInWaits: true` to
+  its existing check. The destination checks its own account and may then accept with `needs`.
+  The root and side chats keep their respective account slots. The receiving computer creates
+  an empty slot if needed. An earlier version cannot opt in. A missing sign-in or a proposed
+  account substitution from an earlier destination stops the move. A source checks the whole
+  family before placing a hold and again before copying. A pending sign-in page must finish
+  or be canceled here. A queue waiting for a model or sign-in requires this feature at the
+  destination. Stop and Resume affect the manual pause, leaving that choice intact.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
   milliseconds). Once another has begun, that

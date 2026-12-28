@@ -56,6 +56,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A new sandbox that stopped while your main computer was away wakes to finish joining when the invitation arrives.
 - Kuvo keeps checking that a sandbox is gone after its provider accepts a deletion request, even if the account service restarts.
 - A late payment confirmation no longer starts a countdown to delete a renewing sandbox. Kuvo checks for the renewal as soon as its paid period ends.
+- If an agent keeps rejecting your sign-in, Kuvo tries once when the login refreshes. The rest of your messages wait for you to sign in, change accounts or press Resume.
+
+- Cancelling a sign-in or restarting Kuvo keeps your original account choice. When you finish signing in, an interrupted conversation continues once, even if you used an earlier version in between.
+
 - A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
 
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
@@ -97,6 +101,17 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.
 
 - A busy main computer remembers which Work Queue edits it refused until the requests expire or Kuvo restarts. A late copy of a request gets the same answer.
+
+- Stop and Resume keep your model or plan choice. Messages stay in order when you edit one while a usage limit resets. Kuvo tells you if you need to finish a sign-in or update the other computer before moving a conversation.
+- A conversation and its side chats keep their own accounts when they move. A sign-in or plan change keeps waiting messages in order through restarts and edits.
+- You can move a conversation to a computer that needs a sign-in. A bot tells you once when a wake-up or another bot’s message has to wait. Repeated wake-ups keep just the latest one.
+- A new computer shows the accounts you use elsewhere. Its page can tell you when an agent needs a sign-in even while OpenCode is idle.
+- New bots and sessions can wait for their first sign-in. The model picker shows models you use on other computers and only starts on a free model you chose.
+- When an agent isn’t signed in, a bar at the message box says so and signs it in right there. **Another Plan** shows every plan for that computer, in new bots, new sessions and conversations alike.
+- **Add Account…** in Accounts, a new computer’s page and the empty usage ring open the same list of plans as the first minutes. **Sign In** on a signed-out plan in the usage card goes to that account.
+- A group chat’s line about a missing sign-in opens the bot that needs it.
+- A “Not done” line in Accounts goes away once that account has changed.
+- Messages wait in the conversation when its agent needs a sign-in. Signing in once sends them in order, even after a restart. Stop keeps them paused.
 
 - Sessions and side chats you start show your first words or the file name, then get a short title after the first answer. A name you set stays.
 

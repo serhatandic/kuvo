@@ -1,5 +1,5 @@
 // A conversation's side chats (`kuvo.sideOf`) move with it to another computer and back, whole and
-// in the same order; one that can't go stops the move before it starts, with nothing moved.
+// in the same order; a missing agent leaves its conversation on the same model.
 // Real: two native boxes joined through a relay, the move worker on each, their session stores and
 // routes. Stand-ins: the scripted Antigravity each conversation runs on (no account, no model).
 import assert from "node:assert/strict";
@@ -127,16 +127,21 @@ test("a conversation's two side chats move with it to the other computer and bac
   assert.deepEqual(await until(async () => { const listed = await sidesOf(onA, main); return listed.length === 2 && listed; }, logs, 20000), order);
 });
 
-test("a side chat whose agent isn't on the other computer stops the move before it starts, nothing moved", { timeout: 180000 }, async t => {
-  // (The second side chat talks with Codex, which isn't installed on Lab.)
-  const { a, b, onA, lab, logs } = await pair(t, { sideModel: { provider: codex, id: "gpt-test" } });
-  const { receipt } = await move(onA, main, lab, logs);
-  assert.equal(receipt.state, "failed", JSON.stringify(receipt));
-  assert.ok(receipt.message.includes(lab.name));
+test("a side chat whose agent is absent moves with its model and waits for installation", { timeout: 180000 }, async t => {
+  const { a, b, onA, onB, lab, logs } = await pair(t, { sideModel: { provider: codex, id: "gpt-test" } });
+  const { movement, receipt } = await move(onA, main, lab, logs);
+  assert.equal(receipt.state, "done", JSON.stringify(receipt));
+  await retired(a.home, movement, logs);
   for (const id of [main, ...sides]) {
-    assert.ok(kept(a.home, id), `${id} stayed on Studio`);
-    assert.ok(!kept(b.home, id), `${id} was half moved to Lab`);
+    assert.ok(kept(b.home, id), `${id} did not reach Lab`);
   }
-  assert.deepEqual((await sidesOf(onA, main)).sort(), [...sides].sort());
-  assert.deepEqual(await words(onA, sides[1]), said[sides[1]]);
+  assert.deepEqual((await sidesOf(onB, main)).sort(), [...sides].sort());
+  assert.deepEqual(await words(onB, sides[1]), said[sides[1]]);
+  const state = await until(async () => {
+    const answer = await request(onB, "GET", "kuvo/sessions/models?sessions=" + sides[1]);
+    const row = answer.json?.sessions?.[sides[1]];
+    return row?.needs && row;
+  }, logs, 20000);
+  assert.equal(state.model.providerID, codex);
+  assert.equal(state.needs.first, "install");
 });

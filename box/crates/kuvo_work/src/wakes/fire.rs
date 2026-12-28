@@ -24,6 +24,7 @@ use super::{
 pub(crate) trait Reach: Sync {
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable>;
     async fn stopped(&self, session: &str) -> bool;
+    async fn repeat_waiting(&self, _session: &str, _occurrence: &str, _note: &str, _summary: Option<&str>) -> Result<(), Unreachable> { Ok(()) }
     async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<Option<bool>, Unreachable>;
     async fn deliver_watch(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, observation: Option<&Observation>) -> Result<WakeDelivered, Unreachable> {
         let _ = observation;
@@ -39,6 +40,9 @@ pub(crate) trait Reach: Sync {
 }
 
 impl Reach for WakeEngine {
+    async fn repeat_waiting(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>) -> Result<(), Unreachable> {
+        WakeEngine::repeat_waiting(self, session, occurrence, note, summary).await
+    }
     async fn deliver_watch(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, observation: Option<&Observation>) -> Result<WakeDelivered, Unreachable> {
         if let Some(result) = observation {
             self.deliver_watch_result(session, occurrence, note, summary, &result.check, &result.output, result.after).await
@@ -281,7 +285,12 @@ impl<R: Reach> Round<'_, R> {
             }
         }
         let (delivery, recipient) = match waits {
-            Some(last) => (last.delivery, last.session),
+            Some(last) => {
+                if let Err(error) = self.reach.repeat_waiting(&last.session, &last.delivery, &wake.note, wake.summary.as_deref()).await {
+                    return Ok(undelivered(place, &error));
+                }
+                (last.delivery, last.session)
+            }
             None => {
                 kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::WakeUp);
                 let Some(recipient) = mark_sending(database, &place.id, &wake, session)? else { return Ok(Went::Settled) };

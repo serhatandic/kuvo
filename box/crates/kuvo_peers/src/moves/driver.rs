@@ -428,6 +428,11 @@ impl Driver {
         if !self.is_relay_connected(&view) {
             return Err(unavailable());
         }
+        if let (Some(port), Some(peer)) = (self.agents.get(), destination) {
+            let sessions: Vec<_> = family().map(str::to_owned).collect();
+            port.sessions.check_waits(&sessions, view.advertises(&peer.key, "sign-in.waits"))
+                .await.map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+        }
         let scope = self.ownership.scope(&root, None).map_err(|error| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
         })?;
@@ -860,7 +865,7 @@ impl Driver {
             if self.is_relay_connected(view) && self.retry_ready(row, STEP_AGAIN) {
                 let mut check = json!({"kind":row.kind,"name":row.name});
                 if row.lane {
-                    check["lane"] = true.into();
+                    check_lane(&mut check, view.advertises(&key, "sign-in.waits"));
                 }
                 if let Some(model) = row.extra.get("model") {
                     check["model"] = model.clone();
@@ -988,8 +993,7 @@ impl Driver {
         }
         if op == "check" {
             let answer = match self.check_destination(view, given).await {
-                Ok(Some(note)) => json!({"ok":true,"note":note}),
-                Ok(None) => json!({"ok":true}),
+                Ok(checked) => checked,
                 Err(message) => json!({"ok":false,"message":message}),
             };
             self.wire(view, key, id, &Bundle::default(), "checked", answer)
@@ -1039,6 +1043,16 @@ impl Driver {
                         .unwrap_or("It couldn’t go there.")
                         .to_owned();
                     return self.fail_source(view, key, &mut row, message, 409).await;
+                }
+                // Earlier destinations report a substitution only for the root.
+                // For a different side-chat account require its own confirmation
+                // from that computer's existing account list as well.
+                if row.lane && (given["note"].is_string() || !view.advertises(&key, "sign-in.waits")
+                    && !side_accounts_match(view, key, &row))
+                {
+                    let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
+                    let why = format!("Sign in to the same account on {place} before moving this conversation.");
+                    return self.fail_source(view, key, &mut row, why, 409).await;
                 }
                 row.note = given["note"].as_str().map(str::to_owned);
                 row.step = None;
@@ -1273,6 +1287,9 @@ impl Driver {
             .settle(&row.sessions)
             .await
             .map_err(io::Error::other)?;
+        // Include side chats and messages added since the initial check.
+        let accepts = decode_exact(&row.peer).is_some_and(|key| view.advertises(&key, "sign-in.waits"));
+        session.check_waits(&row.sessions, accepts).await.map_err(io::Error::other)?;
         // What Claude Code saved here for a bot goes with it: before its folder and conversations
         // are packed, and while nothing of it runs.
         if row.kind == Some(Kind::Bot) {
@@ -2424,8 +2441,10 @@ impl Driver {
             } else {
                 Default::default()
             };
+            let waits = decode_exact(&row.peer)
+                .is_some_and(|peer| self.reader.view().advertises(&peer, "sign-in.waits"));
             let placed = carry
-                .place(
+                .place_on(
                     path,
                     &self.staged(&row.id).join("placed-carry"),
                     &directory,
@@ -2434,6 +2453,7 @@ impl Driver {
                     rewritten,
                     queues.keys().cloned().collect(),
                     chat,
+                    waits,
                 )
                 .await?;
             row.digest = Some(placed.digest);
@@ -2826,7 +2846,7 @@ impl Driver {
         &self,
         view: &View,
         given: &Value,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Value, String> {
         // (By its name: this is read on the computer the conversation is moving from.)
         let place = listing::place_name(Some(&view.roster.name));
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -2834,12 +2854,16 @@ impl Driver {
         let unavailable = || self.not_running(view, lane);
         let engine = self.ready_target(lane, deadline).await.ok_or_else(unavailable)?;
         let name = given["name"].as_str().unwrap_or("It");
-        let note = match model(given) {
-            Some(model) => Self::account_here(&engine, &place, name, name, &model, lane, deadline)
-                .await
-                .map_err(|refused| refused.unwrap_or_else(unavailable))?,
-            None => None,
-        };
+        let waits = lane && given["signInWaits"] == true;
+        let mut checked = json!({"ok":true});
+        if let Some(model) = model(given) {
+            if waits && let Some(need) = engine.model_needs(&given["model"]).await {
+                checked["needs"] = need;
+            } else {
+                Self::account_here(&engine, &place, name, name, &model, lane, deadline)
+                    .await.map_err(|refused| refused.unwrap_or_else(unavailable))?;
+            }
+        }
         // (Its side chats go with it: each one's agent is to be here too.)
         let sides = given["sides"]
             .as_array()
@@ -2848,16 +2872,18 @@ impl Driver {
             .filter_map(|side| serde_json::from_value::<SideChat>(side.clone()).ok());
         for side in sides {
             let Some(model) = &side.model else { continue };
+            if waits && let Some(need) = engine.model_needs(&json!(model)).await {
+                if checked["needs"].is_null() { checked["needs"] = need; }
+                continue;
+            }
             Self::account_here(&engine, &place, &side.name, name, model, lane, deadline)
                 .await
                 .map_err(|refused| refused.unwrap_or_else(unavailable))?;
         }
-        Ok(note)
+        Ok(checked)
     }
 
-    /// Whether `who` (the conversation `name`, or one of its side chats) can talk with its agent
-    /// here: a note where it'll use another account, or why not (none: this computer's agents
-    /// aren't running).
+    /// Each side chat keeps its own account, just like the root conversation.
     async fn account_here(
         engine: &Session,
         place: &str,
@@ -2866,24 +2892,13 @@ impl Driver {
         model: &Model,
         lane: bool,
         deadline: Instant,
-    ) -> Result<Option<String>, Option<String>> {
+    ) -> Result<(), Option<String>> {
         use kuvo_agents::session_store::carry::DestinationAccount;
         let checked =
             tokio::time::timeout_at(deadline, engine.destination_account(&model.provider)).await;
         let side = who != name;
         match checked {
-            Ok(Ok(DestinationAccount::Ready)) => Ok(None),
-            // (The note is the conversation's: a side chat just uses that account too.)
-            Ok(Ok(DestinationAccount::Other { .. })) if side => Ok(None),
-            Ok(Ok(DestinationAccount::Other { agent, label })) => {
-                let account = label
-                    .filter(|label| !label.is_empty())
-                    .map(|label| format!(" ({label})"))
-                    .unwrap_or_default();
-                Ok(Some(format!(
-                    "On {place}, {name} uses the {agent} account signed in there{account}."
-                )))
-            }
+            Ok(Ok(DestinationAccount::Ready)) => Ok(()),
             Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(Some(format!(
                 "{who} talks with {agent}, which isn’t installed on {place}. Install it for {place} in Settings › Accounts."
             ))),
@@ -2897,7 +2912,7 @@ impl Driver {
                 "{name}’s model needs a sign-in on {place}. Sign in to it there in Settings › Accounts, or choose another model, then move {name}."
             ))),
             // The old engine's sign-in probe has always been advisory.
-            _ if !lane => Ok(None),
+            _ if !lane => Ok(()),
             _ => Err(None),
         }
     }
@@ -2937,6 +2952,23 @@ impl Driver {
             "The engine on {} isn’t running. Try again once it is.",
             local_place(self.run_dir(), view)
         )
+    }
+}
+
+fn side_accounts_match(view: &View, key: ComputerKey, row: &Journal) -> bool {
+    let root = row.extra.get("model").and_then(|m| m["providerID"].as_str());
+    let accounts = view.lists.get(&key).and_then(|copy| copy.value.accounts.as_ref());
+    row.extra.get("sides").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|side| side["model"]["providerID"].as_str())
+        .filter(|provider| Some(*provider) != root)
+        .all(|provider| accounts.is_some_and(|accounts| accounts.rows.iter().any(|row|
+            row["id"] == provider && row["state"] == "signedIn" && row["metadata"]["unchecked"] != true)))
+}
+
+fn check_lane(check: &mut Value, waits: bool) {
+    check["lane"] = true.into();
+    if waits {
+        check["signInWaits"] = true.into();
     }
 }
 
@@ -3455,6 +3487,32 @@ fn retry_state_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_costs_one_flag_and_one_answer_even_with_many_side_chats() {
+        use kuvo_engine::signed::{Account, First, Need, Side, Why};
+        let model = json!({"providerID":"codex-cli", "id":"example"});
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap().len();
+        for count in [0, 2000] {
+            let sides: Vec<_> = (0..count).map(|n| json!({"id":format!("ses_{n}"),"model":model})).collect();
+            let mut check = json!({"kind":"bot","name":"Mira","model":model,"sides":sides});
+            check_lane(&mut check, false);
+            assert!(check.get("signInWaits").is_none());
+            let before = bytes(&check);
+            check_lane(&mut check, true);
+            assert_eq!(bytes(&check) - before, 19);
+        }
+        let need = Need {
+            account: Account { id: "codex-cli".into(), name: "Codex".into(), short_name: "Codex".into(), label: None },
+            first: First::SignIn,
+            side: Side::Agents,
+            why: Why::Never,
+        };
+        let mut checked = json!({"ok":true});
+        let before = bytes(&checked);
+        checked["needs"] = need.shown(false, None, None);
+        assert_eq!(bytes(&checked) - before, 174);
+    }
 
     #[test]
     fn carried_records_use_the_portable_session_path_on_every_platform() {

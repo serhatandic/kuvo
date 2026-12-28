@@ -239,7 +239,7 @@ pub async fn run(
     // (What waited for a project put here keeps waiting until the placements run.)
     engine.hold_until_placed(kuvo_work::work::placements::held_sessions(home));
     for session in kuvo_work::bots::without_model(home) {
-        engine.wait_for_model(&session, None);
+        engine.restore_model_wait(&session).await?;
     }
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     if let Some(server) = &opencode { tool_engine.attach(server); }
@@ -419,6 +419,10 @@ pub async fn run(
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
         )))
+        .with_other_models({
+            let directory = peers.reader();
+            move || directory.view().other_models()
+        })
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
         .with_mention_names({
             let home = home.to_owned();
@@ -683,6 +687,15 @@ pub async fn run(
             events: Default::default(),
         }))
     };
+    // Restore the same hold before accepting any prompt or draining saved work.
+    for (header, _) in engine.work_engine().agent_sessions_where(|header, _| {
+        header.get("metadata").is_some_and(|meta| meta["kuvo"]["waitsForModel"] == true)
+            && header.get("model").is_none_or(|model| !model["providerID"].is_string())
+    }).await {
+        if let Some(session) = header["id"].as_str() {
+            engine.restore_model_wait(session).await?;
+        }
+    }
     // The native background-stop route uses the same attached agent-session source as bot work.
     agents::sessions::register(
         sessions,
@@ -782,7 +795,7 @@ pub async fn run(
             let peers = peers.reader();
             move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)
         });
-    accounts_told.register(&mut routes);
+
     engine.attach_session_writes(work_queue.session_write_forward());
     let queue_reads = work_queue.reads();
     let search_engine = engine.clone();
@@ -1102,6 +1115,8 @@ pub async fn run(
     bots.set_vault(vault.clone());
     bots.set_proposals(proposals.clone());
     bots.set_signing_in(signing_in);
+    let accounts_told = accounts_told.for_conversations(bots.clone(), agent_shutdown.clone());
+    accounts_told.register(&mut routes);
     bots.register(&mut routes, Some(resident_marketplace.service.clone()));
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
@@ -2178,19 +2193,25 @@ fn bot_activity(
 async fn has_signed_in_agent(
     engine: &Engine,
     accounts: Option<&kuvo_agents::resident::ResidentAgents>,
-) -> bool {
+) -> Option<bool> {
+    let mut known = false;
     if let Some(accounts) = accounts {
         let roster = accounts.roster();
         let statuses = futures_util::future::join_all(roster.all().iter()
             .filter(|entry| entry.account.kind.in_accounts())
             .map(|entry| entry.status(false))).await;
+        known = !statuses.is_empty() && statuses.iter().all(|result| result.as_ref().is_ok_and(|status| !status.unchecked));
         if statuses.into_iter().any(|status| status.is_ok_and(|status| {
             status.installed && status.signed_in && !status.unchecked && !status.ended
         })) {
-            return true;
+            return Some(true);
         }
     }
-    engine.has_signed_in_provider().await
+    match engine.checked_provider_sign_in().await {
+        Some(true) => Some(true),
+        Some(false) if known => Some(false),
+        _ => None,
+    }
 }
 
 /// What the setup is told of this computer's sign-ins: whether a coding agent has one, and its
@@ -2210,11 +2231,21 @@ async fn follow_agent_sign_ins(
     signed_in: tokio::sync::watch::Sender<SignIns>,
 ) {
     let feed = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
+    let renewals = async {
+        if let Some(accounts) = &accounts {
+            let mut changed = accounts.feed().account_changes();
+            while changed.changed().await.is_ok() {
+                engine.sign_ins_read();
+            }
+        }
+        std::future::pending::<()>().await
+    };
     let files = engine.sign_in_files(told.github_file().into_iter().collect()).await;
     let (due, mut again) = tokio::sync::watch::channel(());
     let read = async {
         loop {
-            let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+            let any = has_signed_in_agent(&engine, accounts.as_ref()).await;
+            engine.sign_ins_read();
             let read = told.told(dispatcher.clone()).await.map(Arc::new);
             signed_in.send_if_modified(|prior| {
                 // (Agents that couldn't be read just now: as they were.)
@@ -2228,6 +2259,7 @@ async fn follow_agent_sign_ins(
     };
     tokio::select! {
         () = signed_in.closed() => {}
+        () = renewals => {}
         () = sign_ins::tell_changes(files, feed, told.github_changes(), due) => {}
         () = read => {}
     }

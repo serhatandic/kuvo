@@ -1023,7 +1023,7 @@ fn signing_in_to_codex_on_b_from_a_finishes_without_a_paste() {
     let two = TwoComputers::start();
     two.agents("B", "agents.browserSignIn", json!([]));
     let b = two.b_from_a();
-    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("native sign-in on B");
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None, None).expect("native sign-in on B");
     let callback = attempt.return_to_box.as_deref().expect("B names its pending return");
     let local = callback.replace("http://localhost:", "http://127.0.0.1:");
     assert_ne!(local, callback, "the stand-in uses localhost");
@@ -1067,7 +1067,7 @@ fn signing_in_to_codex_on_b_from_a_asks_b_only_for_news() {
     };
     let back = |callback: &str, code: &str| get(&format!("{}?state=fixture-state&code={code}", callback.replace("http://localhost:", "http://127.0.0.1:"))).0;
 
-    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("native sign-in on B");
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None, None).expect("native sign-in on B");
     let sent = Arc::default();
     let followed = follow(&attempt.id, Arc::clone(&sent));
     std::thread::sleep(Duration::from_secs(4));
@@ -1091,7 +1091,7 @@ fn signing_in_to_codex_on_b_from_a_asks_b_only_for_news() {
         before = now;
         (two.carried_messages("B") == now).then_some(())
     });
-    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("started again");
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None, None).expect("started again");
     let sent = Arc::default();
     let followed = follow(&attempt.id, Arc::clone(&sent));
     std::thread::sleep(Duration::from_secs(person));
@@ -1133,7 +1133,7 @@ fn signing_in_to_grok_build_on_b_from_a_while_what_it_needs_still_downloads() {
         quiet.then_some(())
     });
     let asked = std::time::Instant::now();
-    let attempt = b.start_sign_in(Side::Agents, "cursor", "browser", None).expect("started on B");
+    let attempt = b.start_sign_in(Side::Agents, "cursor", "browser", None, None).expect("started on B");
     let answered = asked.elapsed();
     let (mut said, mut page, mut polls) = (Vec::new(), attempt.url.clone(), 0);
     let done = until("B to finish the sign-in", Duration::from_secs(lasts + person + 60), || {
@@ -2448,7 +2448,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     project(&app, &two.a.home);
     let there = project(&b, &two.b.home);
     let model = kuvo_box::typed::ModelRef { provider_id: "antigravity".into(), id: "acp-test".into(), variant: None };
-    b.refresh_offered_models(Some(&model), None, None).unwrap();
+    b.models_offered(kuvo_box::models::OfferedFor { wanted: Some(&model), refresh: true, ..Default::default() }).unwrap();
     two.agents("B", "agents.script", json!(["Hello", [words("Hello from B.")]]));
     let how = StartHow { computer: Some(two.b.key.clone()), ..Default::default() };
     let delivery = DeliveryBox::new(app.clone(), how.computer.clone());
@@ -2577,7 +2577,7 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
     let b = two.b_from_a();
     let owner = two.on_b();
     let model = kuvo_box::typed::ModelRef { provider_id: "antigravity".into(), id: "acp-test".into(), variant: None };
-    b.refresh_offered_models(Some(&model), None, None).unwrap();
+    b.models_offered(kuvo_box::models::OfferedFor { wanted: Some(&model), refresh: true, ..Default::default() }).unwrap();
     let main = b.start_session(&StartIn::Chat, Some(&model), &StartHow::default()).unwrap().session;
     until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&main).ok());
     two.agents("B", "agents.script", json!(["Why?", [words("Because of B.")]]));

@@ -1608,15 +1608,25 @@ impl Resident {
                 if let Some(mut told) = told {
                     self.models_asked.remove(&key);
                     told.value.short = partly.then(|| KNOWS.to_owned());
-                    if self.view.models.get(&key).is_none_or(|kept| **kept != told.value) {
+                    // Only changed catalogs advance their local receipt. A peer's
+                    // own clock and confirmations of unrelated lists don't count.
+                    told.value.received = self.view.models.get(&key).and_then(|old| old.received);
+                    if told.value.received.is_none() || self.view.models.get(&key).is_none_or(|kept| **kept != told.value) {
+                        // Preserve delivery order even across a clock correction or
+                        // two confirmations in the same millisecond.
+                        let latest = self.view.models.values().filter_map(|model| model.received).max();
+                        told.value.received = Some(latest.map_or(now, |at| now.max(at.saturating_add(1))));
                         kept::write(&copy_path(&self.run, &key, MODELS_FILE), &told.value)?;
                         self.view.models.insert(key, Arc::new(told.value));
                     }
                 }
                 if let Some(named) = payload.get("modelsAre").and_then(Value::as_str)
-                    && self.view.models.get(&key).is_none_or(|kept| kept.fingerprint != named || kept.short.as_deref().is_some_and(|by| by != KNOWS))
+                    // A 105 copy has no receipt order. Ask until its first
+                    // confirmation, retrying a lost answer at the usual interval.
+                    && self.view.models.get(&key).is_none_or(|kept| kept.received.is_none() || kept.fingerprint != named || kept.short.as_deref().is_some_and(|by| by != KNOWS))
                     // (Said again while the list is on its way.)
-                    && self.models_asked.get(&key).is_none_or(|(asked, at)| asked != named || now.saturating_sub(*at) >= MODELS_ASKED)
+                    && self.models_asked.get(&key).is_none_or(|(asked, at)| asked != named
+                        || now.saturating_sub(*at) >= MODELS_ASKED)
                 {
                     self.models_asked.insert(key, (named.to_owned(), now));
                     missing.push("models");
@@ -2162,6 +2172,106 @@ mod announced_tests {
             reader.changed().await.unwrap();
         }
         assert!(!file([7; 32]).exists(), "removed while running");
+    }
+
+    #[test]
+    fn unread_plans_never_establish_that_nobody_uses_them() {
+        let run = tempfile::tempdir().unwrap();
+        let resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mut all = resident.view.accounts(1);
+        for computer in &mut all {
+            computer.checking = false;
+            computer.accounts = Some(Arc::default());
+        }
+        assert_eq!(lists::accounts::elsewhere(&all), Some(vec![]));
+        for row in [json!({"id":"example","state":"unchecked"}), json!({"id":"example","state":"signedOut","metadata":{"unchecked":true}})] {
+            all[1].accounts = Some(Arc::new(lists::accounts::Accounts { rows:vec![row], ..Default::default() }));
+            assert_eq!(lists::accounts::elsewhere(&all), None);
+        }
+        all[1].accounts = Some(Arc::new(lists::accounts::Accounts { unread: Some("Still reading providers".into()), ..Default::default() }));
+        assert_eq!(lists::accounts::elsewhere(&all), None);
+    }
+
+    #[test]
+    fn catalogs_without_a_receipt_retry_a_lost_confirmation_until_received() {
+        let run = tempfile::tempdir().unwrap();
+        let mut roster = other_computer();
+        roster.members[0].name = "Alpha".into();
+        let mut second = roster.members[0].clone();
+        second.key = [9;32];
+        second.address = Some([10;16]);
+        second.name = "Zulu".into();
+        roster.members.push(second);
+        let mut catalogs = vec![];
+        for (key, address, name) in [(7, 8, "Older"), (9, 10, "Preferred")] {
+            let mut catalog = lists::Catalog::default();
+            catalog.offered.models.push(serde_json::from_value(json!({
+                "providerID":"codex-cli","side":"agents","id":name,"name":name,"aliases":[],"efforts":[]
+            })).unwrap());
+            let told = lists::ToldModels::new(catalog);
+            kept::write(&copy_path(run.path(), &[key;32], MODELS_FILE), &told).unwrap();
+            catalogs.push(([key;32], [address;16], told));
+        }
+        let load = || Resident::load(run.path().to_owned(), roster.clone(), None);
+        let mut here = load();
+        let now = kuvo_store::now_ms_u64() as i64;
+        for (key, from, _) in &catalogs {
+            let accounts = lists::accounts::Accounts {rows:vec![json!({"id":"codex-cli","state":"signedIn"})],..Default::default()};
+            let list = lists::LocalList {epoch:"e".into(),seq:1,needs_you:Some(vec![]),..Default::default()};
+            let mut value = json!(Local {list:Some(list),bots:Some(Default::default()),accounts:Some(Arc::new(accounts)),agent_signed_in:Some(true),..Default::default()}.publication().unwrap());
+            value["at"] = json!(now);
+            here.receive(relay::Event::Mail {from:*from, key:*key,envelope:envelope(json!({"setupLists":value}))},now).unwrap();
+        }
+        assert!(here.view.other_models().computers.is_empty());
+        for (index, (key, from, told)) in catalogs.into_iter().enumerate() {
+            let mail = |body| relay::Event::Mail { from, key, envelope:envelope(body) };
+            let same = || mail(json!({"modelsAre":told.fingerprint}));
+            assert!(here.receive(same(), now - MODELS_ASKED).unwrap().reply.is_some());
+            assert!(here.receive(same(), now - 1).unwrap().reply.is_none());
+            assert!(here.receive(same(), now).unwrap().reply.is_some(), "lost confirmation");
+            let mut body = json!(told);
+            body["at"] = json!(now);
+            here.receive(mail(json!({"models":body})), now).unwrap();
+            assert_eq!(here.view.models[&key].received, Some(now + index as i64));
+            assert!(load().receive(same(), now + MODELS_ASKED).unwrap().reply.is_none());
+        }
+        let confirmed = load().view.other_models();
+        assert_eq!(confirmed.computers.len(), 2);
+        assert_eq!(confirmed.computers[0][0]["id"], "Preferred");
+    }
+
+    #[test]
+    fn model_receipt_order_survives_unrelated_list_updates_and_restart() {
+        let run = tempfile::tempdir().unwrap();
+        let mut roster = other_computer();
+        let mut second = roster.members[0].clone();
+        second.key = [9;32];
+        second.address = Some([10;16]);
+        second.name = "Newer".into();
+        roster.members.push(second);
+        let mut resident = Resident::load(run.path().to_owned(), roster.clone(), None);
+        let now = kuvo_store::now_ms_u64() as i64;
+        for (key, addr, name, at) in [(7,8,"Old",now-2),(9,10,"Chosen",now-1)] {
+            let mut catalog = lists::Catalog::default();
+            catalog.offered.models.push(serde_json::from_value(json!({
+                "providerID":"codex-cli","side":"agents","id":name,"name":name,"aliases":[],"efforts":[]
+            })).unwrap());
+            let mut models = json!(lists::ToldModels::new(catalog));
+            models["at"] = json!(at);
+            resident.receive(relay::Event::Mail {from:[addr;16],key:[key;32],envelope:envelope(json!({"models":models}))},at).unwrap();
+        }
+        for (key, addr, at) in [(9,10,now),(7,8,now+1)] {
+            let accounts = lists::accounts::Accounts {rows:vec![json!({"id":"codex-cli","state":"signedIn"})],..Default::default()};
+            let list = lists::LocalList {epoch:"e".into(),seq:1,needs_you:Some(vec![]),..Default::default()};
+            let mut value = json!(Local {list:Some(list),bots:Some(Default::default()),accounts:Some(Arc::new(accounts)),agent_signed_in:Some(true),..Default::default()}.publication().unwrap());
+            value["at"] = json!(at);
+            resident.receive(relay::Event::Mail {from:[addr;16],key:[key;32],envelope:envelope(json!({"setupLists":value}))},at).unwrap();
+        }
+        for view in [&resident.view, &Resident::load(run.path().to_owned(),roster,None).view] {
+            let offers = view.other_models();
+            assert_eq!(offers.computers.len(),2);
+            assert_eq!(offers.computers[0][0]["id"],"Chosen");
+        }
     }
 
     fn other_computer() -> Roster {

@@ -363,6 +363,10 @@ impl AccountEntry {
     }
 }
 
+/// A box with it lets what's sent wait for a sign-in, and tells what's missing (`needs`) and which
+/// plans you use elsewhere.
+pub const SIGN_IN_WAITS: &str = "sign-in.waits";
+
 /// Every account on this box, as Accounts lists them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Accounts {
@@ -378,6 +382,20 @@ pub struct Accounts {
     /// Again where it offers it (PROTOCOL.md, "The coding agents' state").
     pub agents_down: Option<Refusal>,
     pub engine_down: Option<Refusal>,
+    /// Which are signed in on your other computers, and not here.
+    pub used_elsewhere: UsedElsewhere,
+}
+
+/// The accounts signed in on your other computers and not on this one, as its box tells.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum UsedElsewhere {
+    /// An older box never says.
+    #[default]
+    Untold,
+    /// It doesn't know yet.
+    Unknown,
+    /// Those on most of them first; none where you use none.
+    These(Vec<(Side, String)>),
 }
 
 impl Accounts {
@@ -539,12 +557,24 @@ struct CatalogRow {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Catalog {
+    #[serde(default, deserialize_with = "some_readable")]
+    used_elsewhere: Option<Vec<Used>>,
     #[serde(deserialize_with = "readable")]
     agents: Vec<CatalogRow>,
     #[serde(deserialize_with = "readable")]
     engine: Vec<CatalogRow>,
     agents_down: Option<Value>,
     engine_down: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Used {
+    id: String,
+    side: Side,
+}
+
+fn some_readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(from: D) -> std::result::Result<Option<Vec<T>>, D::Error> {
+    readable(from).map(Some)
 }
 
 impl Catalog {
@@ -560,6 +590,7 @@ impl Catalog {
             engine: entries(self.engine, Side::Engine),
             agents_down: self.agents_down.map(refusal),
             engine_down: self.engine_down.map(refusal),
+            used_elsewhere: self.used_elsewhere.map_or(UsedElsewhere::Unknown, |used| UsedElsewhere::These(used.into_iter().map(|used| (used.side, used.id)).collect())),
         }
     }
 }
@@ -587,8 +618,14 @@ impl BoxClient {
     }
 
     fn accounts_scope(&self, agents_only: bool) -> Result<Accounts> {
-        let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog?ahead=1" };
-        Ok(Accounts::from(self.get::<Catalog>(route)?))
+        if agents_only {
+            return Ok(Accounts::from(self.get::<Catalog>("kuvo/accounts/catalog?agents=1")?));
+        }
+        if self.has_feature(SIGN_IN_WAITS)? {
+            return Ok(Accounts::from(self.get::<Catalog>("kuvo/accounts/catalog?ahead=1&used=1")?));
+        }
+        let accounts = Accounts::from(self.get::<Catalog>("kuvo/accounts/catalog?ahead=1")?);
+        Ok(Accounts { used_elsewhere: UsedElsewhere::Untold, ..accounts })
     }
 
     /// An account's ways in, as the box offers them now.
@@ -598,9 +635,11 @@ impl BoxClient {
 
     /// Starts a sign-in in the browser (`oauth`), with what its form asked, through the box: its
     /// answer is the engine's (or the bridge's) attempt, with the code its page asks for apart
-    /// (`userCode`) where it has one.
-    pub fn start_sign_in(&self, side: Side, account: &str, method: &str, answer: Option<&Map<String, Value>>) -> Result<Attempt> {
+    /// (`userCode`) where it has one. `goes_on`: the conversation there that goes on with that
+    /// account once it's signed in to.
+    pub fn start_sign_in(&self, side: Side, account: &str, method: &str, answer: Option<&Map<String, Value>>, goes_on: Option<&str>) -> Result<Attempt> {
         let mut body = json!({ "methodID": method });
+        self.goes_on_with(&mut body, goes_on);
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }
@@ -715,8 +754,9 @@ impl BoxClient {
 
     /// Signs in with a key, and what its form asked. The key goes to the engine and nowhere else.
     /// `attempt` (`ids::added_key`) names it, to give it up by.
-    pub fn add_key(&self, side: Side, account: &str, key: &str, answer: Option<&Map<String, Value>>, attempt: &str) -> Result<()> {
+    pub fn add_key(&self, side: Side, account: &str, key: &str, answer: Option<&Map<String, Value>>, attempt: &str, goes_on: Option<&str>) -> Result<()> {
         let mut body = json!({ "key": key, "attempt": attempt });
+        self.goes_on_with(&mut body, goes_on);
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }
@@ -730,6 +770,12 @@ impl BoxClient {
             body["answer"] = Value::Object(answer.clone());
         }
         self.sign_in_action(side, account, "external", body)
+    }
+
+    fn goes_on_with(&self, body: &mut Value, conversation: Option<&str>) {
+        if let Some(conversation) = conversation.filter(|_| self.advertised(SIGN_IN_WAITS)) {
+            body["for"] = conversation.into();
+        }
     }
 
     fn sign_in_action(&self, side: Side, account: &str, action: &str, mut body: Value) -> Result<()> {

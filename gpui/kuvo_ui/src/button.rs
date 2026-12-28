@@ -438,6 +438,11 @@ impl Button {
         self
     }
 
+    /// What it's called on screen, if it has words.
+    pub fn words(&self) -> Option<&SharedString> {
+        self.label.as_ref()
+    }
+
     /// Its words' size, where the place sets one (a composer row's chips are at the small size
     /// in a small button).
     pub fn label_size(mut self, size: TypeSize) -> Self {

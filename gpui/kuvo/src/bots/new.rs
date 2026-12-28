@@ -154,6 +154,11 @@ impl NewBotPage {
         self.composer.read(cx).runs_on()
     }
 
+    /// Made on this one of your computers, where it can be.
+    pub(crate) fn pick_computer(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.pick_computer(key, cx));
+    }
+
     pub(super) fn set_runs_on(&mut self, computers: Vec<RunsOnComputer>, now: f64, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| composer.set_runs_on(computers, now, cx));
     }
@@ -567,6 +572,8 @@ impl Render for NewBotPage {
                     .child(self.face(cx))
                     .child(div().id("new-name").debug_selector(|| "new-name".into()).role(gpui::Role::TextInput).aria_label("Name (optional)").w_full().max_w(NAME_WIDTH).pt(space::S3).pb(space::S5).child(self.name.clone()))
                     .child(self.composer.clone())
+                    // (Before what it could be: that's only for while nothing's missing.)
+                    .children(self.composer.update(cx, |composer, cx| composer.sign_in_bar(cx)).filter(|_| !self.making).map(|bar| div().w_full().pt(space::S6).child(bar)))
                     .child(div().debug_selector(|| "new-under".into()).w_full().min_h(UNDER).pt(space::S6).children(self.under(cx))),
             ),
         )

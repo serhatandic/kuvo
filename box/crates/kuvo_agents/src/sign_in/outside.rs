@@ -1,6 +1,6 @@
 //! Sign-ins made or ended outside Kuvo (`codex login` in a terminal, say): each agent's sign-in
 //! follows the files it keeps it in. When one changes its sign-in is read again; only a different
-//! answer counts (a renewed token is the same sign-in), and that one is said as Kuvo's own are.
+//! answer or a different login wakes the conversations waiting for it.
 
 use std::{sync::Arc, time::Duration};
 
@@ -67,14 +67,7 @@ async fn account(
     watched.set_files(files);
     let provider = entry.account.provider();
     let initial = entry.status(false).await.ok();
-    let codex_mark = || async {
-        if provider.kind == crate::accounts::AgentKind::Codex {
-            entry.agent.plan_sign_in().await.map(|sign_in| sign_in.mark)
-        } else {
-            None
-        }
-    };
-    let mut mark = codex_mark().await;
+    let mut mark = entry.agent.login_mark().await;
     let mut seen = initial.and_then(Seen::of);
     loop {
         watched.changed().await;
@@ -83,7 +76,7 @@ async fn account(
         let Some(now) = status.clone().and_then(Seen::of) else {
             continue;
         };
-        let current = codex_mark().await;
+        let current = entry.agent.login_mark().await;
         if seen.as_ref() == Some(&now) && mark == current {
             continue;
         }

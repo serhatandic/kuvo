@@ -34,6 +34,7 @@ pub struct KnownAccount {
 #[derive(Default)]
 struct State {
     generation: u64,
+    seen_signed_in: bool,
     serial: u64,
     active: Option<Probe>,
     known: Option<(Instant, AccountStatus)>,
@@ -87,6 +88,7 @@ impl KnownAccount {
             if serial == state.serial && state.active.take().is_some() {
                 match &result {
                     Ok(account) => {
+                        state.seen_signed_in |= account.signed_in && !account.unchecked;
                         state.known = Some((Instant::now(), account.clone()));
                         state.failure = None;
                     }
@@ -98,6 +100,10 @@ impl KnownAccount {
                 Err(failure) => unchecked(state.known.as_ref(), &failure),
             };
         }
+    }
+
+    pub async fn seen_signed_in(&self) -> bool {
+        self.state.lock().await.seen_signed_in
     }
 
     /// A current reading, without starting an agent probe. Help uses this
@@ -130,6 +136,7 @@ impl KnownAccount {
         let mut state = self.state.lock().await;
         *state = State {
             generation: state.generation + 1,
+            seen_signed_in: state.seen_signed_in,
             ..State::default()
         };
     }

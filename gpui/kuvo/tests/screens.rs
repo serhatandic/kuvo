@@ -170,7 +170,7 @@ fn a_model_that_cant_run_keeps_the_message_saying_why(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let composer = open_session(&workspace, "ses_limits", cx);
-    stand_in.set_model_state("ses_limits", json!({ "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "name": "Claude Opus 5.5", "runs": false, "missing": "signIn", "account": { "id": "anthropic", "name": "Anthropic" }, "refusal": "Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model.", "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Anthropic" } }));
+    stand_in.set_model_state("ses_limits", json!({ "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "name": "Claude Opus 5.5", "runs": false, "missing": "gone", "choose": true, "account": { "id": "anthropic", "name": "Anthropic" }, "refusal": "Claude Opus 5.5 is no longer among Anthropic’s models: choose another model.", "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } }));
     composer.update(cx, |composer, cx| composer.read_at_once(cx));
     cx.run_until_parked();
     cx.simulate_input("Use Redis");
@@ -178,7 +178,7 @@ fn a_model_that_cant_run_keeps_the_message_saying_why(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").is_empty());
     assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
-        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."))));
+        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 is no longer among Anthropic’s models: choose another model."))));
 }
 
 #[gpui::test]
@@ -568,8 +568,8 @@ fn a_model_that_changed_elsewhere_is_read_again(cx: &mut TestAppContext) {
     let composer = open_session(&workspace, "ses_limits", cx);
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
-    // Its account was signed out on another computer: the box hears its accounts changed.
-    stand_in.set_model_state("ses_limits", json!({ "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "name": "Claude Opus 5.5", "runs": false, "missing": "signIn", "account": { "id": "anthropic", "name": "Anthropic" }, "refusal": "Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model.", "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Anthropic" } }));
+    // Its account has other models since another computer signed in: the box hears its accounts changed.
+    stand_in.set_model_state("ses_limits", json!({ "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "name": "Claude Opus 5.5", "runs": false, "missing": "gone", "choose": true, "account": { "id": "anthropic", "name": "Anthropic" }, "refusal": "Claude Opus 5.5 is no longer among Anthropic’s models: choose another model.", "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } }));
     let mut conversation = read_now(&client, "ses_limits").unwrap();
     conversation.apply(&json!({ "type": "integration.updated", "data": {} }));
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation), cx));
@@ -580,7 +580,7 @@ fn a_model_that_changed_elsewhere_is_read_again(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").is_empty());
     assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
-        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."))));
+        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 is no longer among Anthropic’s models: choose another model."))));
 }
 
 #[gpui::test]

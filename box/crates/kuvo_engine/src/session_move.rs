@@ -383,6 +383,8 @@ pub enum MoveEngineError {
     MissingOwnership,
     Busy,
     WaitingQueue,
+    SigningIn,
+    NeedsWaits,
     UnreadableQueue(io::Error),
     Storage(io::Error),
     Upstream(Box<dyn std::error::Error + Send + Sync>),
@@ -524,6 +526,8 @@ impl fmt::Display for MoveEngineError {
                 out.write_str("The conversation copy has no import ownership receipt")
             }
             Self::Busy => out.write_str("Its conversation is still running."),
+            Self::SigningIn => out.write_str("Finish or cancel the sign-in before moving this conversation."),
+            Self::NeedsWaits => out.write_str("Update Kuvo on the other computer before moving these waiting messages."),
             Self::WaitingQueue => {
                 out.write_str("The conversation still has messages on their way.")
             }
@@ -870,6 +874,10 @@ impl Engine {
 }
 
 impl AgentMove {
+    pub async fn model_needs(&self, model: &Value) -> Option<Value> {
+        self.engine.model_needs(model).await
+    }
+
     pub async fn prepare(&self, session: &str) -> Result<(), MoveEngineError> {
         self.source
             .prepare_move(session)
@@ -939,6 +947,16 @@ impl AgentMove {
         .map_err(|_| MoveEngineError::Unavailable)?;
         Ok(())
     }
+    /// Checked before proposing a move and again with the family fenced.
+    pub async fn check_waits(&self, sessions: &[String], accepts_waits: bool) -> Result<(), MoveEngineError> {
+        for session in sessions {
+            if self.engine.queues.choosing(session) { return Err(MoveEngineError::SigningIn); }
+            self.engine.queues.get(session).await.map_err(MoveEngineError::UnreadableQueue)?
+                .check_move(accepts_waits)?;
+        }
+        Ok(())
+    }
+
     pub async fn queue_snapshot(
         &self,
         sessions: &[String],
@@ -955,6 +973,13 @@ impl AgentMove {
         sessions: &[String],
         queues: std::collections::BTreeMap<String, Value>,
     ) -> Result<Vec<String>, MoveEngineError> {
+        for session in sessions {
+            if let Some(header) = self.source.session(session).await.map_err(MoveEngineError::Storage)?
+                && header.get("metadata").is_some_and(|m| m["kuvo"]["waitsForModel"] == true)
+                && header.get("model").is_none_or(|m| !m["providerID"].is_string()) {
+                self.engine.wait_for_model(session, None);
+            }
+        }
         queue::place_move(&self.engine, sessions, queues)
             .await
             .map_err(MoveEngineError::Storage)

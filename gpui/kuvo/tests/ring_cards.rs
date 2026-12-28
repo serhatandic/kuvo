@@ -598,7 +598,7 @@ fn an_old_account_among_several_is_muted_and_the_rest_keep_their_colour(cx: &mut
 
 #[gpui::test]
 fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppContext) {
-    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
+    let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsSaid);
     rest_on(cx, "ring-0");
     click(cx, "ledger-claude-$20");
     let button = bounds(cx, "card-claude-$20-action").expect("Sign In");
@@ -607,7 +607,13 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
     assert!(!shown(cx, "card-claude-Max-action"), "only where the box offers it");
     // (Accounts is read on a thread of its own: waited for on the wall's clock.)
     cx.executor().allow_parking();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _listens = cx.update(|_, cx| {
+        let (rings, asked) = (workspace.read(cx).rings().clone(), asked.clone());
+        cx.subscribe(&rings, move |_, at: &kuvo::rings::Accounts, _| asked.borrow_mut().push(at.clone()))
+    });
     click(cx, "card-claude-$20-action");
+    assert_eq!(*asked.borrow(), [kuvo::rings::Accounts { computer: String::new(), account: "account-agents-claude-code".into() }], "at that account");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !shown(cx, "row-account-claude-sam@example.com-plan") {
         assert!(std::time::Instant::now() < deadline, "Accounts opens");
