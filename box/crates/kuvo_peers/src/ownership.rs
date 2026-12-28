@@ -149,11 +149,10 @@ impl Reader {
     pub(crate) fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
         let view = self.view();
         let wake = self.wakes.lock().unwrap().get(&peer)?.clone();
-        // Provider running is not proof that an authenticated Kuvo peer is answering; a word
-        // from it since the wake was asked is, and that wake is over then, even if it has gone
-        // back to sleep since (its work done in a few seconds, before anyone looked).
+        // A guest announces its services once their receivers are listening.
+        // Earlier setup traffic proves only that its relay has connected.
         let id = encode(&peer);
-        let heard = view.announced.get(&id).and_then(|said| said.heard);
+        let heard = view.confirmed_announcement(&id).and_then(|said| said.received_at);
         if wake.answered(heard) && (view.away(&peer) ||
             (view.work_admitted(&id) && self.work_announced_to(&peer)))
         {
@@ -592,7 +591,7 @@ impl Handle {
         // Custody acceptance already requests a start. Join it for subsequent actions.
         let accepted = tokio::sync::watch::channel(Some(true)).1;
         let view = self.reader.view();
-        let last_heard = view.announcement(&encode(&peer)).and_then(|said| said.heard);
+        let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
         if wakes.get(&peer).is_some_and(|wake| !wake.answered(last_heard) && !wake.refused()) { return; }
@@ -609,7 +608,7 @@ impl Handle {
         let view = self.reader.view();
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
-        let last_heard = view.announcement(&encode(&peer)).and_then(|said| said.heard);
+        let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
         if let Some(previous) = wakes.get(&peer) {
             let finished = previous.answered(last_heard);
             if !finished && !(retry && previous.refused()) {
@@ -653,8 +652,13 @@ impl Handle {
         self.reader.wakes.lock().unwrap().get(peer).filter(|wake| !wake.refused()).cloned()
     }
 
+    fn awaiting_guest(&self, peer: &ComputerKey) -> bool {
+        let view = self.reader.view();
+        view.awaits_reads(peer) || (view.wakes_by_itself(peer) && view.confirmed_announcement(&encode(peer)).is_none())
+    }
+
     pub fn awaiting_work(&self, peer: &ComputerKey) -> bool {
-        self.sleeping_rental(peer) || self.recent_wake(peer).is_some() || self.reader.view().awaits_reads(peer)
+        self.sleeping_rental(peer) || self.recent_wake(peer).is_some() || self.awaiting_guest(peer)
     }
 
     /// Admission for an immediate action, before allocating a call or sending its first byte.
@@ -671,10 +675,11 @@ impl Handle {
             // guest is already answering, so wait without another wake.
             let mut reader = self.reader.watch();
             let view = reader.view();
-            if !view.awaits_reads(&peer) { return Ok(()); }
+            if !self.awaiting_guest(&peer) { return Ok(()); }
             let failed = || WakeFailed(view.roster.member(&peer).map_or_else(|| "the sandbox".into(), |m| m.name.clone()));
             return tokio::time::timeout(WakeStatus::WORK_WAITS, async {
-                while reader.view().awaits_reads(&peer) {
+                while self.awaiting_guest(&peer) {
+                    if !self.active_rental(&peer) || !self.answering(&peer) { return Err(failed()); }
                     reader.changed().await.map_err(|_| failed())?;
                 }
                 if !self.answering(&peer) || !self.active_rental(&peer) { return Err(failed()); }
@@ -708,7 +713,7 @@ impl Handle {
                     return Err(failed());
                 }
                 // Reuse the start of the shared attempt, not the time this waiter joined.
-                let told = current.announcement(&id).and_then(|said| said.received_at.max(said.heard));
+                let told = current.confirmed_announcement(&id).and_then(|said| said.received_at);
                 if self.answering(&peer) && !current.away(&peer) && current.work_admitted(&id)
                     && reader.work_announced_to(&peer) && told.is_some_and(|at| at >= since)
                     && !current.awaits_reads(&peer)
