@@ -257,7 +257,10 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
             if let Some(refusal) = trips.refusal.take() {
                 return Some((409, refusal));
             }
-            if body["env"] == json!(true) && body["envFiles"] != trips.project["env"]["files"] {
+            if body["env"] == json!(true)
+                && (body["envFiles"] != trips.project["env"]["files"]
+                    || body["envIdentity"] != trips.project["env"]["identity"])
+            {
                 return Some((409, json!({ "message": "The settings files changed.", "reason": "settings" })));
             }
             let to = text(&body, "to");

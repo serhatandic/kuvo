@@ -11,7 +11,7 @@ use std::{
 use http::{Method, StatusCode};
 use kuvo_os::process::ProcessIdentity;
 use kuvo_server::Refusal;
-use kuvo_store::{files, format::ObjectFormat};
+use kuvo_store::{files, format::{ObjectFormat, read_move_journal}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -22,7 +22,6 @@ use crate::{
     queue,
 };
 
-const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 const RECENT_DEPARTURE: u64 = 2 * 24 * 60 * 60_000;
 const HELD: &str = "This record is held while its owner changes.";
@@ -299,7 +298,7 @@ fn journal_held(
         {
             continue;
         }
-        let Some(stored) = JOURNAL.read(&entry.path()).map_err(io::Error::other)? else {
+        let Some(stored) = read_move_journal(&entry.path()).map_err(io::Error::other)? else {
             continue;
         };
         let row: Fence = serde_json::from_value(stored.fields.into())?;

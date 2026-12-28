@@ -26,7 +26,7 @@ use std::{
     path::Path,
 };
 
-use kuvo_store::{files, format::ObjectFormat};
+use kuvo_store::{files, format::{ObjectFormat, read_move_journal}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,7 +42,6 @@ pub(crate) use listing::{is_mac, plain_name, register, register_start};
 pub(crate) use notices::{Announcer, Notices};
 pub(crate) use session_files::owner_attachment_files;
 
-const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 /// What a place says of the conversation while a turn runs in it.
 pub const TURN_RUNS: &str = " A turn is running. The move waits up to a minute for it to finish.";
@@ -189,8 +188,7 @@ impl Journal {
         if move_id(id).is_none() {
             return Ok(None);
         }
-        let Some(stored) = JOURNAL
-            .read(&journal_file(run, id))
+        let Some(stored) = read_move_journal(&journal_file(run, id))
             .map_err(io::Error::other)?
         else {
             return Ok(None);
@@ -201,12 +199,12 @@ impl Journal {
 
     fn save(&self, run: &Path) -> io::Result<()> {
         let path = journal_file(run, &self.id);
-        JOURNAL.read(&path).map_err(io::Error::other)?;
+        read_move_journal(&path).map_err(io::Error::other)?;
         let fields = serde_json::to_value(self)?;
         let Value::Object(fields) = fields else {
             unreachable!("move journal serializes to an object");
         };
-        let data = serde_json::to_vec(&JOURNAL.encode(fields))?;
+        let data = serde_json::to_vec(&kuvo_store::format::encode_move_journal(fields))?;
         files::write_atomic_through(&path, &data, run)
     }
 
@@ -278,7 +276,7 @@ impl Journal {
                     Stage::Switching => "starting",
                     Stage::Finishing => "done",
                 };
-                let keep_open = !matches!(phase, "checking" | "done");
+                let keep_open = phase != "done";
                 let computer = if cfg!(target_os = "macos") {
                     "Mac"
                 } else {
@@ -294,7 +292,7 @@ impl Journal {
                     phase: phase.into(),
                     keep_open,
                     going: if t["home"] == true { "home" } else { "away" }.into(),
-                    title: keep_open.then(|| format!("Keep this {computer} {state}")),
+                    title: (keep_open && phase != "checking").then(|| format!("Keep this {computer} {state}")),
                 })
             }),
         })
@@ -312,9 +310,7 @@ fn journal_file(run: &Path, id: &str) -> std::path::PathBuf {
 }
 
 fn journal_rows(run: &Path) -> impl Iterator<Item = Result<Journal, kuvo_store::format::Error>> {
-    matching_paths(&run.join("moves"), "mov_", Some(".json")).filter_map(|(_, path)| match JOURNAL
-        .read(&path)
-    {
+    matching_paths(&run.join("moves"), "mov_", Some(".json")).filter_map(|(_, path)| match read_move_journal(&path) {
         Ok(Some(object)) => serde_json::from_value::<Journal>(object.fields.into())
             .ok()
             .map(Ok),
@@ -485,7 +481,7 @@ pub(crate) fn locate_checked(run: &Path, ownership: &mut Ownership) -> io::Resul
         {
             continue;
         }
-        let Some(row) = JOURNAL.read(&entry.path()).map_err(io::Error::other)? else {
+        let Some(row) = read_move_journal(&entry.path()).map_err(io::Error::other)? else {
             continue;
         };
         active.push(serde_json::from_value(row.fields.into())?);
@@ -621,7 +617,7 @@ fn retention_journals(run: &Path) -> io::Result<Vec<Journal>> {
         else {
             continue;
         };
-        let record = JOURNAL.read(&entry.path()).map_err(io::Error::other)?
+        let record = read_move_journal(&entry.path()).map_err(io::Error::other)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing move journal."))?;
         let record: Journal = serde_json::from_value(record.fields.into())?;
         if !record.id.is_empty() && record.id != id {

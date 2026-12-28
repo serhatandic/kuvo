@@ -87,6 +87,7 @@ pub struct Stop {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct EnvFiles {
+    pub identity: Option<String>,
     pub files: Vec<String>,
 }
 
@@ -111,6 +112,7 @@ pub struct Along {
     /// asked about, and it covers no others.
     pub env: Option<bool>,
     pub env_files: Vec<String>,
+    pub env_identity: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -254,6 +256,9 @@ impl BoxClient {
                 body["env"] = env.into();
                 if env {
                     body["envFiles"] = json!(along.env_files);
+                    if let Some(identity) = &along.env_identity {
+                        body["envIdentity"] = json!(identity);
+                    }
                 }
             }
         }

@@ -121,6 +121,26 @@ impl ObjectFormat {
     }
 }
 
+// Only project moves need a reader that can admit their files before replying.
+// Keep ordinary moves writable by older computers, including across restarts.
+const MOVE_JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
+const PROJECT_JOURNAL: ObjectFormat = ObjectFormat { current: 2, ..MOVE_JOURNAL };
+
+pub fn read_move_journal(path: &Path) -> Result<Option<Object>, Error> {
+    let row = PROJECT_JOURNAL.read(path)?;
+    if let Some(row) = &row
+        && row.version == PROJECT_JOURNAL.current && !row.fields.contains_key("trip")
+    {
+        return Err(unsupported(MOVE_JOURNAL.family, Some(&row.version.into()), MOVE_JOURNAL.current));
+    }
+    Ok(row)
+}
+
+pub fn encode_move_journal(fields: Fields) -> Value {
+    let format = if fields.contains_key("trip") { PROJECT_JOURNAL } else { MOVE_JOURNAL };
+    format.encode(fields)
+}
+
 pub fn read_additive_list(family: &str, value: Value) -> Result<Vec<Value>, Error> {
     let Value::Array(mut items) = value else {
         return Err(Error::Shape {

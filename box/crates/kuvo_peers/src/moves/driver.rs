@@ -564,36 +564,22 @@ impl Driver {
         getrandom::fill(&mut random).map_err(|_| unavailable())?;
         // The durable name is also a cross-resident identifier.
         let id = format!("mov_{}", encode(&random).replace(['-', '_'], ""));
-        let peer = &request.to;
-        let check = view
-            .announced
-            .get(peer)
-            .and_then(|entry| entry.features.as_ref())
-            .is_some_and(|features| features.iter().any(|feature| feature == "moves.check"));
-        let mut row = new_chat_journal(
-            id,
-            request.id,
-            name,
-            encode(&here),
-            request.to,
-            Role::From,
-            now,
-        );
+        let check = request.project || destination.is_some_and(|peer| view.advertises(&peer.key, "moves.check"));
+        let mut row = new_chat_journal(id, request.id, name, encode(&here), request.to, Role::From, now);
         row.kind = Some(request.kind);
         row.sessions.push(root);
         row.lane = lane;
         row.step = check.then(|| "check".to_owned());
         row.extra.insert("twoComputers".into(), true.into());
         if let Some(model) = model {
-            row.extra.insert(
-                "model".into(),
-                serde_json::to_value(model).expect("a model serializes"),
-            );
+            row.extra.insert("model".into(), json!(model));
         }
-        if !sides.is_empty() {
-            row.extra.insert("sides".into(), serde_json::to_value(&sides).expect("side chats serialize"));
+        if folder.is_none() && !sides.is_empty() {
+            row.extra.insert("sides".into(), json!(sides));
         }
-        if let Some(folder) = folder {
+        let names = request.env_files.as_deref();
+        let identity = request.env_identity.as_deref();
+        let trip = if let Some(folder) = folder {
             let mut sessions = vec![row.thing.clone()];
             let mut titles = vec![row.display_name().to_owned()];
             for id in request.with {
@@ -606,14 +592,7 @@ impl Driver {
                         "Take up to 20 other sessions at once.",
                     ));
                 }
-                let other = subject(
-                    &self.engine,
-                    self.agents.get(),
-                    self.run_dir(),
-                    Kind::Chat,
-                    &id,
-                )
-                .await
+                let other = subject(&self.engine, self.agents.get(), self.run_dir(), Kind::Chat, &id).await
                 .map_err(|error| match error.status() {
                     StatusCode::NOT_FOUND | StatusCode::CONFLICT => session_refusal(
                         &id, "One of the selected sessions is no longer available in this project.",
@@ -663,30 +642,34 @@ impl Driver {
                     None => Refusal::new(StatusCode::CONFLICT, message),
                 });
             }
-            let names = request.env_files.as_deref();
-            if trip.env == Some(true) && names.is_none_or(|names| names.is_empty() || names.len() > 20) {
+            if trip.env == Some(true) && (names.is_none_or(|n| n.is_empty() || n.len() > 20)
+                || identity.is_none_or(str::is_empty))
+            {
                 return Err(settings_refusal("Choose which local settings files to take."));
             }
-            trips.freeze(&trip, names, request.env_identity.as_deref()).map_err(|error| {
-                if trip.env == Some(true) && error.kind() == io::ErrorKind::InvalidInput {
-                    settings_refusal(error.to_string())
-                } else {
-                    Refusal::new(StatusCode::CONFLICT, error.to_string())
-                }
-            })?;
-            row.step = Some("check".into());
+            // Own the private copy before creating it. An interrupted confirmation can
+            // only be discarded, never repeated against a different set of files.
+            row.extra.insert("givingUp".into(), "The move was interrupted before the project was ready.".into());
             row.extra.insert("phase".into(), "copying".into());
-        }
-        let reserved = self.reserve(&row);
-        if !matches!(reserved, Ok(true)) && row.extra.contains_key("trip") {
-            self.trips().and_then(|trips| trips.settle(&row.peer, &row.id, false, None)).map_err(|_| unavailable())?;
-        }
-        let kept = reserved.map_err(|error| {
+            Some((trips, trip))
+        } else { None };
+        let unsaved = |error: io::Error| {
             eprintln!("Saving a new move: {error}");
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The move couldn’t be saved on this computer. Try again.")
-        })?;
-        if !kept {
+        };
+        if !self.reserve(&row).map_err(unsaved)? {
             return Err(Refusal::new(StatusCode::CONFLICT, MOVING));
+        }
+        if let Some((trips, trip)) = trip {
+            if let Err(error) = trips.freeze(&trip, names, identity) {
+                trips.settle(&row.peer, &row.id, false, None).map_err(unsaved)?;
+                handoff::remove_completed(self.run_dir(), &row).map_err(unsaved)?;
+                return Err(if trip.env == Some(true) && error.kind() == io::ErrorKind::InvalidInput {
+                    settings_refusal(error.to_string())
+                } else { Refusal::new(StatusCode::CONFLICT, error.to_string()) });
+            }
+            row.extra.shift_remove("givingUp");
+            row.save(self.run_dir()).map_err(unsaved)?;
         }
         self.owned.insert(row.id.clone());
         Ok(row)
@@ -2721,6 +2704,9 @@ impl Driver {
         let path = self.staged(&row.id).join("received-carry");
         archive::unpack_chat_files(bundle, &staged_files, &payloads, wake, Some(&path))
             .map_err(io::Error::other)?;
+        if project.is_some() {
+            self.trips()?.can_admit(&row.peer, &row.id, &path)?;
+        }
         let mut queues = manifest.queues.take().unwrap_or_default();
         let mut records = carry_records(&path, &sessions)?;
         session_files::rewrite(home, &payloads, &mut records, &mut queues)?;
@@ -2904,6 +2890,7 @@ impl Driver {
     }
 
     async fn activate(&mut self, view: &View, key: ComputerKey, row: &Journal) -> io::Result<()> {
+        if row.extra.contains_key("trip") && handoff::testing("activation") { return Ok(()); }
         let receipts = Receipts::open(self.run_dir());
         if let Some(decision) = receipts
             .for_peer(&row.id, &row.peer)
@@ -2931,17 +2918,15 @@ impl Driver {
                 session_files::verify(home, &payloads.sessions)?;
             }
             let engine = self.target(row.lane).map_err(io::Error::other)?;
-            let needed = row
-                .extra
-                .get("queuesGoOn")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let unpaused: Vec<String> = serde_json::from_value(needed)?;
-            self.check_folder(row)?;
+            let unpaused: Vec<String> = row.extra.get("queuesGoOn").cloned()
+                .map(serde_json::from_value).transpose()?.unwrap_or_default();
             handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
             if row.extra.contains_key("trip") {
                 let carry = self.staged(&row.id).join("received-carry");
+                // Activation is irreversible. The files now have their own outcome,
+                // including a wait for the whole family if the disk went away.
                 self.trips()?.admit(&row.peer, &row.id, &carry, &row.sessions).await?;
+                if handoff::testing(&format!("landed:{}", row.thing)) { return Ok(()); }
             }
             for prior in left::read(self.run_dir())?
                 .into_iter()

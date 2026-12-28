@@ -983,8 +983,9 @@ The phases are checking, copying, step, sending, starting and done. During check
 destination has yet to agree. No files or conversations have left, the sessions can run,
 and the move has progress text without a title or percentage. A refusal on POST or a failed
 receipt can name one selected session with `reason` set to `session` and `field` set to its id,
-even if its side chat is the one that cannot go. With `env: true`, missing or changed
-`envFiles` give `reason` set to `settings`. `POST kuvo/moves/:id/cancel`
+even if its side chat is the one that cannot go. With `env: true`, echo `project.env.files`
+and `project.env.identity` in `envFiles` and `envIdentity`. If either is missing or changed
+the refusal has `reason` set to `settings`. `POST kuvo/moves/:id/cancel`
 stops a trip until starting, after which it answers 409. Local settings outside Git
 require a separate yes. A done receipt can include stays with files
 (up to 20 relative paths) and count for everything left at the source.

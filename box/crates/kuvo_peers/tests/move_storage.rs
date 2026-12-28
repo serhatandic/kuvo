@@ -62,6 +62,30 @@ fn older_manifests_keep_their_conversations_and_write_the_version_their_fields_n
 }
 
 #[test]
+fn only_a_project_move_needs_a_new_journal_reader() {
+    use kuvo_store::format::{Error, ObjectFormat, encode_move_journal, read_move_journal};
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mov_example.json");
+    let earlier = ObjectFormat::additive("Move journal");
+    for project in [false, true] {
+        let mut row = json!({"id":"mov_example","sessions":["ses_main","ses_side"]});
+        if project {
+            row["trip"] = json!({"id":"mov_example"});
+        }
+        let fields = row.as_object().unwrap().clone();
+        let mut written = encode_move_journal(fields.clone());
+        files::write_atomic(&path, &serde_json::to_vec(&written).unwrap()).unwrap();
+        assert_eq!(earlier.read(&path).is_err(), project);
+        assert_eq!(read_move_journal(&path).unwrap().unwrap().fields, fields);
+        written["formatVersion"] = json!(if project { 3 } else { 2 });
+        files::write_atomic(&path, &serde_json::to_vec(&written).unwrap()).unwrap();
+        assert!(matches!(read_move_journal(&path), Err(Error::Unsupported { .. })));
+        assert_eq!(read(&path), written);
+    }
+}
+
+#[test]
 fn a_destination_cannot_change_a_committed_decision_after_restart() {
     let folder = tempfile::tempdir().unwrap();
     let run = folder.path().join("run");

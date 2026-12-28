@@ -588,7 +588,7 @@ pub(crate) fn register_start(
                 let mut about=json!({"name":preview.name,"sessions":sessions,"stops":stops});
                 if stop_count>0 {about["stopCount"]=json!(stop_count)}
                 if count>20 {about["sessionCount"]=json!(count)}
-                if !preview.env.is_empty(){about["env"]=json!({"files":preview.env})}
+                if !preview.env.is_empty(){about["env"]=json!({"files":preview.env,"identity":preview.identity})}
                 if busy {
                     let agent=model.as_ref().and_then(|m|kuvo_agents::accounts::Provider::of_model(&m.provider)).map(|p|p.kind.display_name()).unwrap_or("The agent");
                     about["words"]=format!("{agent} finishes its current step, then goes on there.").into();

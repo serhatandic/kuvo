@@ -5584,7 +5584,7 @@ test("a project trip refuses a missing agent before holding anyone, then takes o
   const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
   assert.deepEqual(places.json.project.sessions.map(s=>s.id).sort(),[other,stays].sort());
   const move = {kind:"chat",id,to:member.key,project:true,env:true,receipt:true};
-  const take = withIds => request(source,"POST","kuvo/moves",{...move, with:withIds, envFiles:places.json.project.env.files});
+  const take = withIds => request(source,"POST","kuvo/moves",{...move, with:withIds, envFiles:places.json.project.env.files,envIdentity:places.json.project.env.identity});
   const refused = await take([other, stays]);
   assert.equal(refused.status,202,refused.text);
   await until(async () => {
@@ -5681,6 +5681,106 @@ for (const cancel of [false, true]) test("a project session cut off at the step 
   assert.equal(continued(cancel ? there : here).length,0);
 });
 
+
+// Interrupt an actual return at the receiver's durable decision. A switch
+// that's still waiting for its receipt leaves the visiting copy on the sender.
+for (const mode of ["beta 105", "disk away", "later landing"]) {
+  test("a decided project return survives "+mode, {
+    skip:mode==="beta 105"&&!process.env.KUVO_LEAD_BIN,timeout:150000
+  },async t=>{
+    const {computer,relay}=await agentBench(t);
+    const here=await computer("receiver"),there=await computer("visitor");
+    here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
+    const {main,member}=seedPeerSetup(here.home,relay.url);
+    seedPeerSetup(there.home,relay.url,2);
+    const id="ses_comingHome",side="ses_busySide",next="ses_laterHome";
+    const directory=path.join(here.env.HOME,"project"),page=path.join(directory,"page");
+    const second=mode==="later landing",disk=mode==="disk away";
+    here.env.KUVO_TEST_HOLD_TRIP=second ? "landed:"+id : "activation";
+    there.env.KUVO_TEST_SHORT_MOVE_STEP="1";
+    write(page,"original");
+    here.agents.seed(id,{directory});
+    here.agents.seed(side,{directory,metadata:{kuvo:{sideOf:id}}});
+    if(second)here.agents.seed(next,{directory});
+    let from=here.start();
+    const to=there.start(),logs=()=>from.log()+"\n"+to.log();
+    let [home,away]=await Promise.all([from.ready(),to.ready()]);
+    await readyToMove(home,id,member);
+    const take=await request(home,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,
+      receipt:true,with:second?[next]:[]});
+    assert.equal(take.status,202,take.text);
+    await moveRetired(here,take.json.move.id,logs,30000);
+    const visitor=atTrip(there,id);
+    write(path.join(visitor,"page"),"night");
+    await readyToMove(away,id,main);
+    if(disk)await there.agents.holdTurn(side);
+    const back=await request(away,"POST","kuvo/moves",{kind:"chat",id,to:main.key,project:true,receipt:true});
+    assert.equal(back.status,202,back.text);
+    const move=back.json.move.id;
+    if(disk){
+      await until(()=>there.agents.cancelled(side),logs,20000);
+      await there.agents.finishTurn(side);
+    }
+    const journal=path.join(here.home,"run/moves",move+".json");
+    const decided=path.join(here.home,"run/moves/decisions",move+".json");
+    const status=()=>request(away,"GET","kuvo/moves/receipt?id="+move);
+    await until(()=>fs.existsSync(journal)&&readJSON(journal).activation,logs,30000);
+    assert.ok(hasAgentSession(here,side));
+    assert.ok(!fs.existsSync(decided));
+    if(second){
+      await until(()=>fs.readFileSync(page,"utf8")==="night",logs,15000);
+      write(path.join(visitor,"day"),"newer");
+      await tripLeg(there,away,next,main,true);
+      assert.equal(fs.readFileSync(path.join(directory,"day"),"utf8"),"newer");
+    }
+    await from.stop();
+    delete here.env.KUVO_TEST_HOLD_TRIP;
+    let preserved=true;
+    if(mode==="beta 105"){
+      const before=fs.readFileSync(journal);
+      const old=here.start(boxBinary(process.env.KUVO_LEAD_BIN));
+      const previous=await old.ready();
+      const seen=await until(async()=>{
+        const report=await request(previous,"GET","kuvo/moves");
+        return (report.status!==200||!fs.existsSync(journal))&&report;
+      },()=>old.log(),15000);
+      if(seen.status!==200){
+        assert.match(seen.text,/format version 2/i);
+        const blocked=await request(previous,"POST","kuvo/agents/api/session/"+side+"/prompt",
+          {id:"msg_beforeUpgrade",text:"Should stay held"},agentHeaders);
+        assert.ok(blocked.status>=400,blocked.text);
+      }
+      await old.stop();
+      preserved=fs.existsSync(journal)&&before.equals(fs.readFileSync(journal))&&!fs.existsSync(decided);
+      t.diagnostic("beta 105 read "+seen.status+", decision "+fs.existsSync(decided)+", unchanged journal "+preserved+
+        ", page "+fs.readFileSync(page,"utf8")+", source "+(await status()).json.state);
+    }
+    if(disk)fs.renameSync(directory,directory+"-away");
+    from=here.start();
+    home=await from.ready();
+    await moveRetired(there,move,logs,20000);
+    const result=await status();
+    assert.equal(result.json.state,"done",result.text);
+    assert.ok(preserved,"beta 105 completed the switch before the files were admitted");
+    assert.ok(hasAgentSession(here,id)&&hasAgentSession(here,side));
+    assert.ok(!fs.existsSync(journal));
+    if(disk){
+      const waits=await openTrip(home,id,"landing");
+      assert.equal(waits.state,"waits");
+      assert.deepEqual(waits.actions.map(a=>a.id),["retry","separateFolder"]);
+      const continued=()=>here.agents.inputs().filter(text=>text.includes("Continue the work"));
+      assert.equal(continued().length,0);
+      assert.ok(savedQueue(here.home,side)?.waiting?.length,"the side chat must stay queued with its parent");
+      fs.renameSync(directory+"-away",directory);
+      const retry=await request(home,"POST","kuvo/landings/"+move+"/action",{action:"retry"});
+      assert.equal(retry.status,200,retry.text);
+      await until(()=>continued().length,logs,20000);
+      assert.equal(continued().length,1);
+    }
+    assert.equal(fs.readFileSync(page,"utf8"),"night");
+    if(second)assert.equal(fs.readFileSync(path.join(directory,"day"),"utf8"),"newer");
+  });
+}
 
 test("beta 105 can reopen a project sent between two newer computers and keeps unfamiliar records", {
   skip: !process.env.KUVO_LEAD_BIN, timeout: 90000
@@ -5796,7 +5896,7 @@ test("one project move owns the whole family after restarts and Cancel in every 
         const places = await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
         const start = await request(source,"POST","kuvo/moves",{
           kind:"chat",id,to:member.key,with:[other],project:true,receipt:true,
-          env:true,envFiles:places.json.project.env.files,
+          env:true,envFiles:places.json.project.env.files,envIdentity:places.json.project.env.identity,
         });
         assert.equal(start.status,202,start.text);
         const move = start.json.move.id;
@@ -6170,6 +6270,85 @@ for (const git of [false,true]) {
   });
 }
 
+test("a settings path replaced by a tracked link cannot strand the switch", {
+  skip:process.platform==="win32",timeout:90000
+},async t=>{
+  const {computer,relay}=await agentBench(t);
+  const here=await computer("link-source"),there=await computer("link-target");
+  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
+  const {main,member}=seedPeerSetup(here.home,relay.url);
+  seedPeerSetup(there.home,relay.url,2);
+  const id="ses_linkSettings",directory=path.join(here.env.HOME,"site");
+  const git=(...args)=>{
+    const result=spawnSync("git",["-c","user.name=Test","-c","user.email=test@example.invalid",...args],
+      {cwd:directory,env:{...here.env,GIT_CONFIG_NOSYSTEM:"1"},encoding:"utf8"});
+    assert.equal(result.status,0,result.stderr);
+  };
+  write(path.join(directory,"api/.env"),"private");
+  write(path.join(directory,"other/page"),"public");
+  git("init","-q","-b","main");
+  git("add","other");
+  git("commit","-qm","folder");
+  here.agents.seed(id,{directory});
+  const from=here.start(),to=there.start();
+  const [source]=await Promise.all([from.ready(),to.ready()]);
+  await readyToMove(source,id,member);
+  const env=(await request(source,"GET","kuvo/moves/places?kind=chat&id="+id)).json.project.env;
+  assert.deepEqual(env.files,["api/.env"]);
+  const held=[];
+  const release=relay.intercept(Buffer.from(member.address,"base64url"),Buffer.from(main.address,"base64url"),
+    packet=>{held.push(packet);return true;});
+  t.after(release);
+  const start=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true,
+    env:true,envFiles:env.files,envIdentity:env.identity});
+  assert.equal(start.status,202,start.text);
+  const move=start.json.move.id;
+  fs.renameSync(path.join(directory,"api"),directory+"-settings");
+  fs.symlinkSync("other",path.join(directory,"api"));
+  git("add","api");
+  git("commit","-qm","link");
+  release();
+  for(const packet of held)relay.replay(packet);
+  const result=await until(async()=>{
+    const receipt=await request(source,"GET","kuvo/moves/receipt?id="+move);
+    return receipt.json.state!=="moving"&&receipt.json;
+  },()=>from.log()+to.log(),25000);
+  assert.equal(result.state,"failed",JSON.stringify(result));
+  assert.ok(hasAgentSession(here,id));
+  assert.ok(!fs.existsSync(path.join(there.home,"run/trips",move,"work/other/.env")));
+  assert.ok(!fs.existsSync(path.join(directory,"other/.env")));
+});
+
+test("a settings yes cannot follow the same names into a replacement folder", {timeout:60000}, async t=>{
+  const {computer,relay}=await agentBench(t);
+  const here=await computer("question"), there=await computer("destination");
+  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
+  const {member}=seedPeerSetup(here.home,relay.url);
+  seedPeerSetup(there.home,relay.url,2);
+  const id="ses_settingsFolder",directory=path.join(here.env.HOME,"site");
+  const settings=path.join(directory,"api/.env");
+  write(settings,"approved");
+  here.agents.seed(id,{directory});
+  const [source]=await Promise.all([here.start().ready(),there.start().ready()]);
+  await readyToMove(source,id,member);
+  const ask=async()=> (await request(source,"GET","kuvo/moves/places?kind=chat&id="+id)).json.project.env;
+  const before=await ask();
+  assert.deepEqual(before.files,["api/.env"]);
+  fs.renameSync(directory,directory+"-previous");
+  write(settings,"not approved");
+  const body={kind:"chat",id,to:member.key,project:true,receipt:true,env:true,envFiles:before.files};
+  for (const envIdentity of [before.identity,undefined]) {
+    const result=await request(source,"POST","kuvo/moves",{...body,envIdentity});
+    assert.equal(result.status,409,result.text);
+    assert.equal(result.json.reason,"settings");
+  }
+  const after=await ask();
+  assert.deepEqual(after.files,before.files);
+  assert.ok(before.identity && after.identity && before.identity!==after.identity);
+  assert.deepEqual((await request(source,"GET","kuvo/moves")).json.moves,[]);
+  assert.ok(!hasAgentSession(there,id));
+});
+
 test("a project approval freezes only the listed settings before the step", {timeout:90000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("settings-here"), there=await computer("settings-there");
@@ -6188,7 +6367,7 @@ test("a project approval freezes only the listed settings before the step", {tim
   const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
   const envFiles=places.json.project.env.files;
   assert.deepEqual(envFiles,[".env"]);
-  const body={kind:"chat",id,to:member.key,project:true,env:true,envFiles,receipt:true};
+  const body={kind:"chat",id,to:member.key,project:true,env:true,envFiles,envIdentity:places.json.project.env.identity,receipt:true};
   for (const names of [undefined,[".env.previous"]]) {
     const refused=await request(source,"POST","kuvo/moves",{...body,envFiles:names});
     assert.equal(refused.status,409,refused.text);
