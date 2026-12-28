@@ -1285,6 +1285,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asleep-delete-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-delete-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-delete-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-models-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-models-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-models-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -3827,16 +3830,22 @@ fn devbox_wakes(stand_in: &StandIn, state: &str) {
         stand_in.hold_wakes();
     }
 }
+/// devbox went to sleep after its bot's page was read here.
+fn asleep_after(workspace: &mut Workspace, stand_in: &StandIn, cx: &mut Context<Workspace>) {
+    devbox_away(stand_in, true);
+    workspace.read_bots_at_once(cx);
+    workspace.read_at_once(cx);
+}
 /// What's asked of a rented computer that sleeps, by a screen's name (`asleep-move-waking`).
 fn asleep_asks(workspace: &mut Workspace, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
     match slug.split('-').nth(1) {
         Some("move") => {
-            pick(workspace, Area::Bots, "elsewhere:bot_mira", window, cx);
             let (client, target) = (workspace.client().clone(), MoveTarget::new(MoveKind::Bot, "bot_mira"));
             let place = client.move_places_from(&target, "key_devbox").expect("move places").places.remove(0);
             workspace.moves().update(cx, |view, cx| view.pick_asleep(client.peer("key_devbox").expect("devbox"), target, place, window, cx));
         }
         Some("remove") => workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx),
+        Some("models") => workspace.landing().clone().update(cx, |landing, cx| landing.pick_computer(Some("key_devbox".into()), cx)),
         _ => workspace.trigger_session_action("ses_invoices", "delete", kuvo::session_menu::PopoverAnchor::Row("session-project:ses_invoices".into()), window, cx),
     }
 }
@@ -3853,6 +3862,12 @@ fn asleep_confirms(workspace: &mut Workspace, slug: &str, window: &mut Window, c
         Some("remove") => {
             workspace.pick_delete_folder(slug.ends_with("-again"), cx);
             workspace.remove_project(cx);
+        }
+        Some("models") => {
+            let landing = workspace.landing().clone();
+            window.defer(cx, move |window, cx| {
+                landing.update(cx, |landing, cx| landing.open_model_picker(window, cx));
+            });
         }
         _ => {
             if let Some(kuvo::session_menu::ActivePopover::Delete { view, .. }) = &workspace.session_menu().active_popover {
@@ -8488,14 +8503,18 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("asleep-") => {
                 stand_in.share_setup_lists();
                 if screen.slug.starts_with("asleep-move-") {
-                    let owner = mira_on_devbox(&stand_in);
+                    // (Its page is read here before it sleeps: `asleep_after`.)
+                    bot_on_devbox_setup(&stand_in, "asleep");
+                    let owner = stand_in.peer_box("key_devbox").expect("devbox");
                     owner.set_move_scenario(MoveScenario::Ready);
                     if screen.slug.starts_with("asleep-move-sessions") {
                         owner.set_move_sessions(mira_sessions(if screen.slug.ends_with("-again") { "bot-move-sessions-staying" } else { "bot-move-sessions-on" }));
                         owner.keep_move_sessions(mira_sessions("bot-move-sessions-on"));
                     }
                 }
-                devbox_away(&stand_in, true);
+                if !screen.slug.starts_with("asleep-move-") {
+                    devbox_away(&stand_in, true);
+                }
                 stand_in.hold_wakes();
             },
             _ if screen.slug.starts_with("bot-move-") => {
@@ -9782,6 +9801,16 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             if screen.slug.starts_with("asleep-") {
+                if screen.slug.starts_with("asleep-move-") {
+                    cx.update_window(any, |root, window, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| pick(workspace, Area::Bots, "elsewhere:bot_mira", window, cx));
+                    })?;
+                    cx.run_until_parked();
+                    cx.update_window(any, |root, _, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_after(workspace, &stand_in, cx));
+                    })?;
+                    cx.run_until_parked();
+                }
                 cx.update_window(any, |root, window, cx| {
                     root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_asks(workspace, screen.slug, window, cx));
                     window.refresh();

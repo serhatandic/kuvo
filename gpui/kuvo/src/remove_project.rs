@@ -204,7 +204,7 @@ impl Workspace {
     /// The open confirm's words (its question, what it comes to, its button), for tests.
     pub fn remove_project_words(&self) -> Option<(String, String, String)> {
         let removing = self.removing_project.as_ref()?;
-        Some((Self::remove_title(removing), Self::remove_message(removing), Self::remove_label(removing)))
+        Some((Self::remove_title(removing), removing.error.clone().unwrap_or_else(|| Self::remove_message(removing)), Self::remove_label(removing)))
     }
 
     /// The open confirm's folder on its own line: as it's shown, and whole (its tooltip), for tests.
@@ -222,15 +222,12 @@ impl Workspace {
     }
 
     fn remove_message(removing: &Removing) -> String {
-        if let Some(error) = &removing.error {
-            return error.clone();
-        }
         match &removing.words {
             Some(words) => match (removing.folder_to_delete(), &words.delete_folder) {
                 (Some(_), Some(choice)) => choice.body.clone(),
                 _ => words.confirm.body.clone(),
             },
-            None => format!("Waiting for {}…", removing.computer),
+            None => removing.error.clone().unwrap_or_else(|| format!("Waiting for {}…", removing.computer)),
         }
     }
 
@@ -439,7 +436,11 @@ impl Workspace {
     pub(crate) fn render_remove_project(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let removing = self.removing_project.clone()?;
         let (title, label) = (Self::remove_title(&removing), Self::remove_label(&removing));
-        let message = Self::render_remove_message(&removing, cx);
+        // (What went wrong comes under what it comes to, which Try Again would still do.)
+        let error = removing.error.clone().filter(|_| removing.words.is_some());
+        let message = gpui::div().flex().flex_col().gap(space::S2)
+            .child(Self::render_remove_message(&removing, cx))
+            .children(error.map(|error| kuvo_ui::Notice::said("remove-project-error", kuvo_ui::Tone::Error, error)));
         let choice = Self::render_delete_folder(&removing, cx);
         let card = kuvo_ui::ConfirmDialog::new("remove-project-confirm", title, label)
             .message_element(message)

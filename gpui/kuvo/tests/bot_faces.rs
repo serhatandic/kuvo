@@ -719,7 +719,9 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     assert!(bounds(cx, "tooltip-Release Captain · Sandbox").is_some() && bounds(cx, "tooltip-detail-Asleep on Sandbox").is_some());
     pin(cx, &[]);
     click(cx, "elsewhere-bot_release");
-    // Nothing of its page was ever read here, so its computer is woken for it.
+    // Neither its chat nor its page was ever read here, so its computer is woken for them, once.
+    click(cx, "bot-chat-settings");
+    assert_eq!(stand_in.wakes_asked("key_Sandbox"), 1);
     assert!(bounds(cx, "bot-lives-Sandbox, waking up").is_some());
     assert_eq!(drawn(cx, "bot_release"), Some(State::Asleep));
 

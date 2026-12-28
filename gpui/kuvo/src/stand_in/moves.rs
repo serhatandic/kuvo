@@ -41,8 +41,9 @@ impl StandIn {
 }
 
 /// How a box says that a bot's sessions stay, and how where they can come.
-const STAY: &str = " Sessions it started stay on Studio Mac. It can still reach them from Studio.";
-const STAY_UNLESS: &str = " Unless you take them too, sessions it started stay on Studio Mac. It can still reach them from Studio.";
+const STAY: &str = " Sessions it started";
+const UNLESS: &str = " Unless you take them too, sessions it started";
+const STAY_UNLESS: &str = " Unless you take them too, sessions it started stay on MacBook Pro. It can still reach them from Studio.";
 
 impl StandIn {
     /// Mira's sessions there, which can go along (`companions`, as a place says them; null: none
@@ -71,7 +72,19 @@ pub(super) fn kept(said: &mut Value, sessions: Option<&Value>) {
             continue;
         }
         place.as_object_mut().map(|place| place.remove("companions"));
-        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(STAY_UNLESS, STAY)) {
+        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(UNLESS, STAY)) {
+            place["confirm"]["message"] = json!(message);
+        }
+    }
+}
+
+/// The words as the computer itself says them: with its own name.
+fn named(state: &State, said: &mut Value) {
+    if !state.sleeping.has_home() {
+        return;
+    }
+    for place in said["places"].as_array_mut().into_iter().flatten() {
+        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace("MacBook Pro", &state.name())) {
             place["confirm"]["message"] = json!(message);
         }
     }
@@ -114,6 +127,7 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
                     }
                 }
             }
+            named(state, &mut said);
         }
         ("GET", "kuvo/moves/receipt") if said["state"] == "done" => {
             if let Some(words) = &state.moved_with {
@@ -153,7 +167,7 @@ fn scenario(state: &mut State, request: &Request) -> Option<(u16, Value)> {
             json!({ "places": [
                 { "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "confirm": {
                     "title": "Move “Mira” to Studio?",
-                    "message": "Its memory, files, wake-ups and conversation move with it. Its 2 side chats move with it too and open beside it there. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac. The original goes to the Trash on Studio Mac.",
+                    "message": "Its memory, files, wake-ups and conversation move with it. Its 2 side chats move with it too and open beside it there. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on MacBook Pro. The original goes to the Trash on MacBook Pro.",
                     "label": "Move",
                 }},
                 { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false,
@@ -164,7 +178,7 @@ fn scenario(state: &mut State, request: &Request) -> Option<(u16, Value)> {
             200,
             json!({ "places": [{ "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "needs": super::sign_in_waits::CLAUDE.needs(false), "confirm": {
                 "title": "Move “Mira” to Studio?",
-                "message": "Its memory, files, wake-ups and conversation move with it. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac. The original goes to the Trash on Studio Mac. Claude Code isn’t signed in on Studio yet, so Mira waits there until you sign in.",
+                "message": "Its memory, files, wake-ups and conversation move with it. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on MacBook Pro. The original goes to the Trash on MacBook Pro. Claude Code isn’t signed in on Studio yet, so Mira waits there until you sign in.",
                 "label": "Move",
             }}]}),
         ),
@@ -173,7 +187,7 @@ fn scenario(state: &mut State, request: &Request) -> Option<(u16, Value)> {
             json!({ "places": [
                 { "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "confirm": {
                     "title": "Move “Mira” to Studio?",
-                    "message": "Its memory, files, wake-ups and conversation move with it. A turn is running. The move waits up to a minute for it to finish. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac.",
+                    "message": "Its memory, files, wake-ups and conversation move with it. A turn is running. The move waits up to a minute for it to finish. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on MacBook Pro.",
                     "label": "Move",
                 }},
                 { "key": "key_macbook", "name": "MacBook Air", "kind": "mac", "ok": false,

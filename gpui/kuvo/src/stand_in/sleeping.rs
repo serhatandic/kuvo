@@ -62,6 +62,12 @@ pub(super) fn count_reads(reads: &[(String, Read)], key: &str, rows: &mut Value)
     read
 }
 
+impl Sleeping {
+    pub(super) fn has_home(&self) -> bool {
+        self.home.is_some()
+    }
+}
+
 impl State {
     fn sleeps(&self, key: &str) -> bool {
         self.sleeping.asleep.contains(key)

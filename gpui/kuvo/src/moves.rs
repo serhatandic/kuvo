@@ -383,6 +383,11 @@ impl MovesView {
         self.pending.get(target).filter(|moving| moving.is_none()).and_then(|_| self.waking.get(target)).map(String::as_str)
     }
 
+    /// The bots whose computer is being woken for their move.
+    pub(crate) fn waking_bots(&self) -> HashSet<String> {
+        self.waking.keys().filter(|target| target.kind == Kind::Bot && self.waking_words(target).is_some()).map(|target| target.id.clone()).collect()
+    }
+
     /// Whether the move of `target` that's still told of ends at `computer`: listed there, it has
     /// arrived.
     pub(crate) fn arrived(&self, target: &Target, computer: Option<&RemoteSource>) -> bool {

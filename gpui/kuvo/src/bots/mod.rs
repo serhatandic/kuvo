@@ -17,7 +17,7 @@ mod memory;
 mod job;
 mod work;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Subscription, Task, px};
 use kuvo_box::{BoxClient, bot_words};
@@ -343,6 +343,8 @@ pub struct BotsView {
     runs_on: Vec<kuvo_box::models::RunsOnComputer>,
     runs_on_now: f64,
     moves: Option<Entity<crate::moves::MovesView>>,
+    /// The bots whose computer is being woken for their move, which says so itself.
+    waking_to_move: HashSet<String>,
     live: bool,
     said: Reading<BotsSaid>,
     shown: Shown,
@@ -414,7 +416,13 @@ impl BotsView {
     }
 
     pub fn set_moves(&mut self, moves: Entity<crate::moves::MovesView>, cx: &mut Context<Self>) {
-        self._subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
+        self._subscriptions.push(cx.observe(&moves, |this, moves, cx| {
+            let waking = moves.read(cx).waking_bots();
+            if std::mem::replace(&mut this.waking_to_move, waking.clone()) != waking {
+                this.rebuild(cx);
+            }
+            cx.notify();
+        }));
         self.moves = Some(moves);
     }
 
@@ -445,6 +453,7 @@ impl BotsView {
             runs_on: Vec::new(),
             runs_on_now: 0.0,
             moves: None,
+            waking_to_move: HashSet::new(),
             live,
             said: Reading::NotYet,
             shown: Shown::Nothing,

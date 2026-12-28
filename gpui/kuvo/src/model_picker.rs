@@ -499,6 +499,8 @@ pub struct ModelPicker {
     /// Said instead of the list: why nothing can be picked now ("Finding where this conversation
     /// runs…").
     notice: Option<SharedString>,
+    /// Asks again for what the notice says failed.
+    notice_retry: Option<OnAction>,
     /// Said under the list (models this app can't put the conversation on yet).
     note: Option<SharedString>,
     catalog_note: Option<SharedString>,
@@ -611,6 +613,7 @@ impl ModelPicker {
             cancel: Arc::new(AtomicBool::new(false)),
             pick_when_found: None,
             notice: None,
+            notice_retry: None,
             note: None,
             catalog_note: None,
             problem: None,
@@ -918,6 +921,12 @@ impl ModelPicker {
             return;
         }
         self.notice = notice;
+        cx.notify();
+    }
+
+    /// Try Again under the notice, where what it says failed can be asked for again.
+    pub fn set_notice_retry(&mut self, retry: Option<OnAction>, cx: &mut Context<Self>) {
+        self.notice_retry = retry;
         cx.notify();
     }
 
@@ -1994,7 +2003,12 @@ impl Render for ModelPicker {
         let list_height = list_height - scaled(px(ahead as f32 * ROW));
         let over = (ahead > 0).then(|| div().flex().flex_col().px(popover::CARD_INSET).pt(popover::CARD_INSET).children(self.rows_in(0..ahead, cx)));
         let list = if rows == 0 {
-            div().p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
+            let empty = kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense();
+            let empty = match self.notice_retry.clone().filter(|_| self.notice.is_some()) {
+                Some(retry) => empty.action(kuvo_ui::Button::new("model-picker-again", "Try Again").size(kuvo_ui::ButtonSize::Small).on_click(move |_, window, cx| retry(window, cx))),
+                None => empty,
+            };
+            div().p(space::S2).child(empty).into_any_element()
         } else {
             uniform_list("model-rows", rows - ahead, cx.processor(move |this, range: Range<usize>, _, cx| this.rows_in(range.start + ahead..range.end + ahead, cx)))
                 .track_scroll(&self.scroll)

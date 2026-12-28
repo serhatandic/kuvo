@@ -11,10 +11,6 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
 - You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
-- When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
-- Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
-- You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
-
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
@@ -23,7 +19,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Restarting Kuvo no longer assigns a model to a bot that had none unless it was waiting for its first sign-in.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
-- What you ask of a sleeping sandbox works, as if it were awake: move a bot or session off it, remove a project, archive or delete a session, open a file, start a terminal. It wakes only once you confirm: the button says “Waking Sandbox…”, and Kuvo goes on by itself. If the sandbox then has something to add, such as changes that would be lost, Kuvo asks once more. If it can’t be woken, Kuvo says so and offers Try Again. Opening the app, a page, a menu or a question never wakes it, and neither does Mark All as Read: its conversations count as read here at once, and the sandbox hears of it the next time it’s awake. Its group chats stay unread.
+- What you ask of a sleeping sandbox works, as if it were awake: move a bot or session off it, remove a project, archive or delete a session, open a file, start a terminal. It wakes only once you confirm: the button says “Waking Sandbox…”, and Kuvo goes on by itself. If the sandbox then has something to add, such as changes that would be lost, Kuvo asks once more. If it can’t be woken, Kuvo says so and offers Try Again. Opening the app, a page, a menu or a question never wakes it, and neither does Mark All as Read: its conversations count as read here at once, and the sandbox hears of it the next time it’s awake. Its group chats stay unread. Only a list of models Kuvo never read from it wakes it when opened. Insights keeps the last usage the sandbox sent before it slept.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
 
 - When you bring bots over, each asks only for its own and shared keys. Daily schedules on the hour come over, and Kuvo tells you if a time zone would change a routine.
