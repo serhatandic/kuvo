@@ -8,7 +8,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { request, until } from "./adapter.mjs";
 import { savedQueue, saveQueue } from "./line.mjs";
-import { headers, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { headers, result, scriptedClaude, streams, texts, toolResult } from "./claude.mjs";
 
 // (Written from the TypeScript box's rules, `link/lists/rule.ts`.)
 const box = {};
@@ -47,8 +47,45 @@ test("a bot's turn that stopped on a usage limit says so until it runs again", {
   const stopped = await row(id, facts => facts.blocked !== undefined, "Its row never said what stopped it.");
   assert.equal(stopped.blocked, "limit", JSON.stringify(stopped));
   assert.equal(stopped.retrying, undefined);
-  await box.claude.prompt(id, "Try again");
-  await box.claude.idles(id, 2);
+  // Even a direct prompt waits at a live provider limit. The queue above the
+  // composer shows the message before it belongs to the transcript.
+  const retry = "msg_retryLimit";
+  const route = `kuvo/sessions/${id}/queue`;
+  const queue = async () => {
+    const answer = await request(box.claude.listener, "GET", route + "?items=1", undefined, headers);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  // The session list sees the failed transcript before the queue's event
+  // listener necessarily has the stop. Send once the reset is on screen.
+  await until(async () => (await queue()).limit?.goesOn === "reset", "The limit banner never appeared.");
+  await box.claude.prompt(id, "Try again", { id: retry });
+  const paused = await until(async () => {
+    const q = await queue();
+    return q.items?.some(item => item.id === retry) && q;
+  }, "The retry never appeared in the waiting messages.");
+  assert.equal(paused.paused, true);
+  assert.equal(paused.limit.goesOn, "reset");
+  assert.equal(paused.limit.resetsAt, limited.rate_limit_info.resetsAt * 1000);
+  assert.deepEqual(paused.items.map(item => [item.id, item.words, item.shownIn]), [[retry, "Try again", "composer"]]);
+  const send = paused.items[0].actions.idle.go;
+  assert.equal(send.id, "now");
+  assert.equal(paused.bar.idle.go.id, "resume");
+  assert.equal((await box.claude.rows(id)).some(r => r.id === retry), false);
+  await row(id, facts => facts.blocked === "limit" && !facts.running, "It lost the limit while the retry waited.");
+
+  // If the plan changed early, Send Now must use the waiting message itself.
+  const sent = await request(box.claude.listener, "POST", `${route}/${retry}/${send.id}`, {}, headers);
+  assert.equal(sent.status, 200, sent.text);
+  const rows = await box.claude.idles(id, 2);
+  assert.deepEqual(rows.filter(r => r.type === "user").map(r => r.text), ["Do the work", "Try again"]);
+  assert.equal(rows.find(r => r.id === retry)?.text, "Try again");
+  assert.deepEqual(rows.filter(r => r.type === "idle").map(r => r.outcome), ["failed", "succeeded"]);
+  assert.equal(texts(rows).at(-1), "Done.");
+  await until(async () => {
+    const q = await queue();
+    return !q.paused && !q.limit && !q.items?.length && !q.waiting?.length;
+  }, "The sent retry or its limit stayed in the queue.");
   await row(id, facts => facts.blocked === undefined && !facts.running, "It stayed blocked after it ran again.");
 });
 
