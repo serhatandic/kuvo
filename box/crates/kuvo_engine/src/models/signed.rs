@@ -60,6 +60,22 @@ impl Need {
     pub fn shown(&self, waiting: bool, bot: Option<&str>, wake: Option<&str>) -> Value {
         let name = &self.account.name;
         let words = match (wake, waiting, self.why) {
+            _ if self.first == First::Install => {
+                let program = match self.side {
+                    Side::Agents => name.split_once(" · ").map_or(name.as_str(), |(agent, _)| agent),
+                    Side::Engine => "OpenCode",
+                };
+                let install = if program == name {
+                    format!("Sign In installs {program} on {{computer}} first.")
+                } else {
+                    format!("To sign in to {name}, Kuvo installs {program} on {{computer}} first.")
+                };
+                match wake {
+                    Some(wake) => format!("{wake} is waiting. {install}"),
+                    None if waiting => format!("Your message is waiting. {install}"),
+                    None => install,
+                }
+            }
             (Some(wake), _, _) => {
                 format!("{wake} is waiting. {name} isn’t signed in on {{computer}}.")
             }

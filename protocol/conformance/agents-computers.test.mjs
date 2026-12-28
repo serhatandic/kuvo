@@ -7,9 +7,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { Tools } from "./agent-tools.mjs";
 import { savedRows, saveItems } from "./queue-store.mjs";
-import { until } from "./adapter.mjs";
+import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
@@ -144,15 +145,50 @@ test("a conversation that asks to move itself takes its answered card along, and
   assert.deepEqual([...studio.agents.prompts(), ...lab.agents.prompts()], [], "Its agent wasn't woken.");
 });
 
-test("a conversation that couldn't move itself stays, and its agent is told why", { timeout: 240000 }, async t => {
-  // (Its side chat talks with Codex, which isn't installed on Lab.)
-  const { studio, lab, card, answer, asksToMove, logs } = await computers(t, { seed: ({ studio }) => {
-    seedAcpSession(studio.home, "ses_side", codex, { directory: path.join(studio.home, "chats"), title: "Aside", metadata: { kuvo: { sideOf: "ses_full" } }, model: "gpt-test", messages: [{ type: "user", text: "Why?" }] });
-  } });
+function sideChat(studio, files = []) {
+  seedAcpSession(studio.home, "ses_side", codex, {
+    directory: path.join(studio.home, "chats"), title: "Aside", metadata: { kuvo: { sideOf: "ses_full" } },
+    model: "gpt-test", messages: [{ type: "user", text: "Why?", files }, { type: "idle", outcome: "succeeded" }],
+  });
+}
+
+test("a conversation moves itself with a side chat whose agent Lab still needs to install", { timeout: 240000 }, async t => {
+  const { studio, lab, onLab, card, answer, asksToMove, logs } = await computers(t, { seed: ({ studio }) => sideChat(studio) });
   await asksToMove({ computer: "Lab" }, "ses_full");
   assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
-  await until(() => studio.agents.prompts().some(text => text.includes("This conversation didn't move to Lab:")), () => JSON.stringify(studio.agents.prompts()) + logs(), 60000);
-  assert.ok(kept(studio, "ses_full") && !kept(lab, "ses_full"));
+  await until(() => ["ses_full", "ses_side"].every(id => kept(lab, id) && !kept(studio, id)), logs, 60000);
+  const ask = lab.connect(onLab);
+  const state = await until(async () => {
+    const answer = await ask("GET", "kuvo/sessions/models?sessions=ses_side", undefined, app);
+    const side = answer.json?.sessions?.ses_side;
+    return side?.needs && side;
+  }, logs, 20000);
+  assert.deepEqual(state.model, { providerID: codex, id: "gpt-test" });
+  assert.equal(state.runs, false);
+  assert.equal(state.needs.account.id, codex);
+  assert.equal(state.needs.first, "install");
+  assert.equal(state.needs.words, "Sign In installs Codex on {computer} first.");
+  const rows = await transcript(onLab, "kuvo/agents/api/session/ses_side");
+  assert.deepEqual(rows.map(row => [row.type, row.text ?? row.outcome]), [["user", "Why?"], ["idle", "succeeded"]]);
+  assert.deepEqual([...studio.agents.prompts(), ...lab.agents.prompts()], [], "A successful move wakes nobody.");
+});
+
+test("a conversation that couldn't move itself stays, and its agent is told why", { timeout: 240000 }, async t => {
+  let attachment;
+  const { studio, lab, card, answer, asksToMove, logs } = await computers(t, { seed: ({ studio }) => {
+    attachment = path.join(studio.home, "attachments", "ses_side", "notes.txt");
+    write(attachment, "Notes");
+    sideChat(studio, [{ name: "notes.txt", mime: "text/plain", source: { type: "uri", uri: pathToFileURL(attachment).href } }]);
+  } });
+  await asksToMove({ computer: "Lab" }, "ses_full");
+  const shown = await card("ses_full");
+  // The side chat's attachment expired after the move was offered.
+  fs.unlinkSync(attachment);
+  assert.equal((await answer("ses_full", shown, "once")).status, 200);
+  const told = await until(() => studio.agents.prompts().find(text => text.includes("This conversation didn't move to Lab:")),
+    () => JSON.stringify(studio.agents.prompts()) + logs(), 60000);
+  assert.match(told, /attachment.*(missing|unreadable)/i);
+  for (const id of ["ses_full", "ses_side"]) assert.ok(kept(studio, id) && !kept(lab, id));
 });
 
 test("a move that fails after its card was answered is told to the one who asked", { timeout: 240000 }, async t => {
