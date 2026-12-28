@@ -1504,7 +1504,7 @@ impl Account {
             resubscribe: &on_sale,
             plan_name: &plan_name,
             price: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::price(available, plan, billing)),
-            includes_licence: &|plan| availability.as_ref().is_some_and(|available| available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["includesLicence"] == true))),
+            includes_licence: &|plan| availability.as_ref()?["plans"].as_array()?.iter().find(|p| p["id"] == plan)?["includesLicence"].as_bool(),
             export: &|id| self.exports.shown(id),
         };
         let running: Vec<(String, String, bool)> = rows.iter().filter(|rental| super::rental_shown::runs(rental))
