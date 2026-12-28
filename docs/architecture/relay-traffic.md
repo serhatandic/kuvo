@@ -755,6 +755,11 @@ request. The source resolves that to the selected session without another messag
 JSON bytes for the first conversation and 13 for the 2,000th side chat. No history
 travels in this check. A successful answer and earlier versions pay nothing for it.
 
+When home keeps a project snapshot, the existing switch reply carries its move
+ID in `accepted`. This adds 34 JSON bytes for a 20-byte ID. A released return
+omits it. `switch_reply_only_names_the_accepted_snapshot` measures both replies
+with 2,500 sessions and generation 1,001. Replay uses the original decision.
+
 ## Insights with the screen closed
 
 `usage-on-demand.test.mjs` starts two real residents on a private relay with

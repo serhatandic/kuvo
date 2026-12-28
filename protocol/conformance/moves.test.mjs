@@ -5691,7 +5691,7 @@ for (const cancel of [false, true]) test("a project session cut off at the step 
 
 // Interrupt an actual return at the receiver's durable decision. A switch
 // that's still waiting for its receipt leaves the visiting copy on the sender.
-for (const mode of ["beta 105", "disk away", "later landing"]) {
+for (const mode of ["beta 105", "disk away", "later landing", "lost return input"]) {
   test("a decided project return survives "+mode, {
     skip:mode==="beta 105"&&!process.env.KUVO_LEAD_BIN,timeout:150000
   },async t=>{
@@ -5702,19 +5702,19 @@ for (const mode of ["beta 105", "disk away", "later landing"]) {
     seedPeerSetup(there.home,relay.url,2);
     const id="ses_comingHome",side="ses_busySide",next="ses_laterHome";
     const directory=path.join(here.env.HOME,"project"),page=path.join(directory,"page");
-    const second=mode==="later landing",disk=mode==="disk away";
+    const lost=mode==="lost return input",second=mode==="later landing",disk=mode==="disk away";
     here.env.KUVO_TEST_HOLD_TRIP=second ? "landed:"+id : "activation";
     there.env.KUVO_TEST_SHORT_MOVE_STEP="1";
     write(page,"original");
     here.agents.seed(id,{directory});
     here.agents.seed(side,{directory,metadata:{kuvo:{sideOf:id}}});
-    if(second)here.agents.seed(next,{directory});
+    if(second||lost)here.agents.seed(next,{directory});
     let from=here.start();
     const to=there.start(),logs=()=>from.log()+"\n"+to.log();
     let [home,away]=await Promise.all([from.ready(),to.ready()]);
     await readyToMove(home,id,member);
     const take=await request(home,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,
-      receipt:true,with:second?[next]:[]});
+      receipt:true,with:second||lost?[next]:[]});
     assert.equal(take.status,202,take.text);
     await moveRetired(here,take.json.move.id,logs,30000);
     const visitor=atTrip(there,id);
@@ -5762,6 +5762,9 @@ for (const mode of ["beta 105", "disk away", "later landing"]) {
       t.diagnostic("beta 105 read "+seen.status+", decision "+fs.existsSync(decided)+", unchanged journal "+preserved+
         ", page "+fs.readFileSync(page,"utf8")+", source "+(await status()).json.state);
     }
+    if(lost)fs.unlinkSync(path.join(here.home,"run/trips",move,"visitor"));
+    const point=()=>readJSON(path.join(visitor,"..","visitor"));
+    const prior=point();
     if(disk)fs.renameSync(directory,directory+"-away");
     from=here.start();
     home=await from.ready();
@@ -5771,6 +5774,13 @@ for (const mode of ["beta 105", "disk away", "later landing"]) {
     assert.ok(preserved,"beta 105 completed the switch before the files were admitted");
     assert.ok(hasAgentSession(here,id)&&hasAgentSession(here,side));
     assert.ok(!fs.existsSync(journal));
+    if(second)assert.deepEqual(point(),prior,"a late receipt must not move the visitor back");
+    if(lost){
+      assert.equal(fs.readFileSync(page,"utf8"),"original");
+      assert.deepEqual(point(),prior,"a switch alone cannot advance the shared copy");
+      await tripLeg(there,away,next,main,true);
+      assert.equal((await openTrip(home,next,"landing")).state,"landed");
+    }
     if(disk){
       const waits=await openTrip(home,id,"landing");
       assert.equal(waits.state,"waits");
@@ -6479,19 +6489,25 @@ for(const tracked of [false,true]){
       }
     }
     write(path.join(directory,".env"),"private");
-    write(path.join(here.home,"box/projects.json"),JSON.stringify({version:1,projects:[{directory,name:"website",id:"prj_web"}]}));
+    write(path.join(here.home,"box/projects.json"),JSON.stringify({version:1,projects:[{directory,name:"website",id:"prj_web",copyEnv:true}]}));
+    write(path.join(directory,".env.production"),"new private settings");
     const old=path.join(there.env.HOME,"old");
     write(path.join(old,"page"),"other work");
     write(path.join(there.home,"box/placements.json"),JSON.stringify({formatVersion:1,placements:[
       {id:"plc_old",from:main.key,source:directory,sourceId:"prj_web",name:"website",directory:old,how:"copy",state:"ready",placed:{files:{}},sessions:["ses_beta"]}
     ]}));
     there.agents.seed("ses_readyStart",{directory:there.env.HOME});
-    const src=here.start(),dst=there.start();
-    const [home,away]=await Promise.all([src.ready(),dst.ready()]);
-    await readyToMove(away,"ses_readyStart",main);
+    const dst=there.start(),away=await dst.ready();
+    // A's capabilities are unknown on the first request in the plain case.
+    let home;
+    if(tracked){
+      home=await here.start().ready();
+      await readyToMove(away,"ses_readyStart",main);
+    }
     const start=await request(away,"POST","kuvo/projects/place",{from:main.key,source:directory});
     assert.equal(start.status,202,start.text);
     assert.notEqual(start.json.placement.id,"plc_old");
+    if(!tracked)home=await here.start().ready();
     assert.equal(fs.readFileSync(path.join(old,"page"),"utf8"),"other work");
     let placement;
     await until(async()=>{
@@ -6508,7 +6524,10 @@ for(const tracked of [false,true]){
       assert.ok(fs.existsSync(path.join(base,"admitted")));
     }
     assert.equal(fs.readFileSync(path.join(folder,"page"),"utf8"),"home");
-    assert.ok(!fs.existsSync(path.join(folder,".env")));
+    for(const dir of [old,folder]){
+      assert.ok(!fs.existsSync(path.join(dir,".env")));
+      assert.ok(!fs.existsSync(path.join(dir,".env.production")));
+    }
     await dst.stop();
     there.agents.seed(id,{directory:folder});
     const visitor=await there.start().ready();
@@ -6531,19 +6550,21 @@ test("a returning project with a missing disk can continue in a separate folder"
   const id="ses_external",directory=path.join(here.env.HOME,"drive");
   write(path.join(directory,"page"),"original");
   here.agents.seed(id,{directory});
+  here.env.KUVO_TEST_HOLD_TRIP="activation";
   const source=here.start();
   const [home,away]=await Promise.all([source.ready(),there.start().ready()]);
   await tripLeg(here,home,id,member);
   await openTrip(away,id,"home");
   write(path.join(atTrip(there,id),"page"),"night");
-  await tripLeg(there,away,id,main,true);
-  const receipt=await openTrip(home,id,"landing");
+  await readyToMove(away,id,main);
+  const back=await request(away,"POST","kuvo/moves",{kind:"chat",id,to:main.key,project:true,receipt:true});
+  assert.equal(back.status,202,back.text);
+  const move=back.json.move.id;
+  const journal=path.join(here.home,"run/moves",move+".json");
+  await until(()=>fs.existsSync(journal)&&readJSON(journal).activation,()=>source.log(),30000);
   await source.stop();
-  // Interrupt after checkout but before the comparison point is acknowledged.
-  const journal=path.join(here.home,"run/trips",receipt.id,"landing/state.json");
-  const saved=readJSON(journal);
-  assert.equal(saved.phase,"Done");
-  write(journal,JSON.stringify({...saved,result:"Pending",at:0}));
+  delete here.env.KUVO_TEST_HOLD_TRIP;
+  assert.equal(readJSON(path.join(here.home,"run/trips",move,"landing/state.json")).phase,"Prepared");
   fs.renameSync(directory,directory+"-unmounted");
   write(path.join(directory+"-unmounted","page"),"new local edit");
   const again=await here.start().ready();
@@ -6554,7 +6575,7 @@ test("a returning project with a missing disk can continue in a separate folder"
   assert.deepEqual(waits.actions.map(a=>a.id),["retry","separateFolder"]);
   assert.ok(!("files" in waits));
   for(let attempt=0;attempt<2;attempt++){
-    const reply=await request(again,"POST","kuvo/landings/"+receipt.id+"/action",{action:"separateFolder"});
+    const reply=await request(again,"POST","kuvo/landings/"+move+"/action",{action:"separateFolder"});
     assert.equal(reply.status,200,reply.text);
     assert.equal(reply.json.landing.state,"landed");
   }

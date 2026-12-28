@@ -121,6 +121,9 @@ pub struct Placement {
     /// The address it's cloned from, as listed there (or given).
     #[serde(default)]
     pub remote: Option<String>,
+    /// A folder reserved before its source identified itself as a legacy peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
     /// Its folder here, once there's one.
     #[serde(default)]
     pub directory: Option<String>,

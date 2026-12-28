@@ -607,6 +607,7 @@ async fn a_destination_replays_only_the_committed_bundles_receipt() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let home = tempfile::tempdir().unwrap();
         let receipt = Decision {
+            accepted: Some("mov_committed".into()),
             decided: Decided::Switched,
             at: 10,
             bundle: Bundle { generation: Some(2), hash: Some("P".repeat(43)) },
@@ -651,6 +652,7 @@ async fn a_destination_replays_only_the_committed_bundles_receipt() {
             if let Some(proof) = opened.0.get("move") {
                 assert_eq!(*proof, json!({
                     "op": "switched", "id": "mov_committed", "generation": 2,
+                    "accepted": "mov_committed",
                     "hash": "P".repeat(43), "verifiedPayloads": true,
                 }));
                 break;
@@ -769,6 +771,7 @@ async fn temporary_reads_leave_saved_reach_alone_but_conversation_replies_clear_
             .record(
                 "mov_confirmed",
                 &Decision {
+                    accepted: None,
                     decided: Decided::Switched,
                     at: 11,
                     bundle: Bundle::default(),

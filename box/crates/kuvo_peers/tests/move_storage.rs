@@ -92,6 +92,7 @@ fn a_destination_cannot_change_a_committed_decision_after_restart() {
     let id = "mov_decided";
     let peer = "source";
     let switched = Decision {
+        accepted: None,
         decided: Decided::Switched,
         at: 7,
         peer: Some(peer.into()),
@@ -205,6 +206,7 @@ fn protects_attachments_covers_active_moves_departures_and_recent_drops() {
         .record(
             "mov_dropModern",
             &Decision {
+                accepted: None,
                 decided: Decided::Dropped,
                 at: now,
                 peer: Some("other".into()),

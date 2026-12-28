@@ -14,6 +14,9 @@ pub(super) struct Trip {
 }
 impl Trip {
     pub(super) fn new(tracked: bool) -> io::Result<Self> {
+        Self::with_deletion(tracked, false)
+    }
+    fn with_deletion(tracked: bool, deleted: bool) -> io::Result<Self> {
         let temp = tempfile::tempdir()?;
         let h = temp.path();
         let places = Placements::new(h, WorkSettings::new(h, &h.join("account"), false));
@@ -33,6 +36,9 @@ impl Trip {
         files::create_private_dirs(&at)?;
 
         let cache = base.join("base");
+        if deleted {
+            fs::write(folder.join("draft"), "draft")?;
+        }
         let before = capture(&folder, &cache, &Disk::default())?;
         sending::retain_base(&folder, &cache, &before, None)?;
         let mut row = Record {
@@ -61,6 +67,9 @@ impl Trip {
             git(&folder, &["add", "staged"]);
             fs::remove_file(folder.join("staged"))?;
         }
+        if deleted {
+            fs::remove_file(folder.join("draft"))?;
+        }
         let incoming = capture(&folder, &cache, &Disk::default())?;
         write(&at.join("base.json"), &incoming)?;
         seal(
@@ -73,6 +82,9 @@ impl Trip {
             git(&folder, &["rm", "--cached", "staged"]);
             fs::write(folder.join("mine"), "mine")?;
             git(&folder, &["add", "mine"]);
+        }
+        if deleted {
+            fs::write(folder.join("draft"), "draft")?;
         }
         let here = capture(&folder, &cache, &Disk::default())?;
         Landing::new(&folder, &cache, &at.join("landing")).prepare(
@@ -289,5 +301,48 @@ async fn an_admitted_family_waits_together_and_damage_releases_every_member() ->
     }
     fs::remove_file(t.at.with_extension("json"))?;
     t.places.admit(&row.peer, BACK, &t.at, &family).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_landed_deletion_keeps_undo_instead_of_separation() -> io::Result<()> {
+    let t = Trip::with_deletion(false, true)?;
+    fs::write(t.folder.join("page"), "mine")?;
+    t.run("arrive")?;
+    assert!(!t.folder.join("draft").exists());
+    resolve(&t.at, Resolution::Wait("Couldn’t combine.".into()))?;
+    let card = shown(t.temp.path(), BACK)?;
+    assert_eq!(card["actions"][0]["id"], "retry");
+    assert_eq!(card["actions"][1]["id"], "undo");
+    assert!(t.places.home_action(BACK, "separateFolder").await.is_err());
+    assert!(matches!(journal(&t.at)?.result, Resolution::Wait(_)));
+    assert_eq!(t.run("undo")?["state"], "undone");
+    assert_eq!(fs::read(t.folder.join("page"))?, b"mine");
+    assert_eq!(fs::read(t.folder.join("draft"))?, b"draft");
+    Ok(())
+}
+
+#[test]
+fn lost_incoming_content_releases_even_with_intact_snapshots() -> io::Result<()> {
+    for corrupt in [false, true] {
+        let t = Trip::new(false)?;
+        if corrupt {
+            fs::rename(&t.folder, t.temp.path().join("unmounted"))?;
+            assert_eq!(t.run("arrive")?["state"], "waits");
+            fs::rename(t.temp.path().join("unmounted"), &t.folder)?;
+        }
+        let shot: Snapshot = read(&t.at.join("base.json"))?;
+        let file = t.base.join("base").join(&shot.files["page"].digest);
+        if corrupt {
+            fs::write(file, "bad")?;
+        } else {
+            fs::remove_file(file)?;
+        }
+        t.run(if corrupt { "retry" } else { "arrive" })?;
+        assert!(matches!(journal(&t.at)?.result, Resolution::Released));
+        assert!(!t.places.landing_held(SESSION));
+        assert_eq!(fs::read(t.folder.join("page"))?, b"before");
+        previous(t.temp.path(), &record(&t.base)?, "mov_next")?;
+    }
     Ok(())
 }

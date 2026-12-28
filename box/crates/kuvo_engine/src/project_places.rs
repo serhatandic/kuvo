@@ -155,7 +155,9 @@ pub trait ProjectTrips: Send + Sync {
     /// After the switch decision the files own their recovery, including every side chat.
     fn admit<'a>(
         &'a self, peer: &'a str, id: &'a str, carry: &'a std::path::Path, family: &'a [String],
-    ) -> futures_util::future::BoxFuture<'a, io::Result<()>>;
+    ) -> futures_util::future::BoxFuture<'a, io::Result<Option<String>>>;
+    /// Home confirmed that it retained this return as a comparison point.
+    fn accepted(&self, peer: &str, id: &str) -> io::Result<()>;
     fn bundle(&self, trip:&ProjectTrip, carry:&std::path::Path) -> io::Result<()>;
     fn settle(&self,peer:&str,trip:&str,admitted:bool,carry:Option<&std::path::Path>)->io::Result<()>;
     fn returning(&self,folder:&std::path::Path,peer:&str)->bool;

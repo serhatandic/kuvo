@@ -203,7 +203,7 @@ pub(super) fn claim_destination(run: &Path, record: &Journal, here: &str) -> io:
 
 /// Called after held records and queues are safe to run. A lost wire reply
 /// can be recovered from the immutable receipt without reopening the bundle.
-pub(super) fn commit_destination(run: &Path, record: &Journal) -> io::Result<()> {
+pub(super) fn commit_destination(run: &Path, record: &Journal, accepted: Option<String>) -> io::Result<()> {
     let activation = record.activation.as_ref().ok_or_else(no_activation)?;
     let payloads = if record.verify_payloads {
         Some(
@@ -219,6 +219,7 @@ pub(super) fn commit_destination(run: &Path, record: &Journal) -> io::Result<()>
         .record(
             &record.id,
             &Decision {
+                accepted,
                 decided: Decided::Switched,
                 at: activation.at,
                 last: activation.last.clone(),
@@ -353,6 +354,7 @@ mod tests {
         assert_eq!(known(), ["ses_b", "ses_c"]);
 
         let decided = |id: &str| Receipts::open(&run).record(id, &Decision {
+            accepted: None,
             decided: Decided::Switched, at: 1, last: None, peer: None, bundle: Default::default(), payloads: None,
         }, &["ses_a".into()]).unwrap();
         let of = |folder: &str, id: &str| run.join("moves").join(folder).join(format!("{id}.json"));

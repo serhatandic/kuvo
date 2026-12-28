@@ -584,7 +584,7 @@ impl Placements {
             None => {
                 let name = Path::new(source).file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
                 let placement = Placement {
-                    id, from: from.to_owned(), source: source.to_owned(), source_id: None, name, remote,
+                    id, from: from.to_owned(), source: source.to_owned(), source_id: None, legacy: false, name, remote,
                     directory, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
                     error: None, placed: None, env_only: false, pulling: None, sessions: Vec::new(),
@@ -727,16 +727,29 @@ impl Placements {
         if !placement.state.busy() && placement.state != State::Waiting { return; }
         if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
         if self.visiting(&placement) {
-            if !self.reachable(&placement.from) {
-                self.wait_away(id);
-            } else if let Err(e) = self.start_visit(&placement).await {
-                if !self.reachable(&placement.from) {
-                    self.wait_away(id);
-                } else {
-                    self.copy_failed(id, e.to_string());
+            match self.trip_ready(&placement).await {
+                None => return,
+                Some(true) => {
+                    if let Err(e) = self.start_visit(&placement).await {
+                        if !self.reachable(&placement.from) {
+                            self.wait_away(id);
+                        } else {
+                            self.copy_failed(id, e.to_string());
+                        }
+                    }
+                    return;
+                }
+                Some(false) => {
+                    // Only a fresh reservation can become a legacy placement.
+                    // Never refresh a completed or interrupted trip that way.
+                    let Some(at) = placement.directory.as_deref().and_then(|d| Path::new(d).parent()) else { return };
+                    if at.with_extension("json").exists() || at.join("pending.json").exists() {
+                        self.wait_away(id);
+                        return;
+                    }
+                    if self.step(id, |p| p.legacy = true).is_none() { return; }
                 }
             }
-            return;
         }
         if self.recovered(&placement, &cancel).await { return; }
         let asked = self.ask_facts(&placement).await;
@@ -2193,7 +2206,7 @@ mod tests {
         for state in [State::Checking, State::Cloning, State::Waiting] {
             let mut placement = Placement {
                 id: "plc_holds".into(), from: encode(&[7u8; 32]), source: "/Users/someone/app".into(),
-                source_id: None, name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
+                source_id: None, legacy: false, name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
                 waiting: None, from_checked: false, current: None, behind_reason: None,
                 env: Env::default(), error: None, placed: None, env_only: false, pulling: None,
                 sessions: vec!["ses_held".into()], bringing: None, brought: None, bring_back: None,

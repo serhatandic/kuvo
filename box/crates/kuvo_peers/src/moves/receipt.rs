@@ -57,6 +57,9 @@ impl Payloads {
 pub struct Decision {
     #[serde(rename = "as")]
     pub decided: Decided,
+    /// Only present for a return whose snapshot home retained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<String>,
     pub at: Millis,
     #[serde(flatten)]
     pub bundle: Bundle,
@@ -380,6 +383,9 @@ pub(crate) fn replay(
     match decision.decided {
         Decided::Switched => {
             movement["op"] = json!("switched");
+            if decision.accepted.as_deref() == Some(id) {
+                movement["accepted"] = json!(id);
+            }
             if decision.payloads.is_some() {
                 movement["verifiedPayloads"] = json!(true);
             }
@@ -411,5 +417,39 @@ impl Bundle {
                     (Some(expected), Some(given)) => given.as_str() == Some(expected),
                     _ => false,
                 })
+    }
+}
+
+#[test]
+fn switch_reply_only_names_the_accepted_snapshot() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let run = temp.path().join("run");
+    let sessions: Vec<_> = (0..2500).map(|i| format!("ses_{i}")).collect();
+    let hash = "p".repeat(43);
+    for accepted in [false, true] {
+        let id = if accepted { "mov_aaaaaaaaaaaaaaaa" } else { "mov_bbbbbbbbbbbbbbbb" };
+        let decision = Decision {
+            decided: Decided::Switched,
+            accepted: accepted.then(|| id.to_owned()),
+            at: 1,
+            bundle: Bundle { generation: Some(1001), hash: Some(hash.clone()) },
+            payloads: Some(Payloads::new(vec![])),
+            last: None,
+            peer: Some("visitor".into()),
+        };
+        // A routing hint is for one family. Keep thousands of sessions in
+        // the resident, spread across realistic families.
+        for (n, family) in sessions.chunks(100).enumerate() {
+            let prior = Decision { accepted: None, ..decision.clone() };
+            Receipts::open(&run).record(&format!("mov_prior{n}"), &prior, family).unwrap();
+        }
+        Receipts::open(&run).record(id, &decision, &sessions[..1]).unwrap();
+        let ask = json!({"id":id,"op":"decision?","generation":1001,"hash":hash});
+        let answer = replay(&run, "visitor", &ask, 1234567890123).unwrap().unwrap().0;
+        assert_eq!(answer["move"]["accepted"].as_str(), accepted.then_some(id));
+        let size = serde_json::to_vec(&answer).unwrap().len();
+        eprintln!("switch reply with 2500 sessions, accepted={accepted}: {size} bytes");
+        assert_eq!(size, if accepted { 202 } else { 168 });
     }
 }

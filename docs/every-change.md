@@ -8,6 +8,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - A bot can move from Linux even when its workspace contains a file with gaps between writes.
+- A new project copy waits for the other computer to finish starting before it can use an older copy’s settings. Stop keeps a finished download ready for Try Again.
+- If some changes have already come home, you can undo them while the rest wait. A damaged return leaves other sessions free to bring their changes home.
 
 - Moving a session checks that the folder is still the one you chose. If a new project copy stops, the first message waits for the files before it runs.
 

@@ -1244,6 +1244,7 @@ impl Driver {
             };
             if !receipts.is_decided(id).map_err(io::Error::other)? {
                 receipts.record(id, &Decision {
+                    accepted: None,
                     decided: Decided::Dropped, at: self.reader.now(), bundle: bundle.clone(),
                     peer: Some(peer.clone()), payloads: None, last: None,
                 }, &[]).map_err(io::Error::other)?;
@@ -1429,6 +1430,9 @@ impl Driver {
             {
                 if given["verifiedPayloads"] == true {
                     row.extra.insert("verifiedPayloads".into(), true.into());
+                }
+                if row.extra.contains_key("trip") && given["accepted"].as_str() == Some(&row.id) {
+                    self.trips()?.accepted(&row.peer, &row.id)?;
                 }
                 self.finish(&mut row).await?;
             }
@@ -2921,11 +2925,12 @@ impl Driver {
             let unpaused: Vec<String> = row.extra.get("queuesGoOn").cloned()
                 .map(serde_json::from_value).transpose()?.unwrap_or_default();
             handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
+            let mut accepted = None;
             if row.extra.contains_key("trip") {
                 let carry = self.staged(&row.id).join("received-carry");
                 // Activation is irreversible. The files now have their own outcome,
                 // including a wait for the whole family if the disk went away.
-                self.trips()?.admit(&row.peer, &row.id, &carry, &row.sessions).await?;
+                accepted = self.trips()?.admit(&row.peer, &row.id, &carry, &row.sessions).await?;
                 if handoff::testing(&format!("landed:{}", row.thing)) { return Ok(()); }
             }
             for prior in left::read(self.run_dir())?
@@ -2952,7 +2957,7 @@ impl Driver {
                 .await
                 .map_err(io::Error::other)?;
             wake_folder::release(self.run_dir(), row)?;
-            handoff::commit_destination(self.run_dir(), row)?;
+            handoff::commit_destination(self.run_dir(), row, accepted)?;
         }
         handoff::remove_completed(self.run_dir(), row)?;
         self.retire_memory(&row.id);
@@ -3060,6 +3065,7 @@ impl Driver {
             .record(
                 &row.id,
                 &Decision {
+                    accepted: None,
                     decided: Decided::Dropped,
                     at: self.reader.now(),
                     bundle: row.bundle.clone(),

@@ -25,6 +25,9 @@ impl Placements {
         let (at, base, kept, landing) = job(&self.home, id)?;
         let _lock = guard(&self.home, &kept)?;
         let state = journal(&at)?;
+        if state.phase != Phase::Prepared {
+            return Err(io::Error::other("Some changes are already home. Try again or use Undo."));
+        }
         landing.verify(state.action, &kept.identity)?;
         inputs(&base, &at)?;
         if !at.join("admitted").is_file() || files::read(&marker(&self.home, &kept))?.as_deref() != Some(id.as_bytes())
@@ -50,7 +53,12 @@ impl Placements {
                     tempfile::Builder::new().prefix(".kuvo-").tempdir_in(target.parent().ok_or_else(damaged)?)?;
                 let path = stage.path().join("project");
                 let (source, dest) = (at.clone(), path.clone());
-                blocking(move || materialize(&source, &cache, &dest)).await?;
+                if let Err(e) = blocking(move || materialize(&source, &cache, &dest)).await {
+                    if let Err(missing) = content(&base, &at) {
+                        return interrupted(&at, missing);
+                    }
+                    return Err(e);
+                }
                 let stamp = identity(&path)?;
                 resolve(&at, Resolution::Separate { folder: target.clone(), identity: stamp.clone(), ready: false })?;
                 Self::place_staged(&path, &target).await.map_err(io::Error::other)?;
