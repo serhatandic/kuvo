@@ -318,6 +318,7 @@ test("a computer follows no main it can't place, doesn't take over with its olde
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const told = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to) && mail.payload.length > manifest.d.length / 2);
   await until(() => told().length >= 2, "Studio never told it of the later main", 60_000, 250);
+  // A late decision must not make Lab follow someone it cannot identify.
   await new Promise(resolve => setTimeout(resolve, 10_000));
   assert.deepEqual(at(lab), [main.key, 1], "it follows a main it can't place");
   await first.stop();

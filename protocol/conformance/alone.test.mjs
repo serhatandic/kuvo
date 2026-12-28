@@ -83,6 +83,7 @@ test("a removed computer that finished while its main was off is heard once the 
   await letGo(both);
   await runs.studio.stop();
   through();
+  // Lab must stay connected even when its removal receipt goes unanswered.
   await delay(3000);
   assert.ok(relay.has(address(lab)), "its main hasn't heard it's done");
   await start("studio", studio);
@@ -103,6 +104,7 @@ test("a removed computer that didn't hear its main knows it's done finds it agai
   answers();
   await runs.studio.stop();
   await start("studio", studio);
+  // A restart must not make Studio disconnect before Lab has heard the answer.
   await delay(6000);
   assert.ok(relay.has(address(studio)), "the removed computer still waits for its answer");
   assert.ok(link(lab).localUnlink, "it heard after all");
