@@ -56,19 +56,30 @@ impl Placements {
         {
             return;
         }
-        // Activation, recovery and Try Again can all reach the same turn.
-        let lock = match try_file_lock(&at.join("combine.lock")) {
-            Ok(lock) => lock,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
-            Err(e) => {
-                let _ = resolve(&at, Resolution::Wait(e.to_string()));
-                self.told.send_modify(|n| *n = n.wrapping_add(1));
-                return;
-            }
-        };
         let places = self.clone();
         let id = id.to_owned();
         tokio::spawn(async move {
+            // A reader checking the previous turn can hold this lock too.
+            // Only the journal can tell us another worker took the request.
+            let lock = loop {
+                let path = at.join("combine.lock");
+                let claim = blocking(move || {
+                    kuvo_store::locks::file_lock_within(&path, Duration::from_secs(2))
+                })
+                .await;
+                if !matches!(journal(&at).map(|s| s.result), Ok(Resolution::ToCombine)) {
+                    return;
+                }
+                match claim {
+                    Ok(lock) => break lock,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) => {
+                        let _ = resolve(&at, Resolution::Wait(e.to_string()));
+                        places.told.send_modify(|n| *n = n.wrapping_add(1));
+                        return;
+                    }
+                }
+            };
             let result = places.combine_turn(&id).await;
             if let Err(why) = result {
                 if matches!(
@@ -89,9 +100,6 @@ impl Placements {
         let (at, base, kept, landing) = job(&self.home, id)?;
         let row = record(&at)?;
         let session = row.sessions.first().ok_or_else(damaged)?;
-        let Resolution::ToCombine = journal(&at)?.result else {
-            return Ok(());
-        };
         if !self
             .current_trip(session)?
             .is_some_and(|(current, _)| current == id)
@@ -145,6 +153,10 @@ impl Placements {
                 turn: message.clone(),
             },
         )?;
+        let count = report.conflicts.len();
+        let noun = if count == 1 { "file" } else { "files" };
+        let line = format!("Combine {count} {noun} that changed on both computers");
+        let kuvo = json!({ "person": false, "note": { "from": "Kuvo", "line": line } });
         // Queue a distinct turn even if another starts just after the idle check.
         source
             .put_in_line(
@@ -155,7 +167,7 @@ impl Placements {
                     files: Vec::new(),
                     queue: true,
                     send_now: false,
-                    metadata: None,
+                    metadata: Some(serde_json::Map::from_iter([("kuvo".into(), kuvo)])),
                 },
             )
             .await

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.
 - When the same lines change on both computers, your agent combines them in a separate folder. If you edit a file while the agent works, Kuvo keeps your edit and offers Try Again. You can undo the combined changes.
 
 - A bot can move from Linux even when its workspace contains a file with gaps between writes.

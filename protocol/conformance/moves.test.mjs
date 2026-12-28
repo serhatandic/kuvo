@@ -6202,6 +6202,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         fs.writeFileSync(path.join(copy,"logo.png"),Buffer.from([0,3]));
       }
       const words="Combine the project files";
+      const line=two?"Combine 2 files that changed on both computers":"Combine 1 file that changed on both computers";
       const reply={update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Done."}}};
       const steps=[{until:"finish-combine"},{combinePage:true, picture:picture||mode==="conflict"},reply];
       const restart=mode==="combine restart", retry=mode==="combine retry", edit=mode==="conflict";
@@ -6269,6 +6270,15 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         assert.deepEqual(waiting.actions.map(a=>a.id),["retry","undo"]);
         assert.match(waiting.why,/try again/i);
         assert.equal(prompts().length,1);
+        if(restart){
+          const turn=path.basename(path.dirname(first.result));
+          const item=await until(async()=>{
+            const queue=await request(resident,"GET","kuvo/sessions/"+id+"/queue?items=1",undefined,desktop);
+            return queue.json?.items?.find(row=>row.id===turn);
+          },"The interrupted combine never appeared in the queue");
+          assert.equal(item.from,"Kuvo");
+          assert.equal(item.words,line);
+        }
         assert.equal(fs.readFileSync(page,"utf8"),edit?"another home edit":"changed at home");
         assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
         assert.ok(!fs.existsSync(path.join(directory,"extra")));
@@ -6295,6 +6305,9 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         here.agents.go("retry-combine");
       }
       const result=await state("landed");
+      const note=(await agentUsers(here,id)).findLast(row=>row.text?.includes(words));
+      assert.equal(note.metadata?.kuvo?.person,false);
+      assert.deepEqual(note.metadata.kuvo.note,{from:"Kuvo",line});
       assert.deepEqual(result.combined,picture||edit?["logo.png","page"]:["page"]);
       if(some) {
         assert.match(result.words,/logo\.png.*stayed|1 file stayed/);

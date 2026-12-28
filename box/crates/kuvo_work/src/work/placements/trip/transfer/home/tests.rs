@@ -307,6 +307,18 @@ async fn a_missing_agent_waits_for_retry_after_the_switch() -> io::Result<()> {
     assert_eq!(fs::read(t.at.join("landing/away/page"))?, b"away");
     assert!(t.places.landing_held(SESSION));
     assert_eq!(t.run("retry")?["state"], "combining");
+    // A reader that saw the previous turn can still be checking its lock.
+    let probe = try_file_lock(&t.at.join("combine.lock"))?;
+    t.places.activated(BACK);
+    tokio::task::yield_now().await;
+    drop(probe);
+    tokio::time::timeout(Duration::from_secs(5), updates.changed())
+        .await
+        .expect("the retry never got past the reader")
+        .unwrap();
+    let retried = shown(t.temp.path(), BACK)?;
+    assert_eq!(retried["state"], "waits");
+    assert_eq!(retried["why"], waiting["why"]);
     Ok(())
 }
 #[tokio::test]
