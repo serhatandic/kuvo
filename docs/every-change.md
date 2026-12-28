@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.
 - Restarting Kuvo no longer assigns a model to a bot that had none unless it was waiting for its first sign-in.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.

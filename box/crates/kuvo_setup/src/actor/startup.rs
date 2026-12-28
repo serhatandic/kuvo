@@ -278,6 +278,8 @@ impl PreparedSetup {
             forwarded_handover: None,
             next: Some(Instant::now()),
             next_edits: Some(Instant::now()),
+            edit_retry: Default::default(),
+            next_reports: Some(Instant::now()),
             edits_told: Default::default(),
             next_digest: Instant::now(),
             directory_expected: false,

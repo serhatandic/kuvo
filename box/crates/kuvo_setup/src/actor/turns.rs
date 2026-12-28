@@ -91,7 +91,7 @@ impl Owner {
         self.waiting_edits.clear();
         self.forwarded_handover = None;
         self.next = Some(Instant::now());
-        self.next_edits = Some(Instant::now());
+        self.wake_edits();
         self.next_stars_offer = Instant::now();
         self.write_card()?;
         self.refresh();
@@ -145,7 +145,7 @@ impl Owner {
         });
         // (And one it told that it was removed may still answer.)
         self.unlink_answers = self.unlink_answers.filter(|until| *until > Instant::now());
-        let until = [self.next, self.next_edits, *maintenance, stay_ends, self.unlink_answers, self.usage.quiet_until]
+        let until = [self.next, self.next_edits, self.next_reports, *maintenance, stay_ends, self.unlink_answers, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();
@@ -168,7 +168,7 @@ impl Owner {
                     // (That the connection ended may be among those missed.)
                     self.unhear_usage();
                     self.next = Some(Instant::now());
-                    self.next_edits = Some(Instant::now());
+                    self.wake_edits();
                     *maintenance = Some(Instant::now());
                     // (A computer that's to hear it was removed may have come back among those.)
                     self.tell_unlinks_now();
@@ -176,7 +176,10 @@ impl Owner {
                 Err(broadcast::error::RecvError::Closed) => self.network = None,
             },
             _ = files.changed() => {
-                self.next_edits = Some(Instant::now());
+                // Writing an edit or a receipt also trips this watcher. Don't
+                // undo the pause between attempts on the remaining edits.
+                self.next_edits.get_or_insert_with(Instant::now);
+                self.next_reports = Some(Instant::now());
                 self.next_stars_offer = Instant::now();
                 *maintenance = Some(Instant::now());
                 self.refresh();
@@ -201,8 +204,10 @@ impl Owner {
                     self.next_edits = None;
                     if let Err(error) = self.flush_edits().await {
                         eprintln!("setup edit delivery: {error}");
-                        self.retry_edits();
                     }
+                }
+                if self.next_reports.is_some_and(|at| at <= Instant::now()) {
+                    self.next_reports = None;
                     let untold = self.tell_untold().await.unwrap_or_else(|error| {
                         eprintln!("telling the main computer what was removed: {error}");
                         Some(Instant::now() + Duration::from_secs(5))
@@ -211,7 +216,7 @@ impl Owner {
                         eprintln!("telling the main computer what was changed here: {error}");
                         Some(Instant::now() + Duration::from_secs(60))
                     });
-                    self.next_edits = self.next_edits.into_iter().chain(untold).chain(changed).min();
+                    self.next_reports = self.next_reports.into_iter().chain(untold).chain(changed).min();
                 }
                 if maintenance.is_some_and(|at| at <= Instant::now()) {
                     self.prepare_wipe().await;

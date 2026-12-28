@@ -345,7 +345,7 @@ impl Owner {
         let ended = untold.kinds.is_empty();
         let here = setup.role == Role::Primary;
         // (What it started from says nothing of what it changed since: its own copy does.)
-        let there = if here { self.can_write().is_ok() } else { self.main_available() && document::cached(&self.link, Kind::SetupShared).is_some() };
+        let there = if here { self.can_write().is_ok() } else { self.can_report_to_main() && document::cached(&self.link, Kind::SetupShared).is_some() };
         if !there && !ended {
             return Ok(Some(self.looks_again()));
         }

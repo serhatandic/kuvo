@@ -10,6 +10,29 @@ use crate::{Error, edits, lease};
 
 /// How many edits that wait go to the main computer at once: any number can wait.
 const AT_ONCE: usize = 50;
+const FIRST: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Default)]
+pub(super) struct Retry {
+    pause: Duration,
+    // The first mail may precede the announcement. Wake for it once,
+    // not for each message in the same exchange.
+    heard: bool,
+}
+
+impl Retry {
+    pub(super) fn waiting(&self) -> bool {
+        !self.pause.is_zero() && !self.heard
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Main {
+    Available,
+    Unknown,
+    Hold,
+}
 
 impl Owner {
     pub(super) async fn seed_ring_pin_preferences(&mut self) -> Result<(), Error> {
@@ -71,22 +94,87 @@ impl Owner {
         Ok(Some(receipt))
     }
 
-    pub(super) fn retry_edits(&mut self) {
-        let retry = Instant::now() + Duration::from_secs(5);
-        self.next_edits = Some(self.next_edits.map_or(retry, |due| due.min(retry)));
+    fn edit_destination(&self) -> Main {
+        let Ok(setup) = self.link.setup() else { return Main::Unknown };
+        let key = &setup.position.primary;
+        if self.identity.as_ref().is_some_and(|own| own.public == *key) {
+            return Main::Available;
+        }
+        let Some(peers) = self.handle.heard.get() else {
+            // The resident starts before the view of saved absences is
+            // attached. Standalone tools have no directory to wait for.
+            return if self.directory_expected { Main::Hold } else { Main::Unknown };
+        };
+        let view = peers.view();
+        if view.peer_is_away(key, peers.now()) {
+            Main::Hold
+        } else if view.relay_connected && view.confirmed_announcement(key).is_some() {
+            Main::Available
+        } else {
+            Main::Unknown
+        }
     }
 
-    /// The outbox may already be idle. A file notification can bring the
-    /// next attempt forward, but a pending edit must get one without it.
+    /// Removals and changes made alone also require a lease and a
+    /// confirmed announcement. A stale announcement no longer suffices.
+    pub(super) fn can_report_to_main(&self) -> bool {
+        self.main_available() && self.edit_destination() == Main::Available
+    }
+
+    pub(super) fn wake_edits(&mut self) {
+        self.edit_retry = Retry::default();
+        self.next_edits = Some(Instant::now());
+        self.next_reports = self.next_edits;
+    }
+
+    pub(super) fn main_heard(&mut self) {
+        if self.edit_retry.waiting() {
+            self.wake_edits();
+            self.edit_retry.heard = true;
+        }
+    }
+
+    pub(super) fn main_view_changed(&mut self) {
+        if self.next_reports.is_some() {
+            self.next_reports = Some(Instant::now());
+        }
+        if self.next_edits.is_none() { return; }
+        if self.edit_destination() == Main::Hold {
+            // Even if it returns before our first retry, wake on its return.
+            self.edit_retry.pause = self.edit_retry.pause.max(FIRST);
+            self.edit_retry.heard = false;
+        } else {
+            self.main_heard();
+        }
+    }
+
+    /// One pause per pass, however many rows it visited. Keep checking
+    /// even an absent main in case a return notification was missed.
+    fn retry_edits(&mut self, main: Main) {
+        let retry = &mut self.edit_retry;
+        retry.pause = match main {
+            Main::Available => Duration::ZERO,
+            Main::Unknown | Main::Hold => (retry.pause * 2).clamp(FIRST, LONGEST),
+        };
+        // Coalesce mail only during the first pause after contact. If
+        // the view still says away, its update must wake us again.
+        retry.heard = retry.heard && main == Main::Unknown && retry.pause == FIRST;
+        let due = Instant::now() + retry.pause.max(FIRST);
+        self.next_edits = Some(self.next_edits.map_or(due, |at| at.min(due)));
+    }
+
+    /// A new submission gets a fresh attempt independently of the file watcher.
     pub(super) async fn deliver_edit(
         &mut self,
         outgoing: &mut edits::Outgoing,
     ) -> Result<(), Error> {
-        let result = self.try_edit(outgoing).await;
+        let main = self.edit_destination();
+        let result = self.try_edit(outgoing, main).await;
         // A failed receipt write can leave the on-disk edit pending even
         // after the main computer accepted it.
         if result.is_err() || outgoing.queued_edit.is_some() {
-            self.retry_edits();
+            self.edit_retry = Retry::default();
+            self.retry_edits(main);
         }
         result
     }
@@ -94,6 +182,7 @@ impl Owner {
     async fn try_edit(
         &mut self,
         outgoing: &mut edits::Outgoing,
+        main: Main,
     ) -> Result<(), Error> {
         let Some(mut envelope) = outgoing.queued_edit.clone() else {
             return Ok(());
@@ -110,7 +199,9 @@ impl Owner {
             if let Some(receipt) = self.settle_edit(&envelope).await? {
                 self.edit_settled(outgoing, receipt)?;
             }
-        } else if let Some(peer) = self.host(&outgoing.owner) {
+        } else if main != Main::Hold
+            && let Some(peer) = self.host(&outgoing.owner)
+        {
             envelope.replay_only = !outgoing.submitter.current(&self.link);
             self.send(
                 &peer,
@@ -125,6 +216,14 @@ impl Owner {
         if self.link.setup().is_err() || self.identity.is_none() {
             return Ok(());
         }
+        let result = self.send_waiting().await;
+        if result.is_err() {
+            self.retry_edits(self.edit_destination());
+        }
+        result
+    }
+
+    async fn send_waiting(&mut self) -> Result<(), Error> {
         let mut waiting = edits::waiting(&self.files)?;
         // (The rest the next time, and then these again: one that's never answered holds up no other.)
         let total = waiting.len();
@@ -133,12 +232,23 @@ impl Owner {
             waiting.drain(..from);
         }
         waiting.truncate(AT_ONCE);
-        if waiting.len() < total {
-            self.retry_edits();
-        }
+        let mut pending = waiting.len() < total;
+        let mut main = Main::Available;
         for mut outgoing in waiting {
+            main = self.edit_destination();
+            if main == Main::Hold {
+                // Don't rotate past a batch that never went out.
+                pending = true;
+                break;
+            }
             self.edits_told = outgoing.turn();
-            self.deliver_edit(&mut outgoing).await?;
+            self.try_edit(&mut outgoing, main).await?;
+            pending |= outgoing.queued_edit.is_some();
+        }
+        if pending {
+            self.retry_edits(main);
+        } else {
+            self.edit_retry = Retry::default();
         }
         Ok(())
     }
@@ -179,10 +289,10 @@ impl Owner {
 
     pub(super) fn receive_edit_receipt(&mut self, from: &str, value: &Value) -> Result<(), Error> {
         if let Some((setup, operation, receipt)) = edits::received_receipt(value)
-            && self
-                .link
-                .setup()
-                .is_ok_and(|current| current.position.id == setup)
+            // An untried row may still name the previous main.
+            && self.link.setup().is_ok_and(|current| {
+                current.position.id == setup && current.position.primary == from
+            })
             && let Some(mut outgoing) = edits::read_outgoing(&self.files, operation)?
             && outgoing.setup == setup
             && outgoing.owner == from
@@ -192,6 +302,10 @@ impl Owner {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "edit_relay_tests.rs"]
+mod relay_tests;
 
 #[cfg(test)]
 mod tests {

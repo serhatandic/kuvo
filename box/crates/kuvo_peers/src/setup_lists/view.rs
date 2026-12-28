@@ -367,6 +367,12 @@ impl View {
         self.reach.away_since(&encode(key)).is_some()
     }
 
+    /// The relay says so, or the last word from this computer is too old.
+    /// A computer never heard from is still unknown.
+    pub fn peer_is_away(&self, key: &str, now: Millis) -> bool {
+        self.reach.peer_is_away(key, self.announcement(key).and_then(|entry| entry.heard), now)
+    }
+
     /// Since when the relay has said a computer isn't there, if it does now.
     pub fn away_since(&self, key: &ComputerKey) -> Option<Millis> {
         self.reach.away_since(&encode(key))

@@ -150,7 +150,7 @@ impl Owner {
         };
         let position = self.link.setup()?.position.clone();
         let here = self.link.setup()?.role == Role::Primary;
-        if if here { self.can_write().is_err() } else { !self.main_available() } {
+        if if here { self.can_write().is_err() } else { !self.can_report_to_main() } {
             return Ok(Some(self.looks_again()));
         }
         if let Some(next) = self.untold.next.filter(|next| *next > Instant::now()) {

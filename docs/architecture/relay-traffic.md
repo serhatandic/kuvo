@@ -568,6 +568,26 @@ member until a fresh inventory, reconnection or ten seconds, whichever
 comes first. The socket test checks both the quiet renewal and immediate
 repair when the member reports missing copies.
 
+## A settings change while the main computer sleeps
+
+In `kuvo_setup`, `one_pending_edit_sends_nothing_in_an_hour_away` queues
+one usage notice change and advances the member's clock by an hour.
+It counts only encrypted edit frames at the local relay, including the
+destination and frame headers. The totals exclude presence traffic.
+
+| One pending edit, one hour away | Mails | Bytes |
+| --- | ---: | ---: |
+| Every five seconds | 720 | 318,240 |
+| Checking reach before sending | 0 | 0 |
+
+The member keeps its next attempt even while the main is away. If it
+has yet to hear whether the main is there, it tries after five seconds
+and doubles the pause up to five minutes. Hearing the main or reconnecting
+wakes the outbox immediately. A new change starts again at five seconds.
+`the_returning_main_gets_the_saved_edit_before_the_timer` checks that
+the main accepts the original operation on return. The edit and receipt
+formats are unchanged.
+
 ## Saving settings in quick succession
 
 The main used to send two changes against the same signed copy. Once
