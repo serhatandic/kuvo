@@ -6,6 +6,30 @@ import { ADMIN_EMAIL, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, d
 
 useService();
 
+it("a session check notices changes to this account's plans without returning the list", async () => {
+  await setCapacity(10);
+  const token = await signIn("watch@example.com");
+  const options = { token, headers: { "kuvo-plan-revision": "1" } };
+  const check = async () => {
+    const me = await call("GET", "/v1/me", options);
+    assert.equal(me.status, 200);
+    assert.equal(me.json.subscriptions, undefined);
+    const revision = me.headers.get("kuvo-plan-revision");
+    assert.ok(revision);
+    assert.equal((await call("GET", "/v1/subscriptions", options)).headers.get("kuvo-plan-revision"), revision);
+    return revision;
+  };
+  const empty = await check();
+  assert.equal((await call("GET", "/v1/me", { token })).headers.get("kuvo-plan-revision"), null);
+  const { subscriptionId } = await buy(token, "pro");
+  const paid = await check();
+  assert.notEqual(paid, empty);
+  await setCapacity(2);
+  assert.equal(await check(), paid, "room for other plans isn't a change to this one");
+  assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/cancel`, { token })).status, 200);
+  assert.notEqual(await check(), paid);
+});
+
 const change = (token: string, id: string, plan: string, billing = "monthly") => call("POST", `/v1/subscriptions/${id}/change`, { token, body: { plan, billing } });
 const only = async (token: string) => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
 const outstanding = () => db().get<{ n: number }>("SELECT COUNT(*) AS n FROM subscription_changes")!.n;
