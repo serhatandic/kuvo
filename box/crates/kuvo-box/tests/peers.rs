@@ -40,10 +40,10 @@ const ROOT_SESSION: &str = "ses_root";
 /// disk, one of two seconds takes a minute. What has to be quick has a limit of its own.
 const HUNG: Duration = Duration::from_secs(300);
 
-/// The tests here run beside one another, but one that measures (processor time, memory, a second at
-/// most) has the computer to itself: the others wait for it, and it for them. Each takes its turn
-/// first, so waiting counts in none of its limits.
-static TURNS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+/// Each scenario has its own homes, relay and process counters. Limit simultaneous
+/// starts and disk writes: a dozen pairs at once can stall even a local answer.
+/// Take a turn before starting the deadline. Latency checks get the whole turn.
+static TURNS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_with_max_readers((), 5);
 
 async fn beside_others() -> tokio::sync::RwLockReadGuard<'static, ()> {
     TURNS.read().await
@@ -1456,7 +1456,7 @@ fn hex_of(bytes: &[u8]) -> String {
 #[cfg(unix)]
 #[tokio::test]
 async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_while_it_talks() {
-    let _turn = measures().await;
+    let turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
@@ -1486,6 +1486,8 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
                 if envelope.0.contains_key("libraryCopy") { break; }
             }
         }
+        // The remaining windows use only this resident and its own relay.
+        drop(turn);
         settled(pid, 0.1, Duration::from_secs(60)).await;
         let quiet = cpu_seconds(pid);
         time::sleep(Duration::from_secs(5)).await;
@@ -1957,7 +1959,7 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
-    let _turn = measures().await;
+    let turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         fixture(home.path(), "", 1, None);
@@ -1980,6 +1982,8 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
         let pid = resident.id().unwrap();
         let (status, _) = request(&record, "GET", "kuvo/worktrees", None, false).await;
         assert_eq!(status, 200);
+        // The remaining windows measure only this resident's CPU time.
+        drop(turn);
         settled(pid, 0.4, Duration::from_secs(60)).await;
         let busy = cpu_seconds(pid);
         // (Once a second: the Mini's busiest conversations wrote theirs about every ten.)
@@ -2075,10 +2079,9 @@ async fn until_quiet(pid: u32, consecutive: usize) {
     eprintln!("{pid} was still busy after two minutes: measured as it is");
 }
 
-/// Waits until the search has read `conversations` conversations, which a computer does once, from
-/// 20 seconds after it started and little by little: however soon the rest of its start is done.
+/// Wait until the resident has indexed every fixture conversation.
 #[cfg(unix)]
-async fn until_searchable(home: &Path, conversations: usize) {
+async fn until_searchable(home: &Path, record: &Value, conversations: usize) {
     let file = home.join("search-index/conversations.sqlite");
     let read = || -> rusqlite::Result<usize> {
         rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
@@ -2089,7 +2092,15 @@ async fn until_searchable(home: &Path, conversations: usize) {
     let began = time::Instant::now();
     while read().unwrap_or(0) < conversations {
         assert!(began.elapsed() < Duration::from_secs(120), "after two minutes the search has read {:?} of {conversations} conversations", read());
-        time::sleep(Duration::from_millis(500)).await;
+        // A local search reads for one second at a time. Continue it while
+        // incomplete so the resident indexes at the foreground rate. The
+        // background scan alone rests three times as long as each read took.
+        let (status, found) = request(record, "GET", "kuvo/search?q=absentfromfixtures", None, true).await;
+        assert_eq!(status, 200, "{found}");
+        if found["incomplete"] != true {
+            // A finished search can precede the last write to the index.
+            time::sleep(Duration::from_millis(500)).await;
+        }
     }
 }
 
@@ -2110,15 +2121,12 @@ struct Spent {
 /// conversation and the list, measured quiet, while its other computer talks, and while three of
 /// its conversations' headers are written again (four a second, three batches of twenty).
 #[cfg(unix)]
-async fn busy_computer_measured(conversations: usize) -> Spent {
-    let home = tempfile::tempdir().unwrap();
+async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
     let listener = relay_socket().await;
     let url = relay_url(&listener);
-    fixture(home.path(), &url, 1, Some(2));
-    busy_computer(home.path(), conversations, 1000);
-    many_outputs(home.path(), 50_000);
+    fixture(home, &url, 1, Some(2));
     let _relay = run_relay(listener);
-    let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
+    let (resident, record) = start_with(home, &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
     let pid = resident.id().unwrap();
     let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let watching = tokio::spawn({
@@ -2198,7 +2206,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     // (Settled: the first look at everything, the first copies told, and what a computer does as
     // it starts (its Work Queue's files kept anew, its usage read, its conversations read for the
     // search) done, however long that takes on a busy computer: measured from then.)
-    until_searchable(home.path(), conversations).await;
+    until_searchable(home, &record, conversations).await;
     // Startup can pause for three seconds between jobs. Let a whole extra five-second
     // window pass before sampling idle CPU, which we also subtract from every change.
     until_quiet(pid, 8).await;
@@ -2217,7 +2225,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
     // view isn't told again, and the conversation open in the app doesn't wake for it. It
     // woke for every one (#5276).
-    let before = counted(home.path(), pid).await;
+    let before = counted(home, pid).await;
     let unchanged = cpu_seconds(pid);
     for _ in 0..50 {
         peer.sender.mail(host(1), announce(at)).await.unwrap();
@@ -2225,7 +2233,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     }
     time::sleep(Duration::from_secs(1)).await;
     let unchanged = cpu_seconds(pid) - unchanged;
-    if let (Some(before), Some(after)) = (before, counted(home.path(), pid).await) {
+    if let (Some(before), Some(after)) = (before, counted(home, pid).await) {
         let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
         // (The minute's beat is still told, and may fall in these seconds, as may a change of
         // this computer's own lists, handed over at once.)
@@ -2256,7 +2264,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
         let before = cpu_seconds(pid);
         for turn in batch * 20..(batch + 1) * 20 {
             let n = 2 + turn % 3;
-            write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
+            write(home, &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
                 "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
                 "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
             }));
@@ -2295,10 +2303,33 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
-    let _turn = measures().await;
+    // Run both samples under the same load. Each measures only its own PID.
     time::timeout(Duration::from_secs(600), async {
-        let few = busy_computer_measured(200).await;
-        let Spent { quiet, talking, working, per_change, peak } = busy_computer_measured(2000).await;
+        let small = tempfile::tempdir().unwrap();
+        let large = tempfile::tempdir().unwrap();
+        // Building the two queues and the identical output history touches
+        // independent files. Wait for all three before starting either sample.
+        std::thread::scope(|scope| {
+            scope.spawn(|| busy_computer(small.path(), 200, 1000));
+            scope.spawn(|| busy_computer(large.path(), 2000, 1000));
+            many_outputs(small.path(), 50_000);
+        });
+        // Copy the closed database to the second home and verify both tables.
+        let outputs = Path::new("artifacts").join(kuvo_services::artifacts::database::FILE);
+        fs::create_dir_all(large.path().join("artifacts")).unwrap();
+        let copy = large.path().join(&outputs);
+        fs::copy(small.path().join(outputs), &copy).unwrap();
+        {
+            let db = rusqlite::Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            for table in ["artifact", "version"] {
+                let rows: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap();
+                assert_eq!(rows, 50_000, "{table}");
+            }
+        }
+        let (few, Spent { quiet, talking, working, per_change, peak }) = tokio::join!(
+            busy_computer_measured(small.path(), 200),
+            busy_computer_measured(large.path(), 2000),
+        );
         assert!(quiet < 1.0, "{quiet:.2}s of processor time over 5 quiet seconds");
         // (In a debug build, as tests run: 1.1s and 11s now; 2.7s and 30s before #5165's fixes,
         // whose release build took 23s, as much as the Mini's 2.7 cores.)
@@ -5877,7 +5908,8 @@ async fn a_refused_queue_write_stays_refused_when_its_mail_arrives_again() {
 // save a change yet.
 #[tokio::test]
 async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
-    let _turn = beside_others().await;
+    // The main has to report its held write before the member's call expires.
+    let _turn = measures().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -6567,7 +6599,7 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
 #[cfg(unix)]
 #[tokio::test]
 async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
-    let _turn = measures().await;
+    let _turn = beside_others().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     kuvo_store::settings::save(home.path(), &Default::default()).unwrap();
@@ -6985,7 +7017,7 @@ async fn start_counted(home: &Path, log: &Path, older: &str) -> (Child, Value) {
 /// fast pages. Restarting resumes at the saved cursor, then only new calls cross.
 #[tokio::test]
 async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
-    let _turn = measures().await;
+    let turn = beside_others().await;
     const HELD: usize = 1000;
     time::timeout(HUNG, async {
         let (url, _relay) = stand_in().await;
@@ -7008,6 +7040,9 @@ async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
         let (sender, _) = start_counted(&worker, &log, "KUVO_TEST_OLDER_SENDER").await;
         let reading = async || start_counted(&joined, &temp.path().join("joined.log"), "KUVO_TEST_OLDER_READER").await;
         let (mut reader, first_read) = reading().await;
+        // The pair is up. Its steady page traffic is counted on its private
+        // relay and needn't block the other tests' timed turns.
+        drop(turn);
 
         let rows = |home: &Path| -> Vec<String> {
             let Ok(db) = rusqlite::Connection::open_with_flags(index(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
