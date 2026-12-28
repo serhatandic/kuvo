@@ -482,3 +482,49 @@ async fn a_session_start_with_a_folder_never_substitutes_the_chats_folder() {
     assert_eq!(agents.made.lock().unwrap()[0]["location"]["directory"], json!(ordinary));
     assert!(started["project"].is_null());
 }
+
+#[tokio::test]
+async fn a_session_start_uses_the_listed_name_and_needs_a_path_for_duplicates() {
+    let home = tempfile::tempdir().unwrap();
+    let first = home.path().join("uzun depo");
+    let other = home.path().join("another");
+    let name = "Boşluklu Klasör ğüıİ";
+    let third = home.path().join(name);
+    for folder in [&first, &other, &third, &home.path().join("box")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let agents = Arc::new(Starts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    let save = |removed| {
+        let list = json!({"version":1, "projects":[
+            {"directory":first}, {"directory":other,"name":"uzun depo","removed":removed},
+            {"directory":third,"name":""}
+        ]});
+        std::fs::write(home.path().join("box/projects.json"), list.to_string()).unwrap();
+    };
+    let start = |project: &str| {
+        json!({"project": project, "model": {"providerID": "claude-code", "id": "one"}})
+            .as_object().unwrap().clone()
+    };
+    save(true);
+    for (wanted, directory) in [("uzun depo", &first), (name, &third)] {
+        let started = super::create(&engine, &start(wanted), false).await.ok().expect("listed project");
+        assert_eq!(started["project"], wanted);
+        assert_eq!(started["folder"], json!(directory));
+    }
+    save(false);
+    let refusal = super::create(&engine, &start("uzun depo"), false).await.err().expect("ambiguous");
+    let body = refusal.reply().checked_body("POST", "kuvo/sessions").await;
+    assert!(String::from_utf8_lossy(&body).contains("full path"));
+    assert_eq!(agents.made.lock().unwrap().len(), 2);
+    let started = super::create(&engine, &start(other.to_str().unwrap()), false).await.ok().unwrap();
+    assert_eq!(started["folder"], json!(other));
+    assert_eq!(started["project"], "uzun depo");
+
+    // A display name can itself look like a path. Never let it pick another project.
+    let list = json!({"version":1, "projects":[{"directory":first,"name":other}, {"directory":other}]});
+    std::fs::write(home.path().join("box/projects.json"), list.to_string()).unwrap();
+    assert!(super::create(&engine, &start(other.to_str().unwrap()), false).await.is_err());
+    assert_eq!(agents.made.lock().unwrap().len(), 3);
+}

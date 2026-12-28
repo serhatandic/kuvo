@@ -309,11 +309,12 @@ async fn create_as(
     // once; what's sent to the session waits until it's here.
     // (Or, from a lead on another computer, its own project where this one has none by that
     // name: `projectFrom`.)
-    let named_here = |name: &str| projects.iter().any(|entry| {
-        same_folder(&entry.directory, Path::new(name)) || entry.name.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name))
-    });
+    let requested_project = string("project").filter(|_| !flag("chat") && side.is_none());
+    let resolved = requested_project
+        .map(|wanted| find_project(&projects, wanted))
+        .transpose().map_err(bad)?.flatten();
     let elsewhere = given.get("project").filter(|project| project.is_object()).or_else(|| {
-        given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && string("project").is_some_and(|name| !named_here(name)))
+        given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && requested_project.is_some() && resolved.is_none())
     });
     let placed = match elsewhere {
         Some(_) if side.is_some() || flag("chat") => return Err(bad("A side chat or a chat has no project.")),
@@ -352,21 +353,10 @@ async fn create_as(
     } else if flag("chat") {
         chats.clone()
     } else {
-        if let Some(project) = string("project").filter(|_| placed.is_none()) {
-            named = Some(
-                projects
-                    .iter()
-                    .find(|entry| {
-                        same_folder(&entry.directory, Path::new(project))
-                            || entry
-                                .name
-                                .as_deref()
-                                .is_some_and(|name| name.eq_ignore_ascii_case(project))
-                    })
-                    .ok_or_else(|| {
-                        bad(format!("There's no project called {project} on {name}."))
-                    })?,
-            );
+        if let Some(project) = requested_project.filter(|_| placed.is_none()) {
+            named = Some(&projects[resolved.ok_or_else(|| {
+                bad(format!("There's no project called {project} on {name}."))
+            })?]);
         }
         let supplied = string("folder").map(PathBuf::from).or_else(|| placed.as_ref().map(|placed| placed.folder.clone()));
         let mut path = supplied
@@ -1608,6 +1598,42 @@ pub(crate) async fn standalone_chat(engine: &Engine, session: &Session) -> Resul
     Ok(projects.iter().all(|project| !same_folder(&project.directory, directory)
         && !project.folders.iter().any(|folder| same_folder(folder, directory)))
         && touched_project(directory, linked.as_deref(), &projects).await.is_none())
+}
+
+/// A full path identifies a project even when two share a name. Prefer the spelling
+/// shown in the list, then accept the same case and accent variations as the bot picker.
+fn find_project(projects: &[Project], wanted: &str) -> Result<Option<usize>, String> {
+    let path = Path::new(wanted);
+    let folded = crate::folded(wanted);
+    let mut matches = projects.iter().enumerate()
+        .filter(|(_, project)| !project.removed && project.directory.is_absolute())
+        .filter_map(|(at, project)| {
+            let name = project_name(project);
+            let exact = name == wanted || (path.is_absolute() && same_folder(&project.directory, path));
+            (exact || (!path.is_absolute() && crate::folded(&name) == folded)).then_some((at, exact))
+        })
+        .collect::<Vec<_>>();
+    if matches.iter().any(|(_, exact)| *exact) {
+        matches.retain(|(_, exact)| *exact);
+    }
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(at, _)] => Ok(Some(*at)),
+        _ if path.is_absolute() => Err("That path also names another project. Choose a unique project name.".into()),
+        _ => Err(format!("More than one project is called {wanted}. Give the full path to its folder.")),
+    }
+}
+
+/// The same selection for tools checking access, offering a project to another computer,
+/// or proposing a bot. Return the folder and name as listed on this computer.
+pub fn project_named(home: &Path, wanted: &str) -> Result<Option<(String, String)>, String> {
+    let Some(saved) = Projects::read(&home.join("box/projects.json"))
+        .map_err(|error| format!("Couldn't read the projects here. {error}"))?
+    else { return Ok(None) };
+    Ok(find_project(&saved.projects, wanted)?.map(|at| {
+        let project = &saved.projects[at];
+        (project.directory.to_string_lossy().into_owned(), project_name(project))
+    }))
 }
 
 fn project_name(project: &Project) -> String {

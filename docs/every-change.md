@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Agents can use the project names Kuvo lists, including names taken from folders. When two projects share a name, Kuvo asks for the full folder path.
 - When an agent asks to start a session in a bot’s private folder, Kuvo explains how to choose another folder instead of silently starting in Chats.
 - The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.

@@ -435,7 +435,7 @@ pub fn made_line(made: &Made, home: &Path, here: &str) -> String {
 pub fn made_words(made: &Made, home: &Path, here: &str) -> String {
     let directory = made.project["directory"].as_str().unwrap_or_default();
     let name = made.project.get("name").and_then(Value::as_str);
-    let name = name.map_or_else(|| base(Path::new(directory)), str::to_owned);
+    let name = kuvo_store::projects::project_name(name, directory).unwrap_or(directory);
     let shown = shown_path(directory, home);
     let next = format!("start sessions in it with start_session (project: \"{name}\")");
     let what = match made.kind {
