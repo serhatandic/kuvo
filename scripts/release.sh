@@ -216,7 +216,7 @@ EOF
 build_rust() {
     rm -rf "$R/rust"
     RELEASE_COMMIT="$COMMIT" OUT="$R/rust" ./scripts/rust-release.sh "$VERSION" "$(json "$R/meta.json" bridge)"
-    ./scripts/rust-release.sh check "$R/rust/$VERSION/programs" "$COMMIT"
+    ./scripts/rust-release.sh check "$R/rust/$VERSION/programs" "$COMMIT" "$VERSION"
 }
 programs() { echo "$R/rust/$VERSION/programs/rust-program-$1"; }
 
@@ -489,6 +489,8 @@ sign_box() {
         "$R"/packs/*/box-*.tar.gz "$bridge"/box-*.tar.gz
     rm -rf "$work" "$R/signed/carried"
     mkdir -p "$work" "$R/signed/carried"
+    # (Stamped before they're signed: a signed one can't be changed.)
+    ./scripts/rust-release.sh check-stamp "$R/rust/$VERSION/programs" "$COMMIT" "$VERSION" >/dev/null
     # The Mac's two programs for each processor, and Kuvo Helper, with its entitlements.
     for target in aarch64-apple-darwin x86_64-apple-darwin; do
         dir="$work/$target"
@@ -498,7 +500,6 @@ sign_box() {
         codesign_program "$id" "$dir/kuvo-keeper"
         say "  signed $target's kuvo-box and kuvo-keeper"
     done
-    ./scripts/rust-release.sh check-stamp "$R/rust/$VERSION/programs" "$COMMIT" >/dev/null
     local helper="$work/Kuvo Helper.app"
     ditto "$R/mac/helper/bin/Kuvo Helper.app" "$helper"
     local args=(--force --sign "$id" --options runtime --identifier "$APP_ID.box" --entitlements mac/helper/KuvoHelper.entitlements)

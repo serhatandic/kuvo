@@ -22,6 +22,10 @@ TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-
 PIN = "A" * 43 + "="
 
 
+def stamp(commit, version="9.0.0-beta.1"):
+    return f"kuvo-release-stamp-v1:::{commit[:12]}{version:-<36} "
+
+
 class Stamp(unittest.TestCase):
     def test_a_release_doesnt_compile_with_the_marketplace_test_key(self):
         with tempfile.TemporaryDirectory(prefix="kuvo-marketplace-key.") as scratch:
@@ -94,27 +98,39 @@ class Stamp(unittest.TestCase):
                 path.mkdir(parents=True)
                 for program in ["kuvo-box", "kuvo-keeper"]:
                     name = program + (".exe" if "windows" in target else "")
-                    (path / name).write_text(commit[:12] + PIN)
+                    (path / name).write_text(stamp(commit) + PIN)
             # (Checked in a copy with a made-up Marketplace key pinned: the real one's its owner's to make.)
             (home / "copy/scripts").mkdir(parents=True)
             marketplace_fixture.pin(home / "copy", PIN)
-            for script in ["rust-release.sh", "marketplace-pin.sh"]:
+            for script in ["rust-release.sh", "marketplace-pin.sh", "stamp-programs.py"]:
                 shutil.copy2(RELEASE.with_name(script), home / "copy/scripts" / script)
             check = [str(home / "copy/scripts/rust-release.sh"), "check-stamp", str(programs), commit]
             subprocess.run(check, env=env, check=True)
             linux = programs / "rust-program-x86_64-unknown-linux-musl/kuvo-box"
             def pieces(key):
                 return "|".join(key[at:at + 8] for at in range(0, len(key), 8))
-            linux.write_text(commit[:12] + pieces(PIN))
+            linux.write_text(stamp(commit) + pieces(PIN))
             subprocess.run(check, env=env, check=True)
             for held, why in [(PIN + marketplace_fixture.PLACEHOLDER, "signed with the test key"), ("", "with the pinned key"),
                               (PIN + pieces(marketplace_fixture.PLACEHOLDER), "signed with the test key"),
                               (pieces(PIN)[:-5], "with the pinned key")]:
-                linux.write_text(commit[:12] + held)
+                linux.write_text(stamp(commit) + held)
                 refused = subprocess.run(check, env=env, capture_output=True, text=True)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(why, refused.stderr)
-            linux.write_text(commit[:12] + PIN)
+            linux.write_text(stamp(commit) + PIN)
+            other = "f" * 40
+            for held, why in [(commit + "9.0.0-beta.1", "has 0 stamps"), (stamp(commit) * 2, "has 2 stamps"),
+                              (stamp("-" * 12, ""), "was never stamped"), (stamp(other), "is stamped ffffffffffff, not"),
+                              (stamp(commit, ""), "is stamped with no version"),
+                              (stamp(commit, "9.0.0-beta.2"), "is stamped 9.0.0-beta.2, not 9.0.0-beta.1")]:
+                linux.write_text(held + PIN)
+                refused = subprocess.run([*check, "9.0.0-beta.1"], env=env, capture_output=True, text=True)
+                self.assertNotEqual(refused.returncode, 0, why)
+                self.assertIn(why, refused.stderr)
+                self.assertIn("x86_64-unknown-linux-musl: kuvo-box isn't stamped as built from", refused.stderr)
+            linux.write_text(stamp(commit) + PIN)
+            subprocess.run([*check, "9.0.0-beta.1"], env=env, check=True)
             (programs / "rust-program-x86_64-unknown-linux-musl/kuvo-keeper").write_text("unstamped")
             (home / "root/feed").mkdir(parents=True)
             (home / "root/feed-url").write_text("http://127.0.0.1:8791/appcast.xml")

@@ -15,10 +15,11 @@
 #       only the building, ahead of a release, in this checkout: nothing is staged, and no version or
 #       commit is needed. A release from the same checkout then compiles only what changed since: with
 #       the same source, whatever its commit is, nothing.
-#   scripts/rust-release.sh check <programs> <commit>
+#   scripts/rust-release.sh check <programs> <commit> [version]
 #       the check alone, on a programs folder (rust-program-<target>/…).
-#   scripts/rust-release.sh check-stamp <programs> <commit>
-#       verifies all six boxes carry that commit, before a private feed packages them, and take
+#   scripts/rust-release.sh check-stamp <programs> <commit> [version]
+#       verifies all six boxes and their keepers are stamped with that commit (and that version),
+#       before anything is signed or a private feed packages them, and that the boxes take
 #       Marketplace lists with the key pinned here (scripts/marketplace-pin.sh), not the test key.
 #   scripts/rust-release.sh dry-run <bridge>
 #       the proof: a release staged in a temporary folder, its check, and the check refusing a
@@ -77,15 +78,15 @@ kind_of() {
 
 # The same check for the standalone release and the private feed that packages it.
 check_stamp() {
-    programs=$1 commit=$2
+    programs=$1 commit=$2 stamp_version=${3:--}
     printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "a commit is its 40 hex digits."
     short=$(printf '%s' "$commit" | cut -c1-12)
     bad=0
     for target in $TARGETS; do
         for name in $(programs_of "$target"); do
             program="$programs/rust-program-$target/$name"
-            if [ ! -s "$program" ] || ! LC_ALL=C grep -aqF "$short" "$program"; then
-                say "$target: $name wasn't built from $short." >&2
+            if [ ! -s "$program" ] || ! python3 -I scripts/stamp-programs.py check "$commit" "$stamp_version" "$program"; then
+                say "$target: $name isn't stamped as built from $short${3:+, for $3}." >&2
                 bad=1
             fi
             case "$name" in kuvo-box*) ./scripts/marketplace-pin.sh check "$program" || bad=1 ;; esac
@@ -94,10 +95,10 @@ check_stamp() {
     [ "$bad" = 0 ]
 }
 
-# Every target's program is there, for its system, and carries the commit (its first 12 digits, as
-# scripts/stamp-programs.py writes them in: one stamped for another commit, or not at all, doesn't).
+# Every target's program is there, for its system, and stamped with the commit, and the version where
+# it's given (scripts/stamp-programs.py: one stamped for another, or not at all, isn't).
 check() {
-    programs=$1 commit=$2
+    programs=$1 commit=$2 release_version=${3:-}
     printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "a commit is its 40 hex digits: $commit"
     short=$(printf '%s' "$commit" | cut -c1-12)
     bad=0
@@ -115,7 +116,7 @@ check() {
         done
     done
     [ "$bad" = 0 ] || return 1
-    check_stamp "$programs" "$commit" || return 1
+    check_stamp "$programs" "$commit" "$release_version" || return 1
     say "All six programs are for their systems and were built from $short."
 }
 
@@ -351,7 +352,7 @@ release() {
 
     programs="$work/programs"
     build_pairs stage_pair
-    check "$programs" "$commit" || die "nothing staged: a program isn't what the release needs."
+    check "$programs" "$commit" "$version" || die "nothing staged: a program isn't what the release needs."
 
     selftest() { [ "$("$@" selftest)" = ok ] || die "$1 failed its self-test: nothing staged."; }
     selftest "$programs/rust-program-aarch64-apple-darwin/kuvo-box"
@@ -376,7 +377,7 @@ release() {
         printf 'commit %s\n' "$commit"
         (cd "$dest.partial" && find programs bridge -type f | LC_ALL=C sort | xargs shasum -a 256)
     } >"$dest.partial/built-from"
-    check "$dest.partial/programs" "$commit" >/dev/null || die "the staged copy doesn't check: nothing staged."
+    check "$dest.partial/programs" "$commit" "$version" >/dev/null || die "the staged copy doesn't check: nothing staged."
     mv "$dest.partial" "$dest"
     say "Staged in $dest: scripts/private-feed.sh build $version takes it."
 }
@@ -404,7 +405,7 @@ dry_run() {
     other=$(printf '%s' "$short" | tr 0-9a-f 1-9a-f0)
     LC_ALL=C perl -pi -e "s/$short/$other/g" "$linux"
     if "$SELF" check "$test_dir/other-commit" "$commit" 2>"$test_dir/refused"; then die "a program from another commit was taken."; fi
-    grep -q "x86_64-unknown-linux-musl: kuvo-box wasn't built from $short" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program from another commit wasn't refused as such."; }
+    grep -q "x86_64-unknown-linux-musl: kuvo-box isn't stamped as built from $short" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program from another commit wasn't refused as such."; }
     # One for another system: the Apple silicon program where the Intel Mac's goes.
     cp -Rp "$staged/programs" "$test_dir/other-system"
     cp "$staged/programs/rust-program-aarch64-apple-darwin/kuvo-box" "$test_dir/other-system/rust-program-x86_64-apple-darwin/kuvo-box"
@@ -416,8 +417,8 @@ dry_run() {
 case "${1:-}" in
     fetch-tools) [ $# -eq 1 ] || die "fetch-tools takes no arguments."; fetch_tools ;;
     prebuild) [ $# -eq 1 ] || die "prebuild takes no arguments."; prebuild ;;
-    check) [ $# -eq 3 ] || die "check takes a programs folder and a commit."; check "$2" "$3" ;;
-    check-stamp) [ $# -eq 3 ] || die "check-stamp takes a programs folder and a commit."; check_stamp "$2" "$3" ;;
+    check) [ $# -eq 3 ] || [ $# -eq 4 ] || die "check takes a programs folder, a commit and maybe a version."; check "$2" "$3" "${4:-}" ;;
+    check-stamp) [ $# -eq 3 ] || [ $# -eq 4 ] || die "check-stamp takes a programs folder, a commit and maybe a version."; check_stamp "$2" "$3" "${4:-}" ;;
     dry-run) [ $# -eq 2 ] || die "dry-run takes the bridge's folder."; dry_run "$2" ;;
     "" | -*) awk 'NR > 1 && /^set -eu/ { exit } NR > 1' "$0" >&2; exit 2 ;;
     *) [ $# -eq 2 ] || die "give the version and the bridge's folder."; release "$1" "$2" ;;
