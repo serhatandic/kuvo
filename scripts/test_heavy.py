@@ -575,16 +575,16 @@ class HeavyTests(unittest.TestCase):
             self.assertEqual(self.run_heavy(kind, "true")[0], 0)
 
     def test_the_mac_helper_has_its_own_turn_after_rust(self):
-        # Stop deliberately just after the helper. No real compiler, app or signing.
+        # Reach the signer and fail there. No real compiler, app, key or signing.
         root = Path(self.locks).resolve()
         scripts = root / "scripts"
         scripts.mkdir()
         (root / "gpui").mkdir()
-        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh"):
+        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "assemble-desktop-app.sh"):
             shutil.copy2(Path(HEAVY).with_name(name), scripts / name)
-        assembly = Path(HEAVY).with_name("assemble-desktop-app.sh")
-        if assembly.exists():
-            shutil.copy2(assembly, scripts)
+        for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt", "gpui/LICENSES-DEPS.md", "gpui/kuvo/mac/Info.plist"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).touch()
         for cpu in ("aarch64", "x86_64"):
             for system in ("apple-darwin", "unknown-linux-musl", "pc-windows-gnullvm"):
                 folder = root / f"rust-program-{cpu}-{system}"
@@ -594,10 +594,18 @@ class HeavyTests(unittest.TestCase):
 
         def tool(name, body):
             program = scripts / name
-            program.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+            program.write_text("""#!/bin/sh
+set -eu
+case "$* $(/usr/bin/env)" in
+    *pipe-canary*) echo "${0##*/}" >>"$HOME/leak"; exit 19 ;;
+esac
+""" + body + "\n")
             program.chmod(0o755)
 
         tool("sccache-server.sh", "true")
+        tool("dirname", 'exec /usr/bin/dirname "$@"')
+        (scripts / "heavy.sh").rename(scripts / "lane.sh")
+        tool("heavy.sh", 'exec "$HOME/scripts/lane.sh" "$@"')
         tool("cargo", """
             heavy.sh --holds rust
             if heavy.sh --holds mac-build; then exit 15; fi
@@ -609,13 +617,49 @@ class HeavyTests(unittest.TestCase):
         tool("build-helper.sh", """
             heavy.sh --holds mac-build
             if heavy.sh --holds rust; then exit 16; fi
-            test -z "${KUVO_BOX_SIGNING_KEY:-}${BOX_SIGNING_KEY:-}"
+            mkdir "$1"
+            touch "$1/kuvo-keys"
         """)
-        tool("sparkle.sh", "heavy.sh --holds mac-build\nexit 17")
+        tool("sparkle.sh", 'heavy.sh --holds mac-build\necho "$HOME"')
+        tool("ditto", 'mkdir -p "$2/Versions/B/Resources"')
+        tool("plutil", "true")
+        tool("strip", "true")
+        tool("lipo", "exit 1")
+        tool("box-release.sh", """
+            mkdir "$5"
+            touch "$5/box-$4-$2.tar.gz" "$5/kuvo-install-bin" "$5/kuvo-install"
+        """)
+        tool("node", """
+            if [ "$1" = -e ]; then printf '%s' "$PWD"; exit 0; fi
+            test "$1" = scripts/sign-box.mjs
+            test "$2" = --key-stdin
+            test "$(cat)" = 'pipe-canary
+second line'
+            touch "$HOME/arrived"
+            exit 17
+        """)
         env = dict(self.env, HOME=str(root), OUT=str(root / "build"), PATH=str(scripts) + os.pathsep + self.env["PATH"],
-                   RUST_PROGRAMS=str(root), KUVO_BOX_SIGNING_KEY="fixture")
+                   NODE="node", RUST_PROGRAMS=str(root), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
+                   BOX_SIGNING_KEY="inherited", BOX_KEY="pipe-canary")
         result = subprocess.run([scripts / "build-desktop-app.sh"], env=env, cwd=root, capture_output=True, text=True, timeout=30)
+        if (root / "leak").exists():
+            self.fail("key in argv or environment of " + (root / "leak").read_text())
+        self.assertTrue((root / "arrived").exists(), result.stderr)
         self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertFalse((root / "build/Kuvo.app").exists())
+        # Exercise the real reader too. Use a disposable key and a tiny local
+        # manifest. Only a signature from this exact key can pass.
+        (root / "box.json").write_text('{"version":"0.0.0"}')
+        signer = Path(HEAVY).with_name("sign-box.mjs").resolve()
+        subprocess.run(["node", "-e", r"""
+            const c = require("node:crypto");
+            const { privateKey, publicKey } = c.generateKeyPairSync("ed25519");
+            const input = privateKey.export({ type: "pkcs8", format: "pem" });
+            const signed = JSON.parse(require("node:child_process").execFileSync(process.execPath,
+              [process.argv[1], "--key-stdin", "0.0.0", "box.json", "https://example.invalid/box", "box.json"], {input}));
+            const bytes = Buffer.concat([Buffer.from("kuvo-box v1\n"), Buffer.from(signed.manifest, "base64")]);
+            if (!c.verify(null, bytes, publicKey, Buffer.from(signed.signature, "base64"))) process.exit(1);
+        """, signer], cwd=root, env={"HOME": str(root), "PATH": self.env["PATH"]}, check=True, timeout=15)
 
     def test_the_longest_scenarios_start_each_stream_and_every_selection_stays(self):
         def streams(*names):

@@ -109,7 +109,7 @@ if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     python3 scripts/release-modes.py "$TYPESCRIPT_BRIDGE"/box-*.tar.gz
     set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
 fi
-KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$PACKS/box-$VERSION.tar.gz" "$BOX_URL" \
+printf '%s' "$BOX_SIGNING_KEY" | "$NODE" scripts/sign-box.mjs --key-stdin "$VERSION" "$PACKS/box-$VERSION.tar.gz" "$BOX_URL" \
     --rust-packs "$@" >"$work/boxes.json"
 mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then

@@ -195,3 +195,24 @@ with synthetic data and no process records. A sequence is a JSON array such as
 The runner returns 0 for a match, 1 for a difference and 2 for an input or launch error. For a
 Claude Code conversation, see `claude-conversation.mjs` there. See the
 [conversion list](architecture/rust-box.md#3-the-contract-the-box-meets).
+
+### One Mac round for several merges
+
+A local runner can call `scripts/test-round.sh LOGS RUNNER N "crates" "scenarios"`
+and append more triples of merge number, crates and scenarios. Use absolute paths
+for LOGS and RUNNER. Start after the commits are in main. The script pins HEAD
+before waiting for compile results. Every requested merge must be in that history.
+A repeat can use `WAIT` for the first compile log. The first number names the
+summary. Crates and scenarios run once each, including the usual store, settings
+and app route checks. Use a new number for each independent round.
+
+The merge prepares vectors with `python3 -I scripts/round-build.py routes "$(git rev-parse HEAD)"`.
+The round reuses checked copies in a detached checkout. Under
+`~/.kuvo-code-build/test-rounds` the last two snapshots of each kind keep
+only the three route exports, the debug programs or the fixture program.
+A different commit, toolchain, build flags or feature selection gets a separate
+build. Cargo still owns every target directory. A canceled or damaged entry
+must be rebuilt. The runner receives `--pinned` with `H`, `W`, `N`, `D`, `S`,
+`CR`, `CO` and the app options. It supplies the Mac's private fixtures and
+scenario commands, then sources `scripts/round-tests.sh`. Only use `SNAP=0`
+for a checkout held fixed by the caller.

@@ -356,6 +356,7 @@ process.stdout.write(version);
     # The box releases' key, as every signed build reads it (never on a command line): without
     # it the box on your Mac wouldn't take the release the app carries, nor would the release take
     # the bridge, which is signed with it. (The dry run's, from its own keychain.)
+    unset BOX_KEY
     BOX_KEY="$(box_key)" || BOX_KEY=""
     case "$BOX_KEY" in *"PRIVATE KEY"*) ;; *) die "the box releases' key (\"$BOX_KEY_SERVICE\") isn't in the keychain, or couldn't be read." ;; esac
     GITHUB_SHA="$app_commit" KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" CURRENT_FEED_URL="$live_url" \

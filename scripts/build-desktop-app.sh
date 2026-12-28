@@ -54,6 +54,11 @@
 # Run directly. Cargo and packaging take separate turns. The finished bundle
 # is checked by scripts/check-desktop-app.sh without being run.
 set -eu
+# Keep the key local before the first child (even dirname). Unset the
+# local name first so an exported variable cannot keep its export flag.
+unset BOX_KEY BOX_SIGNING_KEY
+BOX_SIGNING_KEY="${KUVO_BOX_SIGNING_KEY:-}"
+unset KUVO_BOX_SIGNING_KEY
 umask 022
 cd "$(dirname "$0")/.."
 
@@ -65,10 +70,6 @@ if [ -n "${BOX_RELEASE:-}" ] || [ "${FEED:-}" = 1 ]; then
     echo "Prepacked and public-feed builds are retired; use scripts/private-feed.sh for releases." >&2
     exit 2
 fi
-# The box releases' key, out of the environment at once: only scripts/sign-box.mjs is given it,
-# never cargo, the helper's build or anything else this runs.
-BOX_SIGNING_KEY="${KUVO_BOX_SIGNING_KEY:-}"
-unset KUVO_BOX_SIGNING_KEY
 IDENTITY="${SIGN_IDENTITY:--}"
 APP_ID="${APP_ID:-run.kuvo.code.dev}"
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
