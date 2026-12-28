@@ -22,7 +22,7 @@ function frame(snapshot, key, part) {
   return Buffer.concat([head, iv, cipher.update(part), cipher.final(), cipher.getAuthTag()]);
 }
 
-function contents(bytes) {
+function contents(bytes, links = new Map()) {
   const files = new Map();
   for (let at = 0; at + 512 <= bytes.length;) {
     const head = bytes.subarray(at, at + 512);
@@ -30,6 +30,7 @@ function contents(bytes) {
     const name = head.toString("utf8", 0, 100).replace(/\0.*$/s, "");
     assert.ok(!files.has(name), "overwritten paths appear once");
     const size = parseInt(head.toString("ascii", 124, 136), 8);
+    if (head[156] === 50) links.set(name, head.toString("utf8", 157, 257).replace(/\0.*$/s, ""));
     files.set(name, bytes.subarray(at + 512, at + 512 + size));
     at += 512 + Math.ceil(size / 512) * 512;
   }
@@ -37,6 +38,14 @@ function contents(bytes) {
 }
 
 const home = "__system__/home/kuvo/";
+const imageLinks = {
+  ".local/bin/tool": "/home/kuvo/src/file.txt",
+  "from-root": "/home/kuvo/base.txt",
+  "home": "/home/kuvo",
+  "service": "/usr/lib/service",
+  "other-home": "/home/kuvo2/elsewhere",
+  ".local/escape": "/home/kuvo/../other/private",
+};
 const long = "dir/" + "a".repeat(128);
 const holes = Buffer.from([0, 0, 65, 66, 0, 0, 0, 67, 0, 0, 0]);
 // The tar's byte count covers the map and the stored extents, not the logical file.
@@ -166,6 +175,12 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     if (damage === "wrong-link") files["__system__/home/kuvo/current"] = { ...item(6, 3), kind: "hardlink", target: "__system__/home/kuvo/b" };
     if (damage === "orphan") files["__system__/home/kuvo/current"] = item(6, 7);
     if (damage === "missing") files["__system__/home/kuvo/missing"] = item(1, 4);
+    if (damage === "links") {
+      for (const [name, target] of Object.entries(imageLinks)) {
+        files[home + name] = { ...item(6, target.length), kind: "symlink", target };
+      }
+      files[home + "pipe"] = { ...item(6, 0), kind: "fifo" };
+    }
     if (damage === "sparse") {
       files[home + "earlier"] = item(3, holes.length);
       for (const name of [long, "v00", "v01", "legacy", ...Object.keys(badMaps)]) files[home + name] = item(6, holes.length);
@@ -228,6 +243,10 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
         add("c", "two");
       }
       if (damage === "duplicate" && i === 6) add("src/file.txt","revision X");
+      if (damage === "links" && i === 6) {
+        for (const [name, target] of Object.entries(imageLinks)) add(name, "", "2" + target);
+        add("pipe", "", "6");
+      }
       if (damage === "duplicate-sparse" && i === 6) {
         archive = Buffer.concat([archive.subarray(0,-1024), sparse("src/file.txt", badMaps.overlap, "ABC", 10), Buffer.alloc(1024)]);
       }
@@ -352,6 +371,27 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     const reply = await ask("GET", route + "/file", undefined, app);
     assert.equal(reply.status,503);
   });
+  await t.test("image links stay in the exported home and outside links and pipes get a note without a warning", async () => {
+    seed("links");
+    const reply = await ask("GET", route + "/file", undefined, app);
+    assert.equal(reply.status, 200);
+    const saved = await ask("POST", route + "/saved", {bytes:reply.bytes.length}, app);
+    const links = new Map();
+    const files = contents(reply.bytes, links);
+    assert.equal(links.get(".local/bin/tool"), "../../src/file.txt");
+    assert.equal(links.get("from-root"), "base.txt");
+    assert.equal(links.get("home"), ".");
+    assert.equal(links.get("current"), "src/file.txt");
+    assert.equal(links.size, 4);
+    const report = files.get("Kuvo skipped files.txt").toString().trimEnd().split("\n");
+    const leftOut = [".local/escape", "other-home", "pipe", "service"];
+    assert.deepEqual(report.slice(1).map(line => JSON.parse(line)), leftOut);
+    for (const name of leftOut) assert.ok(!files.has(name));
+    assert.equal(saved.json.state, "saved");
+    assert.match(saved.json.words, /^✓ Saved/);
+    assert.equal(saved.json.short, "Exported");
+    assert.doesNotMatch(saved.json.words, /skipped/);
+  });
   for (const damage of ["odd","kind","orphan","wrong-link","missing"]) await t.test(damage, async () => {
     seed(damage);
     const reply = await ask("GET", route + "/file", undefined, app);
@@ -375,7 +415,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
       assert.ok(report?.includes("current"));
     }
     const saved = await ask("POST", route + "/saved", {bytes:reply.bytes.length},app);
-    assert.match(saved.json.words,damage === "odd" ? /3 files skipped/ : /1 file skipped/);
+    assert.match(saved.json.words,/1 file skipped/);
     assert.doesNotMatch(saved.json.words,/verified/);
   });
   for (const damage of ["short", "length", "tag", "swap", "key", "magic", "source", "inventory"]) {
