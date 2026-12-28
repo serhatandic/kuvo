@@ -161,7 +161,7 @@ impl Workspace {
 
     /// What it says where nothing was found: that, and where it looked (only there).
     pub(super) fn nothing_found(&self, search: &Search, cx: &App) -> (String, String) {
-        let away = search.said.ready().is_some_and(|answer| !answer.away_computers.is_empty() || !answer.unavailable_computers.is_empty());
+        let away = search.said.ready().is_some_and(|answer| !answer.away_computers.is_empty() || !answer.unavailable_computers.is_empty() || !answer.search_notes.is_empty());
         let short = search.query.chars().count() < SEARCHED_FROM;
         let whole = !away && !search.reads_on() && search.said != Asked::Failed && search.named != Asked::Failed && self.names_pending(cx).is_empty() && self.names_failed(cx).is_empty();
         let title = format!("Nothing found for “{}”{}", search.query, if whole { "" } else { " so far" });
@@ -217,6 +217,9 @@ impl Workspace {
                 if !away.is_empty() {
                     let (are, their) = if away.len() == 1 { ("isn’t", "Its") } else { ("aren’t", "Their") };
                     notes.push(note("away", format!("{} {are} answering. {their} conversations aren’t in here.", named(&away)), LineTone::Plain, IconName::Computer));
+                }
+                if !answer.search_notes.is_empty() {
+                    notes.push(note("standby", answer.search_notes.join(" "), LineTone::Plain, IconName::Computer));
                 }
                 if search.reads_on() {
                     notes.push(looking());

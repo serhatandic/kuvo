@@ -46,6 +46,7 @@ futures-util = "0.3"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = "0.41"
 sha2 = "0.10"
 kuvo_installed_app = { path = "../kuvo_installed_app" }
 tokio = { version = "1", features = ["fs", "io-util", "io-std", "net", "process", "rt-multi-thread", "signal", "time"] }
@@ -60,7 +61,6 @@ mimalloc = "3.7"
 
 [dev-dependencies]
 ed25519-dalek = "3"
-rusqlite = "0.41"
 flate2 = "1"
 tar = "0.4"
 http-body-util = "0.1"

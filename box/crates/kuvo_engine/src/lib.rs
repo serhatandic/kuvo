@@ -56,6 +56,7 @@ mod find;
 mod receipts;
 mod search;
 mod search_words;
+pub mod search_copy;
 mod send;
 mod send_result;
 mod session_list;

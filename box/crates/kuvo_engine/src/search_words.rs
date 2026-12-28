@@ -25,8 +25,8 @@ use crate::{
 };
 
 /// Goes up with any change of `SCHEMA`, `fold`, `indexed` or what's searched of a conversation.
-const VERSION: u32 = 1;
-const SCHEMA: &str = "
+pub(crate) const VERSION: u32 = 1;
+pub(crate) const SCHEMA: &str = "
     CREATE TABLE conversation (n INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL UNIQUE, updated INTEGER NOT NULL);
     CREATE TABLE words (n INTEGER PRIMARY KEY, text TEXT NOT NULL);
     CREATE VIRTUAL TABLE trigrams USING fts5(folded, content='', columnsize=0, detail=none, tokenize='trigram case_sensitive 1');
@@ -40,7 +40,7 @@ const MOST_TRIGRAMS: usize = 32;
 const FIRST: Duration = Duration::from_secs(20);
 /// The background reads a conversation once it hasn't changed for this long: a long one at work all
 /// day would be read again and again with nobody searching. Until then a search reads it.
-const SETTLED: Duration = Duration::from_secs(10 * 60);
+pub(crate) const SETTLED: Duration = Duration::from_secs(10 * 60);
 /// The same words asked for again within this are the same search, going on.
 const SAME_SEARCH: Duration = Duration::from_secs(60);
 /// How much longer than it worked the background rests after each conversation, and at most.
@@ -66,6 +66,10 @@ pub(crate) struct SearchWords {
     told: AtomicBool,
     reads: Mutex<Reads>,
     wake: Notify,
+    /// Only a rental subscribes. Keep at most a few old texts until the next publication,
+    /// so inserting a turn before the tool steps need not send either part again.
+    pub(crate) rounds: tokio::sync::watch::Sender<()>,
+    pub(crate) previous: Mutex<HashMap<String, (u64, String)>>,
 }
 
 /// The reads on their way, so one that began before its conversation was deleted keeps nothing.
@@ -136,19 +140,30 @@ fn indexed(text: &str) -> String {
     fold(text).replace('\0', "\u{1}")
 }
 
-fn save(db: &mut Connection, session: &str, updated: u64, text: &str) -> rusqlite::Result<()> {
+fn save(db: &mut Connection, session: &str, updated: u64, text: &str) -> rusqlite::Result<Option<(u64, String)>> {
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let kept: Option<i64> =
-        change.query_row("SELECT n FROM conversation WHERE session = ?1", [session], |row| row.get(0)).optional()?;
+    let previous = save_row(&change, session, updated, text)?;
+    change.commit()?;
+    Ok(previous)
+}
+
+pub(crate) fn save_row(change: &Connection, session: &str, updated: u64, text: &str) -> rusqlite::Result<Option<(u64, String)>> {
+    let mut previous = None;
+    let kept: Option<(i64, u64)> = change
+        .query_row("SELECT n,updated FROM conversation WHERE session = ?1", [session], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+        })
+        .optional()?;
     let n = match kept {
-        Some(n) => {
+        Some((n, at)) => {
             change.execute("UPDATE conversation SET updated = ?2 WHERE n = ?1", params![n, updated as i64])?;
-            let was = self::text(&change, session, n)?;
+            let was = self::text(change, session, n)?;
             if was.as_deref() == Some(text) {
-                return change.commit();
+                return Ok(was.map(|words| (at, words)));
             }
             if let Some(was) = was {
-                take_out(&change, n, &was)?;
+                take_out(change, n, &was)?;
+                previous = Some((at, was));
             }
             n
         }
@@ -159,7 +174,7 @@ fn save(db: &mut Connection, session: &str, updated: u64, text: &str) -> rusqlit
     };
     change.execute("INSERT INTO words (n, text) VALUES (?1, ?2)", params![n, text])?;
     change.execute("INSERT INTO trigrams (rowid, folded) VALUES (?1, ?2)", params![n, indexed(text)])?;
-    change.commit()
+    Ok(previous)
 }
 
 fn take_out(db: &Connection, n: i64, text: &str) -> rusqlite::Result<()> {
@@ -171,19 +186,24 @@ fn take_out(db: &Connection, n: i64, text: &str) -> rusqlite::Result<()> {
 /// False: they're out, but something of them may be left in the log.
 fn remove(db: &mut Connection, sessions: &[String]) -> rusqlite::Result<bool> {
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let any = remove_rows(&change, sessions)?;
+    change.commit()?;
+    if any { sqlite::empty_log(db) } else { Ok(true) }
+}
+
+pub(crate) fn remove_rows(change: &Connection, sessions: &[String]) -> rusqlite::Result<bool> {
     let mut any = false;
     for session in sessions {
         let kept: Option<i64> =
             change.query_row("SELECT n FROM conversation WHERE session = ?1", [session], |row| row.get(0)).optional()?;
         let Some(n) = kept else { continue };
-        if let Some(was) = text(&change, session, n)? {
-            take_out(&change, n, &was)?;
+        if let Some(was) = text(change, session, n)? {
+            take_out(change, n, &was)?;
         }
         change.execute("DELETE FROM conversation WHERE n = ?1", [n])?;
         any = true;
     }
-    change.commit()?;
-    if any { sqlite::empty_log(db) } else { Ok(true) }
+    Ok(any)
 }
 
 impl SearchWords {
@@ -196,6 +216,8 @@ impl SearchWords {
             told: AtomicBool::new(false),
             reads: Mutex::default(),
             wake: Notify::new(),
+            rounds: tokio::sync::watch::Sender::new(()),
+            previous: Mutex::default(),
         }
     }
 
@@ -299,6 +321,10 @@ impl SearchWords {
 
 impl SearchWords {
     fn forget(&self, sessions: &[String]) -> io::Result<()> {
+        if self.rounds.receiver_count() != 0 {
+            let mut held = self.previous.lock().unwrap();
+            for id in sessions { held.remove(id); }
+        }
         if self.file.try_exists()? && !self.with(|db| remove(db, sessions))? {
             self.log_left.store(true, Ordering::Relaxed);
         }
@@ -358,7 +384,14 @@ impl Engine {
                 if words.reads().gone.get(&session).is_some_and(|gone| *gone > reading.began) {
                     return Ok(());
                 }
-                save(db, &session, updated, &text)
+                let previous = save(db, &session, updated, &text)?;
+                if words.rounds.receiver_count() != 0 && let Some(previous) = previous {
+                    let mut held = words.previous.lock().unwrap();
+                    if held.values().map(|(_, text)| text.len()).sum::<usize>() + previous.1.len() <= 4_000_000 && held.len() < 256 {
+                        held.entry(session.clone()).or_insert(previous);
+                    }
+                }
+                Ok(())
             });
             {
                 let mut reads = words.reads();
@@ -413,6 +446,7 @@ impl Engine {
                 if let Err(error) = words.forget(&some) {
                     eprintln!("Kuvo couldn't take a deleted conversation out of what the search reads: {error}");
                 }
+                let _ = words.rounds.send(());
                 // (Its subagents' go with it.)
                 words.wake();
             }
@@ -435,7 +469,10 @@ impl Engine {
                 changes.borrow_and_update();
             }
             let again = match self.words_round(source.as_ref()).await {
-                Ok(Round::Done { again }) => again,
+                Ok(Round::Done { again }) => {
+                    let _ = words.rounds.send(());
+                    again
+                }
                 Ok(Round::Woken) => continue,
                 Err(error) => {
                     eprintln!("Kuvo couldn't finish what the search reads: {error}");
@@ -485,6 +522,9 @@ impl Engine {
             off_runtime(true, move || engine.search_words.forget(&some)).await??;
         }
 
+        if !gone.is_empty() {
+            let _ = self.search_words.rounds.send(());
+        }
         let looked = looked.into_iter().map(str::to_owned).collect();
         let engine = self.clone();
         let mut left = off_runtime(true, move || {
@@ -499,13 +539,18 @@ impl Engine {
 
         let asked = self.search_words.reads().asked.take();
         let mut at_work: Option<Duration> = None;
+        let mut last_notice = Instant::now();
         for at in order {
             let row = &listed[at];
             let kept = kept.get(row.id);
+            let settles = Duration::from_millis(row.updated).saturating_add(SETTLED).saturating_sub(Duration::from_millis(kuvo_store::now_ms_u64()));
+            // An explicit search can index it early. A rental must still publish it once settled.
+            if !settles.is_zero() && self.search_words.rounds.receiver_count() != 0 {
+                at_work = Some(at_work.map_or(settles, |first| first.min(settles)));
+            }
             if kept.is_some_and(|kept| kept.updated == row.updated) || self.search_words.tries(row.id, row.updated) == u32::MAX {
                 continue;
             }
-            let settles = Duration::from_millis(row.updated).saturating_add(SETTLED).saturating_sub(Duration::from_millis(kuvo_store::now_ms_u64()));
             if !settles.is_zero() && asked.is_none_or(|began| kept.is_some() && self.search_words.is_read_since(row.id, began)) {
                 at_work = Some(at_work.map_or(settles, |first| first.min(settles)));
                 continue;
@@ -515,7 +560,13 @@ impl Engine {
             match read_text(self, source, &header, true).await {
                 // (No room for it, say: nor for the next.)
                 Some(read) if !read.kept => return Ok(Round::Done { again: None }),
-                Some(_) => {}
+                Some(_) => {
+                    // The first index can take longer than the sandbox stays awake.
+                    if last_notice.elapsed() >= Duration::from_secs(5) {
+                        let _ = self.search_words.rounds.send(());
+                        last_notice = Instant::now();
+                    }
+                }
                 None => left |= !self.search_words.is_unreadable(row.id, row.updated),
             }
             tokio::select! {

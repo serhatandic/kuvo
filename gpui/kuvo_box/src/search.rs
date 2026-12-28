@@ -66,6 +66,9 @@ pub struct SearchAnswer {
     /// Those that hadn't read all of theirs yet: asked again in a moment, they may find more.
     #[serde(default)]
     pub incomplete_computers: Vec<crate::areas::SetupComputer>,
+    /// A saved search isn't complete and asking again now won't help.
+    #[serde(default)]
+    pub search_notes: Vec<String>,
 }
 
 impl BoxClient {

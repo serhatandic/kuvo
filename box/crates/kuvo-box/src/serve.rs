@@ -822,13 +822,9 @@ pub async fn run(
         .await,
     );
     work_queue.serve_library(library_artifacts.library());
-    engine.register_setup_search(
-        Arc::new(super::setup_search::SetupSearch {
-            peers: peers.reader(),
-            reads: memory.clone(),
-        }),
-        &mut routes,
-    );
+    let search = super::setup_search::SetupSearch::new(home, peers.reader(), memory.clone());
+    engine.register_setup_search(search.clone(), &mut routes);
+    let search_answers = search.clone();
     stamp("Library registered");
     let setup_routes = setup.handle().with_peers(peers.reader());
     // COMPAT(2027-03-11): Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
@@ -960,12 +956,13 @@ pub async fn run(
         let owner = read_owner.clone();
         let queues = queue_reads.clone();
         let engine = search_engine.clone();
+        let search = search_answers.clone();
         let library_reader = library_reader.clone();
         async move {
             match read.area.as_deref() {
                 Some("ownership") if queues.serves_ownership(&read) => queues.answer(read).await,
                 Some("ownership") => owner.answer(read).await,
-                Some("search") => super::setup_search::answer(engine, read).await,
+                Some("search") => search.answer(engine, from, read).await,
                 Some("library") => library_reader.answer_library_read(read).await,
                 Some("projects") => project_removal.answer(read).await,
                 Some("outputs") => library_reader.answer_outputs_read(from, read).await,
@@ -1882,7 +1879,7 @@ pub async fn run(
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
-        peers,
+        peers.clone(),
         sessions,
         bots.clone(),
         wakes.changes(),
@@ -1910,6 +1907,7 @@ pub async fn run(
             eprintln!("Kuvo could not reconcile conversation attachments: {error}");
         }
     });
+    let search_copies = tokio::spawn(search.follow(search_words_engine.clone(), peers, account_plans::is_rental(home)));
     let search_words = tokio::spawn({
         let engine = search_words_engine;
         async move { engine.keep_search_words().await }
@@ -1928,6 +1926,7 @@ pub async fn run(
     // (What it didn't sweep yet is swept at the next start.)
     attachments_swept.abort();
     search_words.abort();
+    search_copies.abort();
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {

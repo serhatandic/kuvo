@@ -777,6 +777,9 @@ pub struct Announcement {
     /// folder (`kuvo`); none from a computer before it said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash: Option<String>,
+    /// Rented computers whose search copy arrived here, and when this computer took it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub search_copies: BTreeMap<String, Millis>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -917,6 +920,13 @@ impl Announcement {
             })
             .take(400)
             .collect();
+        if let Some(copies) = input.remove("searchCopies").and_then(|value| value.as_object().cloned()) {
+            let kept: BTreeMap<_, _> = copies.into_iter().filter_map(|(key, at)| {
+                kuvo_wire::keys::decode_exact::<32>(&key)?;
+                Some((key, at.as_i64().filter(|at| *at > 0)?))
+            }).take(64).collect();
+            input.insert("searchCopies".into(), serde_json::json!(kept));
+        }
         input.remove("heard");
         input.remove("receivedAt");
         input.remove("kind");

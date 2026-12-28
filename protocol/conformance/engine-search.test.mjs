@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { rentedSandbox } from "./rented-sandbox.mjs";
+import { readSetup } from "./setup-store.mjs";
 import { savedChanges } from "./queue-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -307,4 +309,207 @@ test("Work Queue items are found by number, title and words from this computer's
   await find({ q: "fossil" });
   const during = relay.delivered.slice(before).filter(row => row.payload.subarray(0, 11).equals(Buffer.from("kuvo-fence:")));
   assert.deepEqual(during, []);
+});
+
+// Real residents, membership, indexing, encrypted peer mail and setup search. Only the rental
+// service, agents and relay stand in. Stopping the guest does not give it a last chance to sync.
+
+async function rentalSearch(t, { begin = true } = {}) {
+  const sandbox = await rentedSandbox(t);
+  const { computer, leases, relay } = await bench(t, { agents: true, handover: true, presenceEvents: true });
+  const personal = name => computer(name, undefined, () => sandbox.mainEnv);
+  const desk = await personal("Desk");
+  const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical: true });
+  const start = async box => {
+    box.process = box.start();
+    box.ask = box.connect(await box.process.ready());
+    box.key = (await box.ask("GET", "kuvo/setup")).json.you.key;
+  };
+  await start(desk);
+  await sandbox.rent(desk.ask);
+  const joined = await guest.command(["install", "--rental-join"]);
+  assert.equal(joined.code, 0, joined.log);
+  const key = sandbox.rental.key;
+  sandbox.service.ready(key);
+  const plan = async (asleep, owner = desk) => {
+    sandbox.service.setSleeping(asleep);
+    assert.equal((await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers)).status, 200);
+  };
+  await plan(false);
+  const file = box => path.join(box.home, "search-index", "sandbox-" + key + ".sqlite");
+  const count = box => {
+    if (!fs.existsSync(file(box))) return;
+    const db = new DatabaseSync(file(box), { readOnly: true });
+    try {
+      return db.prepare("SELECT count(*) AS n FROM conversation WHERE EXISTS (SELECT 1 FROM receipt WHERE complete=1)").get().n;
+    } catch { return; } finally { db.close(); }
+  };
+  const seed = (id, updated, parent) => guest.agents.seed("ses_" + id, {
+    updated, parent, title: id, messages: [{ type: "user", text: "Café " + id + " searchFixture" + id }],
+  });
+  seed("one", 9);
+  seed("two", 5);
+  seed("three", 7);
+  seed("child", 10, "ses_one");
+  const search = async (box, words = "cafe") => (await box.ask("GET", "kuvo/setup/search?brief=1&q=" + words)).json;
+  const copied = async (box, n) => until(() => count(box) === n, "The settled copy is missing or incomplete.", 60000, 100);
+  const stop = async (owner = desk) => {
+    await guest.process.stop();
+    await plan(true, owner);
+    await until(async () => (await owner.ask("GET", "kuvo/computers")).json.computers
+      .some(row => row.key === key && row.sandbox?.standby), "The guest never reached standby.", 45000, 100);
+  };
+  const remove = async id => {
+    const reply = await guest.ask("DELETE", "kuvo/sessions/ses_" + id, undefined, headers);
+    assert.ok(reply.status < 300, reply.status);
+  };
+  const end = async () => {
+    sandbox.service.endRental();
+    await plan(false);
+  };
+  const setup = { desk, guest, leases, relay, start, file, search, copied, stop, remove, personal, plan, end };
+  if (!begin) return setup;
+  await start(guest);
+  const awake = await until(async () => {
+    const found = await search(desk);
+    return found?.results?.length === 3 && found;
+  }, "The guest did not answer live Search.", 40000, 100);
+  assert.deepEqual(ids(awake.results), ["ses_one", "ses_three", "ses_two"]);
+  const child = await search(desk, "searchFixturechild");
+  assert.equal(child.results[0].subagent.id, "ses_child");
+  return { ...setup, awake, child };
+}
+
+test("Search finds a sleeping sandbox without waking it and loses deleted words even after the holder was off", { timeout: 240000 }, async t => {
+  const { desk, guest, leases, start, file, search, awake, child, copied, stop, remove, plan, end } = await rentalSearch(t);
+  await copied(desk, 4);
+  const raw = () => ["", "-wal"].map(end => file(desk) + end).filter(fs.existsSync).map(name => fs.readFileSync(name, "latin1")).join("");
+  assert.ok(raw().includes("searchFixturetwo"));
+  if (process.platform !== "win32") assert.equal(fs.statSync(file(desk)).mode & 0o077, 0);
+  await stop();
+  assert.deepEqual(await search(desk), awake);
+  assert.deepEqual(await search(desk, "searchFixturechild"), child);
+  assert.equal(leases.wakes, 0);
+  // A conversation can disappear while the process is stopped, without a live deletion event.
+  fs.renameSync(path.join(guest.home, "agents/sessions/ses_child"), path.join(guest.home, "deleted-fixture"));
+  await plan(false);
+  await start(guest);
+  await copied(desk, 3);
+  assert.ok(!raw().includes("searchFixturechild"));
+  await remove("two");
+  await copied(desk, 2);
+  assert.ok(!raw().includes("searchFixturetwo"));
+  await desk.process.stop();
+  await remove("three");
+  await start(desk);
+  await copied(desk, 1);
+  assert.ok(!raw().includes("searchFixturethree"));
+  await stop();
+  assert.deepEqual(ids((await search(desk)).results), ["ses_one"]);
+  await desk.process.stop();
+  fs.writeFileSync(file(desk), "damaged");
+  await start(desk);
+  await plan(true);
+  const partial = await until(async () => {
+    const answer = await search(desk);
+    return answer?.searchNotes?.some(note => note.includes("asleep")) && answer;
+  }, "The missing copy wasn't reported.", 30000, 100);
+  assert.deepEqual(partial.results, []);
+  assert.deepEqual(partial.unavailableComputers, []);
+  assert.equal(leases.wakes, 0);
+  await plan(false);
+  await start(guest);
+  await copied(desk, 1);
+  assert.deepEqual(ids((await search(desk)).results), ["ses_one"]);
+  await stop();
+  const [hit] = (await search(desk)).results;
+  assert.equal(leases.wakes, 0);
+  // Opening actually asks the broker. This proves the stand-in would catch an accidental wake.
+  await desk.ask("GET", `kuvo/peer-session/${hit.computer.id}/${hit.session}/messages?limit=10`, undefined, headers, 30000);
+  assert.equal(leases.wakes, 1);
+  await end();
+  await until(() => !fs.existsSync(file(desk)), "The search file outlived the rental.", 30000, 100);
+});
+
+test("Search uses one copy across a change of main and says when its holder is off", { timeout: 210000 }, async t => {
+  const { desk, guest, leases, start, file, search, awake, copied, stop, personal, plan } = await rentalSearch(t);
+  await copied(desk, 4);
+  const next = await personal("Lab");
+  const mac = { "x-kuvo-from": "mac" };
+  const invite = await desk.ask("POST", "kuvo/computers/add/code", {}, mac);
+  assert.equal(invite.status, 201);
+  const joined = await next.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  await start(next);
+  await until(async () => (await search(next))?.results?.length === 3, "Lab does not know the rental.", 40000, 100);
+  const { epoch } = (await desk.ask("GET", "kuvo/setup")).json;
+  await until(() => readSetup(path.join(next.home, "run/link.json")).leadership?.[epoch], "Lab has no leadership certificate.");
+  await stop();
+  const moved = await desk.ask("POST", "kuvo/setup/handover", { primary: next.key, epoch }, mac, 30000);
+  assert.equal(moved.status, 202, moved.text);
+  await until(async () => (await next.ask("GET", "kuvo/setup")).json.primary?.key === next.key, "Main did not change.", 40000, 100);
+  // With the rental stopped there's nothing to transfer yet. Search still asks Desk.
+  await until(async () => (await search(next))?.results?.length === 3, "Lost the copy during the handover.", 30000, 100);
+  assert.ok(fs.existsSync(file(desk)) && !fs.existsSync(file(next)));
+  await until(async () => (await next.ask("GET", "kuvo/account/me", undefined, mac)).json?.account, "Lab didn't receive the account.");
+  await desk.process.stop();
+  await plan(false, next);
+  await start(guest);
+  await copied(next, 4);
+  assert.ok(fs.existsSync(file(desk)));
+  await start(desk);
+  await until(() => !fs.existsSync(file(desk)), "The earlier holder kept a copy.", 30000, 100);
+  await stop(next);
+  await until(async () => (await search(desk))?.results?.length === 3, "Lab did not answer for the sleeping sandbox.", 30000, 100);
+  assert.deepEqual((await search(desk)).results, awake.results);
+  await next.process.stop();
+  await until(async () => (await search(desk))?.searchNotes?.some(note => note.includes("Lab")),
+    "Search did not say which holder it couldn't reach.", 40000, 100);
+  assert.equal(leases.wakes, 0);
+});
+
+
+test("A sandbox stopped during its first search copy goes on from the last committed batch", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, relay, start, file, search, copied, stop, plan } = await rentalSearch(t, { begin: false });
+  for (let n = 0; n < 3; n++) guest.agents.seed("ses_batch" + n, {
+    updated: n + 20, messages: [{ type: "user", text: "LongFixture " + "search index ".repeat(23500) }],
+  });
+  const boxes = readSetup(path.join(desk.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
+  const address = key => Buffer.from(boxes.find(box => box.key === key).address, "base64url");
+  const progress = () => {
+    if (!fs.existsSync(file(desk))) return 0;
+    const db = new DatabaseSync(file(desk), { readOnly: true });
+    try {
+      return db.prepare("SELECT count(*) AS n FROM conversation").get().n;
+    } catch { return 0; } finally { db.close(); }
+  };
+  // Drop the acknowledgement after the first transaction. Nothing can start the next batch.
+  let received;
+  const guestKey = boxes.find(box => box.key !== desk.key).key;
+  const release = relay.intercept(address(desk.key), address(guestKey), () => {
+    if (!received) received = progress();
+    return received > 0;
+  });
+  await start(guest);
+  await until(() => received, "No batch was committed.", 60000, 100);
+  assert.ok(received < 7);
+  await stop();
+  release();
+  assert.equal(progress(), received);
+  const partial = await search(desk, "LongFixture");
+  assert.ok(partial.searchNotes?.length && partial.results.length < 3);
+  assert.equal(leases.wakes, 0);
+  // Even replacing a row with the same words would fire this trigger.
+  const db = new DatabaseSync(file(desk));
+  try {
+    db.exec("CREATE TRIGGER repeated BEFORE UPDATE ON conversation BEGIN SELECT RAISE(ABORT, 'already here'); END");
+  } finally { db.close(); }
+  await plan(false);
+  await start(guest);
+  await copied(desk, 7);
+  await stop();
+  const whole = await search(desk, "LongFixture");
+  assert.equal(whole.searchNotes, undefined);
+  assert.deepEqual(ids(whole.results), ["ses_batch2", "ses_batch1", "ses_batch0"]);
+  assert.equal(leases.wakes, 0);
 });

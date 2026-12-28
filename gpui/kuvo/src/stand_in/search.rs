@@ -11,6 +11,7 @@ const MOST: usize = 50;
 pub struct Search {
     /// Computers that don't answer a search.
     pub(super) away: Vec<String>,
+    pub(super) notes: Vec<String>,
     /// Computers that haven't read all their conversations yet.
     pub(super) incomplete: Vec<String>,
     /// Conversations can't be searched.
@@ -90,6 +91,10 @@ impl StandIn {
     /// The computers that don't answer when conversations are searched.
     pub fn set_search_away(&self, names: &[&str]) {
         self.state().search.away = names.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    pub fn set_search_notes(&self, notes: &[&str]) {
+        self.state().search.notes = notes.iter().map(|note| (*note).to_owned()).collect();
     }
 
     /// The computers still reading their conversations when they're searched.

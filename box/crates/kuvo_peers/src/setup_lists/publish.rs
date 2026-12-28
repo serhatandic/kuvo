@@ -534,6 +534,9 @@ async fn publish_round(
         "working":working, "atWork":active, "waiting":waiting, "asking":asking,
         "systemType":match std::env::consts::OS { "macos" => "mac", "windows" => "windows", "linux" => "linux", _ => "unknown" },
     }});
+    if !view.search_copies.is_empty() {
+        state["searchCopies"] = json!(view.search_copies);
+    }
     // COMPAT(2027-03-11): A starting announcement has metadata but no new directory. Older readers reject
     // announcements without a list, preserving their last good copy as well.
     // Goes when all supported peers, clients and rollback releases use the replacement.

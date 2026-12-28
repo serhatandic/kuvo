@@ -32,7 +32,7 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
   // (A computer still running keeps its connection in use: closing alone would wait for it.)
   t.after(() => new Promise(resolve => { broker.close(resolve); broker.closeAllConnections(); }));
   return {
-    rental,
+    rental, service,
     mainEnv: { KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_RENTAL_BROKER: "1" },
     guestEnv: { KUVO_RENTAL_ID: id, KUVO_RENTAL_BROKER: `http://127.0.0.1:${broker.address().port}`, KUVO_RENTAL_CLAIM: "fixture-claim" },
     async rent(ask) {

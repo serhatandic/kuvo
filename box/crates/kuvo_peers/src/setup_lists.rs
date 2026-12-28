@@ -370,6 +370,7 @@ enum Change {
     AgentMoves,
     SubmissionRecovery,
     ConversationSearch,
+    SearchCopies(BTreeMap<String, Millis>),
     SetupRosters(watch::Receiver<Option<Arc<Roster>>>),
     ReachAgain(ComputerKey, oneshot::Sender<bool>),
 }
@@ -652,6 +653,10 @@ impl ResidentPeers {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Peer resident stopped"))
     }
 
+    pub async fn search_copies(&self, copies: BTreeMap<String, Millis>) {
+        let _ = self.changes.send(Change::SearchCopies(copies)).await;
+    }
+
     pub async fn advertise_conversation_search(&self) -> io::Result<()> {
         self.changes
             .send(Change::ConversationSearch)
@@ -887,6 +892,7 @@ impl Resident {
             agent_moves: false,
             submission_recovery: false,
             conversation_search: false,
+            search_copies: BTreeMap::new(),
             served: Arc::default(),
             endpoint,
             system: system_name(),
@@ -1112,6 +1118,15 @@ impl Resident {
                         self.view.submission_recovery = true;
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::All);
+                        }
+                    }
+                    Some(Change::SearchCopies(copies)) => {
+                        if self.view.search_copies != copies {
+                            self.view.search_copies = copies;
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                            hand_over(&publish, &self.view);
                         }
                     }
                     Some(Change::ConversationSearch) => {
@@ -2301,6 +2316,34 @@ mod announced_tests {
             assert_eq!(offers.computers.len(),2);
             assert_eq!(offers.computers[0][0]["id"],"Chosen");
         }
+    }
+
+    #[test]
+    fn a_rental_never_holds_another_sandbox_search_even_when_it_leads() {
+        let run = tempfile::tempdir().unwrap();
+        let mut roster = other_computer();
+        roster.main = Some([7; 32]);
+        roster.here = Some([5; 32]);
+        for key in [1, 3, 4] {
+            roster.members.push(crate::directory::Member { key: [key; 32], ..roster.members[0].clone() });
+        }
+        let mut view = Resident::load(run.path().into(), roster, None).view;
+        view.served = [crate::manage::RENTAL_GUEST_FEATURE].into();
+        assert_eq!(view.search_holder(), None);
+        let say = |view: &mut View, key, features: &[&str]| {
+            Arc::make_mut(&mut view.announced).insert(encode(&[key; 32]), Announcement {
+                features: Some(features.iter().map(|s| (*s).into()).collect()), ..Default::default()
+            });
+        };
+        for key in [1, 7] { say(&mut view, key, &[crate::manage::RENTAL_GUEST_FEATURE]); }
+        assert_eq!(view.search_holder(), None);
+        for key in [3, 4] { say(&mut view, key, &["account.plans"]); }
+        assert_eq!(view.search_holder(), Some([3; 32]));
+        Arc::make_mut(&mut view.roster).main = Some([4; 32]);
+        assert_eq!(view.search_holder(), Some([4; 32]));
+        view.served = ["account.plans"].into();
+        Arc::make_mut(&mut view.roster).main = view.roster.here;
+        assert_eq!(view.search_holder(), Some([5; 32]));
     }
 
     fn other_computer() -> Roster {

@@ -89,6 +89,7 @@ pub struct View {
     pub(super) agent_moves: bool,
     pub(super) submission_recovery: bool,
     pub(super) conversation_search: bool,
+    pub search_copies: BTreeMap<String, Millis>,
     /// What this computer's `kuvo/info` serves (none for a peer resident started on its own).
     pub(super) served: Arc<[&'static str]>,
     pub(crate) endpoint: Option<Arc<relay::Endpoint>>,
@@ -121,7 +122,7 @@ impl View {
         let Self {
             roster, local, queue_waiting, local_lists, left, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
-            update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
+            update, work_calls, transfers, agent_moves, submission_recovery, conversation_search, search_copies,
             served, endpoint, system, versions, legacy_macs, reaching,
         } = self;
         same(roster, &before.roster) && same(local, &before.local)
@@ -142,7 +143,7 @@ impl View {
             && same_maybe(bridge, &before.bridge) && same(update, &before.update)
             && *work_calls == before.work_calls && *transfers == before.transfers
             && *agent_moves == before.agent_moves && *submission_recovery == before.submission_recovery
-            && *conversation_search == before.conversation_search
+            && *conversation_search == before.conversation_search && *search_copies == before.search_copies
             && same(served, &before.served)
             && same_maybe(endpoint, &before.endpoint) && same_maybe(system, &before.system)
             && *versions == before.versions && same(legacy_macs, &before.legacy_macs)
@@ -439,6 +440,28 @@ impl View {
     pub fn wakes_by_itself(&self, key: &ComputerKey) -> bool {
         self.advertises(key, crate::manage::RENTAL_GUEST_FEATURE)
             && self.rental_plans.as_ref().is_none_or(|plans| plans.get(key).is_some_and(|plan| plan.live()))
+    }
+
+    pub fn rental_asleep(&self, key: &ComputerKey) -> bool {
+        self.rental_plans.as_ref().and_then(|plans| plans.get(key)).is_some_and(|plan| plan.live() && plan.sleeping)
+    }
+
+    pub fn rental_ended(&self, key: &ComputerKey) -> bool {
+        self.rental_plans.as_ref().and_then(|plans| plans.get(key)).is_some_and(|plan| plan.state == RentalState::Ended)
+    }
+
+    /// A positive personal-computer announcement is required. Never assume a computer we
+    /// haven't heard from is personal, or elect another holder just because one went away.
+    pub fn search_holder(&self) -> Option<ComputerKey> {
+        let here = self.roster.here?;
+        let main = self.roster.main?;
+        let offers = |key: &ComputerKey, feature: &str| {
+            if *key == here { self.served.contains(&feature) } else { self.advertises(key, feature) }
+        };
+        let rental = |key: &ComputerKey| offers(key, crate::manage::RENTAL_GUEST_FEATURE);
+        let personal = |key: &ComputerKey| !rental(key) && offers(key, "account.plans");
+        if !rental(&main) { return personal(&main).then_some(main); }
+        std::iter::once(here).chain(self.roster.members.iter().map(|peer| peer.key)).filter(personal).min()
     }
 
     /// Whether a computer said it's still starting the reads of its conversations (searching them,
@@ -743,6 +766,7 @@ impl View {
                 &[
                     crate::memory_read::FEATURE,
                     crate::memory_read::SEARCH_FEATURE,
+                    crate::memory_read::SEARCH_COPY,
                     crate::memory_read::PROJECT_REMOVAL_FEATURE,
                     crate::owner_read::FEATURE,
                 ],

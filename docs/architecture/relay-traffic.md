@@ -894,3 +894,26 @@ a gap it names the digest it really has. A reader starting with nothing or a
 sender missing that base can still use the whole copy. The test requires
 all rows to converge, with at most six Library frames under 6,000 bytes
 together for the edits. It checks a lost copy and a restart separately.
+
+## Searching a sleeping sandbox
+
+The traffic test in `kuvo-box/src/setup_search/copy.rs` counts both directions
+of the copy protocol at the relay send boundary. It uses the memory mail splitter
+and packer, including the message number, sealing overhead, destination, two
+delivery markers per call and replies. The setup's existing presence traffic
+and transport framing are outside these counts.
+
+| Change | Bytes |
+| --- | ---: |
+| First 200 conversations, 199 of 30,000 bytes and one of 390,000 | 1,401,076 |
+| Extra comparison after stopping during the first copy | 1,378 |
+| Insert 2,000 bytes into the long conversation | 1,619 |
+| One hour without changes | 0 |
+| Wake with the same index and go back to sleep | 750 |
+
+The fixture uses repeatable synthetic words, file numbers and identifiers.
+Each committed batch survives loss of its reply. The test discards the
+sender's state, reopens SQLite and refuses even a read of an acknowledged
+conversation. A separate 5,000-conversation case holds the compressed edit
+under 2 KB. The holder's directory names a rental when it takes the copy,
+without publishing a new receipt there on every turn.
