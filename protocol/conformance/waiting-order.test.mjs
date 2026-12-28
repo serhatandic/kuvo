@@ -44,6 +44,7 @@ async function open(t, name, { inbox, scripts = {} } = {}) {
     heard: () => here.agents.inputs().flatMap(text => text.match(/Work on this|First|Second|Third|Fourth|Unsure/g) ?? []),
     async hears(...wanted) {
       await until(() => this.heard().length >= wanted.length, async () => `It heard ${JSON.stringify(this.heard())}, and these wait: ${JSON.stringify(await this.items())}`, 20000);
+      // Keep listening for repeats after the last expected message.
       await delay(1000);
       assert.deepEqual(this.heard(), wanted);
     },
@@ -89,6 +90,7 @@ test("a hung turn is stopped, and what its lead sent since goes in order once it
   for (const text of ["First", "Second", "Third"]) await box.tool("send_message", { to: session, text });
   await box.tool("resume_session", { session });
   await box.tool("send_message", { to: session, text: "Fourth" });
+  // A new message must leave the stopped turn and its queue alone.
   await delay(3000);
   assert.deepEqual(box.heard(), ["Work on this"], "None goes while the turn it stopped goes on.");
   box.here.agents.go("let-go");
@@ -122,6 +124,7 @@ for (const stops of ["person", "lead"]) {
       await box.resume();
     } else {
       assert.match(await box.tool("stop_session", { session }), maybeLost);
+      // Resume must still see an unfinished turn after Stop has had time to take effect.
       await delay(1000);
       // Told while the stopped turn hasn't ended: only the second goes by itself.
       const told = await box.tool("resume_session", { session });

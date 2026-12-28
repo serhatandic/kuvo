@@ -641,6 +641,7 @@ test("the next queued message waits for the agent's turn to end", { timeout: 450
   assert.equal((await send("msg_long", "Long task", "steer")).status, 200);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
   for (const [id, words] of [["msg_first", "First."], ["msg_second", "Second."]]) assert.equal((await send(id, words, "queue")).status, 200);
+  // Give the queue time to dispatch by mistake while the first turn is still busy.
   await new Promise(resolve => setTimeout(resolve, 1000));
   assertPrompts(here.agents.prompts(), ["Long task"]);
   here.agents.go("long-done");
@@ -665,6 +666,7 @@ test("after a failure only your own message to steer opens the queue again", { t
   const letter = await request(record, "POST", "kuvo/agent-tools",
     { name: "send_message", session: "ses_writer", arguments: { to: session, text: "A letter about it." } }, desktop);
   assert.equal(letter.status, 200, letter.text);
+  // Watch for a delayed release of the paused queue.
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.equal((await queue()).json.paused, true);
   assertPrompts(here.agents.prompts(), ["Fails now"]);
@@ -957,6 +959,7 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
     const resume = await request(record, "POST", queue + "/resume", undefined, desktop);
     assert.equal(resume.status, 200, resume.text);
     await until(() => here.agents.prompts().length === 2, "The first saved message never went.", 20000);
+    // The second saved message must not follow until the first turn ends.
     await new Promise(resolve => setTimeout(resolve, 500));
     assertPrompts(here.agents.prompts(), ["Keep busy", "msg_firstLate"]);
     here.agents.go("first-done");
@@ -1251,6 +1254,7 @@ test("a bot's session only shows sustained reasoning and clears it after the too
   assert.equal((await facts()).thinking, undefined);
   assert.equal((await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_think", words: "Think it over", delivery: "steer" }, desktop)).status, 200);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
+  // Check again past the threshold for showing a thought.
   await new Promise(resolve => setTimeout(resolve, 2200));
   assert.equal((await facts()).thinking, undefined);
   const began = performance.now();
@@ -2132,6 +2136,7 @@ test("durability: a start another Kuvo may have made too is only made again by t
   const route = `kuvo/sessions/${session}/queue`;
   await until(async () => (await queueItems(record, session))?.some(item => item.id === id && /not confirmed/.test(item.deliveryLine)), "It isn't said to be unconfirmed.", 15000);
   assert.equal((await request(record, "POST", route + "/resume", {}, desktop)).status, 200);
+  // Resume must not retry an unconfirmed prompt before an explicit send.
   await new Promise(resolve => setTimeout(resolve, 2000));
   assert.deepEqual(here.agents.prompts(), []);
   assert.equal((await request(record, "POST", route + "/" + id + "/now", undefined, desktop)).status, 200);
