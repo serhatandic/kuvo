@@ -107,8 +107,12 @@ pub fn open(path: &Path) -> io::Result<Connection> {
         CREATE TABLE header (session TEXT PRIMARY KEY, title TEXT NOT NULL, parent TEXT NOT NULL, digest TEXT NOT NULL);
         CREATE TABLE receipt (id INTEGER PRIMARY KEY CHECK (id=1), revision TEXT NOT NULL, complete INTEGER NOT NULL, since INTEGER NOT NULL);
     ";
-    sqlite::open_derived(path, Duration::from_secs(5), index::VERSION, &format!("{}{extra}", index::SCHEMA))
-        .map_err(io::Error::other)
+    let db = sqlite::open_derived(path, Duration::from_secs(5), index::VERSION, &format!("{}{extra}", index::SCHEMA))
+        .map_err(io::Error::other)?;
+    // Additive so a transfer already in progress can continue from its last receipt.
+    db.execute_batch("CREATE TABLE IF NOT EXISTS refused (session TEXT PRIMARY KEY, updated INTEGER NOT NULL)")
+        .map_err(io::Error::other)?;
+    Ok(db)
 }
 
 pub fn headers(db: &Connection) -> rusqlite::Result<Vec<Header>> {

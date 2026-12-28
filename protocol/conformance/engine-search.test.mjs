@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { request, until } from "./adapter.mjs";
+import { boxBinary, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { readSetup } from "./setup-store.mjs";
@@ -314,12 +314,12 @@ test("Work Queue items are found by number, title and words from this computer's
 // Real residents, membership, indexing, encrypted peer mail and setup search. Only the rental
 // service, agents and relay stand in. Stopping the guest does not give it a last chance to sync.
 
-async function rentalSearch(t, { begin = true } = {}) {
+async function rentalSearch(t, { begin = true, holderBinary, guestBinary } = {}) {
   const sandbox = await rentedSandbox(t);
   const { computer, leases, relay } = await bench(t, { agents: true, handover: true, presenceEvents: true });
-  const personal = name => computer(name, undefined, () => sandbox.mainEnv);
+  const personal = name => computer(name, holderBinary, () => sandbox.mainEnv);
   const desk = await personal("Desk");
-  const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical: true });
+  const guest = await computer("Guest", guestBinary, () => sandbox.guestEnv, { canonical: true });
   const start = async box => {
     box.process = box.start();
     box.ask = box.connect(await box.process.ready());
@@ -378,6 +378,27 @@ async function rentalSearch(t, { begin = true } = {}) {
   const child = await search(desk, "searchFixturechild");
   assert.equal(child.results[0].subagent.id, "ses_child");
   return { ...setup, awake, child };
+}
+
+for (const older of ["holder", "sandbox"]) {
+  test(`Search with beta 105 as the ${older} uses live answers only`, {
+    timeout: 90000, skip: !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+  }, async t => {
+    const previous = boxBinary(process.env.KUVO_LEAD_BIN);
+    const { desk, guest, file, search, stop, leases } = await rentalSearch(t,
+      older === "holder" ? { holderBinary: previous } : { guestBinary: previous });
+    await stop();
+    const found = await search(desk);
+    assert.deepEqual(found.results, []);
+    assert.equal(found.searchNotes, undefined);
+    assert.deepEqual([...found.awayComputers, ...found.unavailableComputers].map(row => row.id), [guest.key]);
+    assert.ok(!fs.existsSync(file(desk)));
+    assert.equal(leases.wakes, 0);
+    await desk.process.stop();
+    for (const box of [guest, desk]) {
+      assert.ok(!/panicked at|\berror\b|refused write|couldn.t .*search/i.test(box.process.log()), "Unexpected resident error");
+    }
+  });
 }
 
 test("Search finds a sleeping sandbox without waking it and loses deleted words even after the holder was off", { timeout: 240000 }, async t => {

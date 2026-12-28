@@ -42,8 +42,19 @@ enum Words {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    At { revision: String, complete: bool },
-    Groups(BTreeMap<u8, String>),
+    At {
+        revision: String,
+        complete: bool,
+        // Only new refusals on a change. On reconnect the publisher needs the current
+        // exceptions so it won't use an absent text as the base of a delta.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        refused: BTreeSet<String>,
+    },
+    Groups {
+        groups: BTreeMap<u8, String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        refused: BTreeSet<String>,
+    },
     Have(Versions),
 }
 
@@ -84,21 +95,33 @@ fn groups(versions: &Versions) -> BTreeMap<u8, String> {
 /// The sender keeps no durable ledger. The holder's actual rows decide what to resume.
 pub(super) struct Plan {
     pub(super) catalog: Catalog,
-    pub(super) have: Versions,
-    pub(super) complete: bool,
+    // The digest covers all processed revisions, including refusals. Only successfully
+    // indexed rows can serve as the base of a delta or complete the searchable copy.
+    have: Versions,
+    refused: BTreeSet<String>,
+    complete: bool,
 }
 
 impl Plan {
+    pub(super) fn new(catalog: Catalog) -> Self {
+        Self { catalog, have: Versions::new(), refused: BTreeSet::new(), complete: false }
+    }
+
+    pub(super) fn refresh(&mut self, catalog: Catalog) {
+        self.catalog = catalog;
+    }
+
     pub(super) fn check(&self) -> Send {
         Send::Check(revision(&self.catalog.ready))
     }
 
     pub(super) fn resume(&mut self, reply: Reply) -> io::Result<Option<Send>> {
         let other = match reply {
-            Reply::At { revision: at, complete } => {
+            Reply::At { revision: at, complete, refused } => {
                 if at != revision(&self.catalog.ready) {
                     return Err(invalid());
                 }
+                self.refused = refused;
                 self.have = self.catalog.ready.clone();
                 self.complete = complete;
                 return Ok(None);
@@ -107,7 +130,10 @@ impl Plan {
                 self.have.extend(rows);
                 return Ok(None);
             }
-            Reply::Groups(groups) => groups,
+            Reply::Groups { groups, refused } => {
+                self.refused = refused;
+                groups
+            }
         };
         let ours = groups(&self.catalog.ready);
         let missing: BTreeSet<_> = other.keys().copied().filter(|key| other.get(key) != ours.get(key)).collect();
@@ -138,11 +164,11 @@ impl Plan {
             if self.have.get(id) == Some(updated) {
                 continue;
             }
-            let Some((text, old)) = read(id, *updated, self.have.get(id).copied())? else { return Err(invalid()) };
+            let base = if self.refused.remove(id) { None } else { self.have.get(id).copied() };
+            let Some((text, old)) = read(id, *updated, base)? else { return Err(invalid()) };
             let header = self.catalog.headers[id].clone();
             bytes += text.len() + header.id.len() + 64;
-            let delta =
-                old.filter(|_| self.have.contains_key(id)).and_then(|old| between(old.as_bytes(), text.as_bytes()));
+            let delta = old.filter(|_| base.is_some()).and_then(|old| between(old.as_bytes(), text.as_bytes()));
             let words = delta.map_or(Words::Whole(text), Words::Delta);
             rows.push(Row { header, words });
             if bytes >= BATCH || rows.len() == 256 {
@@ -152,11 +178,14 @@ impl Plan {
         let base = revision(&self.have);
         for id in &gone {
             self.have.remove(id);
+            self.refused.remove(id);
         }
         for row in &rows {
             self.have.insert(row.header.id.clone(), row.header.updated);
         }
-        let complete = self.catalog.headers.len() == self.catalog.ready.len() && self.catalog.ready == self.have;
+        let complete = self.refused.is_empty()
+            && self.catalog.headers.len() == self.catalog.ready.len()
+            && self.catalog.ready == self.have;
         if gone.is_empty() && rows.is_empty() && complete == self.complete {
             return Ok(None);
         }
@@ -164,15 +193,24 @@ impl Plan {
         Ok(Some(Send::Change { base, revision: revision(&self.have), complete, gone, rows }))
     }
 
-    pub(super) fn accepts(&self, reply: &Reply) -> bool {
-        matches!(reply, Reply::At {revision: at, complete} if *complete == self.complete && *at == revision(&self.have))
+    pub(super) fn accepts(&mut self, reply: &Reply) -> bool {
+        let Reply::At { revision: at, complete, refused } = reply else { return false };
+        if *at != revision(&self.have) || refused.iter().any(|id| !self.have.contains_key(id)) {
+            return false;
+        }
+        self.refused.extend(refused.iter().cloned());
+        self.complete &= self.refused.is_empty();
+        *complete == self.complete
     }
 }
 
 fn versions(db: &Connection) -> rusqlite::Result<Versions> {
-    db.prepare("SELECT session,updated FROM conversation JOIN header USING(session) JOIN words USING(n)")?
-        .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
-        .collect()
+    db.prepare(
+        "SELECT session,updated FROM conversation JOIN header USING(session) JOIN words USING(n)
+                UNION ALL SELECT session,updated FROM refused",
+    )?
+    .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+    .collect()
 }
 
 #[derive(Default)]
@@ -209,13 +247,27 @@ pub(super) fn damaged(db: &Connection) -> rusqlite::Result<Vec<String>> {
     Ok(missing)
 }
 
+fn refusals(db: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    db.prepare("SELECT session FROM refused")?.query_map([], |row| row.get(0))?.collect()
+}
+
+fn row_refused(error: &rusqlite::Error) -> bool {
+    // Invalid search data or a row-specific SQLite constraint. Storage failures (full,
+    // busy, damaged, etc.) abort the transaction and back off the entire publication.
+    matches!(error, rusqlite::Error::InvalidQuery)
+        || matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation | rusqlite::ErrorCode::TooBig)
+        )
+}
+
 pub(super) fn complete(db: &Connection) -> rusqlite::Result<bool> {
     let stamp = receipt(db)?;
-    Ok(stamp.complete && stamp.revision == revision(&versions(db)?))
+    Ok(stamp.complete && refusals(db)?.is_empty() && stamp.revision == revision(&versions(db)?))
 }
 
 pub(super) fn accept(db: &mut Connection, message: Send, since: i64) -> rusqlite::Result<Reply> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let stamp = receipt(&tx)?;
     let mut erased = false;
     if matches!(message, Send::Check(_)) {
@@ -230,7 +282,8 @@ pub(super) fn accept(db: &mut Connection, message: Send, since: i64) -> rusqlite
     let at = revision(&have);
     let reply = match message {
         Send::Check(wanted) => {
-            let complete = !erased && stamp.complete && stamp.revision == at && wanted == at;
+            let refused = refusals(&tx)?;
+            let complete = refused.is_empty() && !erased && stamp.complete && stamp.revision == at && wanted == at;
             if !complete && stamp.complete && !erased {
                 tx.execute("UPDATE receipt SET complete=0", [])?;
             } else if complete && since > stamp.since {
@@ -238,11 +291,11 @@ pub(super) fn accept(db: &mut Connection, message: Send, since: i64) -> rusqlite
                 tx.execute("UPDATE receipt SET since=?1", [since])?;
             }
             if wanted == at {
-                Reply::At { revision: at, complete }
+                Reply::At { revision: at, complete, refused }
             } else if have.is_empty() {
                 Reply::Have(have)
             } else {
-                Reply::Groups(groups(&have))
+                Reply::Groups { groups: groups(&have), refused }
             }
         }
         Send::Missing(slots) => {
@@ -252,10 +305,14 @@ pub(super) fn accept(db: &mut Connection, message: Send, since: i64) -> rusqlite
         }
         Send::Change { base, revision: next, complete, gone, rows } => {
             if at != base {
-                return Ok(Reply::Groups(groups(&have)));
+                return Ok(Reply::Groups { groups: groups(&have), refused: refusals(&tx)? });
             }
             erased = !gone.is_empty();
             search_copy::remove(&tx, &gone)?;
+            for id in &gone {
+                tx.execute("DELETE FROM refused WHERE session=?1", [id])?;
+            }
+            let mut refused = BTreeSet::new();
             for row in rows {
                 let text = match row.words {
                     Words::Whole(text) => text,
@@ -270,14 +327,34 @@ pub(super) fn accept(db: &mut Connection, message: Send, since: i64) -> rusqlite
                             .ok_or(rusqlite::Error::InvalidQuery)?
                     }
                 };
-                search_copy::put(&tx, &row.header, &text, &digest(text.as_bytes()))?;
+                let id = &row.header.id;
+                let row_change = tx.savepoint()?;
+                match search_copy::put(&row_change, &row.header, &text, &digest(text.as_bytes())) {
+                    Ok(()) => {
+                        row_change.execute("DELETE FROM refused WHERE session=?1", [id])?;
+                        row_change.commit()?;
+                    }
+                    Err(error) if row_refused(&error) => {
+                        row_change.finish()?;
+                        // Never leave old words visible for a newer revision that failed.
+                        search_copy::remove(&tx, std::slice::from_ref(id))?;
+                        erased = true;
+                        tx.execute(
+                            "INSERT OR REPLACE INTO refused VALUES (?1,?2)",
+                            params![id, row.header.updated as i64],
+                        )?;
+                        refused.insert(id.clone());
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             if revision(&versions(&tx)?) != next {
                 return Err(rusqlite::Error::InvalidQuery);
             }
+            let complete = complete && refusals(&tx)?.is_empty();
             let since = if complete { since.max(stamp.since) } else { stamp.since };
             tx.execute("INSERT OR REPLACE INTO receipt VALUES (1,?1,?2,?3)", params![next, complete, since])?;
-            Reply::At { revision: next, complete }
+            Reply::At { revision: next, complete, refused }
         }
     };
     tx.commit()?;
@@ -334,7 +411,7 @@ mod tests {
     }
 
     fn start(count: usize) -> Plan {
-        Plan { catalog: catalog(count), have: Versions::new(), complete: false }
+        Plan::new(catalog(count))
     }
 
     // Both directions at relay_send: packed and numbered frames with their sealing and
@@ -343,20 +420,26 @@ mod tests {
         let packed = pack(&packet).unwrap();
         let reply = accept(db, unpack(&json!(packed)).unwrap(), 41).unwrap();
         let answer = pack(&reply).unwrap();
+        *bytes += traffic(&packed, 200, json!(answer));
+        unpack(&json!(answer)).unwrap()
+    }
+
+    fn traffic(packed: &str, status: u16, answer: Value) -> usize {
+        let mut bytes = 0;
         let id = "wqa_0123456789012345678901";
         let at = 1800000000000i64;
         for body in [
             json!({"act":{"id":id,"at":at,"method":"POST","area":"search","item":"copy","body":{"batch":packed}}}),
-            json!({"acted":{"id":id,"status":200,"value":answer}}),
+            json!({"acted":{"id":id,"status":status,"value":answer}}),
         ] {
             let address = 17;
-            *bytes += 2 * (address + b"kuvo-fence:".len() + 16);
+            bytes += 2 * (address + b"kuvo-fence:".len() + 16);
             for mut mail in kuvo_peers::parts::memory_work_queue_mails(body, at).unwrap() {
                 mail.0.insert("n".into(), (at * 1000).into());
-                *bytes += address + mail.packed_frame_size().unwrap();
+                bytes += address + mail.packed_frame_size().unwrap();
             }
         }
-        unpack(&json!(answer)).unwrap()
+        bytes
     }
 
     fn reconnect(plan: &mut Plan, db: &mut Connection, bytes: &mut usize) {
@@ -365,6 +448,108 @@ mod tests {
             let reply = exchange(db, ask, bytes);
             assert!(plan.resume(reply).unwrap().is_none());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_holder_refusing_every_batch_for_an_hour_is_left_alone_between_retries() {
+        use super::super::sandboxes::Publication;
+        use std::time::Duration;
+        let home = tempfile::tempdir().unwrap();
+        let mut db = search_copy::open(&home.path().join("search-index/sandbox-test.sqlite")).unwrap();
+        // Still able to answer checks, but SQLite can't allocate a single page for the batch.
+        let pages = db.query_row("PRAGMA page_count", [], |row| row.get::<_, u32>(0)).unwrap();
+        db.pragma_update_and_check(None, "max_page_count", pages, |row| row.get::<_, u32>(0)).unwrap();
+        let mut publication = Publication::default();
+        let holder = Some([8; 32]);
+        let mut bytes = 0;
+        let mut attempts = Vec::new();
+        let turn = text(27, 256 * 1024);
+        // Index rounds and unrelated peer announcements continue during the failure.
+        for second in 0..3600 {
+            if second % 5 == 0 {
+                publication.indexed();
+            }
+            if publication.due(holder).is_some() {
+                attempts.push(second);
+                let mut plan = start(1);
+                reconnect(&mut plan, &mut db, &mut bytes);
+                let batch = plan.next(|_, _, _| Ok(Some((turn.clone(), None)))).unwrap().unwrap();
+                let packed = pack(&batch).unwrap();
+                let failed = accept(&mut db, batch, 41).err().expect("full database took the batch");
+                assert_eq!(failed.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull));
+                bytes += traffic(&packed, 409, Value::Null);
+                publication.finished(None);
+                assert!(attempts.len() <= 8, "another attempt after {second} seconds");
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert_eq!(attempts, [0, 15, 45, 105, 225, 465, 945, 1905]);
+        eprintln!("Search mail bytes, one hour refusing all 256 KiB batches: {bytes}");
+        assert!(bytes < 600_000);
+        // The next attempt falls just outside the hour. From then on it waits an hour.
+        tokio::time::advance(Duration::from_secs(225)).await;
+        for _ in 0..2 {
+            assert_eq!(publication.due(holder), holder);
+            publication.finished(None);
+            tokio::time::advance(Duration::from_secs(3599)).await;
+            assert_eq!(publication.due(holder), None);
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert_eq!(publication.due(holder), holder);
+        publication.finished(Some(start(0)));
+        assert_eq!(publication.due(holder), None);
+        publication.indexed();
+        assert_eq!(publication.due(holder), holder);
+        publication.finished(None);
+        tokio::time::advance(Duration::from_secs(15)).await;
+        assert_eq!(publication.due(holder), holder);
+        publication.finished(None);
+        assert_eq!(publication.due(None), None);
+        assert_eq!(publication.due(holder), holder);
+        publication.finished(None);
+        assert_eq!(publication.due(Some([7; 32])), Some([7; 32]));
+    }
+
+    #[test]
+    fn a_refused_revision_does_not_block_the_rest_or_travel_twice() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("search-index/sandbox-test.sqlite");
+        let mut db = search_copy::open(&file).unwrap();
+        let mut plan = start(3);
+        let id = plan.catalog.ready.keys().nth(1).unwrap().clone();
+        // The words are already inserted when this row fails. They must be rolled back too.
+        db.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON header
+            WHEN NEW.session='ses_00000000000000000001' BEGIN SELECT RAISE(ABORT, 'row refused'); END",
+        )
+        .unwrap();
+        reconnect(&mut plan, &mut db, &mut 0);
+        let batch = plan.next(|_, n, _| Ok(Some((text(n, 1024), None)))).unwrap().unwrap();
+        assert!(plan.accepts(&exchange(&mut db, batch, &mut 0)));
+        assert!(!complete(&db).unwrap());
+        assert_eq!(search_copy::headers(&db).unwrap().len(), 2);
+        assert_eq!(db.query_row("SELECT count(*) FROM words", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        assert!(plan.next(|_, _, _| panic!("resent without a change")).unwrap().is_none());
+        drop(db);
+        let mut db = search_copy::open(&file).unwrap();
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        let mut plan = start(3);
+        reconnect(&mut plan, &mut db, &mut 0);
+        assert!(plan.next(|_, _, _| panic!("resent after restarting")).unwrap().is_none());
+        assert!(!complete(&db).unwrap());
+        plan.catalog.ready.insert(id.clone(), 9);
+        plan.catalog.headers.get_mut(&id).unwrap().updated = 9;
+        let changed = plan
+            .next(|only, n, base| {
+                assert_eq!(only, id);
+                assert_eq!(base, None, "the refused row supplies no base for a delta");
+                Ok(Some((text(n, 1024), None)))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(plan.accepts(&exchange(&mut db, changed, &mut 0)));
+        assert!(intact(&db).unwrap());
+        assert_eq!(search_copy::headers(&db).unwrap().len(), 3);
     }
 
     #[test]

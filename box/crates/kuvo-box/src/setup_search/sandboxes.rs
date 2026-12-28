@@ -23,7 +23,7 @@ use kuvo_peers::{
 use kuvo_store::files::{FileStamp, file_stamp};
 use kuvo_wire::keys::{decode_exact, encode};
 use serde_json::Value;
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 
 use super::{
     SetupSearch,
@@ -96,6 +96,41 @@ fn latest(view: &View, owner: &ComputerKey) -> Option<(i64, ComputerKey)> {
         })
         .chain(local)
         .max()
+}
+
+#[derive(Default)]
+pub(super) struct Publication {
+    holder: Option<ComputerKey>,
+    sent: Option<Plan>,
+    dirty: bool,
+    retry: Option<Instant>,
+    delay: Duration,
+}
+
+impl Publication {
+    pub(super) fn indexed(&mut self) {
+        // The next attempt takes a fresh catalog. New rows cannot make it happen sooner.
+        self.dirty = true;
+    }
+
+    pub(super) fn due(&mut self, holder: Option<ComputerKey>) -> Option<ComputerKey> {
+        if self.holder != holder {
+            *self = Self { holder, dirty: true, ..Self::default() };
+        }
+        holder.filter(|_| self.dirty && self.retry.is_none_or(|at| at <= Instant::now()))
+    }
+
+    pub(super) fn finished(&mut self, sent: Option<Plan>) {
+        self.dirty = sent.is_none();
+        self.sent = sent;
+        if self.dirty {
+            self.delay = (self.delay * 2).clamp(Duration::from_secs(15), Duration::from_secs(3600));
+            self.retry = Some(Instant::now() + self.delay);
+        } else {
+            self.delay = Duration::ZERO;
+            self.retry = None;
+        }
+    }
 }
 
 impl SetupSearch {
@@ -180,36 +215,20 @@ impl SetupSearch {
     async fn publish(&self, engine: Engine) {
         let mut indexed = engine.indexed_rounds();
         let mut watch = self.peers.watch();
-        let mut sent = None;
-        let mut last = None;
-        let mut retry = None;
-        let mut dirty = true;
+        let mut publication = Publication::default();
         loop {
-            let holder = self.destination();
-            if last != holder {
-                last = holder;
-                sent = None;
-                dirty = true;
-                retry = None;
-            }
-            if let Some(key) = holder
-                && dirty
-                && retry.is_none()
-            {
-                sent = self.sync(&engine, key, sent).await.ok();
-                dirty = sent.is_none();
-                if dirty {
-                    retry = Some(tokio::time::Instant::now() + Duration::from_secs(15));
-                }
+            if let Some(key) = publication.due(self.destination()) {
+                let sent = self.sync(&engine, key, publication.sent.take()).await.ok();
+                publication.finished(sent);
             }
             tokio::select! {
                 changed = indexed.changed() => {
                     if changed.is_err() { return; }
-                    dirty = true;
-                    retry = None;
+                    publication.indexed();
                 }
                 changed = watch.changed() => if changed.is_err() { return },
-                () = timer_fires::sleep_until(Timer::SearchWords, retry.unwrap_or_else(tokio::time::Instant::now)), if retry.is_some() => retry = None,
+                () = timer_fires::sleep_until(Timer::SearchWords, publication.retry.unwrap_or_else(Instant::now)),
+                    if publication.retry.is_some() => {},
             }
         }
     }
@@ -233,11 +252,11 @@ impl SetupSearch {
 
     async fn sync(&self, engine: &Engine, key: ComputerKey, previous: Option<Plan>) -> io::Result<Plan> {
         let catalog = engine.search_catalog().await?;
-        let mut plan = Plan { catalog, have: BTreeMap::new(), complete: false };
-        if let Some(previous) = previous {
-            plan.have = previous.have;
-            plan.complete = previous.complete;
+        let mut plan = if let Some(mut previous) = previous {
+            previous.refresh(catalog);
+            previous
         } else {
+            let mut plan = Plan::new(catalog);
             let reply = self.exchange(key, copy::pack(&plan.check())?).await?;
             if let Some(ask) = plan.resume(reply)? {
                 let reply = self.exchange(key, copy::pack(&ask)?).await?;
@@ -245,7 +264,8 @@ impl SetupSearch {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
             }
-        }
+            plan
+        };
         loop {
             let source = engine.clone();
             let (updated, packet) = off_runtime(true, move || {

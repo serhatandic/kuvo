@@ -906,9 +906,10 @@ and transport framing are outside these counts.
 | Change | Bytes |
 | --- | ---: |
 | First 200 conversations, 199 of 30,000 bytes and one of 390,000 | 1,401,076 |
-| Extra comparison after stopping during the first copy | 1,378 |
+| Extra comparison after stopping during the first copy | 1,390 |
 | Insert 2,000 bytes into the long conversation | 1,619 |
 | One hour without changes | 0 |
+| First hour with a full disk, eight attempts at one 256 KiB batch | 466,360 |
 | Wake with the same index and go back to sleep | 750 |
 
 The fixture uses repeatable synthetic words, file numbers and identifiers.
@@ -917,3 +918,14 @@ sender's state, reopens SQLite and refuses even a read of an acknowledged
 conversation. A separate 5,000-conversation case holds the compressed edit
 under 2 KB. The holder's directory names a rental when it takes the copy,
 without publishing a new receipt there on every turn.
+
+The failure test pauses the clock and limits SQLite to its existing pages.
+The holder answers checks but has no space for the 256 KiB batch. Even with
+index updates every five seconds, the first hour has eight attempts at
+0, 15, 45, 105, 225, 465, 945 and 1,905 seconds. Each includes the digest
+exchange, the compressed batch and the refusal. Delays double up to one hour
+and reset when the copy succeeds, the holder changes or it comes back online.
+
+If only one row fails validation or a constraint, the holder commits the
+other rows and acknowledges the refused revision. Even after a restart
+the rental sends that conversation again only when it changes.

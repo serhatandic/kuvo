@@ -228,8 +228,17 @@ with the lowest key holds them. Memory mail `POST search/copy` carries base64url
 `Check` compares the SHA-256 digest of the ID to update-time map sorted by ID. If different,
 compare digests by first byte of the ID's SHA-256 and ask for revisions only in differing groups.
 `Change` carries deletions and new or changed rows (text or a `line.copy-deltas` edit).
-Each batch checks the previous and resulting revision and commits with a receipt. A reconnect
-resumes from committed rows. The holder announces `searchCopies` by rental key once complete.
+Each batch checks the previous and resulting revision and commits with a receipt. If one row
+fails validation or a SQLite constraint, the holder discards its words and commits the rest.
+The digest includes the refused ID and revision. The receipt names newly refused IDs in
+`refused`, and `Check` reports all outstanding refusals. A reconnect skips those revisions
+along with committed rows. A changed revision replaces a refusal with a whole row, and a
+deletion clears it. The copy remains incomplete while any refusal stands.
+
+If a batch fails as a whole, the rental waits 15 seconds before checking again. Each failure
+doubles the wait up to one hour. Index updates wait for the same deadline. Success, a change
+of holder or the holder coming back resets the wait.
+The holder announces `searchCopies` by rental key once complete.
 A former holder deletes its file when it learns the new holder has finished.
 
 If a rental cannot answer, Search asks that holder alone (`GET search/saved`, `owner` is the
