@@ -71,22 +71,20 @@ pub enum NoAgent {
     NotInstalled,
 }
 
-/// Whether no agent can work, from its accounts as listed (`kuvo/accounts/catalog?layout=rows`):
-/// only where each of them is known not to. One that couldn't be checked may well be signed in, and
-/// one being installed is on its way.
-pub fn no_agent(catalog: &Value) -> Option<NoAgent> {
-    let agents = catalog["agents"].as_array().filter(|agents| !agents.is_empty() && catalog["agentsDown"].is_null())?;
-    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled")) && row["metadata"]["programInstall"]["state"] != "installing";
-    let missing = |row: &Value| row["state"] == "notInstalled";
-    let shown = || agents.iter().filter(|row| row["section"] != "addCodingAgent");
-    // (OpenCode works with its providers' sign-ins, read only while it runs.)
-    let opencode = agents.iter().find(|row| row["id"] == "opencode-agent");
-    let providers_known = catalog["engineDown"].is_null() || opencode.is_none_or(missing);
-    let providers = catalog["engine"].as_array().map(Vec::as_slice).unwrap_or_default();
-    if !providers_known || !shown().all(cant) || !providers.iter().filter(|row| row["id"] != "github-work-queue").all(cant) {
+/// The resident checks sign-ins, including OpenCode's providers even while it isn't running.
+/// Its coding-agent rows include those providers and exclude Kuvo's own accounts. A row still
+/// being checked or installed can't be offered for sign-in yet.
+pub fn no_agent(signed_in: Option<bool>, agents: &[Value]) -> Option<NoAgent> {
+    if signed_in != Some(false) || agents.is_empty() {
         return None;
     }
-    Some(if shown().all(missing) { NoAgent::NotInstalled } else { NoAgent::SignedOut })
+    let shown = || agents.iter().filter(|row| row["section"] != "addCodingAgent");
+    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled"))
+        && row["metadata"]["programInstall"]["state"] != "installing";
+    if !shown().all(cant) {
+        return None;
+    }
+    Some(if shown().all(|row| row["state"] == "notInstalled") { NoAgent::NotInstalled } else { NoAgent::SignedOut })
 }
 
 /// What picking `value` on the row that keeps it awake (`awake`) sets; none for what it doesn't offer.

@@ -785,6 +785,22 @@ Separate requests in the same fixture measure the following exposures.
 
 ### Sign-in choices
 
+The existing `models.told` catalog keeps the picker's order within each provider.
+The default account comes first, then any additional models in account ID order.
+Changing the order of replies leaves the catalog and its fingerprint unchanged.
+The newest catalog for a provider decides what's offered, even if every model is
+hidden or retiring. Older senders through beta 106 omitted the marks and sorted the
+list as text. A receiver uses those rows as sent.
+
+In `the_model_list_costs_only_its_names_levels_and_true_marks`, 12 Codex models,
+6 Claude Code models and 20 models from each of three OpenCode providers take
+10,785 bytes of JSON including the fingerprint, up from 10,741. Two `hidden` marks
+and one `retiring` mark add 44 bytes. The packed mail frame with fixed timestamps
+and message number takes 856 bytes, up from 828, before relay addressing.
+At 2,118 models the same marks take the JSON from 279,547 to 279,591 bytes.
+No history travels with it. `the_same_models_never_go_twice_however_often_a_computer_connects`
+checks that neither reconnecting nor changing conversations resends the catalog.
+
 Only a picker requesting `signIns=1` gets `toSignIn`. Two copies of a full 2,000-model catalog
 produce one 238,194-byte JSON array (the newest names only), measured after encoding the route
 reply in `only_the_newest_names_are_sent_once_for_a_full_catalog`. The containing key adds 12

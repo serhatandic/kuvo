@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
 import { announcedBy, loadWire, mailBetween, wireFixture } from "./paired.mjs";
-import { bench as conformanceBench } from "./bench.mjs";
+import { bench as conformanceBench, previousDebugBox } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
@@ -5929,9 +5929,12 @@ for (const mode of ["beta 105", "disk away", "later landing", "lost return input
   });
 }
 
-test("beta 105 can reopen a project sent between two newer computers and keeps unfamiliar records", {
-  skip: !process.env.KUVO_LEAD_BIN, timeout: 90000
+const previousDebug = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+test("the previous debug build can reopen a project sent between two newer computers and keeps unfamiliar records", {
+  skip: !previousDebug && "The stand-in agent needs a debug build of the previous release. Set KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN for this system.",
+  timeout: 90000,
 }, async t => {
+  const previous = await previousDebugBox(previousDebug);
   const { computer, relay } = await agentBench(t);
   const here = await computer("before-downgrade"), there = await computer("after-downgrade");
   const { main, member } = seedPeerSetup(here.home, relay.url);
@@ -5962,7 +5965,7 @@ test("beta 105 can reopen a project sent between two newer computers and keeps u
   write(journal, JSON.stringify({id:"mov_held", kind:"chat", thing:"ses_held", name:"Other", from:main.key,
     to:member.key, role:"to", stage:"copying", sessions:["ses_held"], formatVersion:0, peer:main.key,
     started:Date.now(), complete:true, setUpAt:Date.now(), trip:{id:trip}}));
-  const old = there.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  const old = there.start(previous);
   const oldResident = await old.ready();
   const page = await request(oldResident, "GET", "kuvo/sessions/" + id + "/open");
   assert.equal(page.status, 200, page.text);
