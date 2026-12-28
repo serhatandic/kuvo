@@ -1231,22 +1231,46 @@ impl SessionStore {
         if self.edit_pending(id) {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
-        native.await;
-        self.release_opencode_ownership(id, false).await?;
+        let (check, session) = (folder.clone(), id.to_owned());
+        if tokio::task::spawn_blocking(move || native_delete::readable(&check, &session)).await? {
+            native.await;
+            self.release_opencode_ownership(id, false).await?;
+        }
         let (root, lines) = (self.root.clone(), self.kept_lines.clone());
         let id_owned = id.to_owned();
         let outputs = self.home().and_then(|home| crate::saved_outputs::folder(&crate::saved_outputs::root(&home), id));
-        let deleted = self.mutate_existing(id, move |folder| {
+        // Deleting a folder by its own ID does not require a readable header.
+        // Keep the same writer and edit fences as other conversation changes.
+        let listed = self.listed.clone();
+        let lock = root.join(format!(".{id}.lock"));
+        let deleted = tokio::task::spawn_blocking(move || -> io::Result<bool> {
             let _deleting = _deleting;
-            let pending = native_delete::prepare(&root, folder, &id_owned)?;
+            let _guard = lock_conversation(&lock, &folder)?;
+            if !native_delete::folder_is_plain(&root, &folder)? { return Ok(false); }
+            // A damaged header doesn't prevent deletion by folder ID.
+            // A readable one identifying a different conversation does.
+            let header = folder.join("session.json");
+            if native_delete::plain_file(&header)
+                && let Ok(Some(saved)) = FORMAT.read(&header)
+                && let Some(other) = saved.fields.get("id").and_then(Value::as_str)
+                && other != id_owned
+            {
+                return Ok(false);
+            }
+            if edit_resend::pending(&folder) {
+                return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
+            }
+            let pending = native_delete::prepare(&root, &folder, &id_owned)?;
             // (What its commands printed: what can't go now goes after its week.)
             if let Some(outputs) = outputs {
                 let _ = std::fs::remove_dir_all(outputs);
             }
-            let _rewriting = rewrites::begin(folder);
+            let _rewriting = rewrites::begin(&folder);
             lines.forget(&id_owned)?;
-            native_delete::retire(&root, folder, pending)
-        }).await?;
+            let result = native_delete::retire(&root, &folder, pending);
+            listed.written(&id_owned);
+            result.map(|()| true)
+        }).await??;
         if deleted {
             self.selection_changed(id);
         }

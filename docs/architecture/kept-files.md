@@ -43,7 +43,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `backups/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
 | `**/.kuvo-write-*` | by others | — | Its file is in place, or the next start |
 | `agents/native-removals/retiring/` | by others | — | The detached session folder is removed, retried after a stop |
-| `agents/native-removals/*.json` | one each | 256 KB | The session stayed, another session owns the thread or the native files are gone |
+| `agents/native-removals/*.json` | one each | 256 KB | Until deletion succeeds, a session claims the thread, the session returns, the account is removed or 30 days pass |
 | `agents/accounts.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `agents/removed.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `agents/{limits,limits-peers,limits-resets}.json` | whole | 512 KB | Its account or computer is removed |

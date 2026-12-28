@@ -77,7 +77,26 @@ fn lanes(
         .collect())
 }
 
+/// Within one locked maintenance pass every receipt sees the same inventory,
+/// including the same refusal if a conversation cannot be read.
+type Inventory = std::sync::OnceLock<io::Result<Owners>>;
+
+#[derive(Default)]
+struct Owners(std::collections::HashSet<(Option<AgentKind>, String)>);
+
+impl Owners {
+    fn claims(&self, kind: AgentKind, native: &str) -> bool {
+        let id = native.to_ascii_lowercase();
+        self.0.contains(&(Some(kind), id.clone())) || self.0.contains(&(None, id))
+    }
+}
+
 fn shared(root: &Path, id: &str, kind: AgentKind, native: &str) -> io::Result<bool> {
+    Ok(owners(root, id)?.claims(kind, native))
+}
+
+fn owners(root: &Path, id: &str) -> io::Result<Owners> {
+    let mut found = Owners::default();
     if !plain_chain(store_anchor(root), root)? {
         return Err(io::Error::other("Session store is not a plain directory"));
     }
@@ -96,19 +115,23 @@ fn shared(root: &Path, id: &str, kind: AgentKind, native: &str) -> io::Result<bo
         }
         if let Some(header) = plain_header(&entry.path(), other)? {
             let mut agent = record(&entry.path())?;
-            // (One it had before counts too: it still names it.)
-            if native_earlier::claims(&agent, kind, native)?
-                || lanes(&entry.path(), &header, &mut agent)?
-                    .iter()
-                    .any(|(p, n)| p.kind == kind && n.eq_ignore_ascii_case(native))
-            {
-                return Ok(true);
+            // Unknown earlier providers can own an ID of any kind.
+            for (provider, native) in native_earlier::entries(&agent)? {
+                found.0.insert((
+                    Provider::parse(provider).map(|p| p.kind),
+                    native.to_ascii_lowercase(),
+                ));
+            }
+            for (provider, native) in lanes(&entry.path(), &header, &mut agent)? {
+                found
+                    .0
+                    .insert((Some(provider.kind), native.to_ascii_lowercase()));
             }
         } else if entry.path().join("agent.json").try_exists()? {
             return Err(io::Error::other("Another session has no readable header"));
         }
     }
-    Ok(false)
+    Ok(found)
 }
 
 impl SessionStore {
@@ -150,6 +173,10 @@ pub(super) fn folder_is_plain(root: &Path, folder: &Path) -> io::Result<bool> {
     plain_chain(store_anchor(root), folder)
 }
 
+pub(super) fn readable(folder: &Path, id: &str) -> bool {
+    plain_header(folder, id).is_ok_and(|header| header.is_some()) && record(folder).is_ok()
+}
+
 const PENDING: &str = "native-removals";
 
 /// A receipt has an identity, never a deletion path. Re-resolve accounts and
@@ -174,28 +201,60 @@ impl Pending {
         ))
     }
 
-    fn finish(&self, root: &Path, path: &Path) -> io::Result<()> {
+    fn finish(&self, root: &Path, path: &Path, inventory: &Inventory) -> io::Result<()> {
         if self.format_version != 1
             || !valid_id(&self.session)
             || path.file_name() != Some(self.name()?.as_ref())
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        // Old authority to delete must not follow a reused name indefinitely.
+        // Expiry removes only the receipt, never an uncertain transcript.
+        const RETRY_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+        if fs::symlink_metadata(path)?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age >= RETRY_FOR)
+        {
+            return kuvo_store::files::remove_file_synced(path);
+        }
         // A conversation might have returned since the deletion.
         match fs::symlink_metadata(root.join(&self.session)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
-            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Ok(_) => return kuvo_store::files::remove_file_synced(path),
         }
         let provider = Provider::parse(&self.provider).ok_or(io::ErrorKind::InvalidData)?;
         if !valid_native(provider.kind, &self.native) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if !shared(root, "", provider.kind, &self.native)? {
-            let home = Home::new(store_anchor(root).to_owned())?;
+        let home = Home::new(store_anchor(root).to_owned())?;
+        let accounts = Accounts::for_home(&home);
+        let managed = if provider.account != "default" {
+            let agents = home.root().join("agents");
+            if !plain_chain(home.root(), &agents)? || !plain_file(&agents.join("accounts.json")) {
+                return Err(io::Error::other("Account settings are unavailable"));
+            }
+            let Some(account) = accounts
+                .read()?
+                .into_iter()
+                .find(|a| a.provider() == provider)
+            else {
+                // A readable roster no longer lists it. Never act on a future account of this name.
+                return kuvo_store::files::remove_file_synced(path);
+            };
+            Some(accounts.home(&account).ok_or(io::ErrorKind::InvalidData)?)
+        } else {
+            None
+        };
+        let all = inventory
+            .get_or_init(|| owners(root, ""))
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        if !all.claims(provider.kind, &self.native) {
             remove(
                 &home,
-                &Accounts::for_home(&home),
+                managed,
                 self.directory.as_deref(),
                 &provider,
                 &self.native,
@@ -218,11 +277,21 @@ pub(super) fn prepare(root: &Path, folder: &Path, id: &str) -> io::Result<Remova
     if !folder_is_plain(root, folder)? {
         return Err(io::Error::other("Session folder is not a plain directory"));
     }
-    let Some(header) = plain_header(folder, id)? else {
-        return Ok(pending);
+    let identifiable = || -> io::Result<_> {
+        let header = plain_header(folder, id)?.ok_or(io::ErrorKind::NotFound)?;
+        let mut agent = record(folder)?;
+        let threads = lanes(folder, &header, &mut agent)?;
+        Ok((header, agent, threads))
     };
-    let mut agent = record(folder)?;
-    let mut threads = lanes(folder, &header, &mut agent)?;
+    let (header, agent, mut threads) = match identifiable() {
+        Ok(found) => found,
+        Err(error) => {
+            // A broken record cannot authorize any native deletion. It must
+            // not prevent explicitly retiring the portable conversation.
+            eprintln!("Keeping unidentified native conversations of {id}: {error}");
+            return Ok(pending);
+        }
+    };
     match native_earlier::threads(&agent) {
         Ok(earlier) => threads.extend(earlier),
         Err(error) => eprintln!("Keeping the earlier native conversations of {id}: {error}"),
@@ -310,9 +379,10 @@ pub(super) fn retire(root: &Path, folder: &Path, pending: Removals) -> io::Resul
         eprintln!("Will finish retiring {}: {error}", first.session);
         return Ok(());
     }
+    let inventory = Inventory::new();
     for (path, request) in pending {
         let path = root.with_file_name(PENDING).join(path.file_name().unwrap());
-        if let Err(error) = request.finish(root, &path) {
+        if let Err(error) = request.finish(root, &path, &inventory) {
             eprintln!(
                 "Will retry native transcript removal for {}: {error}",
                 request.session
@@ -346,6 +416,7 @@ impl SessionStore {
                     }
                 }
             }
+            let inventory = Inventory::new();
             for entry in fs::read_dir(&directory)? {
                 let path = entry?.path();
                 if path.extension().is_none_or(|ext| ext != "json") || !plain_file(&path) {
@@ -353,7 +424,7 @@ impl SessionStore {
                 }
                 let result = kuvo_store::files::read_json::<Pending>(&path).and_then(|pending| {
                     if let Some(request) = pending {
-                        request.finish(&root, &path)?;
+                        request.finish(&root, &path, &inventory)?;
                     }
                     Ok(())
                 });
@@ -386,7 +457,7 @@ fn valid_native(kind: AgentKind, native: &str) -> bool {
 
 fn remove(
     home: &Home,
-    accounts: &Accounts,
+    managed: Option<PathBuf>,
     directory: Option<&str>,
     provider: &Provider,
     native: &str,
@@ -394,18 +465,8 @@ fn remove(
     let kind = provider.kind;
     let agents = home.root().join("agents");
     let mut homes = Vec::new();
-    if provider.account != "default" {
-        if !plain_chain(home.root(), &agents)? || !plain_file(&agents.join("accounts.json")) {
-            return Err(io::Error::other(
-                "Agent account settings are not a plain file",
-            ));
-        }
-        let account = accounts
-            .read()?
-            .into_iter()
-            .find(|a| a.provider() == *provider)
-            .ok_or_else(|| io::Error::other("Agent account is no longer configured"))?;
-        homes.push(accounts.home(&account).ok_or(io::ErrorKind::InvalidData)?);
+    if let Some(path) = managed {
+        homes.push(path);
     } else {
         match kind {
             AgentKind::Claude => {
@@ -433,7 +494,7 @@ fn remove(
         if !path.is_absolute() || path.components().any(|p| p == Component::ParentDir) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if !directory_or_missing(anchor, &path)? {
+        if !plain_chain(anchor, &path)? {
             if provider.account != "default" {
                 return Err(io::ErrorKind::NotFound.into());
             }
@@ -555,12 +616,12 @@ fn inspect_chain(anchor: &Path, path: &Path, strict: bool) -> io::Result<bool> {
     Ok(true)
 }
 
-fn plain_file(path: &Path) -> bool {
+pub(super) fn plain_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !linked(&m))
 }
 
 fn dirs(anchor: &Path, folder: &Path) -> io::Result<Vec<PathBuf>> {
-    if !directory_or_missing(anchor, folder)? {
+    if !plain_chain(anchor, folder)? {
         return Ok(Vec::new());
     }
     let mut result = Vec::new();
@@ -568,7 +629,7 @@ fn dirs(anchor: &Path, folder: &Path) -> io::Result<Vec<PathBuf>> {
         let entry = entry?;
         let metadata = fs::symlink_metadata(entry.path())?;
         if linked(&metadata) {
-            return Err(io::ErrorKind::InvalidData.into());
+            continue;
         }
         if metadata.is_dir() {
             result.push(entry.path());
@@ -578,7 +639,7 @@ fn dirs(anchor: &Path, folder: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 fn remove_exact(anchor: &Path, path: &Path, directory: bool) -> io::Result<()> {
-    if !directory_or_missing(
+    if !plain_chain(
         anchor,
         path.parent()
             .ok_or_else(|| io::Error::other("Missing parent"))?,
@@ -591,7 +652,7 @@ fn remove_exact(anchor: &Path, path: &Path, directory: bool) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     if linked(&meta) {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Ok(());
     }
     if directory && meta.is_dir() {
         kuvo_os::files::remove_plain_beneath(
@@ -651,12 +712,8 @@ fn rollouts(anchor: &Path, folder: &Path, native: &str) -> io::Result<()> {
     })
 }
 
-fn matching_files(
-    anchor: &Path,
-    folder: &Path,
-    matches: impl Fn(&str) -> bool,
-) -> io::Result<()> {
-    if !directory_or_missing(anchor, folder)? {
+fn matching_files(anchor: &Path, folder: &Path, matches: impl Fn(&str) -> bool) -> io::Result<()> {
+    if !plain_chain(anchor, folder)? {
         return Ok(());
     }
     for entry in fs::read_dir(folder)? {
