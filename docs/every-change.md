@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A computer that reconnects while the Library is changing can catch up without downloading the whole list again.
 - Kuvo uses fewer messages to keep the Work Queue up to date across computers while agents work.
 - Keeping Insights open uses less data when another computer records new calls.
 - When you move work between computers, the others use less data to follow its progress.

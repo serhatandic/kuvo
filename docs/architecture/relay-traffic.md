@@ -876,3 +876,21 @@ respectively. The test requires just four frames under 2,200 bytes together.
 A bot's name or job appears in the agent announcement and no longer repeats
 its unchanged activity. The two-computer tests drop an edit and check repair
 both at the next edit and after silence. Earlier readers still send receipts.
+
+## A reconnect with a Library edit in flight
+
+`reconnect.mjs` starts three residents with 2,000 Library rows, 180 archived
+chats and 300 Work Queue items. Studio changes one row of each. Spare saves
+the Library edit but Lab loses the packet and disconnects. Studio makes two
+more edits. On Lab's return the Library exchanges, including the lost edit
+and Spare's updates, fell from 62,372 bytes in 23 frames to 2,293 in five.
+That's also the hourly cost at one such reconnect an hour. Unchanged
+reconnects sent zero Library frames.
+
+An enqueue could displace the only base Lab actually had. Each peer keeps
+its latest base and the sender shares up to four displaced copies, at most
+6 MB together. A reader ignores an edit if it has the result already. After
+a gap it names the digest it really has. A reader starting with nothing or a
+sender missing that base can still use the whole copy. The test requires
+all rows to converge, with at most six Library frames under 6,000 bytes
+together for the edits. It checks a lost copy and a restart separately.
