@@ -265,6 +265,24 @@ fn a_move_that_comes_to_something_else_is_asked_once_more(cx: &mut TestAppContex
     assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
 }
 
+/// Which of its sessions can go is only that computer's to say: once it's up, they're offered.
+#[gpui::test]
+fn a_sleeping_computers_bot_is_asked_about_its_sessions_once_its_up(cx: &mut TestAppContext) {
+    let (here, owner) = bot_asleep();
+    owner.set_move_sessions(json!({"count":3,"stayingCount":0,"revision":"r1","staying":[]}));
+    let cx = open_bots(cx, here.clone());
+    pick_studio(cx);
+    assert!(shown(cx, "move-confirm") && !shown(cx, "move-sessions"));
+    click(cx, "move-go");
+    wakes(cx, &here);
+    assert!(shown(cx, "move-sessions"));
+    assert_eq!(moves(&owner), 0);
+    click(cx, "move-sessions");
+    click(cx, "move-go");
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
+    assert_eq!(owner.seen_at("POST", "kuvo/moves")[0].body.as_ref().unwrap()["takeSessions"], "r1");
+}
+
 #[gpui::test]
 fn a_move_whose_computer_didnt_wake_says_so_and_try_again_wakes_it_again(cx: &mut TestAppContext) {
     let (here, owner) = bot_asleep();

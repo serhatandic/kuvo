@@ -1299,6 +1299,18 @@ const SCREENS: &[Screen] = &[
     // (#989) Mira busy: every computer's reason the same, said once over them.
     Screen { slug: "bot-move-menu-busy", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_menu) },
     Screen { slug: "bot-move-confirm", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_confirm) },
+    // A bot with sessions of its own, which it can take along: each state of its tick.
+    Screen { slug: "bot-move-sessions-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-on", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-staying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-many", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-all-stay", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-settings", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-changed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-none-left", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-sending", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions_done) },
     // #5645: a bot with two side chats: they come along, said in the sheet; a computer too old to
     // take them says so in the menu.
     Screen { slug: "bot-move-sides-confirm-5645", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_confirm) },
@@ -2800,6 +2812,57 @@ fn bot_move_place(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 fn bot_move_menu(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
     kuvo::moves::MovesView::open_settings_menu(workspace.moves(), MoveTarget::new(MoveKind::Bot, "bot_mira"), workspace.box_name().to_string(), window, cx);
+}
+
+/// Mira's sessions as the screen `slug` has them.
+fn mira_sessions(slug: &str) -> serde_json::Value {
+    let command = "A command is running.";
+    let stays = |title: &str, why: &str| serde_json::json!({ "id": format!("ses_{title}"), "title": title, "why": why });
+    let said = |count: usize, staying: Vec<serde_json::Value>, staying_count: usize| serde_json::json!({ "count": count, "stayingCount": staying_count, "revision": slug, "staying": staying });
+    match slug.trim_start_matches("bot-move-sessions-") {
+        "one" => said(1, vec![], 0),
+        "staying" | "done" => said(3, vec![stays("Reconcile the invoices export", command)], 1),
+        "many" => said(48, vec![stays("Reconcile the invoices export", command), stays("Move posts 15 to 22 to the new editor", "It waits for your answer."), stays("Shorter words on the class page", command), stays("Check the site on a phone and a wide window", command), stays("Which hero photo for the winter sale?", "It waits for your answer.")], 11),
+        "all-stay" => said(2, vec![stays("Reconcile the invoices export", command), stays("Which hero photo for the winter sale?", "It waits for your answer.")], 2),
+        "settings" => {
+            let mut said = said(3, vec![], 0);
+            said["settings"] = serde_json::json!([{ "id": "ses_a", "title": "Website", "files": [".env", ".env.local"] }, { "id": "ses_b", "title": "Billing", "files": ["api/.env"] }]);
+            said
+        }
+        _ => said(3, vec![], 0),
+    }
+}
+
+fn bot_move_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_move_confirm(workspace, window, cx);
+}
+
+fn bot_move_sessions_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_move_confirm(workspace, window, cx);
+    workspace.moves().clone().update(cx, |view, cx| {
+        view.tick_sessions(false, cx);
+        view.submit(window, cx);
+    });
+    workspace.toggle_notifications(cx);
+}
+
+/// What's ticked and pressed once its confirm is open.
+fn bot_move_sessions_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = workspace.moves().clone();
+    view.update(cx, |view, cx| match slug.trim_start_matches("bot-move-sessions-") {
+        "off" | "all-stay" => {}
+        "settings" => view.tick_sessions(true, cx),
+        "sending" => {
+            view.tick_sessions(false, cx);
+            view.show_sending(cx);
+        }
+        "changed" | "none-left" => {
+            view.tick_sessions(false, cx);
+            stand_in.set_move_sessions(if slug.ends_with("changed") { mira_sessions("bot-move-sessions-staying") } else { serde_json::Value::Null });
+            view.submit(window, cx);
+        }
+        _ => view.tick_sessions(false, cx),
+    });
 }
 
 fn bot_move_confirm(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8428,6 +8491,9 @@ fn main() -> anyhow::Result<()> {
                     "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
+                if screen.slug.starts_with("bot-move-sessions-") {
+                    stand_in.set_move_sessions(mira_sessions(screen.slug));
+                }
                 if screen.slug.starts_with("bot-move-place-pinned") {
                     stand_in.change_bots(|bots| bots.pins = Some(vec!["bot_mira".into(), "bot_docs".into()]));
                 }
@@ -9688,6 +9754,13 @@ fn main() -> anyhow::Result<()> {
                     cx.update_window(any, |_, window, _| window.refresh())?;
                     cx.run_until_parked();
                 }
+            }
+            if screen.slug.starts_with("bot-move-sessions-") && screen.slug != "bot-move-sessions-done" {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_move_sessions_states(workspace, &stand_in, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
             }
             if screen.slug.starts_with("asleep-") {
                 cx.update_window(any, |root, window, cx| {

@@ -4,10 +4,10 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::{Rc, Weak}, time::
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::models::Side;
-use kuvo_box::moves::{Along, BY_SESSION, BY_SETTINGS, Beside, Leaving, Moves, Moving, Place, Places, Receipt, Stays, Target};
+use kuvo_box::moves::{Along, BY_SESSION, BY_SETTINGS, Beside, Companions, Kind, Leaving, Moves, Moving, Place, Places, Receipt, Stays, Taking, Target, TheirFiles};
 use kuvo_box::{
     BoxClient, Error,
     bots::Elsewhere,
@@ -85,24 +85,30 @@ pub(crate) struct Choice {
     unasked: bool,
 }
 
-/// What goes along with a project's session, as it's ticked so far.
+/// What goes along with a project's session or a bot, as it's ticked so far.
 #[derive(Clone)]
 pub(crate) struct Ticks {
     pub(crate) others: bool,
+    /// A bot's sessions.
+    pub(crate) sessions: bool,
     pub(crate) env: bool,
     /// Those left out because they can't go.
     without: HashSet<String>,
-    /// Its settings files aren't those asked about before.
+    /// Its settings files, or a bot's sessions, aren't those asked about before.
     pub(crate) changed: bool,
 }
 
 impl Default for Ticks {
     fn default() -> Self {
-        Self { others: true, env: false, without: HashSet::new(), changed: false }
+        Self { others: true, sessions: false, env: false, without: HashSet::new(), changed: false }
     }
 }
 
 impl Choice {
+    pub(crate) fn target(&self) -> &Target {
+        &self.target
+    }
+
     pub(crate) fn place(&self) -> &Place {
         &self.place
     }
@@ -148,10 +154,41 @@ impl Choice {
         })
     }
 
+    /// A bot's sessions where it is (none: it has none, or they can't be taken there).
+    pub(crate) fn companions(&self) -> Option<&Companions> {
+        self.place.companions.as_ref().filter(|companions| companions.count > 0)
+    }
+
+    /// Those that go with it, where that's ticked and any can.
+    fn taking(&self) -> Option<Taking> {
+        let companions = self.companions().filter(|companions| self.ticks.sessions && companions.can_go() > 0)?;
+        let settings = companions.settings.iter().filter(|_| self.ticks.env).map(|of| of.id.clone()).collect();
+        Some(Taking { sessions: companions.revision.clone(), settings })
+    }
+
+    /// The same for its place as it's said now. (A yes to a bot's sessions' settings files is for
+    /// those and no others.)
+    fn at(self, place: Place) -> Self {
+        let same = self.project.is_some() || their_files(&place) == their_files(&self.place);
+        let ticks = Ticks { env: self.ticks.env && same, changed: false, ..self.ticks };
+        Self { place, ticks, ..self }
+    }
+
+    /// Whether `now`, as its own computer asks it, comes to what was confirmed.
+    fn same_question(&self, now: &Place) -> bool {
+        let message = |place: &Place| place.confirm.as_ref().map(|confirm| confirm.message.clone());
+        let sessions = match (now.companions.as_ref().filter(|now| now.count > 0), self.companions()) {
+            (Some(now), Some(was)) => !self.ticks.sessions || (now.count, now.staying_count) == (was.count, was.staying_count) && now.settings == was.settings,
+            (Some(_), None) => false,
+            (None, _) => self.taking().is_none(),
+        };
+        message(now) == message(&self.place) && sessions
+    }
+
     /// The same as its computer says it now. Whether that has to be asked about: there's something
     /// to choose that nobody was shown.
     fn renewed(self, place: Place, project: Option<Leaving>) -> (Self, bool) {
-        let Some(project) = project.filter(|_| self.project.is_some()) else { return (Self { place, ..self }, false) };
+        let Some(project) = project.filter(|_| self.project.is_some()) else { return (self.at(place), false) };
         let before = self.project.as_ref().and_then(|before| before.env.as_ref());
         let changed = project.env.is_some() && project.env.as_ref() != before;
         let more = project.sessions.iter().any(|other| other.working && !self.ticks.without.contains(&other.id) && !self.working().any(|known| known.id == other.id));
@@ -213,6 +250,8 @@ pub struct MovesView {
     /// What's said of one only just asked for while a computer is woken for it.
     waking: HashMap<Target, String>,
     confirm: Option<Choice>,
+    /// The confirm was closed by its move being under way: what's focused next.
+    refocus: Option<FocusHandle>,
     asking: HashMap<Target, Choice>,
     signing_in: HashMap<Target, SigningIn>,
     /// What this window took along with its files: said over its conversation while that's open.
@@ -254,6 +293,7 @@ impl MovesView {
             pending: HashMap::new(),
             waking: HashMap::new(),
             confirm: None,
+            refocus: None,
             asking: HashMap::new(),
             signing_in: HashMap::new(),
             trips: HashMap::new(),
@@ -638,8 +678,8 @@ impl MovesView {
                 };
                 let project = list.project;
                 match list.places.into_iter().find(|place| place.key == choice.place.key) {
-                    Some(place) if place.ok && project.is_none() && place.confirm.is_some() && same_question(&place, &choice.place) => view.start(Choice { place, unasked: false, ..choice }, cx),
-                    Some(place) if place.ok && place.confirm.is_some() => view.ask_choice(Choice { place, project, unasked: false, ..choice }, return_to, window, cx),
+                    Some(place) if place.ok && project.is_none() && place.confirm.is_some() && choice.same_question(&place) => view.start(Choice { unasked: false, ..choice.at(place) }, cx),
+                    Some(place) if place.ok && place.confirm.is_some() => view.ask_choice(Choice { project, unasked: false, ..choice.at(place) }, return_to, window, cx),
                     Some(place) => {
                         let why = place.why.clone().unwrap_or_else(|| TOO_OLD.into());
                         view.failed(choice, None, why, None, cx);
@@ -957,7 +997,8 @@ impl MovesView {
             Notice::Failed { choice, .. } if choice.target == *target => Some(choice),
             _ => None,
         });
-        if let Some(choice) = self.asking.get_mut(target).or(failed) {
+        let asked = self.confirm.as_mut().filter(|choice| choice.target == *target && !self.pending.contains_key(target));
+        if let Some(choice) = asked.or(self.asking.get_mut(target)).or(failed) {
             change(&mut choice.ticks);
             cx.notify();
         }
@@ -969,6 +1010,21 @@ impl MovesView {
         if goes {
             self.start(choice, cx);
         }
+        cx.notify();
+    }
+
+    /// Ticks what goes with the bot asked about.
+    #[cfg(feature = "shots")]
+    pub fn tick_sessions(&mut self, settings: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.confirm.as_ref().map(|choice| choice.target.clone()) else { return };
+        self.tick(&target, |ticks| (ticks.sessions, ticks.env) = (true, settings), cx);
+    }
+
+    /// The open confirm as it stands while its move is sent.
+    #[cfg(feature = "shots")]
+    pub fn show_sending(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.confirm.as_ref().map(|choice| choice.target.clone()) else { return };
+        self.pending.insert(target, None);
         cx.notify();
     }
 
@@ -987,10 +1043,35 @@ impl MovesView {
         cx.notify();
     }
 
+    /// Whether the open confirm's move was sent and isn't answered yet.
+    fn sending(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|choice| self.pending.contains_key(&choice.target))
+    }
+
+    /// Cancel or Escape: not once it's sent.
+    fn cancel_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sending() {
+            self.close_confirm(window, cx);
+        }
+    }
+
+    /// The move of `target` is under way, or couldn't start: that's said elsewhere, and its confirm
+    /// goes.
+    fn answered(&mut self, target: &Target, cx: &mut Context<Self>) {
+        if self.confirm.take_if(|choice| choice.target == *target).is_some() {
+            self.refocus = self.return_to.take();
+            cx.notify();
+        }
+    }
+
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(choice) = self.confirm.take() else {
+        let Some(choice) = self.confirm.clone().filter(|_| !self.sending()) else {
             return;
         };
+        // (With its sessions, it stays until they're known to be those it named.)
+        if choice.taking().is_some() && !choice.unasked && !self.busy(&choice.target) {
+            return self.start(choice, cx);
+        }
         let return_to = self.return_to.clone();
         self.close_confirm(window, cx);
         if choice.unasked {
@@ -1015,15 +1096,16 @@ impl MovesView {
         } else {
             self.trips.remove(target);
         }
-        let (client, to, along) = (choice.client.clone(), choice.place.key.clone(), choice.along());
+        let (client, to, along, taking) = (choice.client.clone(), choice.place.key.clone(), choice.along(), choice.taking());
         // (The computer it leaves wakes the one it goes to.)
         match crate::waking::words(&client).or_else(|| crate::waking::words(&self.client.peer_for_owner(&to, &choice.place.name))) {
             Some(words) => self.waking.insert(target.clone(), words),
             None => self.waking.remove(target),
         };
         if !self.live && !client.asleep() {
-            match client.begin_move(target, &to, along.as_ref()) {
+            match client.begin_move(target, &to, along.as_ref(), taking.as_ref()) {
                 Ok(accepted) => {
+                    self.answered(target, cx);
                     let id = accepted.moving.id.clone();
                     self.pending.insert(target.clone(), Some(accepted.moving));
                     match client.move_receipt(&id) {
@@ -1044,7 +1126,7 @@ impl MovesView {
             let worker = cx.background_executor().clone();
             let (source, item) = (client.clone(), target.clone());
             let id = match worker
-                .spawn(async move { source.begin_move(&item, &to, along.as_ref()) })
+                .spawn(async move { source.begin_move(&item, &to, along.as_ref(), taking.as_ref()) })
                 .await
             {
                 Ok(accepted) => {
@@ -1052,6 +1134,7 @@ impl MovesView {
                     if this
                         .update(cx, |view, cx| {
                             view.pending.insert(target.clone(), Some(accepted.moving));
+                            view.answered(&target, cx);
                             if view.canceling.remove(&target) {
                                 view.cancel(&target, client.clone(), cx);
                             }
@@ -1105,6 +1188,10 @@ impl MovesView {
     }
 
     fn start_problem(&mut self, choice: Choice, error: &Error, cx: &mut Context<Self>) {
+        if choice.taking().is_some() && error.status() == Some(409) {
+            return self.look_again(choice, error, cx);
+        }
+        self.answered(&choice.target, cx);
         // (A computer didn't wake: nothing was sent, and Try Again wakes it again.)
         if kuvo_box::boxes::wake_failed(error) {
             if self.canceling.remove(&choice.target) {
@@ -1118,11 +1205,42 @@ impl MovesView {
                 self.dismiss_trip(&choice.target, cx);
                 return;
             }
-            let message = words(error, "The source computer declined the move. Check the connection and try again.");
+            let message = words(error, DECLINED);
             self.stopped(choice, refusal.title.clone(), message, refusal.reason.as_deref(), refusal.field.as_deref(), cx);
         } else {
             self.tracking_problem(&choice.target, "Kuvo couldn’t confirm that the move started. Check both computers before trying again.", cx);
         }
+    }
+
+    /// Refused with a bot's sessions: where they aren't those it named any more, its confirm asks
+    /// about them as they are now. (Put away meanwhile, Try Again does.)
+    fn look_again(&mut self, choice: Choice, error: &Error, cx: &mut Context<Self>) {
+        let (client, item) = (choice.client.clone(), choice.target.clone());
+        let (title, message) = (error.refusal().and_then(|refusal| refusal.title.clone()), words(error, DECLINED));
+        crate::live::run(self, self.live, cx, move || client.move_places(&item), move |view: &mut Self, answer: kuvo_box::Result<Places>, cx| {
+            let revision = |place: &Place| place.companions.as_ref().map(|companions| companions.revision.clone());
+            let fresh = answer.ok().and_then(|list| list.places.into_iter().find(|place| place.key == choice.place.key))
+                .filter(|place| place.ok && place.confirm.is_some() && revision(place) != revision(&choice.place));
+            let open = view.confirm.as_ref().is_some_and(|open| open.target == choice.target);
+            match fresh.filter(|_| open) {
+                Some(place) => {
+                    view.pending.remove(&choice.target);
+                    view.waking.remove(&choice.target);
+                    let mut asked = choice.at(place);
+                    asked.ticks.changed = true;
+                    view.confirm = Some(asked);
+                    cx.notify();
+                }
+                _ => {
+                    view.answered(&choice.target, cx);
+                    view.failed(choice, title, message, None, cx);
+                }
+            }
+        })
+        .into_task()
+        .into_iter()
+        .for_each(|task| self._tasks.push(task));
+        cx.notify();
     }
 
     fn tracking_problem(&mut self, target: &Target, message: &'static str, cx: &mut Context<Self>) {
@@ -1329,7 +1447,7 @@ impl MovesView {
                         }
                         return;
                     }
-                    view.ask_choice(Choice { place, ..choice }, window.focused(cx), window, cx);
+                    view.ask_choice(choice.at(place), window.focused(cx), window, cx);
                 }
                 Some((place, _)) => {
                     let message = place
@@ -1364,13 +1482,14 @@ impl MovesView {
     }
 }
 
-/// Whether `now`, as its own computer asks it, comes to what `asked` said.
-fn same_question(now: &Place, asked: &Place) -> bool {
-    let message = |place: &Place| place.confirm.as_ref().map(|confirm| confirm.message.clone());
-    message(now) == message(asked)
+/// The settings files a bot's sessions have.
+fn their_files(place: &Place) -> &[TheirFiles] {
+    place.companions.as_ref().map(|companions| companions.settings.as_slice()).unwrap_or_default()
 }
 
 const TOO_OLD: &str = "This computer needs a newer version of Kuvo for this move. It updates by itself: try again once it has.";
+
+const DECLINED: &str = "The source computer declined the move. Check the connection and try again.";
 
 const GONE: &str = "That computer isn’t on the list anymore. Open Move to… to choose another.";
 
@@ -1464,10 +1583,13 @@ impl MovesView {
             .map(|notice| match notice {
                 Notice::Done { moved, target, title, message, note, .. } => {
                     let (computer, target, this) = (moved.to.clone(), target.clone(), this.clone());
+                    // (A bot's says what of its sessions stayed, and why.)
+                    let wraps = note.is_some() && target.kind == Kind::Bot;
                     let label = moved.place.as_ref().map(|name| format!("Open on {name}")).unwrap_or_else(|| "Open on the other computer".into());
                     kuvo_ui::Notice::listed("move-done", kuvo_ui::Tone::Info, title.as_ref().unwrap_or(message).clone())
                         .icon(IconName::Check)
                         .detail_opt(title.as_ref().map(|_| message).or(note.as_ref()).cloned())
+                        .when(wraps, kuvo_ui::Notice::wraps)
                         .trailing(Button::new("move-open", label).ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                             this.update(cx, |view, cx| {
                                 view.notices.retain(|notice| !matches!(notice, Notice::Done { target: done, .. } if *done == target));
@@ -1503,20 +1625,26 @@ impl MovesView {
 }
 
 impl Render for MovesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(focus) = self.refocus.take() {
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        let sending = self.sending();
         let prompt = self
             .confirm
             .as_ref()
-            .and_then(|choice| choice.place.confirm.clone())
-            .map(|confirm| {
+            .and_then(|choice| Some((choice, choice.place.confirm.clone()?)))
+            .map(|(choice, confirm)| {
+                let label = if sending { self.waking.get(&choice.target).cloned().unwrap_or_else(|| "Starting…".into()) } else { confirm.label };
                 // (Moving destroys nothing: its button is the primary one.)
-                let card = kuvo_ui::ConfirmDialog::new("move-confirm", confirm.title, confirm.label)
+                let card = kuvo_ui::ConfirmDialog::new("move-confirm", confirm.title, label)
                     .message(confirm.message)
+                    .when_some(crate::trip::companions(&cx.entity(), choice, sending, cx), |card, choice| card.choice(choice))
                     .calm(true)
                     .width(kuvo_ui::ModalWidth::Medium)
                     .button_ids("move-cancel", "move-go")
                     .track_focus(&self.focus)
-                    .on_cancel(crate::overlay::closing(cx, |view: &mut Self, window, cx| view.close_confirm(window, cx)))
+                    .on_cancel(crate::overlay::closing(cx, |view: &mut Self, window, cx| view.cancel_confirm(window, cx)))
                     .on_confirm(crate::overlay::closing(cx, |view: &mut Self, window, cx| view.submit(window, cx)));
                 sheet(card.into_any_element(), crate::overlay::closing(cx, |view: &mut Self, window, cx| view.close_confirm(window, cx)), cx)
             });

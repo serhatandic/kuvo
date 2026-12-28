@@ -40,6 +40,34 @@ impl StandIn {
     }
 }
 
+/// How a box says that a bot's sessions stay, and how where they can come.
+const STAY: &str = " Sessions it started stay on Studio Mac. It can still reach them from Studio.";
+const STAY_UNLESS: &str = " Unless you take them too, sessions it started stay on Studio Mac. It can still reach them from Studio.";
+
+impl StandIn {
+    /// Mira's sessions there, which can go along (`companions`, as a place says them; null: none
+    /// any more).
+    pub fn set_move_sessions(&self, companions: Value) {
+        self.state().move_sessions = Some(companions).filter(|companions| !companions.is_null());
+    }
+
+    /// It refuses a move, in these words.
+    pub fn refuse_moves(&self, words: &str) {
+        self.state().moves_refused = Some(words.to_owned());
+    }
+}
+
+/// What a box says from what it keeps of one that sleeps: how many sessions the bot has there, not
+/// which can go.
+pub(super) fn kept(said: &mut Value) {
+    for place in said["places"].as_array_mut().into_iter().flatten() {
+        place.as_object_mut().map(|place| place.remove("companions"));
+        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(STAY_UNLESS, STAY)) {
+            place["confirm"]["message"] = json!(message);
+        }
+    }
+}
+
 fn moving(phase: &str, progress: &str) -> Value {
     json!({
         "id": "mov_mira", "kind": "bot", "thing": "bot_mira", "name": "Mira",
@@ -49,6 +77,46 @@ fn moving(phase: &str, progress: &str) -> Value {
 }
 
 pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value)> {
+    let route = (request.method.as_str(), request.route());
+    let body = request.body.as_ref().unwrap_or(&Value::Null);
+    if route == ("POST", "kuvo/moves") && state.move_scenario.is_some() {
+        if let Some(words) = &state.moves_refused {
+            return Some((409, json!({ "message": words })));
+        }
+        let sessions = state.move_sessions.as_ref();
+        if body["takeSessions"].is_string() && sessions.is_none_or(|sessions| sessions["revision"] != body["takeSessions"]) {
+            return Some((409, json!({ "message": "The bot’s sessions changed. Check which ones can go and try again." })));
+        }
+        state.moved_with = sessions.filter(|_| body["takeSessions"].is_string()).map(|sessions| {
+            let went = sessions["count"].as_u64().unwrap_or_default() - sessions["stayingCount"].as_u64().unwrap_or_default();
+            let went = if went == 1 { "One session moved with the bot.".to_owned() } else { format!("{went} sessions moved with the bot.") };
+            let stayed = sessions["staying"].as_array().into_iter().flatten().map(|one| format!(" “{}” stayed. {}", one["title"].as_str().unwrap_or_default(), one["why"].as_str().unwrap_or_default()));
+            std::iter::once(went).chain(stayed).collect()
+        });
+    }
+    let (status, mut said) = scenario(state, request)?;
+    match route {
+        ("GET", "kuvo/moves/places") => {
+            if let Some(sessions) = &state.move_sessions {
+                for place in said["places"].as_array_mut().into_iter().flatten().filter(|place| place["ok"] == json!(true)) {
+                    place["companions"] = sessions.clone();
+                    if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(" Vault items", &format!("{STAY_UNLESS} Vault items"))) {
+                        place["confirm"]["message"] = json!(message);
+                    }
+                }
+            }
+        }
+        ("GET", "kuvo/moves/receipt") if said["state"] == "done" => {
+            if let Some(words) = &state.moved_with {
+                said["note"] = json!(words);
+            }
+        }
+        _ => {}
+    }
+    Some((status, said))
+}
+
+fn scenario(state: &mut State, request: &Request) -> Option<(u16, Value)> {
     use Scenario::*;
     let scenario = state.move_scenario;
     Some(match (request.method.as_str(), request.route(), scenario) {

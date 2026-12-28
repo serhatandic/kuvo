@@ -166,6 +166,12 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// The sessions its bot Mira can take along, as its places say them (`companions`).
+    move_sessions: Option<Value>,
+    /// What's said of them once it's there.
+    moved_with: Option<String>,
+    /// It refuses a move, in these words.
+    moves_refused: Option<String>,
     /// Projects' sessions can go to its other computers (`trips`).
     trips: Option<trips::Trips>,
     /// It's from before worktrees were put away (Storage has other rows).
