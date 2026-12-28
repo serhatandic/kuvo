@@ -1328,9 +1328,13 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.deepEqual(failed.last, { at: failed.last.at, result: "failed", message: "The release's files aren't what it says." });
     assert.deepEqual(readJSON(state).last, failed.last);
     await child.stop();
+    // As if the keeper died after saving the failure but before clearing its step.
+    const step = path.join(home, "run/keeper-update-step");
+    write(step, "downloading");
     child = start();
     resident = await child.ready();
     await until(() => checks.length === 7, "the restarted keeper checks immediately");
+    assert.ok(!fs.existsSync(step));
     const checking = await status();
     assert.deepEqual(checking.last, failed.last);
     assert.equal(checking.updating, "checking");

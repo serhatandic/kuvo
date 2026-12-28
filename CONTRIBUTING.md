@@ -1,5 +1,7 @@
 # Contributing to Kuvo
 
+Kuvo is a desktop app for Mac, Windows and Linux.
+
 Kuvo does not accept outside pull requests or code contributions.
 Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo/issues).
 Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
@@ -10,6 +12,7 @@ frameworks and run each coding agent unmodified.
 
 ## Maintainer development setup
 
+Development happens on a Mac, which also starts the Windows and Linux builds.
 For the Mac app use Apple silicon, macOS 26 or later, Xcode 27 or later, Rust and Node 24.
 See [GPUI local runs](gpui/README.md) for toolchain setup, stand-ins, gallery, shots and PC builds.
 
