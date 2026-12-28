@@ -121,9 +121,6 @@ pub(super) const GIT_FOR: Duration = Duration::from_secs(15 * 60);
 /// Whether a folder of this name is never copied.
 pub fn skipped(name: &str) -> bool {
     SKIPPED.contains(&name)
-        || name
-            .strip_prefix(".kuvo-landing-")
-            .is_some_and(|id| id.len() == 20 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// What the computer that asks has already: the commit and the working files it was last given.
@@ -174,9 +171,6 @@ pub struct Manifest {
     pub bundle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trip: Option<super::trip::Changes>,
-    /// Previously present leaves which this pass cannot speak for.
-    #[serde(default,skip_serializing_if="BTreeSet::is_empty")]
-    pub omitted: BTreeSet<String>,
     /// Each [`DELETED`] file is one deleted there. Older computers say it too of a file they were
     /// told of that's again as its commit has it.
     #[serde(default)]
@@ -457,7 +451,6 @@ async fn build_for(home: &Path, directory: &str, from: &str, ask: &Ask, sending:
         remote: facts.remote.clone(),
         bundle: bundled,
         trip: None,
-        omitted:Default::default(),
         deletions: true,
         files,
     };

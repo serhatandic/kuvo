@@ -262,12 +262,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/trips/*/{first,base}.json` | one each | 256 MB | While away and one week for Undo |
 | `run/trips/*/{sending,sent,pending}.json` | one each | 4 KB | A day after copying |
 | `run/trips/*/` | by others | — | Unfinished for a day, while away, or the Undo week |
-| `run/trips/*/landing/attempt-*.json` | one each | 256 MB | Preflight and recovery proof through Undo and late-save checks |
-| `run/trips/*/landing/saves.json` | one each | 256 MB | Late editor saves named through Undo |
-| `run/trips/*/landing/*/attempt.json` | one each | 256 MB | Until another attempt or Undo expires |
-| `run/trips/*/landing/*/{rollback,done,restored}` | one each | 4 KB | Preallocated until completion or recovery |
 | `run/trips/*/landing/state.json` | one each | 4 KB | A week after landing or the next landing here |
-| `run/trips/*/landing/*/{plan,resolved}.json` | one each | 256 MB | A week after landing or the next landing here |
+| `run/trips/*/landing/{land,undo,put-back}.json` | one each | 256 MB | Saved trees and conflicts through Undo |
 | `run/trips/*/landing/` | by others | — | A week after landing or the next landing here |
 | `run/notices/told.json` | whole | 512 KB | 300 notices, a day |
 | `run/notices/failures.json` | whole | 256 KB | 500 lines |

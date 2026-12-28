@@ -65,19 +65,6 @@ pub fn set_permission_bits(path: &Path, bits: u16) -> io::Result<()> {
     file.sync_all()
 }
 
-/// A replacement should keep the file's access list and extended
-/// attributes. The descriptors stay pinned while macOS copies metadata.
-#[cfg(target_os="macos")]
-pub fn copy_access_and_attributes(from:&Path,target:&File)->io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let source=crate::files::open_plain(from)?;
-    // SAFETY: the descriptors are live for the call. A null state asks
-    // copyfile to manage its own state. No data or owner bits are copied.
-    let code=unsafe{libc::fcopyfile(source.as_raw_fd(),target.as_raw_fd(),std::ptr::null_mut(),libc::COPYFILE_ACL|libc::COPYFILE_XATTR)};
-    if code!=0{return Err(io::Error::last_os_error())}
-    target.sync_all()
-}
-
 /// The account that owns the file, where the system says one.
 pub fn owner(info: &Metadata) -> Option<u32> {
     Some(info.uid())

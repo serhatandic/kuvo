@@ -148,7 +148,11 @@ fn a_second_pack_contains_only_the_difference() {
         .unwrap()
         .size;
     let returned = super::landing::import(&home, &cache, &second, &diff).unwrap();
-    assert!(returned.left.contains("file-2499"));
+    let saved = super::Git::scratch(&home, &cache).unwrap();
+    assert_eq!(
+        saved.tree(&returned.git.unwrap().work).unwrap()["file-2499"],
+        saved.tree(&second.git.unwrap().work).unwrap()["file-2499"]
+    );
     eprintln!("2500 files and 1001 commits: new ignore and one exclusion {size}");
     assert!(size < 2048);
 }
@@ -355,10 +359,21 @@ fn names_and_features_are_checked_before_packing() {
 }
 
 #[test]
-fn a_plain_folder_needs_no_git_and_sends_no_build_or_private_files() {
+fn a_plain_folder_sends_no_build_or_private_files_and_checks_git() {
     let root = tempdir().unwrap();
     let home = root.path().join("plain");
     fs::create_dir_all(home.join("target")).unwrap();
+    assert!(
+        capture(
+            &home,
+            &root.path().join("no-git"),
+            &Disk {
+                git: false,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
     fs::write(home.join("target/output"), "compiled").unwrap();
     fs::write(home.join(".env"), "secret").unwrap();
     fs::write(home.join("page"), "working").unwrap();

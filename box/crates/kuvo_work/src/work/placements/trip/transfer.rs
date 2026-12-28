@@ -179,11 +179,14 @@ fn preview(home: &Path, folder: &Path, disks: Vec<(String, Disk, u64)>) -> io::R
             result.env = names;
         }
     }
-    let run=home.join("run/trips");
+    let run = home.join("run/trips");
     files::create_private_dirs(&run)?;
-    let temp = tempfile::Builder::new()
-        .prefix("trip-")
-        .tempdir_in(&run)?;
+    let temp = tempfile::Builder::new().prefix("trip-").tempdir_in(&run)?;
+    if !Disk::here(temp.path())?.git {
+        return Err(io::Error::other(
+            "This computer needs Git to take the project along.",
+        ));
+    }
     let shot = capture(folder, temp.path(), &Disk::default())?;
     let mut names = BTreeSet::new();
     let mut bytes = 0u64;
@@ -203,7 +206,7 @@ fn preview(home: &Path, folder: &Path, disks: Vec<(String, Disk, u64)>) -> io::R
         }
     }
     for (peer, disk, room) in disks {
-        let why = if !disk.git && shot.git.is_some() {
+        let why = if !disk.git {
             Some("The other computer doesn’t have Git yet. Install it there, then take the session along.".to_owned())
         } else if bytes > room {
             Some(format!(
@@ -412,7 +415,7 @@ impl Placements {
             seed = None;
         }
         let making = at.join("packing");
-        let built = shot.pack(&t.folder, &cache, prior.as_ref(), &making)?;
+        let built = shot.encode(&t.folder, &cache, prior.as_ref(), &making)?;
         let dest = pack::pack_path(&self.home, &built.id);
         files::create_private_dirs(dest.parent().ok_or_else(damaged)?)?;
         files::replace_synced(&making, &dest)?;
@@ -549,10 +552,27 @@ impl Placements {
                 } else {
                     None
                 };
-                let staging = tempfile::Builder::new().prefix("trip-").tempdir_in(&folder)?;
+                let staging = tempfile::Builder::new()
+                    .prefix("trip-")
+                    .tempdir_in(&folder)?;
                 let new = staging.path().join("project");
                 let snapshot =
                     receive(&archive, &new, prior.as_ref().map(|p| (first.as_path(), p)))?;
+                if last {
+                    let saved = folder.join("base");
+                    if let Some(trees) = &snapshot.git {
+                        Git::scratch(&new, &saved)?.retain(trees)?;
+                    } else {
+                        let copy = capture(&new, &saved, &Disk::default())?;
+                        if copy.files.len() != snapshot.files.len()
+                            || copy.files.iter().any(|(n, f)| {
+                                snapshot.files.get(n).is_none_or(|s| s.digest != f.digest)
+                            })
+                        {
+                            return Err(damaged());
+                        }
+                    }
+                }
                 write(
                     &folder.join(if last { "base.json" } else { "first.json" }),
                     &snapshot,

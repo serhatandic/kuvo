@@ -44,6 +44,8 @@ pub struct Trees {
 /// on a one-line edit. Rebuild each tree from the changes and verify its ID.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Changes {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_head: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     setup: Option<git::Setup>,
     pub trees: Trees,
@@ -131,7 +133,7 @@ impl Disk {
         kuvo_store::files::write_new(&probe.path().join("Case"), &[])?;
         let case_sensitive = !probe.path().join("case").try_exists()?;
         let git = !kuvo_services::git::safe::asks_to_install()
-            && Git::at(staging).run(&["--version"]).is_ok();
+            && Git::at(staging).run(&["version"]).is_ok();
         Ok(Self {
             case_sensitive,
             git,
@@ -181,6 +183,11 @@ impl Disk {
 }
 
 pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
+    if !disk.git {
+        return Err(io::Error::other(
+            "The other computer needs Git to take this project.",
+        ));
+    }
     if !fs::symlink_metadata(folder)?.is_dir() {
         return Err(damaged());
     }
@@ -259,8 +266,139 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
     })
 }
 
+fn protected(left: &BTreeSet<String>, name: &str) -> bool {
+    Path::new(name)
+        .ancestors()
+        .filter_map(Path::to_str)
+        .any(|s| left.contains(s))
+}
+fn unavailable(folder: &Path, name: &str) -> io::Result<bool> {
+    if !valid(name) {
+        return Err(damaged());
+    }
+    if super::live::behind_link(folder, name) {
+        return Ok(true);
+    }
+    match fs::symlink_metadata(folder.join(name)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// An excluded path carries its arrival value in both trees. A seed for
+/// saving bandwidth is not necessarily that arrival (e.g. a third hop).
 impl Snapshot {
+    pub(super) fn carry(
+        &mut self,
+        folder: &Path,
+        cache: &Path,
+        arrival: &Self,
+        saved: &Path,
+    ) -> io::Result<()> {
+        let mut excluded = self.left.clone();
+        let preserve = |old: &BTreeMap<String, File>,
+                        current: &BTreeMap<String, File>,
+                        excluded: &BTreeSet<String>|
+         -> io::Result<BTreeMap<String, Option<File>>> {
+            let mut delta = BTreeMap::new();
+            for name in old.keys().chain(current.keys()) {
+                if !valid(name) {
+                    return Err(damaged());
+                }
+                if protected(excluded, name) {
+                    delta.insert(name.clone(), old.get(name).cloned());
+                }
+            }
+            Ok(delta)
+        };
+        match (&mut self.git, &arrival.git) {
+            (Some(now), Some(before)) => {
+                let git = Git::scratch(folder, cache)?;
+                if cache != saved
+                    && [&before.work, &before.index]
+                        .iter()
+                        .any(|id| git.run(&["cat-file", "-e", id]).is_err())
+                {
+                    let pack = git.index_path()?.with_file_name("arrival");
+                    let original = Git::scratch(folder, saved)?;
+                    original.send(
+                        &Trees {
+                            head: None,
+                            ..before.clone()
+                        },
+                        None,
+                        &pack,
+                    )?;
+                    git.import(&pack)?;
+                }
+                let old = git.tree(&before.work)?;
+                let current = git.tree(&now.work)?;
+                for name in old.keys() {
+                    if !current.contains_key(name) && unavailable(folder, name)? {
+                        excluded.insert(name.clone());
+                    }
+                }
+                if excluded.is_empty() {
+                    return Ok(());
+                }
+                for (tree, prior) in [
+                    (&mut now.work, &before.work),
+                    (&mut now.index, &before.index),
+                ] {
+                    let delta = preserve(&git.tree(prior)?, &git.tree(tree)?, &excluded)?;
+                    if !delta.is_empty() {
+                        *tree = git.patch_tree(Some(tree), &delta, tree.len())?;
+                    }
+                }
+                git.retain(now)?;
+            }
+            (None, None) => {
+                for name in arrival.files.keys() {
+                    if !self.files.contains_key(name) && unavailable(folder, name)? {
+                        excluded.insert(name.clone());
+                    }
+                }
+                for (name, file) in preserve(&arrival.files, &self.files, &excluded)? {
+                    if let Some(file) = file {
+                        if !pack::valid_id(&file.digest) {
+                            return Err(damaged());
+                        }
+                        let here = cache.join(&file.digest);
+                        let original = saved.join(&file.digest);
+                        if !here.try_exists()? && original.try_exists()? {
+                            if !pack::verified(&original, &file.digest)? {
+                                return Err(damaged());
+                            }
+                            kuvo_store::files::link_synced(&original, &here)?;
+                        }
+                        self.files.insert(name, file);
+                    } else {
+                        self.files.remove(&name);
+                    }
+                }
+            }
+            _ => return Err(damaged()),
+        }
+        self.left = excluded;
+        Ok(())
+    }
+
     pub fn pack(
+        &self,
+        folder: &Path,
+        cache: &Path,
+        prior: Option<&Self>,
+        into: &Path,
+    ) -> io::Result<pack::Built> {
+        let mut shot = self.clone();
+        if let Some(arrival) = prior {
+            shot.carry(folder, cache, arrival, cache)?;
+        }
+        shot.encode(folder, cache, prior, into)
+    }
+
+    fn encode(
         &self,
         folder: &Path,
         cache: &Path,
@@ -276,34 +414,6 @@ impl Snapshot {
             deletions: true,
             ..Default::default()
         };
-        if let Some(prior) = prior {
-            let omitted = |name: &str| {
-                Path::new(name)
-                    .ancestors()
-                    .filter_map(Path::to_str)
-                    .any(|p| self.left.contains(p))
-            };
-            let (old, now) = if let (Some(a), Some(b)) = (&prior.git, &self.git) {
-                let git = Git::scratch(folder, cache)?;
-                (git.tree(&a.work)?, git.tree(&b.work)?)
-            } else {
-                (prior.files.clone(), self.files.clone())
-            };
-            for name in old.keys() {
-                if now.get(name) == old.get(name) {
-                    continue;
-                }
-                // Only an observed absence is a deletion. A parent link
-                // or a new repository boundary is never followed here.
-                if omitted(name)
-                    || !now.contains_key(name)
-                        && (super::live::behind_link(folder, name)
-                            || !matches!(fs::symlink_metadata(folder.join(name)),Err(e) if e.kind()==io::ErrorKind::NotFound))
-                {
-                    manifest.omitted.insert(name.clone());
-                }
-            }
-        }
         if let Some(trees) = &self.git {
             let have = prior.and_then(|p| p.git.as_ref());
             let git = Git::scratch(folder, cache)?;
