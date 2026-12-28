@@ -282,8 +282,7 @@ resident_test!(saved_files_named_only_by_bot_memory_stay_until_the_memory_goes, 
     std::fs::write(memory.join("picture.png"), vec![0u8; 1024 * 1024 + 1]).unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::{ffi::OsStrExt, fs::symlink};
-        std::fs::write(memory.join(std::ffi::OsStr::from_bytes(b"odd\xff")), "").unwrap();
+        use std::os::unix::fs::symlink;
         let outside = home.join("outside");
         std::fs::write(&outside, "attachments/ses_second/copy/notes.txt").unwrap();
         symlink(outside, memory.join("link.md")).unwrap();
@@ -293,4 +292,30 @@ resident_test!(saved_files_named_only_by_bot_memory_stay_until_the_memory_goes, 
     std::fs::remove_file(large).unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert!(kept.iter().all(|path| !path.exists()));
+});
+
+#[cfg(unix)]
+resident_test!(saved_files_named_only_in_notes_with_native_file_names_are_kept, {
+    let here = Here::new();
+    let memory = here.home.path().join("bots/bot_a/memory");
+    let trash = here.home.path().join("trash/20261228-123456-2/bot_b/memory");
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt;
+    let notes = [
+        (memory.join("2026-12-28 10:30.md"), here.files("ses_clock")),
+        (trash.join("10:30").join("notes.md"), here.files("ses_trash")),
+        #[cfg(target_os = "linux")]
+        (memory.join(std::ffi::OsStr::from_bytes(b"topic-\xff.md")), here.files("ses_raw")),
+    ];
+    for (note, file) in &notes {
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(note, file.to_string_lossy().as_bytes()).unwrap();
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(notes.iter().all(|(_, file)| file.exists()));
+    assert!(!orphan.exists());
+    for (note, _) in &notes { std::fs::remove_file(note).unwrap(); }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(notes.iter().all(|(_, file)| !file.exists()));
 });

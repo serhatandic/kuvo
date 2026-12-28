@@ -278,27 +278,25 @@ fn bot_payloads(home: &Path, visit: &mut impl FnMut(&str)) -> io::Result<()> {
     fn scan(dir: PinnedDirectory, at: At, depth: usize, visit: &mut impl FnMut(&str)) -> io::Result<()> {
         if depth > 64 { return Err(io::ErrorKind::InvalidData.into()); }
         for (name, kind) in dir.entries()? {
-            // Links and names that cannot be opened as bot notes are not
-            // memory. Never read a link's target outside the bot.
-            let Some(name) = name.to_str() else { continue };
-            if name.contains(':') { continue; }
+            // Open the exact name returned by the directory. Unix notes can
+            // include colons or non-UTF-8 bytes. Never follow links.
             if kind == EntryKind::Directory {
                 let next = match at {
                     At::Trash if name == "notes" => At::Notes,
                     At::Trash => At::Batch,
                     At::Bots => At::Bot,
-                    At::Batch if name.starts_with("bot_") => At::Bot,
+                    At::Batch if name.as_encoded_bytes().starts_with(b"bot_") => At::Bot,
                     At::Notes | At::Memory => At::Memory,
                     At::Bot if name == "memory" => At::Memory,
                     _ => continue,
                 };
-                scan(dir.open_dir(name)?, next, depth + 1, visit)?;
+                scan(dir.open_dir(&name)?, next, depth + 1, visit)?;
             } else if kind == EntryKind::File && match at {
-                At::Bot => name == "MEMORY.md" || payload(Path::new(name)),
+                At::Bot => name == "MEMORY.md" || payload(Path::new(&name)),
                 At::Memory => true,
                 _ => false,
             } {
-                inspect(dir.open_entry_allowing_links(name)?, visit)?;
+                inspect(dir.open_entry_allowing_links(&name)?, visit)?;
             }
         }
         Ok(())
