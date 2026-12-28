@@ -114,6 +114,7 @@ const areas = new Map([
   ["marketplace-oauth", "./marketplace-oauth.test.mjs"],
   ["usage", "./usage.test.mjs"],
   ["usage-accounts", "./usage-accounts.test.mjs"],
+  ["usage-sharing", "./usage-sharing.test.mjs"],
   ["usage-insights", "./usage-insights.test.mjs"],
   ["usage-antigravity-refresh", "./usage-antigravity-refresh.test.mjs"],
   ["updates", "./updates.test.mjs"],

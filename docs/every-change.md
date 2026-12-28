@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A computer that missed you turning usage sharing off and back on discards what it recorded while away.
 - A Vault permission that was waiting for an answer no longer gives an agent access to a replacement item. Changes that only reduce access still apply after an edit.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.

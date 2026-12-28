@@ -848,3 +848,14 @@ grant or narrow the same permission, also after a rename. An unchanged grant
 can go from Own to Ask, or from a broad scope to a covered recipient with
 no more access. Grant and scope stamps protect later decisions. A new allow
 without a revision is never replayed by an updated computer.
+
+### Usage waiting for the main computer
+
+`run/analytics/daily.json` can also hold `sharing`, a pair of the setup ID and the
+last switch revision seen while sharing was on. Beta 105 and 106 omit it. A cached
+switch supplies the starting point for an older file. A beta day's totals and waiting events without a reliable starting
+point are discarded when the switch may have been off. The main advances the signed
+revision on both changes. An on that skips a revision in that setup clears the
+waiting events, failures, crashes and daily totals before sending resumes. This
+can discard an extra batch if several people chose on. No clock comparison or
+new setup value is involved.
