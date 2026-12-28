@@ -5,11 +5,82 @@ import { test } from "node:test";
 import { existsSync, readdirSync } from "node:fs";
 import { readJSON, request, until, write } from "./adapter.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
-import { savedLine } from "./line.mjs";
+import { savedLine, saveQueue } from "./line.mjs";
 import { saveSettings } from "./settings-store.mjs";
 
 // What stays in the holders' folder after they're gone: their log, and how each ended.
 const KEPT = ["lifecycle.log", "evidence"];
+
+test("an old unchecked pause clears only for a slot the computer actually has", { timeout: 45000 }, t => {
+  const headers = { "x-kuvo-from": "app" };
+  const present = "ses_probePresent", absent = "ses_probeAbsent";
+  return withAgentFixture(t, home => {
+    for (const [id, providerID] of [[present, "codex-cli"], [absent, "codex-cli@work"]]) {
+      write(path.join(home, "agents", "sessions", id, "session.json"), JSON.stringify({
+        id, projectID: "fixture", agent: "build", location: { directory: home },
+        model: { providerID, id: "stand-in" }, time: { created: 1, updated: 1 },
+      }));
+      saveQueue(home, id, { paused: true, heldBy: "signIn", modelWait: "checking", held: [],
+        waiting: [{ id: "msg_" + id, text: id, at: Date.now() }] });
+    }
+  }, async listener => {
+    const read = async route => (await request(listener, "GET", route, undefined, headers)).json;
+    const rows = id => read(`kuvo/agents/api/session/${id}/message?order=asc`).then(answer => answer.data);
+    await until(async () => (await rows(present)).at(-1)?.outcome === "succeeded", "The unconfirmed pause survived restart.");
+    assert.deepEqual((await rows(present)).filter(row => row.type === "user").map(row => row.text), [present]);
+    assert.deepEqual((await rows(absent)), []);
+    const held = await read(`kuvo/sessions/${absent}/queue`);
+    assert.equal(held.paused, true);
+    assert.deepEqual(held.waiting.map(item => item.text), [absent]);
+  }, { env: { KUVO_TEST_ACCOUNT_PROBE: "unsupported" } });
+});
+
+for (const providerID of ["codex-cli", "claude-code"]) {
+  for (const probe of ["signed in", "signed out", "timed out", "unsupported", "hung"]) {
+    test(`${providerID} delivers unless the account check confirms a missing login (${probe})`, { timeout: 60000 }, t => {
+      const id = "ses_fixture_probe";
+      const headers = { "x-kuvo-from": "app" };
+      return withAgentFixture(t, home => {
+        write(path.join(home, "agents", "sessions", id, "session.json"), JSON.stringify({
+          id, projectID: "fixture", agent: "build", location: { directory: home },
+          model: { providerID, id: "stand-in" }, time: { created: 1, updated: 1 },
+        }));
+      }, async listener => {
+        const send = async (key, words) => {
+          const answer = await request(listener, "POST", `kuvo/sessions/${id}/send`,
+            { id: "msg_" + key, words, delivery: "steer" }, headers, 30000);
+          assert.equal(answer.status, 200, answer.text);
+        };
+        const queue = async () => (await request(listener, "GET", `kuvo/sessions/${id}/queue?items=1`, undefined, headers)).json;
+        const rows = async () => (await request(listener, "GET",
+          `kuvo/agents/api/session/${id}/message?order=asc`, undefined, headers)).json.data;
+        await send("first", "hello");
+        const first = await queue();
+        if (probe === "signed out") {
+          assert.equal(first.needs?.account.id, providerID, JSON.stringify(first));
+          assert.deepEqual(first.waiting.map(item => item.text), ["hello"]);
+          assert.deepEqual(await rows(), []);
+          return;
+        }
+        assert.equal(first.paused, false, JSON.stringify(first));
+        assert.equal(first.needs, undefined);
+        const done = await until(async () => {
+          const messages = await rows();
+          return messages.at(-1)?.outcome === "succeeded" && messages;
+        }, "The unanswered account check blocked the turn.", 30000);
+        assert.equal(done[1].content[0].text, "Fixture received hello");
+        if (probe !== "timed out") return;
+        await send("refused", "reject login");
+        await until(async () => (await queue()).paused, "The agent's refusal did not stop the queue.");
+        await send("next", "after refusal");
+        const held = await queue();
+        assert.equal(held.needs?.account.id, providerID, JSON.stringify(held));
+        assert.deepEqual(held.waiting.map(item => item.text), ["after refusal"]);
+        assert.deepEqual((await rows()).filter(row => row.type === "user").map(row => row.text), ["hello", "reject login"]);
+      }, { env: { KUVO_TEST_ACCOUNT_PROBE: probe, KUVO_TEST_FIXTURE_PROVIDER: providerID } });
+    });
+  }
+}
 
 test("the resident writes and interrupts a turn through its registered stand-in adapter",
   { timeout: 30000 }, t => {

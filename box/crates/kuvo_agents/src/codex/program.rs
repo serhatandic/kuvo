@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    account_check::CheckFailure,
     hold::{HoldKind, Limits, Metadata, Start},
     program_updates::{Build, node_platform},
     session_view::Compaction,
@@ -291,10 +292,15 @@ impl Program {
         command
     }
 
+    async fn saved_auth(&self) -> AuthRead {
+        let home = self.codex_home().ok_or_else(|| CheckFailure::Failed("Codex’s account folder couldn’t be found.".into()))?;
+        self.auth.read(home, read_auth).await
+    }
+
     /// Native sign-in metadata, without starting Codex or renewing its credentials. The claims
     /// are for display only, never authorization. API keys are not returned from this method.
-    pub async fn account_info(&self) -> Option<(Value, Option<String>)> {
-        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+    pub async fn account_info(&self) -> Result<Option<(Value, Option<String>)>, CheckFailure> {
+        let Some(saved) = self.saved_auth().await? else { return Ok(None) };
         if let Some(credentials) = oauth(&saved) {
             let access = claims(&credentials.token).unwrap_or_default();
             let id = saved["tokens"]["id_token"]
@@ -307,15 +313,13 @@ impl Program {
                 .as_str()
                 .or_else(|| access[auth]["chatgpt_plan_type"].as_str());
             let identity = chatgpt_identity(&credentials.token, credentials.account.as_deref());
-            return Some((
+            return Ok(Some((
                 json!({"type":"chatgpt","email":email,"planType":plan,"signIn":credentials.mark}),
                 identity,
-            ));
+            )));
         }
-        saved["OPENAI_API_KEY"]
-            .as_str()
-            .filter(|key| !key.is_empty())?;
-        Some((json!({"type":"apiKey"}), None))
+        Ok(saved["OPENAI_API_KEY"].as_str().filter(|key| !key.is_empty())
+            .map(|_| (json!({"type":"apiKey"}), None)))
     }
 
     pub fn catalog_file(&self) -> PathBuf {
@@ -328,7 +332,7 @@ impl Program {
     /// The usage account's name and identity from a single admitted sign-in. Other credential
     /// users (including app-server selection) need only the identity, not the display claims.
     pub async fn plan_sign_in(&self) -> Option<crate::roster::PlanSignIn> {
-        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        let saved = self.saved_auth().await.ok()??;
         let credentials = oauth(&saved)?;
         let (mark, identity) = plan_proof(&credentials)?;
         let id = saved["tokens"]["id_token"]
@@ -352,13 +356,13 @@ impl Program {
     /// Its ChatGPT sign-in: `auth.json`, or the Keychain's or keyring's item where its settings
     /// keep it there. Never an API key's, and never renewed here.
     pub async fn credentials(&self) -> Option<Credentials> {
-        oauth(&self.auth.read(self.codex_home()?, read_auth).await?)
+        oauth(&self.saved_auth().await.ok()??)
     }
 
     /// A server and its models belong to this exact sign-in. The member can
     /// stay the same across a new login, a plan change or a token rotation.
     pub async fn server_sign_in(&self) -> Option<String> {
-        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        let saved = self.saved_auth().await.ok()??;
         if let Some(credentials) = oauth(&saved) {
             return Some(credentials.mark);
         }
@@ -367,13 +371,13 @@ impl Program {
 
     /// A new login or token gets one new try. A status timestamp alone does not.
     pub async fn login_mark(&self) -> Option<String> {
-        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        let saved = self.saved_auth().await.ok()??;
         oauth(&saved).map(|login| fingerprint(&login.token)).or_else(|| api_key_identity(&saved))
     }
 
     /// The member identity stays stable through token renewals.
     pub async fn identity(&self) -> Option<String> {
-        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        let saved = self.saved_auth().await.ok()??;
         if let Some(credentials) = oauth(&saved) {
             return chatgpt_identity(&credentials.token, credentials.account.as_deref());
         }
@@ -436,19 +440,21 @@ impl Program {
     }
 }
 
+type AuthRead = Result<Option<Value>, CheckFailure>;
+
 /// One native credential lookup at a time, shared by everyone asking while it runs. It can take
 /// long (macOS asking you about the Keychain, a slow disk) and can't be stopped, so it stays the
 /// one in flight when whoever asked gives up. Once it's done, the next check sees the store again.
 #[derive(Default)]
 struct AuthReads {
-    active: Mutex<Option<(PathBuf, WeakShared<BoxFuture<'static, Option<Value>>>)>>,
+    active: Mutex<Option<(PathBuf, WeakShared<BoxFuture<'static, AuthRead>>)>>,
 }
 impl AuthReads {
     async fn read(
         &self,
         home: PathBuf,
-        load: impl FnOnce(&Path) -> Option<Value> + Send + 'static,
-    ) -> Option<Value> {
+        load: impl FnOnce(&Path) -> AuthRead + Send + 'static,
+    ) -> AuthRead {
         let lookup = {
             let mut active = self.active.lock().expect("Codex auth read");
             let running = active
@@ -459,7 +465,7 @@ impl AuthReads {
             running.unwrap_or_else(|| {
                 let path = home.clone();
                 let lookup = async move {
-                    tokio::task::spawn_blocking(move || load(&path)).await.ok().flatten()
+                    tokio::task::spawn_blocking(move || load(&path)).await.map_err(io::Error::other)?
                 }
                 .boxed()
                 .shared();
@@ -472,30 +478,32 @@ impl AuthReads {
     }
 }
 
-fn read_auth(home: &Path) -> Option<Value> {
+fn read_auth(home: &Path) -> AuthRead {
     read_auth_using(home, keychain)
 }
 
-fn read_auth_using(home: &Path, lookup: impl FnOnce(&str) -> Option<Value>) -> Option<Value> {
-    let mode = fs::read_to_string(home.join("config.toml"))
-        .ok()
-        .and_then(|settings| {
+fn read_auth_using(home: &Path, lookup: impl FnOnce(&str) -> Option<Value>) -> AuthRead {
+    let mode = match fs::read_to_string(home.join("config.toml")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+        Ok(settings) => {
             settings.lines().find_map(|line| {
                 let value = line.trim().strip_prefix("cli_auth_credentials_store")?;
                 let value = value.trim_start().strip_prefix('=')?.trim();
                 let value = value.trim_matches(|quote| quote == '"' || quote == '\'');
                 matches!(value, "keyring" | "auto").then(|| value.to_owned())
             })
-        });
+        }
+    };
     if mode.is_some()
         && let Some(saved) = lookup(&keychain_account(home))
     {
-        return Some(saved);
+        return Ok(Some(saved));
     }
     if mode.as_deref() == Some("keyring") {
-        return None;
+        return Ok(None);
     }
-    serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()
+    Ok(crate::account_check::read_record(&home.join("auth.json"))?)
 }
 
 fn plan_proof(credentials: &Credentials) -> Option<(String, String)> {
@@ -787,23 +795,23 @@ mod tests {
             assert_eq!(account, key);
             Some(json!({"tokens":{"access_token":"keyring-fixture","account_id":"keyring"}}))
         })
-        .unwrap();
+        .unwrap().unwrap();
         assert_eq!(oauth(&saved).unwrap().account.as_deref(), Some("keyring"));
-        assert!(read_auth_using(folder.path(), |_| None).is_none());
+        assert!(read_auth_using(folder.path(), |_| None).unwrap().is_none());
         fs::write(
             folder.path().join("config.toml"),
             "cli_auth_credentials_store = \"auto\"\n",
         )
         .unwrap();
         assert_eq!(
-            oauth(&read_auth_using(folder.path(), |_| Some(saved.clone())).unwrap())
+            oauth(&read_auth_using(folder.path(), |_| Some(saved.clone())).unwrap().unwrap())
                 .unwrap()
                 .account
                 .as_deref(),
             Some("keyring")
         );
         assert_eq!(
-            oauth(&read_auth_using(folder.path(), |_| None).unwrap())
+            oauth(&read_auth_using(folder.path(), |_| None).unwrap().unwrap())
                 .unwrap()
                 .account
                 .as_deref(),
@@ -977,7 +985,7 @@ mod tests {
         let first = reader.read(home.clone(), move |_| {
             begun.send(()).unwrap();
             wait.recv().unwrap();
-            Some(json!({"account":"first"}))
+            Ok(Some(json!({"account":"first"})))
         });
         let second = reader.read(home.clone(), |_| panic!("A pending lookup must be shared"));
         let unlock = async {
@@ -986,12 +994,12 @@ mod tests {
         };
         let (first, second, ()) = tokio::join!(first, second, unlock);
         assert_eq!(first, second);
-        assert_eq!(first.unwrap()["account"], "first");
+        assert_eq!(first.unwrap().unwrap()["account"], "first");
         assert_eq!(
             reader
-                .read(home, |_| Some(json!({"account":"next"})))
+                .read(home, |_| Ok(Some(json!({"account":"next"}))))
                 .await
-                .unwrap()["account"],
+                .unwrap().unwrap()["account"],
             "next"
         );
     }
@@ -1005,7 +1013,7 @@ mod tests {
         let first = reader.read(home.clone(), move |_| {
             begun.send(()).unwrap();
             wait.recv().unwrap();
-            Some(json!({"account":"first"}))
+            Ok(Some(json!({"account":"first"})))
         });
         // (Dropped here, as a tab's read is once its time is up.)
         tokio::select! {
@@ -1015,7 +1023,7 @@ mod tests {
         let second = reader.read(home.clone(), |_| panic!("The lookup still runs: no second one"));
         let unlock = async { release.send(()).unwrap() };
         let (second, ()) = tokio::join!(second, unlock);
-        assert_eq!(second.unwrap()["account"], "first");
+        assert_eq!(second.unwrap().unwrap()["account"], "first");
     }
 }
 

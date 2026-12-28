@@ -375,7 +375,7 @@ impl Program {
         // also requires the CLI's actual OAuth credential (file or Keychain).
         let program = self.clone();
         tokio::task::spawn_blocking(move || {
-            let status = program.local_status(&program.environment(false));
+            let status = program.local_status(&program.environment(false)).ok()?;
             if !status.local_oauth || (plan_only && status.auth_method != "claude.ai") {
                 return None;
             }
@@ -477,22 +477,14 @@ impl Program {
             .join(format!("{}.json", self.account))
     }
 
-    fn local_status(&self, env: &Environment) -> Status {
-        let record: serde_json::Value = self
-            .record_home()
-            .and_then(|folder| fs::read(folder.join(".claude.json")).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let account = &record["oauthAccount"];
-        let config = self.config_home(self.home.root());
-        let read = |name: &str| -> serde_json::Value {
-            config
-                .as_ref()
-                .and_then(|folder| fs::read(folder.join(name)).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
+    fn local_status(&self, env: &Environment) -> io::Result<Status> {
+        let read = |folder: Option<PathBuf>, name: &str| -> io::Result<serde_json::Value> {
+            let folder = folder.ok_or_else(|| io::Error::other("Claude Code’s account folder couldn’t be found."))?;
+            Ok(crate::account_check::read_record(&folder.join(name))?.unwrap_or_default())
         };
-        let settings = read("settings.json");
+        let record = read(self.record_home(), ".claude.json")?;
+        let account = &record["oauthAccount"];
+        let settings = read(self.config_home(self.home.root()), "settings.json")?;
         let configured = |name| {
             env_value(Platform::current(), env, name).is_some_and(|value| !value.is_empty())
                 || settings["env"][name]
@@ -512,7 +504,7 @@ impl Program {
         .into_iter()
         .find_map(|(name, service)| configured(name).then(|| service.to_owned()));
         let oauth = account.is_object() && self.credentials_written() != SystemTime::UNIX_EPOCH;
-        Status {
+        Ok(Status {
             logged_in: key || cloud.is_some() || oauth,
             local_oauth: oauth && !key && cloud.is_none(),
             auth_method: if key || cloud.is_some() || account["organizationType"] == "api" {
@@ -524,8 +516,7 @@ impl Program {
             },
             email: account["emailAddress"].as_str().map(str::to_owned),
             api_provider: cloud,
-
-        }
+        })
     }
 
     pub async fn probe(&self) -> io::Result<(AccountStatus, bool)> {
@@ -549,7 +540,7 @@ impl Program {
             answer.message = Some("Install Claude Code, then sign in here.".into());
             return Ok((answer, false));
         }
-        let status = self.local_status(&env);
+        let status = self.local_status(&env)?;
         answer.installed = true;
         answer.signed_in = status.logged_in;
         let key = !status.auth_method.is_empty() && status.auth_method != "claude.ai";

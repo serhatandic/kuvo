@@ -87,11 +87,18 @@ impl Agent for Fixture {
         Box<dyn std::future::Future<Output = Result<AccountStatus, CheckFailure>> + Send + '_>,
     > {
         Box::pin(async {
+            let signed_in = match std::env::var("KUVO_TEST_ACCOUNT_PROBE").as_deref() {
+                Ok("signed out") => false,
+                Ok("timed out") => return Err(CheckFailure::TimedOut),
+                Ok("unsupported") => return Err(CheckFailure::Failed("No status command".into())),
+                Ok("hung") => return std::future::pending().await,
+                _ => self.signed_in,
+            };
             Ok(AccountStatus {
                 installed: true,
-                signed_in: self.signed_in,
-                label: self.signed_in.then(|| "Fixture".into()),
-                identity: self.signed_in.then(|| self.provider.clone()),
+                signed_in,
+                label: signed_in.then(|| "Fixture".into()),
+                identity: signed_in.then(|| self.provider.clone()),
                 label_describes_method: false,
                 message: None,
                 ended: false,

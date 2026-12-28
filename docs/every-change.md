@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If Kuvo can’t check an agent’s sign-in, it sends your message to the chosen agent. If the agent asks you to sign in, later messages wait for you.
+
 - Moving a conversation waits for messages already being saved. If Kuvo can’t read a waiting message, it names the conversation and asks you to check its queue.
 
 - Keeping a large Work Queue open takes less memory, especially with several windows.
