@@ -1,6 +1,7 @@
 //! One ordinary agent turn, after ownership is committed. A missing
 //! completion is never taken as a success or grounds to repeat a turn.
 use super::*;
+use kuvo_os::files::plain_directory;
 
 pub(super) fn stopped() -> io::Error {
     io::Error::other(
@@ -14,34 +15,66 @@ fn unavailable_model() -> io::Error {
     )
 }
 
-// A restart can leave an unconfirmed request in the inbox, ahead of
-// every retry. Only withdraw this attempt's own unedited message.
-async fn withdraw(source: &dyn kuvo_engine::AgentSessionSource, session: &str, turn: &str) {
-    if let Ok(Some(line)) = source.line(session).await
-        && line.iter().any(|item| {
-            item["id"] == turn && item["revision"].is_null() && item["editHold"] != true
-        })
-    {
-        let _ = source.take_back(session, turn).await;
+async fn withdraw(
+    source: &dyn kuvo_engine::AgentSessionSource,
+    session: &str,
+    owns: impl Fn(&str, &Value) -> bool,
+) -> io::Result<()> {
+    for item in source.line(session).await?.unwrap_or_default() {
+        let Some(turn) = item["id"].as_str() else {
+            continue;
+        };
+        if !item["revision"].is_null() || item["editHold"] == true || !owns(turn, &item) {
+            continue;
+        }
+        if source.take_back(session, turn).await? == kuvo_engine::AgentTakeBack::Busy {
+            return Err(stopped());
+        }
     }
+    Ok(())
+}
+
+// Shutdown can save Wait after the inbox closes, or leave Combining in
+// the journal. In both cases each request still has its own attempt folder.
+fn requested_here(attempts: &Path, turn: &str, item: &Value) -> bool {
+    let kuvo = &item["payload"]["metadata"]["kuvo"];
+    if kuvo["person"] != false
+        || kuvo["note"]["from"] != "Kuvo"
+        || !turn.starts_with("msg_")
+        || !valid(turn)
+        || turn.contains('/')
+    {
+        return false;
+    }
+    let folder = attempts.join(turn);
+    fs::symlink_metadata(&folder).is_ok_and(|m| plain_directory(&folder, &m))
 }
 
 impl Placements {
-    pub(super) async fn retire_attempt(&self, at: &Path, row: &Record) {
-        if let Ok(Some(State {
-            result: Resolution::Combining { turn },
-            ..
-        })) = State::read(&at.join("landing"))
-            && try_file_lock(&at.join("combine.lock")).is_ok()
-            && turn.starts_with("msg_")
-            && valid(&turn)
-            && !turn.contains('/')
-            && at.join("landing/combine").join(&turn).is_dir()
+    // Keep the worker out until land() records the decision. Readers can
+    // still see a stopped turn while Retry or Undo takes it out of the inbox.
+    pub(super) async fn retire_attempt(
+        &self,
+        at: &Path,
+        row: &Record,
+    ) -> io::Result<kuvo_store::locks::FileLock> {
+        let path = at.join("combine.lock");
+        let lock = blocking(move || {
+            kuvo_store::locks::shared_file_lock_within(&path, Duration::from_secs(2))
+        })
+        .await?;
+        let attempts = at.join("landing/combine");
+        if matches!(journal(at)?.result, Resolution::Wait(_))
+            && fs::symlink_metadata(&attempts).is_ok_and(|m| plain_directory(&attempts, &m))
             && let Some(source) = self.engine.get().and_then(|e| e.agent_source())
             && let Some(session) = row.sessions.first()
         {
-            withdraw(source.as_ref(), session, &turn).await;
+            withdraw(source.as_ref(), session, |turn, item| {
+                requested_here(&attempts, turn, item)
+            })
+            .await?;
         }
+        Ok(lock)
     }
 
     pub(in crate::work::placements::trip::transfer) fn combine(&self, id: &str) {
@@ -184,7 +217,8 @@ impl Placements {
             .await
             .map_err(|_| unavailable_model())?;
         if let Err(why) = completion(events, session, &message).await {
-            withdraw(source.as_ref(), session, &message).await;
+            // If the inbox is already closed, Retry or Undo will retire it.
+            let _ = withdraw(source.as_ref(), session, |turn, _| turn == message).await;
             return Err(why);
         }
         let _folder = engine.folders().enter(&row.folder).await?;
@@ -251,6 +285,18 @@ mod tests {
         });
     }
 
+    #[test]
+    fn only_a_kuvo_request_with_its_own_attempt_here_can_be_retired() {
+        let attempts = tempfile::tempdir().unwrap();
+        let here = attempts.path();
+        fs::create_dir(here.join("msg_old")).unwrap();
+        let note = json!({"person":false,"note":{"from":"Kuvo"}});
+        let item = json!({"payload":{"metadata":{"kuvo":note}}});
+        assert!(requested_here(here, "msg_old", &item));
+        assert!(!requested_here(here, "msg_elsewhere", &item));
+        assert!(!requested_here(here, "msg_old", &json!({"payload":{}})));
+    }
+
     #[tokio::test]
     async fn only_the_requested_turn_can_finish_a_combine() {
         let hub = kuvo_engine::AgentEventHub::new();
@@ -262,6 +308,26 @@ mod tests {
         end(&hub, "previous", "session.execution.failed");
         end(&hub, "requested", "session.execution.succeeded");
         completion(events, "ses_home", "requested").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_or_put_back_request_cannot_publish_a_late_success() {
+        let hub = kuvo_engine::AgentEventHub::new();
+        for kind in ["session.inbox.cancelled", "session.inbox.enqueued"] {
+            let events = hub.subscribe();
+            hub.send(kuvo_engine::AgentEvent {
+                session: "ses_home".into(),
+                kind,
+                data: json!({"inboxID":"requested","item":{"delivery":"queue"}}),
+                sequence: None,
+            });
+            end(&hub, "requested", "session.execution.succeeded");
+            assert!(completion(events, "ses_home", "requested").await.is_err());
+        }
+        let events = hub.subscribe();
+        end(&hub, "requested", "session.execution.interrupted");
+        end(&hub, "requested", "session.execution.succeeded");
+        assert!(completion(events, "ses_home", "requested").await.is_err());
     }
 
     #[tokio::test]
