@@ -4865,7 +4865,7 @@ fn remember_child(state: &mut VendorState, call: &str, known: KnownChild) -> io:
     }
     if !map.contains_key(call) && map.len() >= 100 {
         if let Some(old) = map.keys().next().cloned() {
-            map.remove(&old);
+            map.shift_remove(&old);
         }
     }
     map.insert(call.into(), value);

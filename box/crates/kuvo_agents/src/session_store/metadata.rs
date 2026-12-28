@@ -819,3 +819,68 @@ impl SessionStore {
         .await?
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_sessions_survive_restart_without_growing_agent_json() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("agents/sessions");
+    let store = SessionStore::new(root.clone());
+    let id = "ses_children";
+    let header = json!({"id":id,"time":{"created":1},"location":{"directory":temp.path()}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    let file = root.join(id).join("agent.json");
+    for (provider, key) in [("claude-code", "claudeSubagents"), ("codex-cli", "codexSubagents")] {
+        let mut state = json!({"nativeID":"one", (key):{}});
+        for n in 0..1000 {
+            state[key][format!("child{n}")] = json!({"session": format!("ses_{n}")});
+        }
+        let save = |state: &Value| store.save_state(id, provider, state.as_object().unwrap().clone());
+        save(&state).await.unwrap();
+        let stamp = files::file_stamp(&file).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() < 1024);
+        state[key]["next"] = json!({"session":"ses_next"});
+        save(&state).await.unwrap();
+        assert_eq!(files::file_stamp(&file).unwrap(), stamp);
+        let mut packed = super::read_agent(&root.join(id)).unwrap();
+        super::subagents::portable(&root.join(id), &mut packed).unwrap();
+        assert_eq!(packed["threads"][provider]["state"], state);
+        assert!(packed["threads"][provider].get(super::subagents::ROWS).is_none());
+        let restarted = SessionStore::new(root.clone());
+        assert_eq!(restarted.saved_state(id, provider).await.unwrap().unwrap(), *state.as_object().unwrap());
+        state.as_object_mut().unwrap().remove(key);
+        save(&state).await.unwrap();
+        let db = super::open_transcript(&root.join(id).join(TRANSCRIPT)).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM subagent", [], |row| row.get::<_, usize>(0)).unwrap(), 0);
+        assert_eq!(restarted.saved_state(id, provider).await.unwrap().unwrap(), *state.as_object().unwrap());
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_sessions_stay_inline_until_the_trial_is_confirmed() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("agents/sessions");
+    let store = SessionStore::new(root.clone());
+    let id = "ses_children";
+    let header = json!({"id":id,"time":{"created":1},"location":{"directory":temp.path()}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    // A beta conversation can already have a current transcript and Undo rows.
+    store.undo_place(id).ready(&root.join(id)).unwrap();
+    let trial = temp.path().join("run/previous");
+    files::write_atomic(&trial, b"previous").unwrap();
+    let state = json!({"nativeID":"one","codexSubagents":{"first":{"session":"ses_old"}}});
+    let save = || store.save_state(id, "codex-cli", state.as_object().unwrap().clone());
+    save().await.unwrap();
+    let slot = || super::read_agent(&root.join(id)).unwrap()["threads"]["codex-cli"].clone();
+    assert_eq!(slot()["state"], state);
+    assert!(slot().get(super::subagents::ROWS).is_none());
+    std::fs::remove_file(trial).unwrap();
+    let read = || store.saved_state(id, "codex-cli");
+    assert_eq!(read().await.unwrap().unwrap(), *state.as_object().unwrap());
+    save().await.unwrap();
+    assert!(slot()["state"].get("codexSubagents").is_none());
+    assert_eq!(read().await.unwrap().unwrap(), *state.as_object().unwrap());
+}

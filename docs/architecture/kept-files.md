@@ -388,6 +388,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `undo_note` | Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8 |
 | `agents/sessions/*/messages-v1.sqlite` | `undo_memory_since` | Its conversation is deleted |
+| `agents/sessions/*/messages-v1.sqlite` | `subagent` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `before_prompt` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `undo_unread` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message` | Its conversation is deleted |
@@ -399,6 +400,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_note` | Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8 |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_memory_since` | Its conversation is deleted |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `subagent` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `before_prompt` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_unread` | Its conversation is deleted |
 | `agents/usage/insights-2.sqlite` | `cursor_account` | 32 days |

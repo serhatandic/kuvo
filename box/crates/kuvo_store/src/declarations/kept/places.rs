@@ -24,6 +24,7 @@ const TRANSCRIPT: &[Table] = &[
     table("insight_revision", CONVERSATION),
     table("undo_note", "Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8"),
     table("undo_memory_since", CONVERSATION),
+    table("subagent", CONVERSATION),
     table("before_prompt", CONVERSATION),
     table("undo_unread", CONVERSATION),
 ];

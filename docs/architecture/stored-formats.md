@@ -933,3 +933,17 @@ changing the link stops it even if Kuvo closes before recording the reason. Fini
 the original single-seal shape that beta 105 and 106 read. Unreadable records
 and those whose seals cannot be verified move intact to `run/bots-held/set-aside/`,
 numbered on collision. Nothing goes to a peer.
+
+### Subagent state of a native thread
+
+In `messages-v1.sqlite` the additive `subagent` table has one row per owner and
+child ID. Its integer `position` preserves insertion order without renumbering
+survivors on eviction. When inline entries from a rollback coexist with rows,
+the inline entries are newer and the latest 100 survive. Missing rows are
+logged and the conversation continues with what remains. The thread slot in `agent.json` has a small `subagentRows` reference
+for each map. Rows commit before the reference appears. Fresh threads get new
+owners, and rewinding drops the reference. Retired rows can be reclaimed after
+the new state is saved and all rows go with the conversation. The existing
+`claudeSubagents` and `codexSubagents` objects are still read, kept inline on
+older transcripts during a trial, and always packed inline when moving to
+another computer, including beta 105 and 106.
