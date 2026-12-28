@@ -467,14 +467,14 @@ impl NewBotPage {
         } else {
             let face = face
                 .role(gpui::Role::Button)
-                .aria_label("Color and shape")
+                .aria_label("Colour and shape")
                 .cursor_pointer()
                 .tab_index(0)
                 .border_1()
                 .m(px(-1.))
                 .border_color(gpui::transparent_black())
                 .focus_visible(|s| s.border_color(c.accent))
-                .tooltip(|_, cx| Tooltip::new("Color and shape").build(cx))
+                .tooltip(|_, cx| Tooltip::new("Colour and shape").build(cx))
                 // (A press is the popover's own; this is Return and Space.)
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                     if event.is_keyboard() {
