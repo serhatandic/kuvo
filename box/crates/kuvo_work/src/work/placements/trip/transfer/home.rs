@@ -116,10 +116,10 @@ fn changed_home() -> io::Error {
 }
 fn journal(at: &Path) -> io::Result<State> {
     let mut state = State::read(&at.join("landing"))?.ok_or_else(damaged)?;
-    // Restart or failure to save the outcome. No worker can still
-    // publish this turn once the kernel has released its lock.
+    // Only the worker has an exclusive lock. Two readers checking an
+    // interrupted turn must not mistake each other for its worker.
     if matches!(state.result, Resolution::Combining { .. })
-        && try_file_lock(&at.join("combine.lock")).is_ok()
+        && kuvo_store::locks::try_shared_file_lock(&at.join("combine.lock")).is_ok()
     {
         state.result = Resolution::Wait(combine::stopped().to_string());
     }
@@ -666,15 +666,21 @@ impl Placements {
         let at = root(&self.home, id)?;
         let row = record(&at)?;
         let state = journal(&at)?;
-        if matches!(action, "retry" | "undo") && matches!(state.result, Resolution::Wait(_)) {
-            self.retire_attempt(&at, &row).await;
-        }
         let reply = if action == "separateFolder"
             || (matches!(action, "retry" | "resume")
                 && matches!(state.result, Resolution::Separate { ready: false, .. }))
         {
             self.separate(id, &row).await?
         } else {
+            let _attempt = match (&state.result, action) {
+                (Resolution::ToCombine | Resolution::Combining { .. }, "retry" | "undo") => {
+                    return shown(&self.home, id);
+                }
+                (Resolution::Wait(_), "retry" | "undo") if state.phase == Phase::Done => {
+                    Some(self.retire_attempt(&at, &row).await?)
+                }
+                _ => None,
+            };
             let _folder = if row.folder.is_dir() && (!state.result.complete() || matches!(action, "undo" | "putBack")) {
                 Some(self.engine.get().ok_or_else(unavailable)?.folders().enter(&row.folder).await?)
             } else {

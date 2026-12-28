@@ -243,6 +243,8 @@ fn a_combine_without_a_worker_can_be_undone_even_if_the_last_save_failed() -> io
     resolve(&t.at, Resolution::Combining { turn: "msg_attempt".into() })?;
     assert_eq!(shown(t.temp.path(), BACK)?["state"], "combining");
     drop(lock);
+    // Another reader checking the card is not a running worker.
+    let _reader = kuvo_store::locks::try_shared_file_lock(&t.at.join("combine.lock"))?;
     let card = shown(t.temp.path(), BACK)?;
     assert_eq!(card["state"], "waits");
     assert_eq!(card["actions"][0]["id"], "retry");

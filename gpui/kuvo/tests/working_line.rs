@@ -14,7 +14,7 @@ use kuvo_box::follow::ConversationUpdate;
 use kuvo_box::messages::{Message, Run};
 use kuvo_box::{BoxClient, Conversation, Where};
 use kuvo_ui::bot::Look;
-use kuvo_ui::{Appearance, Theme};
+use kuvo_ui::{Appearance, MessageActions, Theme};
 use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
@@ -204,7 +204,8 @@ fn next_frame(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn finish(chat: &mut Chat, cx: &mut VisualTestContext, leaves_count: bool) {
+/// `closes`: how much shorter the chat is without the line, when no count takes its place.
+fn finish(chat: &mut Chat, cx: &mut VisualTestContext, closes: Option<Pixels>) {
     let start = drawn(cx, "entry-a").top();
     chat.hear("session.execution.succeeded", json!({}), cx);
     assert!(bounds(cx, "working-row").is_none());
@@ -214,12 +215,12 @@ fn finish(chat: &mut Chat, cx: &mut VisualTestContext, leaves_count: bool) {
             next_frame(cx);
         }
         let top = drawn(cx, "entry-a").top();
-        if leaves_count || frame == 0 {
+        if frame == 0 || closes.is_none() {
             assert_eq!(top, start, "frame {frame}");
-        } else {
+        } else if let Some(closes) = closes {
             assert!(top >= last && top - last < px(10.), "frame {frame}: {last:?} to {top:?}");
             if frame >= 15 {
-                assert_eq!(top - start, px(44.), "frame {frame}");
+                assert_eq!(top - start, closes, "frame {frame}");
             }
         }
         // A second reading while the line is going away neither ends nor restarts it.
@@ -259,7 +260,8 @@ fn watch_steps(session: &str, cx: &mut TestAppContext) {
             assert!(view.entries().iter().any(|e| matches!(e, Entry::Steps { items, .. } if items.len() == n as usize + 1)));
         });
     }
-    finish(&mut chat, cx, session == SESSION);
+    // (Right under a bot's words, the line stands a little nearer to them.)
+    finish(&mut chat, cx, (session == BOT).then(|| px(44.) - MessageActions::less_over_line()));
 }
 
 #[gpui::test]
@@ -275,7 +277,7 @@ fn every_frame_of_a_sessions_steps(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_frame_of_a_session_ending_without_steps(cx: &mut TestAppContext) {
     let (mut chat, cx) = open(cx);
-    finish(&mut chat, cx, false);
+    finish(&mut chat, cx, Some(px(44.)));
     assert_eq!(chat.keys(cx), ["u", "a"]);
 }
 
