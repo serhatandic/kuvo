@@ -28,7 +28,7 @@ test("the app is switched with its computer's Kuvo, and the one before goes once
   await old.began();
   let box = await pc.on("0.8.0");
   pc.say(old);
-  assert.deepEqual(await pc.app_(box).then(({ checked, busy, ...rest }) => rest), { installed: "0.8.0" });
+  assert.deepEqual(await pc.app_(box).then(({ checked, busy, preparing, ...rest }) => rest), { installed: "0.8.0" });
   // Prepared ahead of its time, beside the one that's open.
   const at = new Date(Date.now() + 3_600_000).toISOString();
   pc.offer("0.8.1", { switchAt: at });
