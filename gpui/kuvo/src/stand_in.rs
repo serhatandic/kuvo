@@ -168,6 +168,8 @@ struct State {
     move_scenario: Option<moves::Scenario>,
     /// The sessions its bot Mira can take along, as its places say them (`companions`).
     move_sessions: Option<Value>,
+    /// The same as others keep them while it sleeps (none: they only know that it has some).
+    move_sessions_kept: Option<Value>,
     /// What's said of them once it's there.
     moved_with: Option<String>,
     /// It refuses a move, in these words.

@@ -283,6 +283,67 @@ fn a_sleeping_computers_bot_is_asked_about_its_sessions_once_its_up(cx: &mut Tes
     assert_eq!(owner.seen_at("POST", "kuvo/moves")[0].body.as_ref().unwrap()["takeSessions"], "r1");
 }
 
+/// Ticked from what's kept here and confirmed, then woken to find `now` there.
+fn moves_with_sessions<'a>(cx: &'a mut TestAppContext, kept: serde_json::Value, now: serde_json::Value) -> (StandIn, StandIn, &'a mut VisualTestContext) {
+    let (here, owner) = bot_asleep();
+    owner.set_move_sessions(now);
+    owner.keep_move_sessions(kept);
+    let cx = open_bots(cx, here.clone());
+    pick_studio(cx);
+    assert!(shown(cx, "move-sessions"), "offered at once, from what's kept here");
+    click(cx, "move-sessions");
+    click(cx, "move-go");
+    wakes(cx, &here);
+    (here, owner, cx)
+}
+
+#[gpui::test]
+fn a_sleeping_computers_bot_takes_the_sessions_ticked_without_asking_twice(cx: &mut TestAppContext) {
+    let same = json!({"count":2,"stayingCount":0,"revision":"r1","staying":[]});
+    let (here, owner, cx) = moves_with_sessions(cx, same.clone(), same);
+    assert!(!shown(cx, "move-confirm"));
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
+    assert_eq!(owner.seen_at("POST", "kuvo/moves")[0].body.as_ref().unwrap()["takeSessions"], "r1");
+}
+
+/// As many as before, but one is another: that isn't what was agreed to.
+#[gpui::test]
+fn another_session_in_the_place_of_one_ticked_is_asked_about_again(cx: &mut TestAppContext) {
+    let (here, owner, cx) = moves_with_sessions(cx,
+        json!({"count":2,"stayingCount":0,"revision":"r1","staying":[]}),
+        json!({"count":2,"stayingCount":0,"revision":"r2","staying":[]}));
+    assert!(shown(cx, "move-confirm") && shown(cx, "move-sessions-changed"));
+    assert_eq!(moves(&owner), 0);
+    click(cx, "move-go");
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
+    assert_eq!(owner.seen_at("POST", "kuvo/moves")[0].body.as_ref().unwrap()["takeSessions"], "r2");
+}
+
+/// Settings files named only once it's up are a new choice, not other sessions.
+#[gpui::test]
+fn settings_files_a_sleeping_computer_names_once_up_are_asked_about(cx: &mut TestAppContext) {
+    let (_, owner, cx) = moves_with_sessions(cx,
+        json!({"count":2,"stayingCount":0,"revision":"r1","staying":[]}),
+        json!({"count":2,"stayingCount":0,"revision":"r2","staying":[],"settings":[{"id":"ses_site","title":"Website","files":[".env"]}]}));
+    assert!(shown(cx, "move-settings") && !shown(cx, "move-sessions-changed"));
+    assert_eq!(moves(&owner), 0);
+}
+
+/// Left unticked, what became of them changes nothing about the move.
+#[gpui::test]
+fn sessions_left_unticked_dont_ask_twice(cx: &mut TestAppContext) {
+    let (here, owner) = bot_asleep();
+    owner.set_move_sessions(json!({"count":2,"stayingCount":0,"revision":"r2","staying":[]}));
+    owner.keep_move_sessions(json!({"count":3,"stayingCount":0,"revision":"r1","staying":[]}));
+    let cx = open_bots(cx, here.clone());
+    pick_studio(cx);
+    click(cx, "move-go");
+    wakes(cx, &here);
+    assert!(!shown(cx, "move-confirm"));
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
+    assert!(owner.seen_at("POST", "kuvo/moves")[0].body.as_ref().unwrap()["takeSessions"].is_null());
+}
+
 #[gpui::test]
 fn a_move_whose_computer_didnt_wake_says_so_and_try_again_wakes_it_again(cx: &mut TestAppContext) {
     let (here, owner) = bot_asleep();

@@ -268,9 +268,11 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
 fn kept(state: &State, request: &Request, from: &str) -> Option<(u16, Value)> {
     match request.route().split('/').collect::<Vec<_>>()[..] {
         ["kuvo", "moves", "places"] => {
-            let said = state.peers.get(from).and_then(|peer| super::moves::answer(&mut peer.state(), request)).map(|(status, mut said)| {
-                super::moves::kept(&mut said);
-                (status, said)
+            let said = state.peers.get(from).and_then(|peer| {
+                let mut owner = peer.state();
+                let (status, mut said) = super::moves::answer(&mut owner, request)?;
+                super::moves::kept(&mut said, owner.move_sessions_kept.as_ref());
+                Some((status, said))
             });
             said.or_else(|| {
                 let mut places = vec![json!({ "key": "key_stand_in", "name": state.name(), "kind": "mac", "ok": true })];

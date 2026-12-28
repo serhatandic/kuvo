@@ -51,16 +51,25 @@ impl StandIn {
         self.state().move_sessions = Some(companions).filter(|companions| !companions.is_null());
     }
 
+    /// What others keep of them while it sleeps, to offer them from (`companions`).
+    pub fn keep_move_sessions(&self, companions: Value) {
+        self.state().move_sessions_kept = Some(companions);
+    }
+
     /// It refuses a move, in these words.
     pub fn refuse_moves(&self, words: &str) {
         self.state().moves_refused = Some(words.to_owned());
     }
 }
 
-/// What a box says from what it keeps of one that sleeps: how many sessions the bot has there, not
-/// which can go.
-pub(super) fn kept(said: &mut Value) {
+/// What a box says from what it keeps of one that sleeps: the bot's sessions as they were when it
+/// last heard of them, or only that it has some.
+pub(super) fn kept(said: &mut Value, sessions: Option<&Value>) {
     for place in said["places"].as_array_mut().into_iter().flatten() {
+        if let Some(sessions) = sessions.filter(|_| place["companions"].is_object()) {
+            place["companions"] = sessions.clone();
+            continue;
+        }
         place.as_object_mut().map(|place| place.remove("companions"));
         if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(STAY_UNLESS, STAY)) {
             place["confirm"]["message"] = json!(message);

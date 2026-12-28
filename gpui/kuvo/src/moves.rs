@@ -174,11 +174,28 @@ impl Choice {
         Self { place, ticks, ..self }
     }
 
-    /// Whether `now`, as its own computer asks it, comes to what was confirmed.
+    /// The same, asked once more as its own computer says it, with a word where the sessions ticked
+    /// aren't those it has. (Settings files it can only name now are new, not changed: their own box
+    /// says so.)
+    fn asked_again(self, place: Place) -> Self {
+        let changed = self.taking().is_some_and(|taking| match (place.companions.as_ref(), self.companions()) {
+            (Some(now), Some(was)) if now.count > 0 => {
+                let only_files = was.settings.is_empty() && !now.settings.is_empty() && (now.count, now.staying_count) == (was.count, was.staying_count);
+                now.revision != taking.sessions && !only_files
+            }
+            _ => true,
+        });
+        let mut asked = self.at(place);
+        asked.ticks.changed = changed;
+        asked
+    }
+
+    /// Whether `now`, as its own computer asks it, comes to what was confirmed. (Ticked sessions are
+    /// the very ones: as many others in their place aren't what was agreed to.)
     fn same_question(&self, now: &Place) -> bool {
         let message = |place: &Place| place.confirm.as_ref().map(|confirm| confirm.message.clone());
         let sessions = match (now.companions.as_ref().filter(|now| now.count > 0), self.companions()) {
-            (Some(now), Some(was)) => !self.ticks.sessions || (now.count, now.staying_count) == (was.count, was.staying_count) && now.settings == was.settings,
+            (Some(now), Some(was)) => !self.ticks.sessions || now.revision == was.revision,
             (Some(_), None) => false,
             (None, _) => self.taking().is_none(),
         };
@@ -679,7 +696,7 @@ impl MovesView {
                 let project = list.project;
                 match list.places.into_iter().find(|place| place.key == choice.place.key) {
                     Some(place) if place.ok && project.is_none() && place.confirm.is_some() && choice.same_question(&place) => view.start(Choice { unasked: false, ..choice.at(place) }, cx),
-                    Some(place) if place.ok && place.confirm.is_some() => view.ask_choice(Choice { project, unasked: false, ..choice.at(place) }, return_to, window, cx),
+                    Some(place) if place.ok && place.confirm.is_some() => view.ask_choice(Choice { project, unasked: false, ..choice.asked_again(place) }, return_to, window, cx),
                     Some(place) => {
                         let why = place.why.clone().unwrap_or_else(|| TOO_OLD.into());
                         view.failed(choice, None, why, None, cx);
