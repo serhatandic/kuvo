@@ -59,10 +59,12 @@ test("a bot's row says why it works by itself, here and on another computer, wit
   /** What Studio's lists send Lab until `done`, once nothing of before is on its way any more. */
   const sends = async done => {
     let was = -1;
+    // (Quiet for longer than Studio gathers a change before it sends it.)
     while (was !== frames.length) { was = frames.length; await delay(1500); }
     frames.length = 0;
     await done();
     was = -1;
+    // (Quiet for longer than Studio gathers a change before it sends it.)
     while (was !== frames.length) { was = frames.length; await delay(1500); }
     return frames.filter(each => each.name === "Studio").map(each => each.bytes);
   };
@@ -78,6 +80,7 @@ test("a bot's row says why it works by itself, here and on another computer, wit
   const asked = await sends(async () => {
     assert.equal((await main("POST", `kuvo/sessions/${CHAT}/send`, { id: "msg_asked", words: "How is it going?" }, app)).status, 200);
     await until(async () => (await both()).every(each => ["working", "thinking"].includes(each?.now?.state)), "It never worked", 30000, 100);
+    // Longer than the two seconds after which a reason would take its message's place.
     await delay(3000);
     assert.deepEqual((await both()).map(each => each.lastReply), [undefined, undefined], "a turn of yours says nothing in its row");
     studio.agents.go("asked");
@@ -93,6 +96,7 @@ test("a bot's row says why it works by itself, here and on another computer, wit
   const plain = await sends(async () => {
     wake("Check the numbers", steps("b"));
     await works();
+    // Through its three steps of 1.4 s each and the two seconds a reason waits: none may show.
     await delay(6000);
     assert.deepEqual((await both()).map(each => each.lastReply), [MESSAGE, MESSAGE], "what you haven't read goes first");
     studio.agents.go("b");
@@ -107,6 +111,7 @@ test("a bot's row says why it works by itself, here and on another computer, wit
     await works();
     await show(why, "It never said why it works");
     const start = frames.length;
+    // Through all three of its steps, 1.4 s each: a line sent for one would be counted.
     await delay(6000);
     assert.equal(frames.length, start, "its steps sent something");
     studio.agents.go("c");
