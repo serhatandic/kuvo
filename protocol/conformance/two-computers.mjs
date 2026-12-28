@@ -235,6 +235,13 @@ try {
           resume();
           for (const packet of held.splice(0)) relay.replay(packet);
         }
+      } else if (call === "box.paired") {
+        let grant;
+        await until(async () => {
+          grant ??= (await ask("GET", "kuvo/phones")).json.phones.find(phone => phone.name === "Kuvo test on A");
+          return grant && (await theirs("GET", "kuvo/phones")).json.phones.some(phone =>
+            phone.key === grant.key && phone.pairing === grant.pairing);
+        }, "The app's pairing never appeared on both computers.", 25000);
       } else if (object === "box") {
         assert.ok(["stop", "start"].includes(method), `A box only stops and starts, not ${call}.`);
         if (method === "stop") { await running[on]?.stop(); running[on] = null; }

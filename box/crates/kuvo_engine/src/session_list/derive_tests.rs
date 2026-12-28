@@ -19,6 +19,15 @@ use crate::{
     AgentSessionSource, AgentWaiting, Engine,
 };
 
+/// Stand has no backing files. Use the ordinary fallback watcher without
+/// registering native roots for every list and every comparison copy. Send
+/// edits directly, before a poll could supply one. The live bot-link test
+/// below still exercises native file delivery.
+fn from_store(engine: Engine) -> LocalSessions {
+    let files = super::WatchHub::new(Duration::ZERO, Duration::from_secs(60), true);
+    LocalSessions::with_watches(engine, files)
+}
+
 /// The coding agents' store, as the list reads it.
 struct Stand {
     headers: Mutex<BTreeMap<String, Arc<Map<String, Value>>>>,
@@ -161,7 +170,7 @@ async fn fresh(engine: &Engine, what: &str, holds: impl Fn(&SessionCatalog) -> b
     copy_folder(&engine.home, copy.path());
     let source = engine.agent_sessions.get().expect("the coding agents' store").clone();
     let engine = Engine::new(copy.path().to_owned(), Default::default()).unwrap().with_agent_sessions(source);
-    let list = LocalSessions::start(engine);
+    let list = from_store(engine);
     said(&until(&list, what, holds).await)
 }
 
@@ -209,9 +218,8 @@ async fn a_row_never_says_a_failed_turn_ended_without_why() {
         stand.write(header("ses_work", "Exports", "/scratch/chat", json!({})));
         stand.run("ses_work", true);
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone());
-        let list = LocalSessions::start(engine);
+        let list = from_store(engine);
         until(&list, "it runs", |list| list.rows().any(|(_, row)| row.flag("running"))).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
         let at = crate::disk::now();
         stand.write(header("ses_work", "Exports", "/scratch/chat", json!({
             "outcome": "failed", "stoppedOn": why, "time": {"created": 1_700_000_000_000u64, "activity": at, "idle": at},
@@ -246,7 +254,7 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap()
         .with_agent_sessions(stand.clone());
-    let list = LocalSessions::start(engine.clone());
+    let list = from_store(engine.clone());
     let first = until(&list, "every conversation", |list| list.rows().count() == 16).await;
     assert_eq!(said(&first), fresh(&engine, "every conversation", |list| list.rows().count() == 16).await);
 
@@ -298,6 +306,7 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
 
     // The project renamed: every row's filing is read again.
     write("box/projects.json", json!({"projects": [{"directory": "/work/app", "name": "The app"}]}));
+    list.refresh();
     let named = |list: &SessionCatalog| list.project_name("/work/app") == Some("The app");
     let renamed = until(&list, "the project's new name", named).await;
     assert_eq!(moved(&later, &renamed), BTreeSet::new());
@@ -321,7 +330,7 @@ async fn a_start_changes_only_the_rows_that_changed_while_it_was_stopped() {
     })));
     stand.write(header("ses_help", "A helper", "/scratch/ran", json!({"parentID": "ses_ran", "model": {"providerID": "auto", "id": "auto"}})));
     stand.write(header("ses_chat", "A chat", "/scratch/chat", json!({})));
-    let start = || LocalSessions::start(Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone()));
+    let start = || from_store(Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone()));
     let list = start();
     let before = until(&list, "every conversation", |list| list.rows().count() == 5).await;
     let model = before.bot_model("ses_bot").cloned();
@@ -337,7 +346,7 @@ async fn a_start_changes_only_the_rows_that_changed_while_it_was_stopped() {
 
     // The bot's conversation switched: whoever follows its model hears of it, though its row says the same.
     let mut heard = list.clone();
-    let _ = tokio::time::timeout(Duration::from_millis(50), heard.changed_beyond_moments()).await;
+    heard.listed.mark_unchanged();
     stand.write(header("ses_bot", "A bot", "/scratch/bot", json!({
         "metadata": {"kuvo": {"bot": "bot_lead"}}, "model": {"providerID": "claude-code", "id": "sonnet"},
     })));
@@ -390,7 +399,7 @@ async fn rows_are_named_and_chats_and_pinned_are_cut_in_the_order_they_show() {
     let stand = Arc::new(Stand::new());
     stand.write(header("ses_app", "In a project", "/work/app", json!({})));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone());
-    let list = LocalSessions::start(engine.clone());
+    let list = from_store(engine.clone());
     let listed = |id: &'static str| move |list: &SessionCatalog| list.row(id).is_some();
 
     // None of either yet: said so, not left out.
@@ -480,7 +489,7 @@ async fn read_only_helpers_name_the_conversation_to_write_to() {
     })));
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap().with_agent_sessions(stand.clone());
-    let list = LocalSessions::start(engine);
+    let list = from_store(engine);
     let first = until(&list, "the helpers", |list| list.rows().count() == 4).await;
     let answer = said(&first);
     assert_eq!(answer["sessions"]["ses_help"]["messages"], json!({
@@ -527,7 +536,7 @@ async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap()
         .with_agent_sessions(stand.clone());
-    let list = LocalSessions::start(engine.clone());
+    let list = from_store(engine.clone());
     let marks = |list: &SessionCatalog, id: &str| {
         let row = list.row(id).unwrap();
         (row.fact("atWork").cloned(), row.flag("running"))
@@ -597,7 +606,7 @@ async fn a_stalled_row_carries_the_stalled_fact_and_clears_it_after() {
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap()
         .with_agent_sessions(stand.clone());
-    let list = LocalSessions::start(engine.clone());
+    let list = from_store(engine.clone());
     until(&list, "the session listed", |list| {
         list.row("ses_stuck").is_some_and(|row| row.fact("atWork") == Some(&json!(true)))
     })
@@ -646,7 +655,7 @@ async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
         "metadata":{"kuvo":{"by":{"bot":"bot_lead"},"startedBy":"ses_lead"}}
     })));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
-    let list = LocalSessions::start(engine);
+    let list = from_store(engine);
     let catalog = until(&list, "the bot and its work", |list| list.row("ses_work").is_some()).await;
     assert_eq!(catalog.row("ses_lead").unwrap().kind(), "bot");
     assert_eq!(said(&catalog)["chats"]["shown"], json!(["ses_work"]));
@@ -664,7 +673,7 @@ async fn a_session_made_for_a_group_chat_is_in_no_list() {
     stand.write(header("ses_own", "Mine", "/work/app", json!({})));
     stand.write(header("ses_made", "Neon", "/work/app", made.clone()));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
-    let list = LocalSessions::start(engine.clone());
+    let list = from_store(engine.clone());
     let catalog = until(&list, "both rows", |list| list.row("ses_own").is_some() && list.row("ses_made").is_some()).await;
     assert_eq!((catalog.row("ses_made").unwrap().flag("groupChat"), catalog.row("ses_own").unwrap().fact("groupChat")), (true, None));
     assert_eq!((&said(&catalog)["chats"]["shown"], &said(&catalog)["chats"]["total"]), (&json!(["ses_own"]), &json!(1)));
@@ -672,8 +681,7 @@ async fn a_session_made_for_a_group_chat_is_in_no_list() {
     for id in ["ses_own", "ses_made"] {
         assert!(engine.outlives_group_chat(id).await.is_ok());
     }
-    // (As the store's own file of it does.)
-    std::fs::write(home.path().join("agents/sessions/changed"), "").unwrap();
+    list.refresh();
     let catalog = until(&list, "it's a chat of its own", |list| list.row("ses_made").is_some_and(|row| !row.flag("groupChat"))).await;
     assert_eq!(said(&catalog)["chats"]["total"], json!(2));
 }

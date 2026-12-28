@@ -289,7 +289,18 @@ for (const reverse of older ? [false, true] : [false]) {
         const was = button(row, "rename").form.revision;
         const renamed = await ask("POST", `kuvo/settings/${section}/${encodeURIComponent(row.id)}/rename`, { was, values: { label: "Work" } }, app);
         assert.equal(renamed.status, 200, renamed.text);
-        row = await offered(ask, id);
+        const read = async () => (await rowsOf(ask, section)).find(row => accountOn(row, id)?.computer === remote.key);
+        // The older requester can acknowledge the write before its copy catches up.
+        // With today's requester, even with an older owner, the very next read must have it.
+        if (older && !reverse) {
+          row = await until(async () => {
+            const current = await read();
+            return current && button(current, "rename")?.form.fields[0].value === "Work" && current;
+          }, "The older requester never saw the new name.", 20000, 200);
+        } else {
+          row = await read();
+        }
+        assert.ok(row);
         assert.equal(button(row, "rename").form.fields[0].value, "Work");
       }
       const left = mini.engine.credentials.filter(c => c.integrationID !== id);

@@ -1414,6 +1414,20 @@ async fn too_much_thats_new_stays_and_nothing_of_it_is_written() {
 /// `out` can be anyone's: it's left out only where a tool's own file in it says what it is.
 #[tokio::test]
 async fn a_builds_name_alone_leaves_nothing_out() {
+    // The Mac checks every other process for open files. Between fork and
+    // exec, another test's child can still hold this test's descriptors.
+    // Make the worktree only inside a process running this one test.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("KUVO_TEST_BUILD_NAMES_ALONE").is_none() {
+        let test = concat!(module_path!(), "::a_builds_name_alone_leaves_nothing_out");
+        let ran = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1])
+            .env("KUVO_TEST_BUILD_NAMES_ALONE", "1")
+            .output().unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&ran.stderr));
+        return;
+    }
     let here = Here::new().await;
     write(&here.project.join(".git/info/exclude"), "out\ndist\nbuild\ncoverage\nPods\n");
     let mine = ["out/drawing.txt", "dist/letter.txt", "build/plan.txt", "coverage/insurance.txt", "target/goals.txt", "Pods/whales.txt"];

@@ -703,17 +703,19 @@ async fn each_run_has_its_own_marketplace_address_and_the_tools_move_to_it() {
     let tool = |port: u16| json!({"marketplace-one": {"type": "remote", "oauth": false, "url": format!("http://127.0.0.1:{port}/marketplace/mcp/one"), "headers": {"Authorization": "Bearer kept"}},
         "marketplace-off": {"disabled": true, "off": "It's off."}});
     kuvo_store::files::write_atomic(&index, &serde_json::to_vec(&tool(port)).unwrap()).unwrap();
-    relay.stop().await;
-    let stranger = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    // Keep the old address occupied throughout. Rebinding it after stop races
+    // every other listener on the machine for the same ephemeral port.
     let again = service.connections.start_relay().await.unwrap();
     let now = service.connections.relay_port().unwrap();
     assert_ne!(now, port);
     assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap(), tool(now));
-    drop(stranger);
+    relay.stop().await;
     again.stop().await;
-    // Also where the old one was free again.
+    // A fresh bind can legitimately get either free number back. The tool
+    // must follow the actual listener, including when its number is reused.
     let last = service.connections.start_relay().await.unwrap();
-    assert_ne!(service.connections.relay_port(), Some(port));
+    let current = service.connections.relay_port().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap(), tool(current));
     last.stop().await;
 }
 
