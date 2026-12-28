@@ -1493,9 +1493,13 @@ impl Resident {
                     if !back && !needs_heard_stamp && !confirms {
                         return None;
                     }
+                    // The new guest may be sending setup mail before it can
+                    // take work. Keep the directory for menus, and wait for
+                    // its own announcement or revision check before using it.
+                    let returning = (back || was_quiet) && before.supports(crate::manage::RENTAL_GUEST_FEATURE);
                     Some(Announcement {
                         heard: Some(now),
-                        confirmed_this_run: confirmed || before.confirmed_this_run,
+                        confirmed_this_run: confirmed || (!returning && before.confirmed_this_run),
                         received_at: if confirmed { Some(now) } else { before.received_at },
                         ..before.clone()
                     })
@@ -2652,6 +2656,27 @@ mod announced_tests {
         let sent = |known: &Announcement| publish::lists_for(known, &lists, &mut Default::default()).asked.is_some();
         assert!(!sent(&before.view.announced[&encode(&[7; 32])]));
         assert!(sent(&resident.view.announced[&encode(&[7; 32])]));
+    }
+
+    #[test]
+    fn a_returning_guest_confirms_its_workers_before_work() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let key = [7; 32];
+        let id = encode(&key);
+        let mail = |value| relay::Event::Mail { from: [8; 16], key, envelope: envelope(value) };
+        resident.receive(mail(json!({"agents":{"at":10,"list":[],
+            "features":[crate::manage::RENTAL_GUEST_FEATURE,"moves","moves.projects"]}})), 10).unwrap();
+        assert!(resident.view.confirmed_announcement(&id).is_some());
+        resident.receive(relay::Event::Unreachable([8; 16]), 11).unwrap();
+        assert!(resident.view.away(&key));
+        // The new process can ask for our directory before it has attached its move worker.
+        resident.receive(mail(json!({"ask":"agents"})), 12).unwrap();
+        assert!(!resident.view.away(&key));
+        assert!(resident.view.advertises(&key, "moves"));
+        assert!(resident.view.confirmed_announcement(&id).is_none());
+        resident.receive(mail(json!({"agentsAt":10})), 13).unwrap();
+        assert_eq!(resident.view.confirmed_announcement(&id).unwrap().received_at, Some(13));
     }
 
     #[test]

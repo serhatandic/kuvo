@@ -1723,7 +1723,6 @@ pub async fn run(
     tools.started();
     stamp("Connecting the routes to the peers");
     kuvo_keeper::note_startup(home, generation, "Connecting the routes to the peers");
-    peers.dispatch_with(dispatcher.clone()).await;
     // What other computers follow of this one's conversations, answered while they keep it.
     let _conversation_follows = peers.relay_handle().and_then(|relay| {
         kuvo_peers::session_follow::serve(
@@ -1753,6 +1752,9 @@ pub async fn run(
         }));
         Some((answering, looking, keys, told))
     });
+    // This releases the first announcement. A peer can send its first project
+    // request as soon as it arrives, so subscribe to those requests first.
+    peers.dispatch_with(dispatcher.clone()).await;
     work_queue.serve_archives(archives.clone(), dispatcher.clone());
     let archive_source = tokio::spawn({
         let peers = peers.clone();
