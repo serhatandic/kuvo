@@ -2111,14 +2111,26 @@ test('shared usage notices keep each choice and the ring pin across an offline e
   await resident.stop();
   const queued = await editUsage(member,'usage-quiet',before.revision,{underTenPercent:'never'});
   assert.equal(queued.status,202,queued.text);
+  assert.equal(queued.json.status,'pending');
   assert.equal((await usageView(member)).fields.underTenPercent,'inKuvo');
+  const receipt = async () => {
+    const reply = await member('GET',usageEdits+'/'+queued.json.operation,undefined,{'x-kuvo-from':'app'});
+    assert.equal(reply.status,200,reply.text);
+    return reply.json.receipt.status;
+  };
   resident = a.start();
   main = a.connect(await resident.ready());
-  for (const call of [main,member]) {
+  for (const [name,call] of [['main',main],['member',member]]) {
     const fields = await until(async()=>{
       const {fields} = await usageView(call);
-      return fields.underTenPercent === 'never' && fields;
-    },'The offline edit did not settle',30000,100);
+      if (fields.underTenPercent !== 'never') return false;
+      if (call === member) {
+        const status = await receipt();
+        if (status === 'pending') return false;
+        assert.equal(status,'committed');
+      }
+      return fields;
+    },async()=>`The offline edit did not settle on ${name} (member receipt: ${await receipt()})`,30000,100);
     assert.deepEqual((await usageView(call,'setupUsageDisplay')).fields,{notifications,totalSpend:{show:true},ringPins:{codex:'fixture-account'}});
     assert.deepEqual(fields,{
       underTenPercent:'never',healthyToClose:'never',closeToRunningOut:'background'});

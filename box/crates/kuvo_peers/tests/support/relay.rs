@@ -192,13 +192,22 @@ impl TestRelay {
     }
 
     pub(crate) async fn mailed(&mut self, field: &str) -> serde_json::Value {
+        self.mailed_to(field, PEER_ADDRESS, PEER_KEY).await
+    }
+
+    pub(crate) async fn mailed_to(
+        &mut self,
+        field: &str,
+        address: Address,
+        key: [u8; 32],
+    ) -> serde_json::Value {
         loop {
             let sent = self.said().await;
-            if sent.get(1..17) != Some(PEER_ADDRESS.as_slice()) {
+            if sent.get(1..17) != Some(address.as_slice()) {
                 continue;
             }
             if let Some((Kind::Mail, _, bytes)) = frames::read_frame(&sent[17..]) {
-                let mail = Envelope::open(bytes, &PEER_KEY, &public(RUST_KEY)).unwrap();
+                let mail = Envelope::open(bytes, &key, &public(RUST_KEY)).unwrap();
                 if let Some(value) = mail.0.get(field) {
                     return value.clone();
                 }
