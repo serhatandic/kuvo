@@ -663,11 +663,18 @@ pub fn read(home: &Home, profile: &Path) -> io::Result<Value> {
     }
     let blocked = (home.root() != profile.join(".kuvo-code")).then_some(BLOCKED);
     let run = home.run();
+    // The updater saves its result before clearing progress. Read in the opposite
+    // order so a check finishing during this request can't make an old result final.
+    let progress = crate::updater::progress(home);
+    let legacy = progress.is_none() && legacy_updating(home);
     let version = version(home)?;
-    let state = status(home);
     let engine = files::text_of(&run.join("engine.json"))
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|entry| entry["version"].as_str().map(str::to_owned));
+    let state = status(home);
+    let updating = progress.as_deref().or_else(|| {
+        legacy.then(|| state.get("running").and_then(Value::as_str).unwrap_or("checking"))
+    });
     let mut last = state.get("last").cloned().unwrap_or(Value::Null);
     // (A recorded rollback of that same release says more: where it went back to.)
     let went_back = |failed: &Failed| {
@@ -692,7 +699,7 @@ pub fn read(home: &Home, profile: &Path) -> io::Result<Value> {
         "engine":engine,
         "latest":state.get("latest"),
         "last":last,
-        "updating":legacy_updating(home).then(|| state.get("running").and_then(Value::as_str).unwrap_or("checking")),
+        "updating":updating,
         "blocked":blocked,
     });
     if let Some(engine) = state.get("engine") {

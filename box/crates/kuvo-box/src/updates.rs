@@ -359,9 +359,6 @@ struct Status {
 impl Status {
     async fn read(&self) -> io::Result<Value> {
         let mut body = update_status::read(&self.home, &self.profile)?;
-        if let Some(step) = updater::progress(&self.home) {
-            body["updating"] = step.into();
-        }
         let keys = fleet::trusted_keys(&self.home);
         let pending_ready = updater::feed_candidate(&self.home, &keys)
             .filter(|candidate| {
@@ -971,6 +968,59 @@ impl StatusPublisher {
 #[cfg(test)]
 mod feed_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_finishing_during_a_status_read_never_reports_the_previous_failure_as_final() {
+        finish_during_read(false).await;
+        finish_during_read(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn finish_during_read(legacy: bool) {
+        use kuvo_os::process::ProcessIdentity;
+        use std::{fs, process};
+
+        let profile = tempfile::tempdir().unwrap();
+        let home = Home::new(profile.path().join(".kuvo-code")).unwrap();
+        let run = home.run();
+        fs::create_dir_all(&run).unwrap();
+        let status = Status { home: home.clone(), profile: profile.path().to_owned(), reader: None };
+        let failure = |message: &str| update_status::Outcome::Failed { version: None, message: message.into() };
+        update_status::note_last(&home, 100, failure("Missing list")).unwrap();
+        if legacy {
+            fs::create_dir(run.join(".updating")).unwrap();
+        } else {
+            let owner = ProcessIdentity::read(process::id()).unwrap().unwrap();
+            fs::write(run.join("keeper-updater-owner"), serde_json::to_vec(&owner).unwrap()).unwrap();
+            fs::write(run.join("keeper-checking"), b"").unwrap();
+        }
+        assert_eq!(status.read().await.unwrap()["updating"], "checking");
+
+        // Opening the engine record meets the reader inside its request. Hold EOF until
+        // the keeper has saved the new result and retired the check marker.
+        let pipe = run.join("engine.json");
+        assert!(process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let writer = pipe.clone();
+        let finish = std::thread::spawn(move || {
+            let _writer = fs::OpenOptions::new().write(true).open(&writer).unwrap();
+            update_status::note_last(&home, 200, failure("Untrusted list")).unwrap();
+            if legacy {
+                fs::remove_dir(run.join(".updating")).unwrap();
+            } else {
+                fs::remove_file(run.join("keeper-checking")).unwrap();
+            }
+            fs::remove_file(writer).unwrap();
+        });
+        let during = status.read().await.unwrap();
+        // Joining would block if the reader skipped the pipe.
+        assert!(!pipe.exists(), "the status read skipped the engine record");
+        finish.join().unwrap();
+        assert!(during["updating"] == "checking" || during["last"]["at"] == 200, "{during}");
+        let after = status.read().await.unwrap();
+        assert!(after["updating"].is_null());
+        assert_eq!(after["last"]["message"], "Untrusted list");
+    }
 
     #[test]
     fn a_release_it_only_knows_of_is_not_one_its_getting_ready() {

@@ -91,8 +91,9 @@ impl App {
                 said: view.said,
                 held: view.held,
                 back: view.back.map(|back| Back { words: back.words(), version: back.from }),
-                checked: update_status::checked(&self.home).map(Into::into),
+                // The keeper records the check before it clears its busy marker.
                 busy: view.preparing || updater::busy(&self.home),
+                checked: update_status::checked(&self.home).map(Into::into),
             })
         });
         status
