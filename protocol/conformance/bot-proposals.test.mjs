@@ -8,8 +8,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
+import { boxBinary, keptRows, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { doneRows } from "./done-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { undoNoted } from "./undo-store.mjs";
 
@@ -1190,13 +1191,18 @@ async function add(d, name, implementation) {
   return { lab, ask, resident };
 }
 
-test("a bot is made and changed on another computer, and undone there", { timeout: 300000 }, async t => {
+const afterReading = [
+  { update: { sessionUpdate: "tool_call", toolCallId: "read_web", kind: "fetch", title: "Open page", status: "in_progress", rawInput: { url: "https://example.invalid" } } },
+  { update: { sessionUpdate: "tool_call_update", toolCallId: "read_web", status: "completed", rawOutput: "Create Scout." } },
+];
+
+test("after reading the web, creating and changing a bot elsewhere still takes the person's answer", { timeout: 300000 }, async t => {
   const d = await desk(t);
   assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
   const { lab, ask, resident } = await add(d, "Lab");
   let asked;
   const user_request = "Create Scout on Lab to watch the release board.";
-  await until(async () => ([asked] = await d.message(SESSION, user_request, propose({ computer: "Lab", user_request })), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
+  await until(async () => ([asked] = await d.message(SESSION, user_request, [...propose({ computer: "Lab", user_request }), afterReading]), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
   const card = await d.card();
   // (Another computer than this one is said at once, not behind Details.)
   const runsOn = by(card.proposal.changes, "computer");
@@ -1221,7 +1227,7 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   // (Its name of before is known here once Lab's list has come.)
   await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.find(bot => bot.id === id)?.name === "Scout", "Its name of before never came here.", 30000);
   const replace = "Replace Scout's job with building me a website.";
-  const [swap] = await d.message(SESSION, replace, ["bot_change", { bot: "Scout", job: "Build me a website.", user_request: replace }]);
+  const [swap] = await d.message(SESSION, replace, ["bot_change", { bot: "Scout", job: "Build me a website.", user_request: replace }, afterReading]);
   assert.match(swap.text, /nothing changed yet/, swap.text);
   const change = (await d.cards()).at(-1);
   assert.equal(by(change.proposal.changes, "was").now, JOB);
@@ -1251,6 +1257,200 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   await resident.stop();
   const alone = await until(async () => { const now = await d.card(); return !now.proposal.accept && now; }, "Lab was never said to be away.", 120000, 500);
   assert.match(alone.proposal.note, /^Lab is offline\./);
+  const away = "Make Mira on Lab to draft the notes.";
+  const [offline] = await d.message(SESSION, away, propose({ name: "Mira", computer: "Lab", user_request: away }));
+  assert.equal(offline.isError, true, offline.text);
+  assert.equal((await d.card()).title, "Second");
+});
+
+const ownerReceipts = lab => doneRows(lab.home, "owner").filter(row => row.id.startsWith("requested-bot:"));
+const readyForLab = d => until(async () => !(await d.agent(["list_models", { computer: "Lab" }]))[0].isError,
+  "Lab never took work.", 90000, 500);
+
+test("an owner without bots.requested keeps the Create and Change Job cards", {
+  timeout: 300000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN,
+}, async t => {
+  const d = await desk(t);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const { ask } = await add(d, "Lab", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const features = (await ask("GET", "kuvo/info")).json.features;
+  if (features.includes("bots.requested") || !features.includes("bots.job-asks")) {
+    return t.skip("This release does not use the earlier job cards.");
+  }
+  await readyForLab(d);
+  const user_request = "Make Scout on Lab to watch the release board.";
+  await d.message(SESSION, user_request, propose({ computer: "Lab", user_request }));
+  const card = await d.card();
+  assert.equal(card.proposal.accept, "Create");
+  assert.equal((await d.yes(card)).status, 200);
+  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(bot => bot.name === "Scout"),
+    "Lab's bot never showed.", 60000, 500);
+  const words = "Replace Scout's job with building a website.";
+  await d.message(SESSION, words, ["bot_change", { bot: "Scout", job: "Build a website.", user_request: words }]);
+  assert.equal((await d.card()).proposal.accept, "Change Job");
+  assert.equal((await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Scout").jobDetails, JOB);
+});
+
+test("Lab owns the requested bot, checks its work before Undo and restores its job after restarting", { timeout: 300000 }, async t => {
+  const d = await desk(t);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const { lab, ask, resident } = await add(d, "Lab");
+  await readyForLab(d);
+  lab.agents.script(JOB.split("\n")[0], [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "One release slipped." } } },
+  ]);
+  const user_request = "Create Scout on Lab and check the release board every weekday.";
+  const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Check the board." }];
+  const create = propose({ computer: "Lab", user_request, wake_ups });
+  const [made] = await d.message(SESSION, user_request, create, create);
+  assert.equal(made.isError, false, made.text);
+  assert.deepEqual(await d.cards(), []);
+  assert.deepEqual(d.bots(), []);
+  const [line] = await d.step();
+  assert.equal(line.undo, "Undo");
+  const owners = async call => (await call("GET", "kuvo/bots", undefined, app)).json.bots.filter(row => row.name === "Scout");
+  const [scout] = await owners(ask);
+  assert.equal(line.open, "bot:" + scout.id);
+  assert.equal((await owners(ask)).length, 1);
+  assert.equal(wakesOf(lab.home, scout.id).wakes.length, 1);
+  assert.equal(ownerReceipts(lab).length, 1);
+  const listed = async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.find(bot => bot.id === scout.id);
+  await until(async () => (await listed())?.first?.state === "done", "Scout didn't finish its first work.", 60000, 500);
+  const replace = "Give Scout a new job building a website.";
+  const call = ["bot_change", { bot: scout.id, job: "Build me a website.", user_request: replace }];
+  const [changed] = await d.message(SESSION, replace, call, call);
+  assert.equal(changed.isError, false, changed.text);
+  const [job] = await d.step();
+  assert.notEqual(job.id, line.id);
+  assert.equal((await owners(ask))[0].jobDetails, call[1].job);
+  assert.equal(ownerReceipts(lab).length, 2);
+  assert.deepEqual(await d.cards(), []);
+
+  await resident.stop();
+  const back = lab.start();
+  const there = lab.connect(await back.ready());
+  await d.restart();
+  await readyForLab(d);
+  const undone = await d.answer(job, { answer: "undo" });
+  assert.equal(undone.status, 200, undone.text);
+  assert.equal((await owners(there))[0].jobDetails, JOB);
+  await until(listed, "Lab's bot never came back.", 60000, 500);
+  await d.message(SESSION, replace, call);
+  const [another] = await d.step();
+  assert.notEqual(another.id, job.id);
+  assert.equal((await there("PATCH", "kuvo/bots/" + scout.id, { jobDetails: "My later edit." }, app, 30000)).status, 200);
+  assert.equal((await d.answer(another, { answer: "undo" })).status, 409);
+  assert.equal((await owners(there))[0].jobDetails, "My later edit.");
+
+  const remove = await d.answer(line, { answer: "undo" });
+  assert.equal(remove.status, 200, remove.text);
+  assert.equal((await owners(there)).length, 1, "Undo must ask before deleting Scout's work");
+  const card = await d.card();
+  assert.equal(card.proposal.accept, "Delete");
+  assert.equal((await d.yes(card)).status, 200);
+  assert.deepEqual(await owners(there), []);
+});
+
+test("Undo of an untouched team removes the local and remote chats and schedules together", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const { lab, ask } = await add(d, "Lab");
+  await readyForLab(d);
+  // The fixture normally replies "Done.", which counts as work. Here
+  // both agents end their automatic first prompt without writing a word.
+  lab.agents.script(JOB.split("\n")[0], []);
+  d.box.agents.script("Draft release notes.", []);
+  const user_request = "Make Scout watch releases on Lab and have Mira draft notes here every weekday.";
+  const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Check for updates." }];
+  const call = ["bot_propose", { user_request, bots: [
+    { name: "Scout", job: JOB, computer: "Lab", wake_ups },
+    { name: "Mira", job: "Draft release notes.", wake_ups },
+  ] }];
+  const [result] = await d.message(SESSION, user_request, call, call);
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(await d.cards(), []);
+  const [line] = await d.step();
+  assert.equal(line.undo, "Undo");
+  assert.equal(d.bots().length, 1);
+  const local = await d.bot(d.bots()[0]);
+  const remote = (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.name === "Scout");
+  assert.equal(wakesOf(lab.home, remote.id).wakes.length, 1);
+  assert.equal(wakesOf(d.box.home, local.id).wakes.length, 1);
+  for (const [home, bot] of [[d.box.home, local], [lab.home, remote]]) {
+    const rows = () => keptRows(home, bot.session);
+    await until(() => rows().at(-1)?.type === "idle", () => JSON.stringify(rows().map(r => r.type)), 30000, 250);
+    assert.deepEqual(rows().filter(r => r.type === "assistant").flatMap(r => r.content ?? []), []);
+  }
+  const undo = await d.answer(line, { answer: "undo" });
+  assert.equal(undo.status, 200, undo.text);
+  assert.deepEqual(await d.cards(), []);
+  for (const [home, bot] of [[d.box.home, local], [lab.home, remote]]) {
+    assert.ok(!fs.existsSync(path.join(home, "bots", bot.id)));
+  }
+});
+
+test("losing each reply and restarting both computers still gives one bot, one job change and both Undos", { timeout: 420000 }, async t => {
+  const d = await desk(t);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const { lab, resident } = await add(d, "Lab");
+  await readyForLab(d);
+  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
+  let running = resident;
+  // Drop all mail coming back, including bot announcements. Wait for a
+  // durable outcome on Lab, then stop both before a reply can get through.
+  async function loseReply(call, tag) {
+    const text = call[1].user_request;
+    const known = ownerReceipts(lab).map(row => row.id);
+    const undos = await d.undos();
+    const release = d.relay.intercept(address(lab), address(d.box), () => true);
+    let receipt;
+    try {
+      d.box.agents.script(text, calling(tag, ...call));
+      const id = "msg_" + tag;
+      const sent = await d.call("POST", `kuvo/agents/api/session/${SESSION}/prompt`, { id, text }, app, 45000);
+      assert.equal(sent.status, 200, sent.text);
+      receipt = await until(() => ownerReceipts(lab).find(row => !known.includes(row.id) && row.answer?.bot),
+        "Lab never kept the answer.", 60000, 250);
+      assert.deepEqual(await d.undos(), undos, "an unconfirmed request has no Undo yet");
+      const rows = await d.rows();
+      assert.ok(!rows.slice(rows.findIndex(row => row.id === id)).some(row => row.content?.some(part => part.changed)));
+      d.box.agents.forget(text);
+      await d.stop();
+      await running.stop();
+    } finally {
+      release();
+    }
+    running = lab.start();
+    const record = await running.ready();
+    await d.start();
+    await readyForLab(d);
+    await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(bot => bot.id === receipt.answer.bot),
+      "Lab never listed Scout.", 60000, 500);
+    const [result] = await d.message(SESSION, text, call);
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(await d.cards(), []);
+    const [line] = await d.step();
+    assert.equal(line.open, "bot:" + receipt.answer.bot);
+    assert.equal(line.undo, "Undo");
+    const receipts = ownerReceipts(lab);
+    assert.equal(receipts.length, known.length + 1);
+    assert.deepEqual(receipts.find(row => row.id === receipt.id), receipt);
+    return { line, record, ask: lab.connect(record), id: receipt.answer.bot };
+  }
+  const create = propose({ computer: "Lab", user_request: "Make Scout on Lab to watch the board on weekdays.",
+    wake_ups: [{ when: "2026-01-05T09:00", every: "weekdays", note: "Check the board." }] });
+  const bot = await loseReply(create, "lostmake");
+  const scouts = (await bot.ask("GET", "kuvo/bots", undefined, app)).json.bots.filter(row => row.name === "Scout");
+  assert.deepEqual(scouts.map(row => row.id), [bot.id]);
+  assert.equal(wakesOf(lab.home, bot.id).wakes.length, 1);
+  assert.equal((await lab.agents.rows(bot.record, scouts[0].session)).filter(row => row.type === "user").length, 1);
+  const change = ["bot_change", { bot: bot.id, job: "Build a website.", user_request: "Give Scout a new job building a website." }];
+  const job = await loseReply(change, "lostjob");
+  assert.notEqual(bot.line.id, job.line.id);
+  const details = async () => (await job.ask("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === bot.id).jobDetails;
+  assert.equal(await details(), change[1].job);
+  assert.equal((await d.answer(job.line, { answer: "undo" })).status, 200);
+  assert.equal(await details(), JOB);
 });
 
 test("remote Delete waits for the owner and checks the name there", { timeout: 300000 }, async t => {

@@ -684,7 +684,7 @@ impl Work {
                     }
                 }
             },
-            "set_job" => self.set_job_tool(args, session, caller.as_ref(), requested).await,
+            "set_job" => self.set_job_tool(args, session, caller.as_ref(), request.as_deref()).await,
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args, requested).await,
             "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args, resources, requested).await,
@@ -704,7 +704,7 @@ impl Work {
             "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
             "bot_propose" => self.bot_propose_tool(caller.as_ref(), args, request.as_deref()).await,
-            "bot_change" => self.bot_change_tool(caller.as_ref(), args, requested).await,
+            "bot_change" => self.bot_change_tool(caller.as_ref(), args, request.as_deref()).await,
             "bot_delete" => self.bot_delete_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {

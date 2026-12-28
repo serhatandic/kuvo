@@ -1,13 +1,14 @@
 //! The person's bots, for any agent (the family of `skill_read` and `skill_propose`): read them
 //! (`bot_read`), propose a new one (`bot_propose`) or a deletion (`bot_delete`), and change or pause
-//! one (`bot_change`). Requested local creations and job replacements can use the
+//! one (`bot_change`). Requested creations and job replacements can use the
 //! same Undo as edits. Deletion still takes the person's answer on a card.
 
 mod created;
+mod remote;
 
 use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
-use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED, JOB_ASKS}, directory::Member, reach::Standing};
+use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED, JOB_ASKS, REQUESTED_BOTS}, directory::Member, reach::Standing};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, Then, View, refused_text};
 use kuvo_setup::bot_suggestions::{self, Suggestions};
@@ -469,8 +470,22 @@ impl Work {
         }
         // (One of a team, proposed again alone: the others stay as they are.)
         let others = (args.get("bots").is_none_or(Value::is_null) && kept.len() > 1).then(|| kept.clone());
+        // One plan for the whole team. If any owner needs cards, let
+        // every owner plan it for the same card, as on older computers.
+        let directly = request.is_some() && before.is_none() && suggest.is_none() && renamed.is_empty()
+            && given.iter().all(|one| self.computer_of(one.get("computer")).is_ok_and(|peer| {
+                peer.is_none_or(|peer| self.takes_requests(&peer))
+            }));
         let mut made = Vec::new();
         for one in &given {
+            if directly && let Ok(Some(peer)) = self.computer_of(one.get("computer")) {
+                let name = crate::bots::here::plain_name_of(one.get("name"));
+                if name.is_empty() || text(one, "job").is_none() {
+                    return refused("Give the bot a name and a job.");
+                }
+                made.push((None, remote::member(&peer, &name, one)));
+                continue;
+            }
             let was = kept.iter().find(|member| previous(one) == Some(name_in(member)));
             let mut now = match self.planned(caller, one, was).await {
                 Ok(now) => now,
@@ -523,11 +538,14 @@ impl Work {
         };
         if let Some(why) = suggest { return self.suggest(caller, proposals, why, draft).await; }
         if let Some(request) = request
-            && before.is_none() && renamed.is_empty()
-            && members(&draft.payload).iter().all(|one| one["computer"].is_null())
-            && serde_json::to_vec_pretty(&draft.payload).is_ok_and(|bytes| bytes.len() <= 768 * 1024)
+            && directly
         {
-            return self.create_requested(caller, proposals, request, draft).await;
+            if serde_json::to_vec_pretty(&draft.payload).is_ok_and(|bytes| bytes.len() <= 768 * 1024) {
+                return self.create_requested(caller, proposals, request, draft).await;
+            }
+            if members(&draft.payload).iter().any(|one| one["request"].is_string()) {
+                return refused("That team is too large. Ask for fewer bots together.");
+            }
         }
         // (Making the plan took a while: the person may have answered the one before meanwhile.)
         let made = match &before {
@@ -674,7 +692,8 @@ impl Work {
         }
     }
 
-    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, requested: bool) -> Said {
+    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>) -> Said {
+        let requested = request.is_some();
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can change a bot here.") };
         let may_change = self.list.engine().can_change_job(&caller.session).await;
@@ -682,6 +701,13 @@ impl Work {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
+        if let (Some(peer), Some(message), Some(job)) = (&found.there, request, args.get("job"))
+            && may_change && self.takes_requests(peer)
+            && !["passage", "add", "name", "personality", "model", "effort", "paused"].iter().any(|field| args.contains_key(*field))
+            && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id))
+        {
+            return self.request_job(caller, &found, peer, message, job).await;
+        }
         // (An older one puts any job in place without asking.)
         if let Some(peer) = &found.there
             && ["job", "passage", "add"].iter().any(|field| args.contains_key(*field))
@@ -1466,6 +1492,7 @@ impl ProposalKind for BotProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         if payload["do"] == "created" { return Box::pin(self.0.undo_created(payload)); }
+        if payload["do"] == "owner-job" { return Box::pin(self.0.undo_owner_job(payload)); }
         Box::pin(self.0.undo_change(payload))
     }
 
@@ -1473,6 +1500,10 @@ impl ProposalKind for BotProposals {
         Box::pin(async move {
             if payload["do"] == "created" {
                 return Err(Refusal::new(StatusCode::CONFLICT, "Use Undo on the creation line to remove a bot and its chat."));
+            }
+            if payload["do"] == "owner-job" {
+                let done = self.0.owner_back(payload, back).await?;
+                return Ok((done["already"] != true).then_some(Value::Null));
             }
             let mut wanted = payload.clone();
             if !back {
@@ -1489,6 +1520,7 @@ impl ProposalKind for BotProposals {
 
     fn thing(&self, payload: &Value) -> Option<String> {
         let name = payload["name"].as_str()?;
+        if payload["do"] == "owner-job" { return Some(format!("{name}’s job")); }
         let (field, _) = payload["was"].as_object()?.iter().next()?;
         Some(match field.as_str() {
             "paused" => format!("whether {name} is paused"),
@@ -1505,10 +1537,12 @@ impl ProposalKind for BotProposals {
     }
 
     fn past(&self, payload: &Value) -> Option<String> {
+        // A remote bot's announcement can be late or absent.
+        if payload["do"] == "owner-job" { return None; }
         if payload["do"] == "created" {
             let all = self.0.all_bots();
             return payload["members"].as_array().filter(|members| members.iter().all(|one|
-                !all.iter().any(|row| row["id"] == one["plan"]["id"])
+                one["computer"].is_null() && !all.iter().any(|row| row["id"] == one["plan"]["id"])
                 && one["plan"]["id"].as_str().is_some_and(|id| matches!(self.0.bots.join(id).try_exists(), Ok(false)))
             )).map(|_| GONE.to_owned());
         }

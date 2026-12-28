@@ -469,3 +469,29 @@ fn a_plan_survives_a_stop_before_the_answer_and_stays_in_its_conversation() {
     assert_ne!(separate.0["id"], first.0["id"]);
     assert_eq!(separate.1, json!({"ids":["e","f"]}));
 }
+
+#[test]
+fn the_owner_must_answer_before_a_plan_has_undo_or_counts_for_rewind() {
+    let desk = Desk::new();
+    let plan = |request: &str| AtOnce {
+        kind: "note", title: "Scout".into(), words: "Created".into(), line: None, look: None,
+        undo: "Undo", show: None, changes: vec![], open: None,
+        payload: json!({"request":request,"retry":"same change"}),
+    };
+    let first = desk.proposals.plan_with_owner(Desk::asker(), plan("first"), "turn one").unwrap();
+    let again = Proposals::new(desk._home.path());
+    assert!(again.takes_back("ses_a").is_empty());
+    assert!(again.done_in("ses_a").is_empty());
+    let recovered = again.plan_with_owner(Desk::asker(), plan("second"), "turn two").unwrap();
+    assert_eq!(first, recovered);
+    let other = Asker { session: "ses_b".into(), ..Asker::default() };
+    let separate = again.plan_with_owner(other, plan("other"), "turn one").unwrap();
+    assert_ne!(separate.0["id"], first.0["id"]);
+    again.owner_confirmed(&first.0["id"]).unwrap();
+    again.owner_confirmed(&first.0["id"]).unwrap();
+    assert_eq!(again.takes_back("ses_a")[0]["id"], first.0["id"]);
+    assert_eq!(again.done_in("ses_a").len(), 1);
+    assert_eq!(again.plan_with_owner(Desk::asker(), plan("same"), "turn one").unwrap(), first);
+    let next = again.plan_with_owner(Desk::asker(), plan("third"), "turn three").unwrap();
+    assert_ne!(first.0["id"], next.0["id"]);
+}

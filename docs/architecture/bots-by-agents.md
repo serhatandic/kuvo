@@ -4,11 +4,11 @@ Any agent can read the person's bots (`bot_read`), propose a new one (`bot_propo
 one (`bot_change`) and ask to delete one (`bot_delete`). The tools are in
 `kuvo_work::work::agent_tools::bots`, what they do to a bot in `kuvo_work::bots::by_agents`.
 
-**Making a bot or team.** A clear request for a new bot and its job can start it here with
+**Making a bot or team.** A clear request for a new bot and its job can start it with
 Undo. The conversation checks who started the turn, the person's words, permissions and whether
 an earlier step brought in outside words (`kuvo_services::direct`,
 [how Kuvo works](how-kuvo-works.md)). A suggestion stays an offer. Without that check, when
-revising an open proposal or when a member runs elsewhere, the person still decides on a card.
+revising an open proposal or when an owner lacks `bots.requested`, the person still decides on a card.
 Deleting a bot with `bot_delete` always asks. Only the person's answer can apply a card.
 
 **Undo on the creation line.** `Proposals::plan_once` keeps the local plans before making anything,
@@ -19,10 +19,22 @@ to or edited, or its state is uncertain, Undo brings up the usual Delete cards f
 anything goes. The check runs again under the bot's edit lock. Rewinding a conversation leaves
 these bots in place. The person can remove them explicitly.
 
-The asking computer can vouch for the request. Only the owner can check a bot's work and
-edits under its lock before Undo removes it. Remote `delete` takes an approved name and
-doesn't perform that check. The remote operations also don't give the asker a receipt to
-recover the creation or job change and its Undo if the owner's reply is lost.
+**When the bot runs elsewhere.** The conversation's computer vouches for the request,
+including the check for outside words. It saves the request id for each remote owner before
+sending anything (`Proposals::plan_with_owner`). Only live owners advertising `bots.requested`
+get these calls. An older owner gets the existing proposal flow for the whole team. There
+is no queue to start work when an absent computer wakes up.
+
+The owner takes an authenticated `Tool::Bots` call from the same setup, subject to its usual
+permission to take work. It records the claim under the sender, conversation and request id
+in `done` (kind `owner`, one month). The digest binds the action and its input. It keeps the bot
+id or both job versions before the write and the outcome before replying. On a retry, a new
+transport call asks by request id. An interrupted write is checked against the owner's current
+state. Only an owner that reports no previous claim needs the input again. A repeated request
+with the same arguments can recover an unanswered call even after both computers restart.
+Only confirmed changes get a line and Undo. The owner checks activity for Undo and rechecks
+under its edit lock before removing a bot. If the person needs to decide, the usual named
+Delete cards apply. Undo of a replacement checks the current job on the owner too.
 
 `POST kuvo/bots` and
 `DELETE kuvo/bots/:id` take only the person's app and paired devices, so a command an agent runs
@@ -95,7 +107,7 @@ any of them, run `scripts/measure-bot-jobs.mjs` on a few models and compare it w
 than half of the old job's words still stand in the new one beside a word they stood beside, or when it's cleared.
 The computer the bot is on decides, however the change was given (whole, a passage, a line), and holds
 it against the job the person last had a say in too (`jobAgreed`), so a job can't be swapped in small
-steps. For a verified request here the conversation keeps Undo before the write. The owner
+steps. For a verified request the owner keeps both jobs before the write. The owner
 rechecks the old job under the edit lock, just as it does for an accepted card. Otherwise the answer carries
 `asks`, the asker's computer puts up a card, and the yes is `replace` for the job the card showed. A bot without a job takes its first at once.
 An owner without `bots.job-asks` puts any job in place, so its bots' jobs aren't changed from another computer.

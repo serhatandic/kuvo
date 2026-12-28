@@ -229,7 +229,7 @@ impl Work {
         args: &Map<String, Value>,
         session: Option<&str>,
         caller: Option<&Caller>,
-        requested: bool,
+        requested: Option<&str>,
     ) -> Said {
         let Some(session) = session else {
             return refused("This needs a conversation of its own.");

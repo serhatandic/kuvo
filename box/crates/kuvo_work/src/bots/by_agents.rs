@@ -82,6 +82,20 @@ impl Bots {
         self.state_of(id).ok()?.fields.remove(field)
     }
 
+    /// The owner keeps both jobs before the write. The other computer
+    /// needs only this bot's identity and the receipt for Undo.
+    pub(crate) fn requested_job(&self, id: &str, job: &Value) -> Told {
+        let state = self.state_of(id)?;
+        let job = if job.is_object() {
+            given_job(job).map_err(|why| (400, why.to_owned()))?
+        } else {
+            job_from(job.as_str().unwrap_or_default())?
+        };
+        let now = job_value(id, &whole(id, job));
+        if state.fields["job"] == now { return no(409, "That job is already in place."); }
+        Ok(json!({ "bot": id, "name": state.here.listed_name(), "was": state.fields["job"], "now": now }))
+    }
+
     /// The personalities by id and name.
     fn personality_names(&self) -> Vec<(String, String)> {
         let library = self.inner.setup.personalities().unwrap_or_default();
