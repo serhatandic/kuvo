@@ -73,7 +73,7 @@ pub(crate) fn folder(home: &Path, id: &str) -> PathBuf {
     home.join("box/put-away").join(id)
 }
 
-/// Keeps all of the worktree of `project` at `root`: its commit is on the disk as `reference`, and
+/// Keeps all of the worktree of `project` at `root`: its commit is in Kuvo's private store, and
 /// the rest is in [`folder`]. Nothing of it stays behind
 /// where it can't be kept.
 #[allow(clippy::too_many_arguments)]
@@ -85,15 +85,17 @@ pub(crate) async fn keep(
     id: &str,
     state: &State,
     survey: &Survey,
-    reference: &str,
 ) -> Result<Kept, Stays> {
     let to = folder(home, id);
     let kept = async {
         kuvo_store::files::create_private_dirs(&to).map_err(|error| Stays::failed(&to, &error))?;
         fits(git, root, &to, survey).await?;
-        let kept = commit(git, root, &to, state).await?;
-        rest(git, project, root, &to, state, survey).await?;
-        git.write(root, &["update-ref", reference, &kept.commit], &[]).await.map_err(|error| not_kept(&error))?;
+        let store = super::Store::new(home, project);
+        let (objects, project_objects) = store.begin(git, project).await.map_err(|error| not_kept(&error))?;
+        let env = [("GIT_OBJECT_DIRECTORY", objects.as_str()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", project_objects.as_str())];
+        let kept = commit(git, root, &to, state, &env).await?;
+        rest(git, project, root, &to, state, survey, &env).await?;
+        store.pin(git, project, id, &kept.commit).await.map_err(|error| not_kept(&error))?;
         Ok(kept)
     }
     .await;
@@ -167,17 +169,17 @@ fn not_kept(error: &str) -> Stays {
 /// Everything Git holds of it as one commit: its tree is what's in the folder, its first parent
 /// the commit the worktree is on, its second what was staged. Then come the commits only the
 /// worktree's own history still names (made on no branch, or undone).
-async fn commit(git: Git, root: &Path, to: &Path, state: &State) -> Result<Kept, Stays> {
+async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&str, &str)]) -> Result<Kept, Stays> {
     let failed = |error: String| not_kept(&error);
     // (An index of its own, begun as the worktree's: what didn't change isn't read again.)
     let index = to.join("index");
     fs::copy(state.gitdir.join("index"), &index).map_err(|error| Stays::failed(Path::new("index"), &error))?;
     let index = index.to_str().ok_or_else(|| Stays::until_changed("Kuvo’s folder has a name Git can’t use."))?;
-    let env = [("GIT_INDEX_FILE", index)];
+    let env = [objects, &[("GIT_INDEX_FILE", index)]].concat();
     let staged = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
     git.files(root, &["add", "--all"], &env).await.map_err(failed)?;
     let all = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
-    let env = &BY_KUVO;
+    let env = &[objects, &BY_KUVO].concat();
     let staged = git
         .write(root, &["commit-tree", &staged, "-p", &state.head, "-m", "What was staged in a worktree Kuvo put away"], env)
         .await
@@ -221,11 +223,11 @@ pub(crate) async fn unnamed(git: Git, root: &Path, state: &State) -> Result<Vec<
 
 /// Checks out what was committed and compares it with the worktree: whatever isn't there, or isn't
 /// the same, is copied as it is.
-async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, survey: &Survey) -> Result<(), Stays> {
+async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, survey: &Survey, objects: &[(&str, &str)]) -> Result<(), Stays> {
     let check = to.join(REHEARSAL);
     fs::create_dir(&check).map_err(|error| Stays::failed(&check, &error))?;
     let (index, prefix) = (to.join("index"), format!("{}/", check.display()));
-    let env = [("GIT_INDEX_FILE", index.to_str().unwrap_or_default())];
+    let env = [objects, &[("GIT_INDEX_FILE", index.to_str().unwrap_or_default())]].concat();
     git.files(root, &["checkout-index", "--all", &format!("--prefix={prefix}")], &env)
         .await
         .map_err(|error| not_kept(&error))?;

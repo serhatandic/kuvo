@@ -151,6 +151,8 @@ struct Saved {
     head: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<String>,
+    #[serde(default, rename = "privateObjects", skip_serializing_if = "std::ops::Not::not")]
+    private: bool,
     /// What Git doesn't hold of it is in `box/put-away/<id>`. None for one an older Kuvo put away.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -400,6 +402,18 @@ impl kuvo_engine::WorktreeGit for Git {
         })
     }
 
+    fn saved<'a>(
+        &'a self,
+        home: &'a Path,
+        project: &'a Path,
+        args: &'a [&'a str],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let objects = super::put_away::Store::new(home, project).reading().ok()?;
+            git_with(project, args, Intent::Own, &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects)]).await
+        })
+    }
+
     fn first_commit<'a>(
         &'a self,
         project: &'a Path,
@@ -440,14 +454,6 @@ fn snapshot_ref(tree: &Tree, commit: &str) -> String {
         "refs/kuvo/worktrees/{name}-{}",
         commit.chars().take(12).collect::<String>()
     )
-}
-
-async fn drop_snapshot(tree: &Tree, commit: &str) {
-    let _ = git(
-        &tree.project,
-        &["update-ref", "-d", &snapshot_ref(tree, commit), commit],
-    )
-    .await;
 }
 
 fn slug(title: &str) -> String {
@@ -894,6 +900,8 @@ impl Owner {
     }
 
     async fn sweep_in_turn(&self, due: &mut tokio::sync::watch::Receiver<()>, putting_away: &mut Duration) -> Result<(), Refusal> {
+        self.recover().await;
+        self.move_snapshots().await?;
         let records = read(&self.home)?;
         self.forget_returned(&records).await?;
         if records.worktrees.is_empty() && records.restorable.is_empty() {
@@ -1000,10 +1008,11 @@ impl Owner {
         let kept = read(&self.home)?.restorable;
         let still = |saved: &Saved| kept.iter().any(|now| now.tree.root == saved.tree.root && now.id == saved.id && now.snapshot == saved.snapshot);
         let over: Vec<_> = over.into_iter().filter(|(saved, _)| still(saved) && !saved.tree.has_session(&rows)).collect();
+        let mut gone = Vec::new();
         for (saved, _closed) in &over {
-            self.forget(saved).await;
+            if self.forget(saved).await { gone.push(saved.tree.root.clone()); }
         }
-        change(&self.home, |records| records.restorable.retain(|saved| !over.iter().any(|(gone, _)| gone.tree.root == saved.tree.root))).await
+        change(&self.home, |records| records.restorable.retain(|saved| !gone.contains(&saved.tree.root))).await
     }
 
     /// What was kept of those that have been back for a week goes.
@@ -1013,11 +1022,12 @@ impl Owner {
         if over.is_empty() {
             return Ok(());
         }
-        for each in &over {
-            self.forget(&each.saved).await;
+        let mut removed = Vec::new();
+        for each in over {
+            if self.forget(&each.saved).await { removed.push(each); }
         }
         change(&self.home, |records| {
-            records.returned.retain(|kept| !over.iter().any(|gone| gone.back == kept.back && gone.saved.tree.root == kept.saved.tree.root));
+            records.returned.retain(|kept| !removed.iter().any(|gone| gone.back == kept.back && gone.saved.tree.root == kept.saved.tree.root));
         })
         .await
     }
@@ -1455,7 +1465,7 @@ mod sweep_tests {
         let saved = change(home.path(), |records| {
             records.worktrees = vec![gone("one"), gone("two")];
             records.restorable =
-                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None, id: Some("three".into()), at: Some(1), bytes: None, alone_since: None }];
+                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None, private: false, id: Some("three".into()), at: Some(1), bytes: None, alone_since: None }];
         })
         .await;
         assert!(saved.is_ok(), "records kept");

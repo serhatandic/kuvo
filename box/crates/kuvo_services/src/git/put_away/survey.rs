@@ -405,7 +405,8 @@ pub(crate) async fn beside(root: &Path) -> Option<Vec<String>> {
 pub(crate) async fn kept_beside(home: &Path, project: &Path, id: &str, snapshot: &str) -> Option<Vec<String>> {
     let files = super::folder(home, id).join(super::FILES);
     let git = Git { low: false };
-    let tree = git.own(project, &["ls-tree", "-r", "-t", "--name-only", "-z", snapshot]).await.ok()?;
+    let objects = super::Store::new(home, project).reading().ok()?;
+    let tree = git.saved(project, &["ls-tree", "-r", "-t", "--name-only", "-z", snapshot], &objects).await.ok()?;
     let tree: BTreeSet<_> = tree.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect();
     let found = move || -> io::Result<_> {
         let (mut found, mut folders) = (Vec::new(), vec![PathBuf::new()]);

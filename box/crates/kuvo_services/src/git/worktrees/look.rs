@@ -49,7 +49,9 @@ impl Owner {
         let commit = saved.snapshot.as_deref().unwrap_or(&saved.head);
         // (`100755 blob <id>    <size>\t<name>`; a link or a folder isn't a file to read.)
         let list = ["--literal-pathspecs", "ls-tree", "--full-tree", "--long", commit, "--", &name];
-        let listed = git.text(project, &list).await.map_err(io::Error::other)?;
+        let objects = put_away::Store::new(&self.home, project).reading().map_err(io::Error::other)?;
+        let bytes = git.saved(project, &list, &objects).await.map_err(io::Error::other)?;
+        let listed = String::from_utf8_lossy(&bytes);
         let mut row = listed.split_whitespace();
         let (Some(mode @ ("100644" | "100755")), Some("blob"), Some(_), Some(size)) = (row.next(), row.next(), row.next(), row.next()) else {
             return Ok(None);
@@ -58,7 +60,7 @@ impl Owner {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         let bytes = git
-            .files(project, &["cat-file", "--filters", &format!("{commit}:{name}")], &[])
+            .files(project, &["cat-file", "--filters", &format!("{commit}:{name}")], &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects)])
             .await
             .map_err(io::Error::other)?;
         let ending = place.extension().map(|ending| format!(".{}", ending.to_string_lossy())).unwrap_or_default();
@@ -104,9 +106,10 @@ pub(crate) async fn unsaved(home: &Path, of: impl Fn(&Path) -> bool) -> Result<V
         // (`<snapshot>^2` is what was staged: put back since, only it has the change.)
         let mut changed = BTreeSet::new();
         let mut known = true;
+        let objects = put_away::Store::new(home, &saved.tree.project).reading().map_err(storage)?;
         for commit in [snapshot.to_owned(), format!("{snapshot}^2")] {
-            match (put_away::Git { low: false }).text(&saved.tree.project, &["diff", "--name-only", "--no-renames", &saved.head, &commit]).await {
-                Ok(names) => changed.extend(names.lines().map(str::to_owned)),
+            match (put_away::Git { low: false }).saved(&saved.tree.project, &["diff", "--name-only", "--no-renames", &saved.head, &commit], &objects).await {
+                Ok(names) => changed.extend(String::from_utf8_lossy(&names).lines().map(str::to_owned)),
                 // (One saved before 0.8 has no staging of its own.)
                 Err(_) if saved.id.is_none() && commit != snapshot => {}
                 Err(_) => known = false,

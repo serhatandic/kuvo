@@ -14,6 +14,7 @@ use std::{
 
 /// What to bring back.
 pub(crate) struct Back<'a> {
+    pub(crate) home: &'a Path,
     pub(crate) project: &'a Path,
     pub(crate) root: &'a Path,
     /// Made here first, beside `root`, and moved there when it's whole.
@@ -49,12 +50,17 @@ pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
         return Err("Its project’s folder is gone, so its files can’t come back. They’re kept.".into());
     }
     free(back)?;
+    let store = super::Store::new(back.home, back.project);
+    if let Some(commit) = back.commit {
+        store.restore(git, back.project, commit).await.map_err(failed)?;
+    }
+    let objects = store.reading().map_err(failed)?;
     for commit in [Some(back.head), back.commit].into_iter().flatten() {
-        git.own(back.project, &["cat-file", "-e", &format!("{commit}^{{commit}}")])
+        git.saved(back.project, &["cat-file", "-e", &format!("{commit}^{{commit}}")], &objects)
             .await
             .map_err(|_| "Its commits aren’t in the project any more, so it can’t come back.".to_owned())?;
     }
-    let made = fill(git, back).await;
+    let made = fill(git, back, &objects).await;
     if made.is_err() {
         drop_aside(git, back.project, back.aside).await;
     }
@@ -193,7 +199,7 @@ async fn branch(git: Git, back: &Back<'_>) -> Result<Option<(String, bool)>, Str
     }
 }
 
-async fn fill(git: Git, back: &Back<'_>) -> Result<Came, String> {
+async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> {
     let mut came = Came::default();
     unregister(git, back.project, back.root, back.marked).await;
     let aside = back.aside.to_string_lossy();
@@ -227,13 +233,14 @@ async fn fill(git: Git, back: &Back<'_>) -> Result<Came, String> {
     let gitdir = git.text(back.aside, &["rev-parse", "--absolute-git-dir"]).await.map(PathBuf::from).map_err(failed)?;
     kuvo_engine::set_mark(&gitdir, back.mark).map_err(|error| failed(error.to_string()))?;
     if let Some(commit) = back.commit {
-        git.files(back.aside, &["read-tree", "-m", "-u", "HEAD", commit], &[]).await.map_err(failed)?;
+        let env = [("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)];
+        git.files(back.aside, &["read-tree", "-m", "-u", "HEAD", commit], &env).await.map_err(failed)?;
         // (An older Kuvo kept only one parent: what was staged isn't known apart.)
         let staged = match back.kept {
             Some(_) => format!("{commit}^2^{{tree}}"),
             None => "HEAD".to_owned(),
         };
-        git.files(back.aside, &["read-tree", "-m", &staged], &[]).await.map_err(failed)?;
+        git.files(back.aside, &["read-tree", "-m", &staged], &env).await.map_err(failed)?;
     }
     let from = back.kept.map(|(home, id)| folder(home, id));
     came.without_ignored = from.as_deref().is_some_and(gone);

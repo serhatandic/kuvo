@@ -142,7 +142,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/worktrees.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/placements.json` | whole | 512 KB | The project's copy is removed |
 | `box/placements/` | by others | — | The placement is over |
-| `box/put-away/` | by others | — | The worktree is brought back, or 30 days after its conversation is gone |
+| `box/put-away/` | by others | — | A week after the worktree returns or its last conversation goes, or on agreed deletion |
+| `box/put-away-git/` | by others | — | Private Git objects shared by a project’s saved worktrees, until the last copy using them expires |
 | `box/kept-files/` | by others | — | The person takes them |
 | `box/packs/` | by others | — | A day |
 | `box/subagents-v1.json` | whole | 2 MB | They're removed in Settings |

@@ -373,7 +373,10 @@ test("a saved checkout keeps the contents through the repository's normal clean 
   assert.equal(archived.status,200,archived.text);
   here.engine.emit({type:"session.metadata.updated",data:{sessionID:id,metadata:{"kuvo.archived":true}}});
   const saved=await until(()=>records().restorable?.find(row=>row.root===root&&row.snapshot),"the filtered snapshot to be saved");
-  assert.equal(git(env,project,"show",saved.snapshot+":file.txt"),"EDITED");
+  assert.equal(git(env,project,"for-each-ref","refs/kuvo/worktrees"),"");
+  const stores=path.join(here.home,"box","put-away-git");
+  const [store]=fs.readdirSync(stores);
+  assert.equal(git(env,path.join(stores,store),"show",saved.snapshot+":file.txt"),"EDITED");
   const restored=await request(record,"POST","kuvo/worktrees/restore",{folder});
   assert.equal(restored.status,200,restored.text);
   assert.equal(fs.readFileSync(path.join(root,"file.txt"),"utf8"),"edited\n");
