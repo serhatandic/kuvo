@@ -116,6 +116,13 @@ async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
         assert_eq!(first["counts"]["statuses"], json!({"backlog":0,"canceled":0,"done":ITEMS * 4 / 5,"in-progress":0,
             "in-review":0,"needs-you":0,"todo":ITEMS / 5,"waiting":0}));
         assert_eq!(first["items"].as_array().unwrap().len(), 2 * ROWS);
+        // A second reading of what was just sent must be silent. A change
+        // outside the visible rows can still affect the counts on this list.
+        let (_, sent) = changed_line(first.clone(), None).unwrap().unwrap();
+        assert!(changed_line(first.clone(), Some(sent)).unwrap().is_none());
+        let mut recounted = first;
+        recounted["counts"]["statuses"]["done"] = json!(ITEMS);
+        assert!(changed_line(recounted, Some(sent)).unwrap().is_some());
         let before = list.settled(&store).await;
 
         // Five items in one change.

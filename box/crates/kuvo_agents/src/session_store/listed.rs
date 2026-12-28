@@ -285,9 +285,6 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
             return None;
         }
     };
-    // (Read again: the listing as it was handed out is no longer.)
-    cache.listing = None;
-    cache.changed = true;
     let old_auto = header.fields.get("model").is_some_and(|model| model["providerID"] == "auto");
     let told = (activity::lacks(&header) || old_auto).then(|| transcript(&folder));
     let (mut header, known) = activity::fill(&folder, header);
@@ -302,14 +299,30 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
     } else {
         true
     };
-    // (A file that couldn't be stamped or read is read again each time.)
-    if known && model_read && let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
+    let unkept = if known && model_read && let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
+        // Moving an old transcript into SQLite changes its stamp even when it
+        // tells us the same activity and model. Keep sharing the header with
+        // the sidebar and remember that we checked this version of the transcript.
+        if let Some(mut was) = old
+            && was.header_file == header_file
+            && was.header.fields == header.fields
+            && was.header.listed_model == header.listed_model
+        {
+            was.transcript = told.flatten();
+            cache.kept.insert(id.to_owned(), was);
+            return None;
+        }
         cache.kept.insert(id.to_owned(), Kept { header_file, transcript: told.flatten(), header });
-        return None;
-    }
-    cache.unkept.insert(id.to_owned());
-    if !known {
-        cache.unsure.insert(id.to_owned());
-    }
-    Some(header)
+        None
+    } else {
+        // A file that couldn't be stamped or read is read again each time.
+        cache.unkept.insert(id.to_owned());
+        if !known {
+            cache.unsure.insert(id.to_owned());
+        }
+        Some(header)
+    };
+    cache.listing = None;
+    cache.changed = true;
+    unkept
 }

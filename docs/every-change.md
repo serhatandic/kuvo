@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Keeping a large Work Queue open takes less memory, especially with several windows.
+
+- Kuvo uses less memory as it brings older conversations up to date in the background.
+
 - When sandbox sales reopen, a canceled order runs through its paid end date. A refunded or charged-back payment no longer starts a sandbox.
 - Sandbox exports keep links within your home folder working after extraction. Pipes and links outside that folder appear in the archive’s note without a missing-file warning.
 - If an approval for a session on another computer expires while Kuvo is closed, the agent hears about it when Kuvo reopens.
