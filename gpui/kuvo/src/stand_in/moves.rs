@@ -78,13 +78,16 @@ pub(super) fn kept(said: &mut Value, sessions: Option<&Value>) {
     }
 }
 
-/// The words as the computer itself says them: with its own name.
+const RUNNING: &str = " A turn is running. The move waits up to a minute for it to finish.";
+
+/// The words as the computer itself says them: with its own name, and with nothing running there
+/// (one that slept a moment ago has no turn).
 fn named(state: &State, said: &mut Value) {
     if !state.sleeping.has_home() {
         return;
     }
     for place in said["places"].as_array_mut().into_iter().flatten() {
-        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace("MacBook Pro", &state.name())) {
+        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace("MacBook Pro", &state.name()).replace(RUNNING, "")) {
             place["confirm"]["message"] = json!(message);
         }
     }

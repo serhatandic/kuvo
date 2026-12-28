@@ -1276,7 +1276,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asleep-move-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "asleep-move-sessions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-sessions-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-sessions-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2853,6 +2853,7 @@ fn bot_move_sessions_done(workspace: &mut Workspace, window: &mut Window, cx: &m
         view.tick_sessions(false, cx);
         view.submit(window, cx);
     });
+    bell_listing(workspace, cx, vec![]);
     workspace.toggle_notifications(cx);
 }
 
@@ -3833,6 +3834,16 @@ fn devbox_wakes(stand_in: &StandIn, state: &str) {
 /// devbox went to sleep after its bot's page was read here.
 fn asleep_after(workspace: &mut Workspace, stand_in: &StandIn, cx: &mut Context<Workspace>) {
     devbox_away(stand_in, true);
+    workspace.read_bots_at_once(cx);
+    workspace.read_at_once(cx);
+}
+/// It's up, as the lists hear a moment after its wake ended.
+fn asleep_no_more(workspace: &mut Workspace, stand_in: &StandIn, cx: &mut Context<Workspace>) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
+    sandbox.key = Some("key_devbox".into());
+    stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    stand_in.bot_computer_away("bot_mira", None);
     workspace.read_bots_at_once(cx);
     workspace.read_at_once(cx);
 }
@@ -9819,6 +9830,9 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("-again") && screen.slug != "asleep-move-sessions-again" {
                     devbox_knows_more(&stand_in);
                 }
+                if screen.slug == "asleep-move-sessions-idle" {
+                    cx.update_window(any, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").read(cx).moves().clone().update(cx, |view, cx| view.tick_sessions(false, cx)))?;
+                }
                 if !screen.slug.ends_with("-idle") {
                     cx.update_window(any, |root, window, cx| {
                         root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_confirms(workspace, screen.slug, window, cx));
@@ -9832,8 +9846,17 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
                 cx.run_until_parked();
+                if screen.slug.starts_with("asleep-move-") && screen.slug.ends_with("-again") {
+                    cx.update_window(any, |root, _, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_no_more(workspace, &stand_in, cx));
+                    })?;
+                    cx.run_until_parked();
+                }
                 if screen.slug == "asleep-move-failed" {
-                    cx.update_window(any, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.toggle_notifications(cx)))?;
+                    cx.update_window(any, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
+                        bell_listing(workspace, cx, vec![]);
+                        workspace.toggle_notifications(cx);
+                    }))?;
                 }
                 cx.advance_clock(std::time::Duration::from_millis(250));
                 cx.run_until_parked();
