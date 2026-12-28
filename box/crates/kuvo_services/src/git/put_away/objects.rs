@@ -1,74 +1,85 @@
-//! One private object database per project. Only the commands here see the other
-//! database, and only for that invocation. Neither repository depends on the other.
-//! Writers (including removal of the last pin) take the owner's put-away lock.
+//! One pack per worktree, outside the project. Only commits already in the
+//! project anchor it there. A snapshot, index or worktree file is never a ref
+//! in the project. The pack is never a repository Git can clean or publish.
 
 use super::{DURABLE, Git, Intent, LIMIT, on_own_thread, safe};
+use kuvo_store::files;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Seek,
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Seek, Write},
     path::{Path, PathBuf},
     process::Stdio,
 };
 
 type Result<T> = std::result::Result<T, String>;
+const NO_FETCH: [(&str, &str); 2] = [("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_NO_LAZY_FETCH", "1")];
 
 pub(crate) struct Store {
     pub(crate) path: PathBuf,
+    project: PathBuf,
+    prefix: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Saved {
+    format_version: u32,
+    commit: String,
+    head: String,
+    bases: BTreeSet<String>,
+}
+
+fn error(e: io::Error) -> String {
+    e.to_string()
 }
 
 fn path_text(path: &Path) -> Result<&str> {
-    path.to_str().ok_or_else(|| "Git can’t read this folder name.".into())
+    path.to_str()
+        .ok_or_else(|| "Git can’t read this folder name.".into())
 }
 
 fn alternate(path: &Path) -> Result<String> {
     // Git accepts a C-quoted element, including the platform's path separator.
     let path = path_text(path)?;
-    Ok(format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")))
+    Ok(format!(
+        "\"{}\"",
+        path.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
 }
 
-fn check(id: &str) -> Result<()> {
-    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("Unknown worktree ID.".into());
-    }
-    Ok(())
+fn oid(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 impl Store {
-    pub(crate) fn new(home: &Path, project: &Path) -> Self {
-        let name = hex::encode(Sha256::digest(project.as_os_str().as_encoded_bytes()));
+    pub(crate) fn new(home: &Path, project: &Path, id: &str) -> Self {
+        let mut key = Sha256::new();
+        key.update(project.as_os_str().as_encoded_bytes());
+        key.update([0]);
+        key.update(id);
+        let key = hex::encode(key.finalize());
         Self {
-            path: home.join("box/put-away-git").join(name),
+            path: home.join("box/put-away-git").join(&key),
+            project: project.to_owned(),
+            prefix: format!("refs/kuvo/bases/{key}/"),
         }
     }
 
-    /// Only Kuvo writes here, with the project's objects visible while making a snapshot.
-    pub(super) async fn begin(&self, git: Git, project: &Path) -> Result<(String, String)> {
-        let project_objects = git
-            .text(project, &["rev-parse", "--path-format=absolute", "--git-path", "objects"])
+    pub(super) async fn begin(&self, git: Git) -> Result<(String, String)> {
+        let objects = git
+            .text(&self.project, &["rev-parse", "--git-path", "objects"])
             .await?;
-        if !self.path.join("HEAD").is_file() {
-            kuvo_store::files::create_private_dirs(&self.path).map_err(|e| e.to_string())?;
-            let format = git.text(project, &["rev-parse", "--show-object-format"]).await?;
-            git.own(
-                project,
-                &[
-                    "init",
-                    "--quiet",
-                    "--bare",
-                    "--template=",
-                    &format!("--object-format={format}"),
-                    path_text(&self.path)?,
-                ],
-            )
-            .await?;
-        }
+        let draft = self.path.join("draft");
+        files::create_private_dirs(&draft).map_err(error)?;
         Ok((
-            path_text(&self.path.join("objects"))?.to_owned(),
-            alternate(Path::new(&project_objects))?,
+            path_text(&draft)?.to_owned(),
+            alternate(&self.project.join(objects))?,
         ))
     }
 
-    /// Read a snapshot through the project's filters, also before an older one moves over.
     pub(crate) fn reading(&self) -> Result<String> {
         let objects = self.path.join("objects");
         if objects.is_dir() {
@@ -78,143 +89,342 @@ impl Store {
         }
     }
 
-    pub(crate) async fn pin(&self, git: Git, project: &Path, id: &str, commit: &str) -> Result<()> {
-        check(id)?;
-        check(commit)?;
-        let (_, source) = self.begin(git, project).await?;
-        let dir = path_text(&self.path)?;
-        let private = ["--git-dir", dir];
-        let pin = format!("refs/kept/{id}");
-        let old = git
-            .text(
-                project,
-                &[&private[..], &["for-each-ref", "--format=%(objectname)", &pin]].concat(),
+    fn read(&self) -> Result<Option<Saved>> {
+        let saved = files::read_json::<Saved>(&self.path.join("saved.json")).map_err(error)?;
+        if let Some(row) = &saved
+            && (row.format_version != 1
+                || !oid(&row.commit)
+                || !row.bases.contains(&row.head)
+                || !row.bases.iter().all(|id| oid(id)))
+        {
+            return Err("Unreadable saved worktree.".into());
+        }
+        Ok(saved)
+    }
+
+    pub(crate) fn unfinished(&self) -> Result<Option<(String, String)>> {
+        Ok(self.read()?.map(|row| (row.commit, row.head)))
+    }
+
+    /// Run in the original repository, with its own shallow boundary and
+    /// promised objects. Even the first save never walks below HEAD.
+    async fn save(&self, git: Git, commit: &str) -> Result<Saved> {
+        if !oid(commit) {
+            return Err("Unknown worktree commit.".into());
+        }
+        let draft = self.path.join("draft");
+        let source = if draft.is_dir() {
+            alternate(&draft)?
+        } else {
+            String::new()
+        };
+        let env = [
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES", source.as_str()),
+            NO_FETCH[0],
+            NO_FETCH[1],
+        ];
+        let parents = git
+            .run(
+                &self.project,
+                &["rev-parse", &format!("{commit}^@")],
+                Intent::Own,
+                &env,
             )
             .await?;
-        if old.is_empty() {
-            // Copy everything Git would otherwise have to look up in the project,
-            // skipping the histories already kept for its other worktrees.
-            transfer(git, project, &private, &source, commit, &self.path).await?;
-            git.write(project, &[&private[..], &["update-ref", &pin, commit, ""]].concat(), &[])
+        let parents = String::from_utf8(parents).map_err(|e| e.to_string())?;
+        let head = parents
+            .lines()
+            .next()
+            .filter(|id| oid(id))
+            .ok_or("The saved worktree has no base.")?
+            .to_owned();
+        let mut bases = BTreeSet::from([head.clone()]);
+        // The reflog can include commits based on another branch. Stop there
+        // too. Commits on no branch go in the private pack, never in a base ref.
+        if parents.lines().count() > 2 {
+            let boundary = git
+                .run(
+                    &self.project,
+                    &[
+                        "rev-list",
+                        "--boundary",
+                        commit,
+                        "--not",
+                        &head,
+                        "--branches",
+                        "--tags",
+                        "--remotes",
+                    ],
+                    Intent::Own,
+                    &env,
+                )
                 .await?;
-        } else if old != commit {
-            return Err("Something else is kept under that name.".into());
+            for line in String::from_utf8_lossy(&boundary).lines() {
+                if let Some(id) = line.strip_prefix('-').filter(|id| oid(id)) {
+                    bases.insert(id.to_owned());
+                }
+            }
         }
-        // No alternate here. An incomplete copy cannot take the place of the original.
+        let row = Saved {
+            format_version: 1,
+            commit: commit.to_owned(),
+            head,
+            bases,
+        };
+        files::create_private_dirs(&self.path).map_err(error)?;
+        let mut names = self.names(git, &row, commit, &env).await?;
+        // Include staged-only and undone objects, which the checkout size
+        // cannot tell us about. The rehearsal is already gone by now.
+        let mut sizes = tempfile::tempfile_in(&self.path).map_err(error)?;
         git.stream(
-            project,
-            &[&private[..], &["rev-list", "--objects", "--missing=error", commit]].concat(),
-            &[],
-            Stdio::null(),
+            &self.project,
+            &["cat-file", "--batch-check=%(objectsize)"],
+            &env,
+            names.try_clone().map_err(error)?.into(),
+            sizes.try_clone().map_err(error)?.into(),
+        )
+        .await?;
+        sizes.rewind().map_err(error)?;
+        let mut needed = 0u64;
+        for size in BufReader::new(sizes).lines() {
+            let bytes = size
+                .map_err(error)?
+                .parse::<u64>()
+                .map_err(|e| e.to_string())?;
+            needed = needed.saturating_add(bytes).saturating_add(128);
+        }
+        if kuvo_os::platform::available_space(&self.path).is_ok_and(|free| free < needed) {
+            return Err("No space left".into());
+        }
+        names.rewind().map_err(error)?;
+        let pack = self.path.join("objects/pack");
+        // No published manifest yet. A failed pack from a beta migration
+        // can be rebuilt while the beta's own ref is still present.
+        if pack.try_exists().map_err(error)? {
+            files::remove_tree_synced(&pack).map_err(error)?;
+        }
+        files::create_private_dirs(&pack).map_err(error)?;
+        git.stream(
+            &self.project,
+            &["pack-objects", "--quiet", path_text(&pack.join("pack"))?],
+            &env,
+            names.into(),
             Stdio::null(),
         )
         .await?;
+        for entry in fs::read_dir(&pack).map_err(error)? {
+            let path = entry.map_err(error)?.path();
+            // Git's pack files can be read-only. Windows needs a writable
+            // handle to flush them, and these belong only to this snapshot.
+            #[cfg(windows)]
+            super::keep::writable(&path).map_err(error)?;
+            if path.extension().is_some_and(|ext| ext == "pack") {
+                git.own(
+                    &self.project,
+                    &["index-pack", "--verify", path_text(&path)?],
+                )
+                .await?;
+            }
+        }
+        if draft.is_dir() {
+            super::remove(&draft).map_err(error)?;
+        }
+        let objects = self.reading()?;
+        git.saved(&self.project, &["cat-file", "-e", commit], &objects)
+            .await?;
         let path = self.path.clone();
         on_own_thread(git.low, move || {
-            kuvo_store::files::sync_large_tree(&path, path.ancestors().nth(2).unwrap())
+            files::sync_tree(&path, path.ancestors().nth(2).unwrap())
         })
         .await
         .and_then(|done| done)
-        .map_err(|e| e.to_string())
+        .map_err(error)?;
+        files::write_secret(
+            &self.path.join("saved.json"),
+            &serde_json::to_vec(&row).map_err(|e| e.to_string())?,
+        )
+        .map_err(error)?;
+        Ok(row)
     }
 
-    /// The checkout needs the parents (HEAD, the index and history), never the
-    /// snapshot tree. Even a local clone copies unreachable project objects.
-    pub(crate) async fn restore(&self, git: Git, project: &Path, commit: &str) -> Result<()> {
-        check(commit)?;
-        let source = self.reading()?;
-        if !source.is_empty() {
-            transfer(git, project, &[], &source, &format!("{commit}^@"), &self.path).await?;
+    async fn names(&self, git: Git, row: &Saved, tip: &str, env: &[(&str, &str)]) -> Result<File> {
+        let mut revisions = tempfile::tempfile_in(&self.path).map_err(error)?;
+        writeln!(revisions, "{tip}").map_err(error)?;
+        for base in &row.bases {
+            writeln!(revisions, "^{base}").map_err(error)?;
         }
-        Ok(())
-    }
-
-    /// A stop after pinning but before the move was recorded. The first
-    /// parent is the worktree's HEAD even when its original index has gone.
-    pub(crate) async fn unfinished(&self, git: Git, id: &str) -> Result<Option<(String, String)>> {
-        check(id)?;
-        if !self.path.try_exists().map_err(|e| e.to_string())? {
-            return Ok(None);
-        }
-        let pin = format!("refs/kept/{id}");
-        let row = git.text(&self.path, &[
-            "--git-dir", path_text(&self.path)?, "for-each-ref", "--format=%(objectname) %(parent)", &pin,
-        ]).await?;
-        if row.is_empty() { return Ok(None); }
-        let mut ids = row.split_whitespace();
-        match (ids.next(), ids.next()) {
-            (Some(commit), Some(head)) => Ok(Some((commit.to_owned(), head.to_owned()))),
-            _ => Err("Unreadable saved worktree.".into()),
-        }
-    }
-
-    pub(crate) async fn drop_pin(&self, git: Git, id: &str, expected: Option<&str>) -> Result<()> {
-        check(id)?;
-        if !self.path.try_exists().map_err(|e| e.to_string())? {
-            return Ok(());
-        }
-        let dir = path_text(&self.path)?;
-        let pin = format!("refs/kept/{id}");
-        let old = git
-            .text(
-                &self.path,
-                &["--git-dir", dir, "for-each-ref", "--format=%(objectname)", &pin],
-            )
-            .await?;
-        if !old.is_empty() {
-            if expected.is_some_and(|expected| expected != old) {
-                return Err("The saved worktree changed.".into());
-            }
-            git.write(&self.path, &["--git-dir", dir, "update-ref", "-d", &pin, &old], &[])
-                .await?;
-        }
-        git.write(
-            &self.path,
-            &["--git-dir", dir, "-c", "gc.autoDetach=false", "gc", "--quiet", "--prune=now"],
-            &[],
+        revisions.rewind().map_err(error)?;
+        let mut names = tempfile::tempfile_in(&self.path).map_err(error)?;
+        git.stream(
+            &self.project,
+            &["rev-list", "--objects", "--no-object-names", "--stdin"],
+            env,
+            revisions.into(),
+            names.try_clone().map_err(error)?.into(),
         )
         .await?;
+        names.rewind().map_err(error)?;
+        Ok(names)
+    }
+
+    pub(super) async fn allocated(&self, git: Git) -> io::Result<u64> {
+        let mut total = super::allocated(&self.path)?;
+        for name in [self.prefix.clone(), format!("logs/{}", self.prefix)] {
+            let path = git
+                .text(&self.project, &["rev-parse", "--git-path", &name])
+                .await
+                .map_err(io::Error::other)?;
+            let refs = self.project.join(path);
+            if refs.try_exists()? {
+                total = total.saturating_add(super::allocated(&refs)?);
+            }
+        }
+        Ok(total)
+    }
+
+    pub(crate) async fn existing(git: Git, project: &Path) -> Result<BTreeSet<String>> {
+        let lines = git
+            .text(
+                project,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/kuvo/bases/",
+                ],
+            )
+            .await?;
+        Ok(lines.lines().map(str::to_owned).collect())
+    }
+
+    /// Repeating migration after a stop only needs to recheck the bases.
+    pub(crate) async fn pin(
+        &self,
+        git: Git,
+        commit: &str,
+        known: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        let row = match self.read()? {
+            Some(row) if row.commit == commit => row,
+            Some(_) => return Err("The saved worktree changed.".into()),
+            None if known.is_some() => return Err("The saved worktree is missing.".into()),
+            None => self.save(git, commit).await?,
+        };
+        let listed;
+        let known = match known {
+            Some(known) => known,
+            None => {
+                listed = Self::existing(git, &self.project).await?;
+                &listed
+            }
+        };
+        for base in row.bases {
+            let name = format!("{}{base}", self.prefix);
+            if !known.contains(&format!("{name} {base}")) {
+                git.write(
+                    &self.project,
+                    &["update-ref", "--no-deref", &name, &base, ""],
+                    &NO_FETCH,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Only the parents belong back in the project's objects. The private
+    /// working tree is read through an alternate for this checkout only.
+    pub(crate) async fn restore(&self, git: Git, commit: &str) -> Result<()> {
+        let Some(row) = self.read()? else {
+            return Ok(());
+        };
+        if row.commit != commit {
+            return Err("The saved worktree changed.".into());
+        }
+        let source = self.reading()?;
+        let env = [
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES", source.as_str()),
+            NO_FETCH[0],
+            NO_FETCH[1],
+        ];
+        let parents = git
+            .run(
+                &self.project,
+                &["rev-parse", &format!("{commit}^@")],
+                Intent::Own,
+                &env,
+            )
+            .await?;
+        let parents = String::from_utf8(parents).map_err(|e| e.to_string())?;
+        let names = self.names(git, &row, parents.trim(), &env).await?;
+        // The project normally still has all the real objects, especially
+        // on a retry. Import only those already pruned or never there.
+        let mut have = tempfile::tempfile_in(&self.path).map_err(error)?;
+        git.stream(
+            &self.project,
+            &["cat-file", "--batch-check=%(objectname)"],
+            &NO_FETCH,
+            names.into(),
+            have.try_clone().map_err(error)?.into(),
+        )
+        .await?;
+        have.rewind().map_err(error)?;
+        let mut names = tempfile::tempfile_in(&self.path).map_err(error)?;
+        for line in BufReader::new(have).lines() {
+            let line = line.map_err(error)?;
+            if let Some(id) = line.strip_suffix(" missing").filter(|id| oid(id)) {
+                writeln!(names, "{id}").map_err(error)?;
+            } else if !oid(&line) {
+                return Err("Unknown worktree object.".into());
+            }
+        }
+        if names.metadata().map_err(error)?.len() == 0 {
+            return Ok(());
+        }
+        names.rewind().map_err(error)?;
+        let mut pack = tempfile::tempfile_in(&self.path).map_err(error)?;
+        git.stream(
+            &self.project,
+            &["pack-objects", "--quiet", "--stdout"],
+            &env,
+            names.into(),
+            pack.try_clone().map_err(error)?.into(),
+        )
+        .await?;
+        pack.rewind().map_err(error)?;
+        git.stream(
+            &self.project,
+            &[&DURABLE[..], &["index-pack", "--stdin"]].concat(),
+            &[],
+            pack.into(),
+            Stdio::null(),
+        )
+        .await
+    }
+
+    pub(crate) async fn drop_pin(&self, git: Git, expected: Option<&str>) -> Result<()> {
+        if let Some(row) = self.read()? {
+            if expected.is_some_and(|expected| expected != row.commit) {
+                return Err("The saved worktree changed.".into());
+            }
+            let known = Self::existing(git, &self.project).await?;
+            for base in row.bases {
+                let name = format!("{}{base}", self.prefix);
+                if known.contains(&format!("{name} {base}")) {
+                    git.write(
+                        &self.project,
+                        &["update-ref", "--no-deref", "-d", &name, &base],
+                        &[],
+                    )
+                    .await?;
+                }
+            }
+        }
+        if self.path.try_exists().map_err(error)? {
+            files::remove_tree_synced(&self.path).map_err(error)?;
+        }
         Ok(())
     }
 }
-
-/// Pack just the objects the destination doesn't already name. Keep lists and
-/// packs off the command line and out of memory, even for a long history.
-async fn transfer(git: Git, project: &Path, dest: &[&str], source: &str, tip: &str, scratch: &Path) -> Result<()> {
-    let env = [
-        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", source),
-        ("GIT_NO_REPLACE_OBJECTS", "1"),
-        ("GIT_NO_LAZY_FETCH", "1"),
-    ];
-    let error = |e: std::io::Error| e.to_string();
-    let mut names = tempfile::tempfile_in(scratch).map_err(error)?;
-    let list = [dest, &["rev-list", "--objects", "--no-object-names", tip, "--not", "--all"]].concat();
-    git.stream(project, &list, &env, Stdio::null(), names.try_clone().map_err(error)?.into())
-        .await?;
-    if names.metadata().map_err(error)?.len() == 0 {
-        return Ok(());
-    }
-    names.rewind().map_err(error)?;
-    let mut pack = tempfile::tempfile_in(scratch).map_err(error)?;
-    git.stream(
-        project,
-        &[dest, &["pack-objects", "--quiet", "--stdout"]].concat(),
-        &env,
-        names.into(),
-        pack.try_clone().map_err(error)?.into(),
-    )
-    .await?;
-    pack.rewind().map_err(error)?;
-    git.stream(
-        project,
-        &[dest, &DURABLE, &["index-pack", "--stdin"]].concat(),
-        &[],
-        pack.into(),
-        Stdio::null(),
-    )
-    .await
-}
-
 impl Git {
     pub(super) async fn stream(
         self,
@@ -224,7 +434,16 @@ impl Git {
         input: Stdio,
         output: Stdio,
     ) -> Result<()> {
-        let out = safe::run_with_files(folder, args, Intent::Own, env, LIMIT, self.low, Some((input, output))).await?;
+        let out = safe::run_with_files(
+            folder,
+            args,
+            Intent::Own,
+            env,
+            LIMIT,
+            self.low,
+            Some((input, output)),
+        )
+        .await?;
         if out.status.success() {
             Ok(())
         } else {

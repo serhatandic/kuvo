@@ -13,10 +13,10 @@ mod objects;
 pub(super) use objects::Store;
 mod survey;
 
-pub(super) use back::{Back, Came, finish_move, free, lacks, make, place, remove, unregister};
+pub(super) use back::{Back, Came, finish_move, free, interrupted, lacks, make, place, remove, unregister};
 pub(super) use keep::{FILES, folder, forget, keep, unnamed};
 pub(crate) use survey::{State, Survey};
-pub(super) use survey::{Gitdirs, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
+pub(super) use survey::{Gitdirs, allocated, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
 
 use super::safe::{self, Intent};
 use std::{path::Path, time::Duration};
@@ -46,7 +46,7 @@ impl Stays {
         }
     }
     pub(super) fn no_room() -> Self {
-        Self::for_now("There isn’t enough free space to keep its changes first.")
+        Self::until_changed("There isn’t enough free space to keep its changes first.")
     }
 }
 

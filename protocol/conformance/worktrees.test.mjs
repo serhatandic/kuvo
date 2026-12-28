@@ -376,7 +376,8 @@ test("a saved checkout keeps the contents through the repository's normal clean 
   assert.equal(git(env,project,"for-each-ref","refs/kuvo/worktrees"),"");
   const stores=path.join(here.home,"box","put-away-git");
   const [store]=fs.readdirSync(stores);
-  assert.equal(git(env,path.join(stores,store),"show",saved.snapshot+":file.txt"),"EDITED");
+  const alternate={...env,GIT_ALTERNATE_OBJECT_DIRECTORIES:path.join(stores,store,"objects")};
+  assert.equal(git(alternate,project,"show",saved.snapshot+":file.txt"),"EDITED");
   const restored=await request(record,"POST","kuvo/worktrees/restore",{folder});
   assert.equal(restored.status,200,restored.text);
   assert.equal(fs.readFileSync(path.join(root,"file.txt"),"utf8"),"edited\n");

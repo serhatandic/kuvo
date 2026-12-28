@@ -171,15 +171,15 @@ impl Only {
         let files = [head, snapshot, &format!("{snapshot}^2")].map(|commit| format!("{commit}^{{tree}}"));
         let Some(git) = &engine.worktree_git else { return Self { uncommitted: true, ..Self::default() } };
         let project = Path::new(&tree.project);
-        let files = git.saved(&engine.home, project, &["rev-parse", &files[0], &files[1], &files[2]]).await;
+        let files = git.saved(&engine.home, id, project, &["rev-parse", &files[0], &files[1], &files[2]]).await;
         let same = files.as_ref().is_some_and(|files| {
             let files: Vec<_> = files.lines().collect();
             files.len() == 3 && files.iter().all(|tree| *tree == files[0])
         });
         let only = ["rev-list", "--max-count=1", head, "--not", "--branches", "--remotes", "--tags"];
-        let loose = git.saved(&engine.home, project, &only).await;
+        let loose = git.saved(&engine.home, id, project, &only).await;
         // After HEAD and the index come the commits only its own history knew.
-        let history = git.saved(&engine.home, project, &["rev-parse", &format!("{snapshot}^@")]).await;
+        let history = git.saved(&engine.home, id, project, &["rev-parse", &format!("{snapshot}^@")]).await;
         let beside = git.kept_beside(&engine.home, project, id, snapshot).await;
         let as_is = (files.is_some() && loose.is_some() && history.is_some() && beside.is_some()).then(|| id.clone());
         let beside = beside.into_iter().flatten().collect();

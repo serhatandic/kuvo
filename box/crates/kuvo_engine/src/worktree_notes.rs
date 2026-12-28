@@ -25,6 +25,7 @@ pub trait WorktreeGit: Send + Sync {
     fn saved<'a>(
         &'a self,
         home: &'a Path,
+        id: &'a str,
         project: &'a Path,
         args: &'a [&'a str],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;

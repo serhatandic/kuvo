@@ -24,6 +24,7 @@ const REHEARSAL: &str = "check";
 pub(crate) struct Kept {
     /// The commit with everything Git holds of it.
     pub(crate) commit: String,
+    pub(crate) bytes: u64,
 }
 
 /// `kept.json`: how what's beside it goes back.
@@ -90,13 +91,15 @@ pub(crate) async fn keep(
     let kept = async {
         kuvo_store::files::create_private_dirs(&to).map_err(|error| Stays::failed(&to, &error))?;
         if let Some(survey) = survey { fits(git, root, &to, survey).await?; }
-        let store = super::Store::new(home, project);
-        let (objects, project_objects) = store.begin(git, project).await.map_err(|error| not_kept(&error))?;
+        let store = super::Store::new(home, project, id);
+        let (objects, project_objects) = store.begin(git).await.map_err(|error| not_kept(&error))?;
         let env = [("GIT_OBJECT_DIRECTORY", objects.as_str()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", project_objects.as_str())];
         let at = if survey.is_some() { root } else { project };
-        let kept = commit(git, at, &to, state, &env, survey.is_some()).await?;
+        let mut kept = commit(git, at, &to, state, &env, survey.is_some()).await?;
         rest(git, project, root, &to, state, survey, &env).await?;
-        store.pin(git, project, id, &kept.commit).await.map_err(|error| not_kept(&error))?;
+        store.pin(git, &kept.commit, None).await.map_err(|error| not_kept(&error))?;
+        let allocated = store.allocated(git).await.and_then(|bytes| Ok(bytes.saturating_add(super::allocated(&to)?)));
+        kept.bytes = allocated.map_err(|error| Stays::failed(&to, &error))?;
         Ok(kept)
     }
     .await;
@@ -114,15 +117,26 @@ async fn fits(git: Git, root: &Path, to: &Path, survey: &Survey) -> Result<(), S
         Ok(listed.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect())
     };
     let (known, modified) = (listed(&["ls-files", "-z"]).await?, listed(&["ls-files", "--modified", "-z"]).await?);
+    let untracked = listed(&["ls-files", "--others", "--exclude-standard", "-z"]).await?;
     let mut sizes = BTreeMap::new();
+    let mut draft = 0u64;
     for (place, entry) in &survey.entries {
         if !known.contains(place) || modified.contains(place) {
             add(&mut sizes, place, entry.size);
+            if untracked.contains(place) || modified.contains(place) {
+                draft = draft.saturating_add(entry.size);
+            }
         }
     }
     within_most(&sizes)?;
-    // (Written twice at most, in Git and as it's compared; and all of the worktree is checked out once.)
-    let needed = sizes.values().sum::<u64>() + survey.entries.values().map(|entry| entry.size).sum::<u64>();
+    // The rehearsal is gone before we copy verbatim files. Ignored files
+    // never go through Git. The final pack has a separate check which also
+    // charges for staged versions and commits absent from the checkout.
+    let index = git.text(root, &["rev-parse", "--git-path", "index"]).await.map_err(|e| not_kept(&e))?;
+    let index = fs::metadata(root.join(index)).map_err(|e| Stays::failed(Path::new("index"), &e))?.len();
+    let needed = draft
+        .saturating_add(survey.entries.values().map(|entry| entry.size).sum::<u64>())
+        .saturating_add(index.saturating_mul(2));
     match kuvo_os::platform::available_space(to) {
         Ok(free) if free < needed => Err(Stays::no_room()),
         _ => Ok(()),
@@ -174,9 +188,14 @@ async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&st
     let failed = |error: String| not_kept(&error);
     // (An index of its own, begun as the worktree's: what didn't change isn't read again.)
     let index = to.join("index");
-    fs::copy(state.gitdir.join("index"), &index).map_err(|error| Stays::failed(Path::new("index"), &error))?;
+    if checkout || state.index.is_some() {
+        fs::copy(state.gitdir.join("index"), &index).map_err(|error| Stays::failed(Path::new("index"), &error))?;
+    }
     let index = index.to_str().ok_or_else(|| Stays::until_changed("Kuvo’s folder has a name Git can’t use."))?;
     let env = [objects, &[("GIT_INDEX_FILE", index)]].concat();
+    if !checkout && state.index.is_none() {
+        git.write(root, &["read-tree", &state.head], &env).await.map_err(failed)?;
+    }
     let staged = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
     // With no folder the surviving index is the newest version we have.
     let all = if checkout {
@@ -211,7 +230,7 @@ async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&st
     }
     args.extend(["-m", "A worktree Kuvo put away"]);
     let commit = git.write(root, &args, env).await.map_err(failed)?;
-    Ok(Kept { commit })
+    Ok(Kept { commit, bytes: 0 })
 }
 
 const BATCH: usize = 200;
@@ -314,6 +333,12 @@ impl Rest {
             }
         }
         within_most(&sizes)?;
+        let failed = |error: io::Error| Stays::failed(Path::new(NOTE), &error);
+        fs::remove_dir_all(&self.check).map_err(failed)?;
+        fs::remove_file(self.to.join("index")).map_err(failed)?;
+        if kuvo_os::platform::available_space(&self.to).is_ok_and(|free| free < sizes.values().sum::<u64>()) {
+            return Err(Stays::no_room());
+        }
         let files = self.to.join(FILES);
         fs::create_dir(&files).map_err(|error| Stays::failed(&files, &error))?;
         for (place, entry) in copies {
@@ -324,9 +349,6 @@ impl Rest {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Stays::failed(Path::new("logs/HEAD"), &error)),
             _ => {}
         }
-        let failed = |error: io::Error| Stays::failed(Path::new(NOTE), &error);
-        fs::remove_dir_all(&self.check).map_err(failed)?;
-        fs::remove_file(self.to.join("index")).map_err(failed)?;
         let note = serde_json::to_vec_pretty(&self.note).map_err(|error| failed(error.into()))?;
         kuvo_store::files::write_secret(&self.to.join(NOTE), &note).map_err(failed)?;
         let through = self.to.ancestors().nth(2).expect("in Kuvo’s folder");

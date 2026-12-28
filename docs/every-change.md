@@ -10,8 +10,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If Claude Code, Codex or Antigravity can’t remove a transcript when you delete a conversation, Kuvo remembers to try again after a restart and every six hours.
 - Files named in a bot’s memory stay available after the conversation is deleted, including while the bot or its notes are in the Trash.
 - Older undone commits come back even after a long worktree history and Git cleanup.
-- If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, edits in the prepared folder come back with it.
-- Kuvo keeps worktrees it puts away in its own folder, separate from the project’s Git repository.
+- If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, Kuvo keeps edits in the prepared folder and frees the branch for the next try.
+- Kuvo keeps a worktree’s changes in its own folder without copying the project’s history. Storage subtracts what Kuvo kept from the space freed.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.

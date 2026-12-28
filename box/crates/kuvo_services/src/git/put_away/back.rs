@@ -14,6 +14,7 @@ use std::{
 
 /// What to bring back.
 pub(crate) struct Back<'a> {
+    pub(crate) pin: String,
     pub(crate) home: &'a Path,
     pub(crate) project: &'a Path,
     pub(crate) root: &'a Path,
@@ -43,16 +44,21 @@ pub(crate) struct Came {
     pub(crate) without_ignored: bool,
 }
 
-/// Make it beside its place. Never reuse or remove a partial checkout: someone
-/// could be working there already.
+/// Make it beside its place. A failed try never overwrites another checkout.
 pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
     if !back.project.is_dir() {
         return Err("Its project’s folder is gone, so its files can’t come back. They’re kept.".into());
     }
     free(back.root)?;
-    let store = super::Store::new(back.home, back.project);
+    if let Some((home, id)) = back.kept {
+        let kept = folder(home, id);
+        if !gone(&kept) {
+            Note::read(&kept).map_err(|_| "Its kept files couldn’t be put back. They’re still kept.".to_owned())?;
+        }
+    }
+    let store = super::Store::new(back.home, back.project, &back.pin);
     if let Some(commit) = back.commit {
-        store.restore(git, back.project, commit).await.map_err(failed)?;
+        store.restore(git, commit).await.map_err(failed)?;
     }
     let objects = store.reading().map_err(failed)?;
     for commit in [Some(back.head), back.commit].into_iter().flatten() {
@@ -60,7 +66,77 @@ pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
             .await
             .map_err(|_| "Its commits aren’t in the project any more, so it can’t come back.".to_owned())?;
     }
+    // Avoid starting another partial checkout on a full disk. Git first
+    // checks out HEAD, then applies the saved tree and the verbatim copies.
+    if let Some(parent) = back.root.parent()
+        && let Ok(free) = kuvo_os::platform::available_space(parent)
+    {
+        let extra = back.kept.and_then(|(home, id)| super::allocated(&folder(home, id)).ok()).unwrap_or_default();
+        for commit in [Some(back.head), back.commit].into_iter().flatten() {
+            let tree = git.saved(back.project, &["ls-tree", "-rlz", commit], &objects).await.map_err(failed)?;
+            let total = tree.split(|b| *b == 0).filter_map(|row| {
+                let meta = row.split(|b| *b == b'\t').next()?;
+                std::str::from_utf8(meta).ok()?.split_whitespace().nth(3)?.parse::<u64>().ok()
+            }).fold(0u64, u64::saturating_add);
+            if total.saturating_add(extra) > free { return Err(failed("No space left".into())); }
+        }
+    }
     fill(git, back, &objects).await
+}
+
+/// An interrupted fill has no ready mark. Never force removal: even an
+/// ignored file, changed index, local commit or doubtful state keeps it.
+/// Detaching its HEAD frees the branch without touching the index or files.
+pub(crate) async fn interrupted(git: Git, project: &Path, aside: &Path, mark: &str, head: &str) -> Result<(), String> {
+    if gone(aside) { return Ok(()); }
+    let Some(dir) = super::gitdir_of(git, project, aside).await else { return Ok(()) };
+    if kuvo_engine::mark(&dir).map_err(|e| e.to_string())?.as_deref() != Some(mark) {
+        return Ok(());
+    }
+    let current = git.text(aside, &["rev-parse", "--verify", "HEAD"]).await?;
+    if current == head && pristine(git, project, aside).await
+        && git.own(project, &["worktree", "remove", &aside.to_string_lossy()]).await.is_ok()
+    {
+        return Ok(());
+    }
+    if git.own(aside, &["symbolic-ref", "-q", "HEAD"]).await.is_ok() {
+        git.write(aside, &["update-ref", "--no-deref", "HEAD", &current, &current], &super::BY_KUVO).await?;
+    }
+    Ok(())
+}
+
+async fn pristine(git: Git, project: &Path, aside: &Path) -> bool {
+    let Ok(state) = super::state(git, project, aside).await else { return false };
+    if !super::unnamed(git, aside, &state).await.is_ok_and(|ids| ids.is_empty())
+        || !git.own(aside, &["status", "--porcelain", "--ignored", "--untracked-files=all"]).await.is_ok_and(|s| s.is_empty())
+    {
+        return false;
+    }
+    // Git's clean filters can hide edits, even under a clean status. Compare
+    // plain bytes to the actual blobs before trusting a disposable checkout.
+    let Ok(tree) = git.own(aside, &["ls-tree", "-r", "-z", "HEAD"]).await else { return false };
+    let Ok(survey) = super::survey(git, aside, std::time::SystemTime::now()).await else { return false };
+    if !survey.left_out.is_empty() { return false; }
+    let mut entries = survey.entries;
+    let mut paths = Vec::new();
+    let mut expected = Vec::new();
+    for entry in tree.split(|c| *c == 0).filter(|entry| !entry.is_empty()) {
+        let Ok(entry) = std::str::from_utf8(entry) else { return false };
+        let Some((meta, path)) = entry.split_once('\t') else { return false };
+        let Some(hash) = meta.strip_prefix("100644 blob ").or_else(|| meta.strip_prefix("100755 blob ")) else { return false };
+        let file = Path::new(path);
+        if !entries.remove(file).is_some_and(|entry| entry.kind == Kind::File) { return false; }
+        for folder in file.ancestors().skip(1) { entries.remove(folder); }
+        paths.push(path);
+        expected.push(hash);
+    }
+    if !entries.is_empty() { return false; }
+    for (batch, hashes) in paths.chunks(32).zip(expected.chunks(32)) {
+        let args = [&["hash-object", "--no-filters", "--"][..], batch].concat();
+        let Ok(found) = git.text(aside, &args).await else { return false };
+        if !found.lines().eq(hashes.iter().copied()) { return false; }
+    }
+    true
 }
 
 /// Never erase a prepared checkout on failure. The recorded move can resume.
@@ -201,9 +277,12 @@ async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> 
         };
         let index = gitdir.join("index");
         let index = index.to_str().ok_or_else(|| failed(String::new()))?;
-        git.run(back.project, &["diff", "--cached", "--quiet", &expected], super::Intent::Own,
-            &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)])
-            .await.map_err(failed)?;
+        let state = super::State::leftover(&gitdir, back.head).map_err(|why| why.why)?;
+        if state.index.is_some() {
+            git.run(back.project, &["diff", "--cached", "--quiet", &expected], super::Intent::Own,
+                &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)])
+                .await.map_err(|_| "Its staged files changed while it was away. Both copies are kept.".to_owned())?;
+        }
         unregister(git, back.project, back.root, back.marked).await;
     }
     let aside = back.aside.to_string_lossy();
@@ -211,31 +290,27 @@ async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> 
         came.off_branch = Some(why);
         None
     });
-    let mut made = Err(String::new());
+    // A stop inside Git before the mark is written must never reserve a branch.
+    git.files(back.project, &["worktree", "add", "--detach", &aside, back.head], &[]).await.map_err(failed)?;
+    let gitdir = git.text(back.aside, &["rev-parse", "--absolute-git-dir"]).await.map(PathBuf::from).map_err(failed)?;
+    kuvo_engine::set_mark(&gitdir, back.mark).map_err(|error| failed(error.to_string()))?;
     if let Some((name, exists)) = &on {
         let args: &[&str] = if *exists {
-            &["worktree", "add", &aside, name]
+            &["checkout", "--no-guess", name]
         } else {
-            &["worktree", "add", "-b", name, &aside, back.head]
+            &["checkout", "-b", name, back.head]
         };
-        made = git.files(back.project, args, &[]).await;
-        if made.is_err() {
-            // (Another branch can stand in the way of its name, `a/b` now where it was `a`. Or
-            // another worktree is halfway through rewriting it.)
-            if !gone(back.aside) { return Err(failed(String::new())); }
+        if git.files(back.aside, args, &[]).await.is_err() {
             came.off_branch = Some(if *exists {
                 format!("Git can’t use the branch {name} here now")
             } else {
                 format!("The branch {name} is gone and can’t be made again")
             });
         }
+        if git.text(back.aside, &["rev-parse", "HEAD"]).await.map_err(failed)? != back.head {
+            return Err(failed(String::new()));
+        }
     }
-    if on.is_none() || came.off_branch.is_some() {
-        made = git.files(back.project, &["worktree", "add", "--detach", &aside, back.head], &[]).await;
-    }
-    made.map_err(failed)?;
-    let gitdir = git.text(back.aside, &["rev-parse", "--absolute-git-dir"]).await.map(PathBuf::from).map_err(failed)?;
-    kuvo_engine::set_mark(&gitdir, back.mark).map_err(|error| failed(error.to_string()))?;
     if let Some(commit) = back.commit {
         let env = [("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)];
         git.files(back.aside, &["read-tree", "-m", "-u", "HEAD", commit], &env).await.map_err(failed)?;

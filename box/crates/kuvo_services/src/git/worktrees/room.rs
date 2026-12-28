@@ -150,7 +150,7 @@ pub(super) fn unused_sessions(rows: &[&WorktreeConversation], unused: Duration, 
 }
 
 impl Saved {
-    fn pin(&self) -> String {
+    pub(super) fn pin(&self) -> String {
         self.id.clone().unwrap_or_else(|| {
             use sha2::{Digest, Sha256};
             let name = super::snapshot_ref(&self.tree, self.snapshot.as_deref().unwrap_or_default());
@@ -230,19 +230,22 @@ impl Owner {
         change(&self.home, |records| records.moving.push(noted)).await.map_err(|_| unread(()))?;
         self.at(Step::Noted).await;
         let wanted = || closed.wanted();
-        let gone = match self.take(git, &tree, &moving, &state, &survey, !goes, &wanted).await {
+        let (gone, cost) = match self.take(git, &tree, &moving, &state, &survey, !goes, &wanted).await {
             Ok(gone) => gone,
             Err(stays) => {
                 self.undo(&moving).await;
                 return Err(stays);
             }
         };
+        let admin = put_away::allocated(&state.gitdir).unwrap_or_default();
         self.at(Step::Recorded).await;
         put_away::unregister(git, &gone.project, &gone.root, gone.mark.as_deref()).await;
         // (Whoever waits for it can have it back now: the rest is about the folder set aside.)
         drop(closed);
         self.delete(&gone).await;
-        Ok(survey.bytes)
+        if !not_there(&gone.aside) { return Ok(0); }
+        let removed = survey.bytes.saturating_add(if not_there(&state.gitdir) { admin } else { 0 });
+        Ok(removed.saturating_sub(cost))
     }
 
     /// Everything until the records say it's put away. Any refusal is undone by the caller. `keep`:
@@ -257,7 +260,7 @@ impl Owner {
         survey: &Survey,
         keep: bool,
         wanted: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Moving, Stays> {
+    ) -> Result<(Moving, u64), Stays> {
         let still = || if wanted() { Err(Stays::for_now("Its session goes on.")) } else { Ok(()) };
         let kept = if keep {
             let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &moving.id, state, Some(survey));
@@ -283,6 +286,7 @@ impl Owner {
         if let Some(on) = &state.on {
             saved.branch.clone_from(on);
         }
+        let cost = kept.as_ref().map_or(0, |saved| saved.bytes);
         let (end, bytes, head) = (gone.clone(), survey.bytes, state.head.clone());
         change(&self.home, move |records| {
             records.let_go(&saved);
@@ -303,7 +307,7 @@ impl Owner {
         })
         .await
         .map_err(|_| unread(()))?;
-        Ok(gone)
+        Ok((gone, cost))
     }
 
     /// Refused where a program works in the folder, which was at `was`.
@@ -349,8 +353,9 @@ impl Owner {
         if subject != "kuvo-code@localhost A worktree Kuvo put away" {
             return Err("The old worktree reference changed.".into());
         }
-        let store = put_away::Store::new(&self.home, project);
-        store.pin(git, project, &moving.id, commit).await?;
+        if kuvo_store::kuvo_updates::on_trial(&self.home) { return Err("Update still on trial.".into()); }
+        let store = put_away::Store::new(&self.home, project, &moving.id);
+        store.pin(git, commit, None).await?;
         git.write(project, &["update-ref", "--no-deref", "-d", &name, commit], &[]).await?;
         Ok(())
     }
@@ -372,11 +377,16 @@ impl Owner {
                 if self.undo_beta_ref(moving).await.is_err() { return; }
                 // The surviving index can have been pruned since the stop.
                 // Recover the verified copy even if there is no longer a registration.
-                let store = put_away::Store::new(&self.home, &moving.project);
+                let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
                 let git = Git { low: true };
-                let Ok(kept) = store.unfinished(git, &moving.id).await else { return };
+                let Ok(kept) = store.unfinished() else { return };
                 if let Some((commit, _)) = &kept
-                    && store.pin(git, &moving.project, &moving.id, commit).await.is_err()
+                    && store.pin(git, commit, None).await.is_err()
+                {
+                    return;
+                }
+                if kept.is_none() && (store.drop_pin(git, None).await.is_err()
+                    || put_away::forget(&self.home, &moving.id).is_err())
                 {
                     return;
                 }
@@ -404,8 +414,8 @@ impl Owner {
             }
         }
         if self.undo_beta_ref(moving).await.is_err() { return; }
-        let store = put_away::Store::new(&self.home, &moving.project);
-        if store.drop_pin(Git { low: true }, &moving.id, None).await.is_err()
+        let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
+        if store.drop_pin(Git { low: true }, None).await.is_err()
             || put_away::forget(&self.home, &moving.id).is_err()
         {
             return;
@@ -486,10 +496,30 @@ impl Owner {
                 self.undo(moving).await;
             }
         }
+        // Check every base in a project with a single Git invocation.
+        let git = Git { low: true };
+        let mut listed = std::collections::BTreeMap::new();
+        self.retry_import.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, at| at.elapsed() < super::auto::AGAIN);
         for saved in records.restorable.iter().chain(records.returned.iter().map(|row| &row.saved)) {
-            if !saved.private && saved.snapshot.is_some() && saved.tree.project.is_dir() {
+            let Some(commit) = &saved.snapshot else { continue };
+            let project = &saved.tree.project;
+            if !project.is_dir() { continue; }
+            if !saved.private {
+                let pin = saved.pin();
+                if self.retry_import.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&pin) { continue; }
                 if let Err(error) = self.move_snapshot(saved).await {
+                    self.retry_import.lock().unwrap_or_else(|e| e.into_inner()).insert(pin, std::time::Instant::now());
                     eprintln!("A saved worktree couldn't be moved yet: {error}");
+                }
+                continue;
+            }
+            if !listed.contains_key(project) {
+                listed.insert(project.clone(), put_away::Store::existing(git, project).await);
+            }
+            if let Ok(refs) = &listed[project] {
+                let store = put_away::Store::new(&self.home, project, &saved.pin());
+                if let Err(error) = store.pin(git, commit, Some(refs)).await {
+                    eprintln!("A saved worktree's base couldn't be checked: {error}");
                 }
             }
         }
@@ -504,8 +534,8 @@ impl Owner {
             Some(id) => reference(&saved.tree.root, id),
             None => super::snapshot_ref(&saved.tree, commit),
         };
-        let store = put_away::Store::new(&self.home, project);
-        store.pin(git, project, &saved.pin(), commit).await?;
+        let store = put_away::Store::new(&self.home, project, &saved.pin());
+        store.pin(git, commit, None).await?;
         let current = git.text(project, &["for-each-ref", "--format=%(objectname)", &name]).await?;
         if current == *commit {
             git.write(project, &["update-ref", "--no-deref", "-d", &name, commit], &[]).await?;
@@ -524,8 +554,8 @@ impl Owner {
         let _one = self.away.lock().await;
         if let Some(commit) = &saved.snapshot {
             if !saved.private { return false; }
-            let store = put_away::Store::new(&self.home, &saved.tree.project);
-            if store.drop_pin(Git { low: true }, &saved.pin(), Some(commit)).await.is_err() { return false; }
+            let store = put_away::Store::new(&self.home, &saved.tree.project, &saved.pin());
+            if store.drop_pin(Git { low: true }, Some(commit)).await.is_err() { return false; }
         }
         saved.id.as_deref().is_none_or(|id| put_away::forget(&self.home, id).is_ok())
     }
@@ -648,6 +678,7 @@ impl Owner {
     pub(super) async fn recover(&self) {
         self.recovered
             .get_or_init(|| async {
+                let _one = self.away.lock().await;
                 let Ok(records) = read(&self.home) else { return };
                 for moving in &records.moving {
                     self.recover_one(&records, moving).await;
@@ -689,8 +720,12 @@ impl Owner {
                 if whole {
                     let _ = self.is_back(moving, None).await;
                 } else {
-                    // An interrupted fill (including one by an earlier version) can
-                    // contain edits. Keep it, and use a fresh path on the next try.
+                    if let Some(mark) = moving.mark.as_deref()
+                        && let Some(saved) = records.restorable.iter().find(|row| row.tree.root == moving.root)
+                        && put_away::interrupted(git, &moving.project, &moving.aside, mark, &saved.head).await.is_err()
+                    {
+                        return;
+                    }
                     let _ = change(&self.home, |records| records.over(moving)).await;
                 }
             }
@@ -710,18 +745,16 @@ impl Owner {
         };
         let here = read(&self.home).map(|records| records.worktrees).unwrap_or_default();
         if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
-            self.set_right(&tree.root).await.map_err(|stays| stays.why)?;
-        }
-        // (Its folder was deleted by someone: it comes back as its last commit.)
-        if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
-            // (Empty, and nothing of it can come back: whoever goes on there works in it as it is.)
             let _one = self.away.lock().await;
-            if !read(&self.home).map_err(|_| unread(()).why)?.worktrees.iter().any(|row| row == tree) {
-                return Err("Its worktree changed while it was coming back.".into());
-            }
-            match self.tidy_leftover(tree, true).await {
-                Err(_) if tree.root.is_dir() && put_away::registered(Git { low: true }, &tree.project, &tree.root).await.is_none() => return Ok(None),
-                tidied => tidied.map_err(|stays| stays.why)?,
+            self.set_right(&tree.root).await.map_err(|stays| stays.why)?;
+            // Recovery may already have turned the last index into a saved
+            // worktree. Only tidy a checkout which is still missing.
+            let after = read(&self.home).map_err(|_| unread(()).why)?;
+            if let Some(tree) = after.worktrees.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
+                match self.tidy_leftover(tree, true).await {
+                    Err(_) if tree.root.is_dir() && put_away::registered(Git { low: true }, &tree.project, &tree.root).await.is_none() => return Ok(None),
+                    tidied => tidied.map_err(|stays| stays.why)?,
+                }
             }
         }
         let read_now = || read(&self.home).map_err(|_| "Kuvo can’t read where its worktrees are.".to_owned());
@@ -740,7 +773,7 @@ impl Owner {
         }
         let records = read_now()?;
         let Some(saved) = put_away(&records) else { return Ok(None) };
-        if records.moving.iter().any(|row| row.to == To::Back && row.ready && row.root == saved.tree.root) {
+        if records.moving.iter().any(|row| row.to == To::Back && row.root == saved.tree.root) {
             put_away::free(&saved.tree.root)?;
             return Err("Its folder can’t be put back just now. Its files are kept.".into());
         }
@@ -763,6 +796,7 @@ impl Owner {
         .await
         .map_err(|_| "Kuvo couldn’t write down that its worktree comes back.".to_owned())?;
         let back = Back {
+            pin: saved.pin(),
             home: &self.home,
             project: &saved.tree.project,
             root: &saved.tree.root,
@@ -778,7 +812,9 @@ impl Owner {
         let came = match put_away::make(git, &back).await {
             Ok(came) => came,
             Err(why) => {
-                let _ = change(&self.home, |records| records.over(&moving)).await;
+                if put_away::interrupted(git, &moving.project, &moving.aside, &moving.id, &saved.head).await.is_ok() {
+                    let _ = change(&self.home, |records| records.over(&moving)).await;
+                }
                 return Err(why);
             }
         };

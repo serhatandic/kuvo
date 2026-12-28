@@ -405,11 +405,12 @@ impl kuvo_engine::WorktreeGit for Git {
     fn saved<'a>(
         &'a self,
         home: &'a Path,
+        id: &'a str,
         project: &'a Path,
         args: &'a [&'a str],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
         Box::pin(async move {
-            let objects = super::put_away::Store::new(home, project).reading().ok()?;
+            let objects = super::put_away::Store::new(home, project, id).reading().ok()?;
             git_with(project, args, Intent::Own, &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects)]).await
         })
     }
@@ -627,6 +628,8 @@ pub struct Owner {
     recovered: Arc<tokio::sync::OnceCell<()>>,
     /// Those that stay until something about them changes, as last looked at.
     stays: Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, (std::time::Instant, super::put_away::Stays)>>>,
+    /// A failed import must not re-pack the same snapshot on every event.
+    retry_import: Arc<std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>>>,
     /// What the Storage page asked for: as far as it is, and what's still to do.
     job: Arc<tokio::sync::watch::Sender<auto::Job>>,
     wanted: Arc<std::sync::Mutex<auto::Wanted>>,
@@ -650,6 +653,7 @@ impl Owner {
             coming: Arc::default(),
             recovered: Arc::default(),
             stays: Arc::default(),
+            retry_import: Arc::default(),
             job: Arc::new(tokio::sync::watch::channel(auto::Job::default()).0),
             wanted: Arc::default(),
             merges: Arc::default(),

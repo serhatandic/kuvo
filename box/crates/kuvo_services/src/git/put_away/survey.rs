@@ -285,6 +285,19 @@ mod system {
 pub(super) use system::mode;
 use system::{changed_at, changed_ns, device, inode, on_disk, single};
 
+/// Use the same units as the worktree inventory, including the allocation
+/// for small files. Only walk the newly kept files or this checkout's gitdir.
+pub(crate) fn allocated(root: &Path) -> io::Result<u64> {
+    let info = fs::symlink_metadata(root)?;
+    let mut bytes = on_disk(&info);
+    if info.is_dir() {
+        for entry in fs::read_dir(root)? {
+            bytes = bytes.saturating_add(allocated(&entry?.path())?);
+        }
+    }
+    Ok(bytes)
+}
+
 /// Where a worktree is in its repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct State {
@@ -294,15 +307,19 @@ pub(crate) struct State {
     /// The branch it's on; none where it's on a commit by itself.
     pub(in crate::git) on: Option<String>,
     /// Its index as it was, to tell whether something was staged since.
-    index: Option<(u64, SystemTime)>,
+    pub(super) index: Option<(u64, SystemTime)>,
 }
 
 impl State {
     /// Git still has the index and log in its own folder after the checkout disappears.
     pub(crate) fn leftover(gitdir: &Path, head: &str) -> Result<Self, Stays> {
         underway(gitdir)?;
-        let index = index(gitdir).ok_or_else(unread)?;
-        Ok(Self { gitdir: gitdir.to_owned(), head: head.to_owned(), on: None, index: Some(index) })
+        let index = match fs::symlink_metadata(gitdir.join("index")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Ok(meta) if meta.is_file() => Some(index(gitdir).ok_or_else(unread)?),
+            _ => return Err(unread()),
+        };
+        Ok(Self { gitdir: gitdir.to_owned(), head: head.to_owned(), on: None, index })
     }
 }
 
@@ -329,7 +346,7 @@ pub(crate) async fn unchanged(git: Git, aside: &Path, state: &State, before: &Su
 }
 
 async fn common(git: Git, project: &Path) -> Option<PathBuf> {
-    git.text(project, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await.ok().map(PathBuf::from)
+    git.text(project, &["rev-parse", "--git-common-dir"]).await.ok().map(|dir| project.join(dir))
 }
 
 /// The own Git folder of the worktree of `project` at `root`; none where the folder isn't one.
@@ -414,7 +431,7 @@ pub(crate) async fn beside(root: &Path) -> Option<Vec<String>> {
 pub(crate) async fn kept_beside(home: &Path, project: &Path, id: &str, snapshot: &str) -> Option<Vec<String>> {
     let files = super::folder(home, id).join(super::FILES);
     let git = Git { low: false };
-    let objects = super::Store::new(home, project).reading().ok()?;
+    let objects = super::Store::new(home, project, id).reading().ok()?;
     let tree = git.saved(project, &["ls-tree", "-r", "-t", "--name-only", "-z", snapshot], &objects).await.ok()?;
     let tree: BTreeSet<_> = tree.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect();
     let found = move || -> io::Result<_> {

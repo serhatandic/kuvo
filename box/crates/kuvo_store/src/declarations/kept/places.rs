@@ -205,7 +205,7 @@ pub const KEPT: &[Kept] = &[
     whole("box/placements.json", 512, "The project's copy is removed"),
     theirs("box/placements/", "The placement is over"),
     theirs("box/put-away/", "A week after the worktree returns or its last conversation goes, or on agreed deletion"),
-    theirs("box/put-away-git/", "Private Git objects shared by a project’s saved worktrees, until the last copy using them expires"),
+    theirs("box/put-away-git/", "One private pack and v1 saved.json per worktree, removed when its saved copy expires or the move is undone"),
     theirs("box/kept-files/", "The person takes them"),
     theirs("box/packs/", "A day"),
     whole("box/subagents-v1.json", 2 * MB, "They're removed in Settings"),
