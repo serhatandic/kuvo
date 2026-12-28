@@ -2,7 +2,11 @@
 //! boxes of both: Runs on in the conversation, what's asked before it leaves, how far it is, and
 //! where it's read from once it's there. The boxes' own part is played (`stand_in::trips`).
 
+use std::time::Duration;
+
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::stand_in::settings::Ending;
+use kuvo::stand_in::sign_in_waits::{Agent, CLAUDE, CODEX};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -503,4 +507,309 @@ fn in_a_narrow_window_the_questions_buttons_go_under_its_words(cx: &mut TestAppC
     assert!(below(cx));
     let (card, go) = (bounds(cx, "trip-ask").unwrap(), bounds(cx, "trip-go").unwrap());
     assert!(go.right() <= card.right() && go.bottom() <= card.bottom(), "inside the card");
+}
+
+// MARK: Signing in before it leaves
+
+/// devbox, where Claude Code isn't signed in, picked: the plans there are open over the app.
+fn signed_out_there(cx: &mut TestAppContext, project: Value) -> (StandIn, StandIn, Entity<Workspace>, &'static mut VisualTestContext) {
+    agent_signed_out_there(cx, project, CLAUDE)
+}
+
+fn agent_signed_out_there(cx: &mut TestAppContext, project: Value, agent: Agent) -> (StandIn, StandIn, Entity<Workspace>, &'static mut VisualTestContext) {
+    let stand_in = stand_in(Some(project));
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.settings(|settings| settings.agents_stand(&[], &["claude-code", "codex-cli"]));
+    stand_in.trip_needs("key_devbox", agent);
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert!(plans_open(&workspace, cx) && moves(&stand_in).is_empty() && !shown(cx, "trip-ask"), "the sign-in comes first");
+    (stand_in, devbox, workspace, cx)
+}
+
+fn plans_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, _| workspace.opening().is_some())
+}
+
+/// Time goes by, and what's drawn moves with it.
+fn wait(cx: &mut VisualTestContext, seconds: f32) {
+    for _ in 0..(seconds * 20.).ceil() as usize {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+fn begins_sign_in(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    begins_sign_in_to(workspace, "agent-claude-code", cx);
+}
+
+fn begins_sign_in_to(workspace: &Entity<Workspace>, plan: &str, cx: &mut VisualTestContext) {
+    let list = workspace.read_with(cx, |workspace, cx| workspace.opening().expect("the plans").read(cx).list().clone());
+    list.update(cx, |list, cx| list.sign_in(plan, cx));
+    cx.run_until_parked();
+}
+
+/// Signed in there, the plans go and so does the session, with nothing more to press.
+#[gpui::test]
+fn signed_in_there_first_the_trip_goes_on_by_itself(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = signed_out_there(cx, alone());
+    workspace.read_with(cx, |workspace, cx| assert_eq!(workspace.opening().unwrap().read(cx).title(), "Sign in to Claude Code on devbox."));
+    let way_on = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let plans = workspace.opening().unwrap().read(cx);
+            plans.way_on(&plans.says(cx), cx)
+        })
+    };
+    assert_eq!(way_on(cx), "Cancel", "nothing is done yet");
+    begins_sign_in(&workspace, cx);
+    assert!(moves(&stand_in).is_empty());
+    assert_eq!(way_on(cx), "Close", "the sign-in goes on without them");
+    devbox.end_sign_ins(Ending::Complete, None);
+    wait(cx, 5.);
+    assert!(!plans_open(&workspace, cx), "they've done their part");
+    assert_eq!(moves(&stand_in).len(), 1);
+    assert!(shown(cx, "trip-going"));
+}
+
+/// Something to choose is asked once it's signed in there, not before.
+#[gpui::test]
+fn signed_in_there_first_it_then_asks_what_goes_along(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = signed_out_there(cx, crowded());
+    begins_sign_in(&workspace, cx);
+    devbox.end_sign_ins(Ending::Complete, None);
+    wait(cx, 5.);
+    assert!(shown(cx, "trip-ask") && moves(&stand_in).is_empty());
+}
+
+/// The plans put away with nothing going on in them: the session stays, and nothing is said.
+#[gpui::test]
+fn putting_the_plans_away_leaves_the_session_where_it_is(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = signed_out_there(cx, alone());
+    wait(cx, 1.);
+    click(cx, "opening-go");
+    wait(cx, 3.);
+    assert!(!plans_open(&workspace, cx) && moves(&stand_in).is_empty());
+    for card in ["trip-signs-in", "trip-ask", "trip-going", "trip-failed"] {
+        assert!(!shown(cx, card), "{card}");
+    }
+    // Signed in there later for something else, it doesn't leave after all.
+    devbox.settings(|settings| settings.agents_stand(&["claude-code"], &[]));
+    wait(cx, 3.);
+    assert!(moves(&stand_in).is_empty());
+}
+
+/// Put away while its sign-in goes on: that's said over the message box, and the trip still goes
+/// on by itself, or is called off with the sign-in.
+#[gpui::test]
+fn a_sign_in_that_goes_on_is_said_where_the_progress_would_be(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = signed_out_there(cx, alone());
+    let puts_away = |cx: &mut VisualTestContext| {
+        begins_sign_in(&workspace, cx);
+        workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "trip-signs-in") && moves(&stand_in).is_empty());
+    };
+    puts_away(cx);
+    click(cx, "trip-sign-in");
+    assert!(plans_open(&workspace, cx), "the plans again");
+    workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
+    cx.run_until_parked();
+    click(cx, "trip-no");
+    assert!(!shown(cx, "trip-signs-in"));
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    puts_away(cx);
+    devbox.end_sign_ins(Ending::Complete, None);
+    wait(cx, 5.);
+    assert_eq!(moves(&stand_in).len(), 1);
+    assert!(shown(cx, "trip-going"));
+}
+
+/// It came to nothing after the plans were put away: why, and Try Again opens them again.
+#[gpui::test]
+fn a_sign_in_that_stopped_says_why_and_tries_again(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = agent_signed_out_there(cx, alone(), CODEX);
+    begins_sign_in_to(&workspace, "agent-codex-cli", cx);
+    workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
+    devbox.end_sign_ins(Ending::Expired, None);
+    wait(cx, 5.);
+    assert!(shown(cx, "trip-failed") && moves(&stand_in).is_empty());
+    click(cx, "trip-again");
+    assert!(plans_open(&workspace, cx));
+}
+
+// MARK: Whether it can go
+
+/// While the other computer is asked, the question stands as it was answered; a check that takes
+/// long says so, and it can be called off.
+#[gpui::test]
+fn the_question_stays_while_the_computer_is_asked(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    stand_in.trip_checks(true);
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    let card = bounds(cx, "trip-ask").unwrap();
+    click(cx, "trip-go");
+    assert!(shown(cx, "trip-checking") && !shown(cx, "trip-going"));
+    assert_eq!(bounds(cx, "trip-ask"), Some(card), "nothing jumps");
+    click(cx, "trip-env");
+    click(cx, "trip-go");
+    assert_eq!(moves(&stand_in).len(), 1, "asked once, as it was ticked");
+    let slow = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.moves().read(cx).says_it_checks(&Target::new(Kind::Chat, SESSION)));
+    assert!(!slow(cx));
+    wait(cx, 1.2);
+    assert!(slow(cx) && shown(cx, "trip-ask"));
+
+    stand_in.trip_says(json!({ "phase": "copying", "title": "Keep this Mac open", "progress": "Website is going to devbox…" }));
+    read_receipt(&workspace, cx);
+    assert!(shown(cx, "trip-going") && !shown(cx, "trip-ask"));
+}
+
+#[gpui::test]
+fn a_check_can_be_called_off(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    stand_in.trip_checks(true);
+    let (_, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "trip-go");
+    click(cx, "trip-no");
+    assert!(!shown(cx, "trip-ask") && !shown(cx, "trip-failed"));
+    assert!(stand_in.trip_calls().iter().any(|call| call["route"].as_str().is_some_and(|route| route.ends_with("/cancel"))));
+}
+
+/// Why it can't go is said in the same place, what was chosen still there to change: Try Again goes
+/// with it as it's ticked by then.
+#[gpui::test]
+fn a_refusal_keeps_what_was_chosen_there_to_change(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    stand_in.trip_checks(true);
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "trip-go");
+    stand_in.trip_ends(json!({ "state": "failed", "message": "devbox doesn’t have Git yet. Install it there, then take the session along." }));
+    read_receipt(&workspace, cx);
+    assert!(shown(cx, "trip-failed") && shown(cx, "trip-others") && shown(cx, "trip-env") && !shown(cx, "trip-without"));
+    click(cx, "trip-others");
+    click(cx, "trip-again");
+    let went = moves(&stand_in);
+    assert_eq!((&went[0]["with"], &went[1]["with"]), (&json!(["ses_dark", "ses_cms"]), &json!([])));
+
+    // Another computer is one press away meanwhile, and Dismiss puts it away.
+    stand_in.trip_ends(json!({ "state": "failed", "message": "devbox has 2 GB free. Website needs 3 GB." }));
+    read_receipt(&workspace, cx);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert!(shown(cx, "trip-ask") && !shown(cx, "trip-failed"));
+    click(cx, "trip-no");
+    assert!(!shown(cx, "trip-ask") && !shown(cx, "trip-failed"));
+}
+
+/// Refused at once: the same place, the same words, and Dismiss leaves nothing behind.
+#[gpui::test]
+fn refused_at_once_it_says_so_in_the_same_place(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(alone()));
+    stand_in.trip_refuses_next(json!({ "message": "Website is in the middle of a merge. Finish it first, then take the session along." }));
+    let (_, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert!(shown(cx, "trip-failed") && !shown(cx, "trip-others"));
+    click(cx, "trip-no");
+    assert!(!shown(cx, "trip-failed") && !shown(cx, "notifications-dot"));
+}
+
+/// All go or none: the one that can't is left out with one press, and the rest goes.
+#[gpui::test]
+fn one_that_cant_go_is_left_out_with_one_press(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    stand_in.trip_refuses_next(json!({ "message": "“Dark mode for the settings page” waits for your answer.", "reason": "session", "field": "ses_dark" }));
+    click(cx, "trip-go");
+    assert!(shown(cx, "trip-failed") && shown(cx, "trip-without"));
+    click(cx, "trip-without");
+    assert_eq!(moves(&stand_in).last().unwrap()["with"], json!(["ses_cms"]));
+    assert!(shown(cx, "trip-going"));
+
+    // The session itself can't: nobody can be left out.
+    stand_in.trip_ends(json!({ "state": "failed", "message": "This session waits for your answer.", "reason": "session", "field": SESSION }));
+    read_receipt(&workspace, cx);
+    assert!(shown(cx, "trip-failed") && !shown(cx, "trip-without"));
+}
+
+/// A yes to settings files is for the names that were shown. Others by then: those are shown, and
+/// the yes is asked for again.
+#[gpui::test]
+fn a_yes_to_settings_files_is_for_the_names_shown(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    let (_, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "trip-env");
+    let mut changed = crowded();
+    changed["env"]["files"] = json!([".env", ".env.local", "api/.env"]);
+    stand_in.set_trip_project(changed);
+    click(cx, "trip-go");
+    assert_eq!(moves(&stand_in)[0]["envFiles"], json!([".env", ".env.local"]));
+    assert!(shown(cx, "trip-ask") && shown(cx, "trip-env-names") && !shown(cx, "trip-failed"), "the new names, asked about");
+    click(cx, "trip-go");
+    let went = moves(&stand_in).pop().unwrap();
+    assert_eq!((&went["env"], went.get("envFiles")), (&json!(false), None), "the old yes isn't one to these");
+}
+
+#[gpui::test]
+fn a_yes_to_the_new_names_goes_with_them(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "trip-env");
+    click(cx, "trip-go");
+    // They change while it's tried again, for another reason.
+    stand_in.trip_ends(json!({ "state": "failed", "message": "devbox didn’t answer." }));
+    read_receipt(&workspace, cx);
+    let mut changed = crowded();
+    changed["env"]["files"] = json!([".env.production"]);
+    stand_in.set_trip_project(changed);
+    click(cx, "trip-again");
+    assert!(shown(cx, "trip-ask") && moves(&stand_in).len() == 1, "not taken without being asked about");
+    click(cx, "trip-env");
+    click(cx, "trip-go");
+    assert_eq!(moves(&stand_in)[1]["envFiles"], json!([".env.production"]));
+    assert!(shown(cx, "trip-going"));
+}
+
+// MARK: Home again
+
+/// Its folder is gone: it can be tried again or put in one of its own. How many files there are
+/// isn't known, so nothing is said of that, nor offered.
+#[gpui::test]
+fn with_its_folder_gone_it_can_have_one_of_its_own(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(alone()));
+    let actions = json!([{ "id": "retry", "label": "Try Again" }, { "id": "separateFolder", "label": "Use a Separate Folder" }, { "id": "undo", "label": "Undo" }]);
+    stand_in.set_landing(SESSION, Some(json!({ "id": "lnd_1", "state": "waits", "title": "Website’s folder isn’t on This Mac any more", "words": "What came home waits for it.", "actions": actions })));
+    let (_, cx) = open(cx, &stand_in);
+    let (again, own) = (bounds(cx, "landing-retry").expect("Try Again"), bounds(cx, "landing-separateFolder").expect("its other way on"));
+    assert!(own.right() < again.left() && !shown(cx, "landing-undo"), "two at most");
+    click(cx, "landing-separateFolder");
+    assert!(shown(cx, "landing-landed") && !shown(cx, "landing-review"));
+    assert_eq!(stand_in.trip_calls().last().unwrap()["body"]["action"], "separateFolder");
+}
+
+/// A copy made by an older version stays where it is: one line, in its computer's words.
+#[gpui::test]
+fn an_older_copy_says_where_its_files_stay(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(alone()));
+    stand_in.set_project(SESSION, Some(json!({
+        "placement": "plc_1", "computer": "key_studio", "directory": "/home/kuvo/website", "state": "ready",
+        "shown": { "tone": "quiet", "words": "This copy was made by an older version. Its files stay on Studio.", "card": false },
+    })));
+    let (_, cx) = open(cx, &stand_in);
+    assert!(shown(cx, "project-place") && !shown(cx, "project-place-action"));
 }

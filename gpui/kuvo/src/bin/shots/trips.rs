@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, AppContext as _, HeadlessAppContext, px, size};
 use kuvo::Workspace;
+use kuvo::stand_in::settings::Ending;
+use kuvo::stand_in::sign_in_waits::{CLAUDE, CODEX};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo_box::BoxClient;
 use kuvo_box::moves::{Kind, Target};
@@ -17,9 +19,12 @@ use super::NOW;
 
 const SESSION: &str = "ses_signup";
 const PC: &str = "key_devbox";
-const STATES: [&str; 19] = [
+const STATES: [&str; 31] = [
     "runs-on", "refused", "before", "before-one", "keep-open", "close", "stays", "there", "away", "morning", "runs-home", "home-away", "home", "home-left", "home-quiet", "both", "combined", "waits", "failed",
+    "sign-in", "signs-in", "sign-in-stopped", "checking", "checking-slow", "check-refused", "one-cant", "names-changed", "home-gone", "home-separate", "home-uncounted", "older-copy",
 ];
+/// Those that leave, once their question is answered.
+const LEAVES: [&str; 9] = ["keep-open", "close", "stays", "there", "failed", "checking", "checking-slow", "check-refused", "one-cant"];
 
 fn project(state: &str) -> Value {
     let mut project = json!({
@@ -46,6 +51,9 @@ fn landing(state: &str, other: &str) -> Option<Value> {
         "both" => json!({ "id": "lnd_1", "state": "combining", "title": "You both changed 2 files", "words": "Claude Code is combining SignupForm.tsx and errors.ts. Your folder stays as it is until that’s done.", "files": 4, "actions": [] }),
         "combined" => json!({ "id": "lnd_1", "state": "landed", "title": "Back on This Mac", "words": "4 files changed in Website, 2 of them combined with yours.", "files": 4, "actions": undo }),
         "waits" => json!({ "id": "lnd_1", "state": "waits", "title": "You both changed 2 files", "words": "Claude Code couldn’t combine them.", "why": "It’s at its limit until 3:00 PM.", "files": 4, "actions": [{ "id": "retry", "label": "Try Again" }] }),
+        "home-gone" => json!({ "id": "lnd_1", "state": "waits", "title": "Website’s folder isn’t on This Mac any more", "words": "What came home waits for it.", "actions": [{ "id": "retry", "label": "Try Again" }, { "id": "separateFolder", "label": "Use a Separate Folder" }] }),
+        "home-separate" => json!({ "id": "lnd_1", "state": "landed", "title": "Back on This Mac", "words": "Website is in a folder of its own now, Website 2.", "actions": undo }),
+        "home-uncounted" => json!({ "id": "lnd_1", "state": "landing", "title": "Putting the changes into Website", "words": "Your files are saved first.", "actions": [] }),
         _ => return None,
     })
 }
@@ -61,6 +69,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             cx.update(|cx| {
                 use kuvo::yours::{Change, TextSize, change};
                 Theme::set_appearance(appearance, cx);
+                kuvo::plan_list::sign_ins::forget_all(cx);
                 change(Change::TextSize(TextSize::Default), cx);
                 change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
             });
@@ -77,6 +86,19 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             mac.set_facts(SESSION, |facts| facts["running"] = json!(!rests));
             if state == "refused" {
                 mac.trip_refused(PC, &refusal);
+            }
+            match state {
+                "sign-in" | "signs-in" | "sign-in-stopped" => {
+                    pc.settings(|settings| settings.agents_stand(&[], &["claude-code", "codex-cli"]));
+                    mac.trip_needs(PC, if state == "sign-in-stopped" { CODEX } else { CLAUDE });
+                }
+                "checking" | "checking-slow" | "check-refused" => mac.trip_checks(true),
+                "one-cant" => mac.trip_refuses_next(json!({ "title": "“Dark mode for the settings page” can’t go yet", "message": "It waits for your answer. All of them are still here.", "reason": "session", "field": "ses_dark" })),
+                "older-copy" => mac.set_project(SESSION, Some(json!({
+                    "placement": "plc_1", "computer": PC, "directory": "/home/kuvo/website", "state": "ready",
+                    "shown": { "tone": "quiet", "words": format!("This copy was made by an older version. Its files stay on {other}."), "card": false },
+                }))),
+                _ => {}
             }
             mac.set_landing(SESSION, landing(state, other));
             let client = BoxClient::new(mac.clone());
@@ -115,25 +137,45 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 Ok(())
             };
             frames(cx, 30)?;
-            if matches!(state, "runs-on" | "refused" | "before" | "before-one" | "keep-open" | "close" | "stays" | "there" | "runs-home" | "home-away" | "failed") {
+            if matches!(state, "runs-on" | "refused" | "before" | "before-one" | "runs-home" | "home-away" | "sign-in" | "signs-in" | "sign-in-stopped" | "names-changed") || LEAVES.contains(&state) {
                 on(cx, &mut |workspace, window, cx| {
                     let composer = workspace.conversation().expect("a conversation").read(cx).composer().clone();
                     composer.update(cx, |composer, cx| composer.open_runs_on(window, cx));
                 })?;
                 frames(cx, 30)?;
             }
-            if matches!(state, "before" | "before-one" | "keep-open" | "close" | "stays" | "there" | "failed") {
+            if matches!(state, "before" | "before-one" | "sign-in" | "signs-in" | "sign-in-stopped" | "names-changed") || LEAVES.contains(&state) {
                 // (Its first other computer.)
                 for key in ["down", "down", "enter"] {
                     cx.update_window(window, |_, window, cx| window.dispatch_keystroke(gpui::Keystroke::parse(key).expect("a key"), cx))?;
                     frames(cx, 4)?;
                 }
             }
-            if matches!(state, "keep-open" | "close" | "stays" | "there" | "failed") {
+            if matches!(state, "signs-in" | "sign-in-stopped") {
+                on(cx, &mut |workspace, _, cx| {
+                    let list = workspace.opening().expect("the plans").read(cx).list().clone();
+                    list.update(cx, |list, cx| list.sign_in(if state == "sign-in-stopped" { "agent-codex-cli" } else { "agent-claude-code" }, cx));
+                    workspace.drop_opening(cx);
+                })?;
+                if state == "sign-in-stopped" {
+                    pc.end_sign_ins(Ending::Expired, None);
+                }
+                frames(cx, 180)?;
+            }
+            if state == "names-changed" {
+                let mut changed = project(state);
+                changed["env"]["files"] = json!([".env", ".env.local", "api/.env", "api/.env.production"]);
+                mac.set_trip_project(changed);
+                on(cx, &mut |workspace, _, cx| workspace.moves().clone().update(cx, |moves, cx| moves.answer_with_settings(&Target::new(Kind::Chat, SESSION), cx)))?;
+                cx.run_until_parked();
+            }
+            if LEAVES.contains(&state) {
                 let target = Target::new(Kind::Chat, SESSION);
                 on(cx, &mut |workspace, _, cx| workspace.moves().clone().update(cx, |moves, cx| moves.answer(&target, true, cx)))?;
                 cx.run_until_parked();
                 match state {
+                    "checking" | "checking-slow" | "one-cant" => {}
+                    "check-refused" => mac.trip_ends(json!({ "state": "failed", "message": refusal })),
                     "keep-open" => mac.trip_says(json!({ "phase": "sending", "percent": 45, "progress": format!("Website is going to {other}… 45%") })),
                     "close" => mac.trip_ends(json!({ "state": "done", "title": "You can close your laptop", "message": format!("Claude Code keeps working on {other}.") })),
                     "stays" => mac.trip_ends(json!({ "state": "done", "title": "You can close your laptop", "message": format!("Claude Code keeps working on {other}."), "stays": { "files": [".env", ".env.local", "assets/latest", "vendor/theme", "config/local.json"], "count": 6 } })),
@@ -143,7 +185,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 }
                 on(cx, &mut |workspace, _, cx| workspace.moves().clone().update(cx, |moves, cx| moves.read_receipt_at_once(&target, cx)))?;
             }
-            frames(cx, 90)?;
+            frames(cx, if state == "checking" { 10 } else { 90 })?;
             let image = cx.capture_screenshot(window)?;
             let narrow = if width < 1000. { "-narrow" } else { "" };
             let name = format!("{slug}{narrow}-{}.png", appearance.slug());

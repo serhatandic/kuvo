@@ -122,6 +122,11 @@ impl PlanList {
         self.goes_on = conversation;
     }
 
+    /// The keyboard starts at the plan `key`, the one it's opened for.
+    pub fn starts_at(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.wants_focus = Some(self.place_of(&tile_name(key), cx));
+    }
+
     pub fn sign_ins(&self) -> &Entity<SignIns> {
         &self.sign_ins
     }

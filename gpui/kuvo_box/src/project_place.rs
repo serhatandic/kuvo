@@ -49,10 +49,11 @@ pub struct Landing {
     pub state: String,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub words: String,
     #[serde(default)]
     pub why: Option<String>,
-    /// How many files it changed at home.
+    /// How many files it changed at home (0 also while that isn't known).
     #[serde(default)]
     pub files: usize,
     #[serde(default)]

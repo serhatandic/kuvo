@@ -646,7 +646,7 @@ impl Workspace {
     }
 
     /// This computer's key, as Runs on says it.
-    fn here_key(&self) -> Option<&str> {
+    pub(super) fn here_key(&self) -> Option<&str> {
         self.runs_on.iter().find(|row| row.here).map(|row| row.computer.id.as_str())
     }
 

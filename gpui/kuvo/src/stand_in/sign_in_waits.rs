@@ -126,7 +126,7 @@ impl State {
         self.sign_in_waits.on
     }
 
-    fn is_in(&self, agent: &Agent) -> bool {
+    pub(super) fn is_in(&self, agent: &Agent) -> bool {
         self.settings.is_signed_in(agent.agent, agent.id)
     }
 
