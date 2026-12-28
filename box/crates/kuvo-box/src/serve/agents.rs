@@ -98,7 +98,9 @@ pub(super) async fn factories(
 ) -> HashMap<AgentKind, Arc<dyn Factory>> {
     #[cfg(feature = "agent-runtime-fixture")]
     if let Some(fixture) = fixture::for_home(home, relay.clone()) {
-        return HashMap::from([(AgentKind::Codex, fixture)]);
+        let kind = std::env::var("KUVO_TEST_FIXTURE_PROVIDER").ok()
+            .and_then(|id| Provider::parse(&id)).map_or(AgentKind::Codex, |p| p.kind);
+        return HashMap::from([(kind, fixture)]);
     }
 
     let Ok(home) = kuvo_store::home::Home::new(home.to_owned()) else {
@@ -386,7 +388,7 @@ impl AgentModelSource for Models {
                 let name = format!("{} · {}", provider.kind.display_name(), provider.account);
                 let account = Account { id:id.into(), short_name:provider.account.clone(), name, label:None };
                 let Some(status) = agent.status(false).await.ok().filter(|s| !s.unchecked) else {
-                    return Ok(Some(Reading::Checking(account)));
+                    return Ok(Some(Reading::NoSlot));
                 };
                 return Ok(Some(Reading::Missing(Need { account, side:Side::Agents, why:Why::Never,
                     first:if status.installed { First::SignIn } else { First::Install } })));

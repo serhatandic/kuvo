@@ -4,7 +4,7 @@ use kuvo_agents::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Decision, Delivery, EventEnvelope, Outcome, PermissionAsk, Prompt, Steer,
-        TextKind, Thread, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
+        TextKind, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
     },
 };
 use std::sync::Arc;
@@ -30,6 +30,12 @@ impl Thread for FixtureThread {
             tokio::spawn(async move {
                 let result: std::io::Result<()> = async {
                     let (text, wait, approval) = match input.kind {
+                        TurnKind::Prompt(prompt) if prompt.text == "reject login" => {
+                            return finish(&sink, Outcome::Failed(TurnError {
+                                kind: "signin".into(), message: "Sign in again.".into(),
+                                status: Some(401), limit: None,
+                            })).await;
+                        }
                         TurnKind::Prompt(prompt) => {
                             let wait = prompt.text == "wait for interrupt";
                             let approval = prompt.text == "wait for approval";

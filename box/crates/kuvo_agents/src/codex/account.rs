@@ -266,7 +266,7 @@ impl Account {
             return Ok(answer);
         }
         answer.installed = true;
-        let Some((info, identity)) = shared.program.account_info().await else {
+        let Some((info, identity)) = shared.program.account_info().await? else {
             answer.message = Some("Sign in to Codex with ChatGPT or an OpenAI API key.".into());
             return Ok(answer);
         };
@@ -413,7 +413,7 @@ impl Account {
         if start
             && kept.is_none()
             && shared.program.installed()
-            && shared.program.account_info().await.is_some()
+            && shared.program.account_info().await.is_ok_and(|info| info.is_some())
         {
             return self.first_list(shared, identity).await;
         }
@@ -485,7 +485,7 @@ impl Account {
 
     /// Its models as OpenAI lists them now. The list kept stays as it was if it can't say.
     pub async fn ask_models(&self, shared: &Arc<Shared>) -> io::Result<Models> {
-        if !shared.program.installed() || shared.program.account_info().await.is_none() {
+        if !shared.program.installed() || shared.program.account_info().await.ok().flatten().is_none() {
             return Err(io::Error::other("Codex isn't signed in here."));
         }
         let _used = shared.using();
