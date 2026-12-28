@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
 import { provider, scriptedCodex, seedCodexAuth } from "./codex.mjs";
-import { savedQueue, saveQueue } from "./line.mjs";
+import { savedLine, savedQueue, saveQueue } from "./line.mjs";
 import { feedOf } from "./agent-feed.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -637,11 +637,17 @@ test("a limit on the first released message holds the second before the next han
   // has not yet recorded the limit in the queue.
   await box.stop();
   const {waiting} = savedQueue(box.home,id);
+  // Next can already be in the agent's inbox. It must be saved exactly once.
+  assert.deepEqual([...waiting, ...savedLine(box.home,id)].map(row => row.text), ["Next"]);
   saveQueue(box.home,id,{waiting,paused:false,held:[],afterSignIn:true});
   await box.start();
-  await until(async () => box.sent("turn/start").length > 1 || (await queue(box,id)).limit, () => box.log(), 20000);
+  // The limit can be known before the first combined queue and inbox listing.
+  const held = await until(async () => {
+    const line = await queue(box,id);
+    return (box.sent("turn/start").length > 1 || (line.limit && line.items != null)) && line;
+  }, () => box.log(), 20000);
   assert.equal(box.sent("turn/start").length,1);
-  assert.equal((await queue(box,id)).items[0].words,"Next");
+  assert.deepEqual(held.items.map(row => row.words), ["Next"]);
 });
 
 test("an open edit keeps its place through a sign-in", {timeout:60000}, async t => {
