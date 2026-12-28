@@ -592,9 +592,11 @@ impl StandIn {
         let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
         let standing = state.setup_standing.clone();
         sessions.extend(state.setup_kept.iter().cloned());
+        let read = state.sleeping.reads.clone();
         drop(state);
         for (key, peer) in peers {
-            let (line, name) = { let peer = peer.state(); (peer.line(true), peer.name()) };
+            let (mut line, name) = { let peer = peer.state(); (peer.line(true), peer.name()) };
+            sleeping::count_reads(&read, &key, &mut line["sessions"]);
             let (more, more_projects) = rows(&line, &json!({ "id": key, "name": name }), standing.get(&key).copied(), false);
             sessions.extend(more);
             projects.extend(more_projects);
@@ -919,6 +921,19 @@ impl StandIn {
     /// still working there, say), as its box says it.
     pub fn keep_project_folders(&self, why: &str) {
         self.state().folders_kept = Some(why.to_owned());
+    }
+
+    /// `session` had a worktree of its own, removed since; its changes are kept, and deleting it
+    /// says they go too.
+    pub fn keep_worktree_changes(&self, session: &str) {
+        let folder = format!("/home/sam/.worktrees/{session}");
+        self.set_facts(session, |facts| facts["directory"] = json!(folder));
+        self.state().kept_worktree_changes.insert(folder);
+    }
+
+    /// The project at `directory` is gone from it.
+    pub fn drop_project(&self, directory: &str) {
+        self.state().projects.remove(directory);
     }
 
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
@@ -4658,6 +4673,31 @@ impl State {
         })
     }
 
+    /// What Remove Project asks of the one at `directory` (`kept`: why its folder can't be deleted).
+    fn removal_said(&self, directory: &str, kept: Option<&str>) -> Value {
+        let computer = self.name();
+        let name = self.projects.get(directory).and_then(|project| project["name"].as_str())
+            .unwrap_or_else(|| directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(directory));
+        let body = match kept {
+            Some(why) => format!("Its sessions are archived. {why}"),
+            None => format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
+        };
+        let mut said = json!({
+            "computer": computer,
+            "confirm": { "title": format!("Remove {name} on {computer}?"), "body": body, "button": "Remove" },
+        });
+        if kept.is_none() {
+            said["deleteFolder"] = json!({
+                "directory": directory,
+                "label": "Also delete the source folder",
+                "button": "Remove and Delete Folder",
+                "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
+                "can": true,
+            });
+        }
+        said
+    }
+
     fn session_actions_response(&self, session: &str) -> (u16, Value) {
         let Some(facts) = self.sessions.get(session) else {
             return (404, json!({ "message": "There’s no such session." }));
@@ -5028,7 +5068,7 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if let Some((status, value)) = sleeping::answer(&state, request).or_else(|| trips::answer(&mut state, request)).or_else(|| moves::answer(&mut state, request)) {
+        if let Some((status, value)) = sleeping::answer(&mut state, request).or_else(|| trips::answer(&mut state, request)).or_else(|| moves::answer(&mut state, request)) {
             return answer(status, value);
         }
         if (method, route) == ("GET", "kuvo/computers/stale") {
@@ -5384,27 +5424,7 @@ impl StandIn {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| whole_folder(directory)) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
-            let computer = state.name();
-            let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
-                .unwrap_or_else(|| directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
-            let body = match &state.folders_kept {
-                Some(why) => format!("Its sessions are archived. {why}"),
-                None => format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
-            };
-            let mut said = json!({
-                "computer": computer,
-                "confirm": { "title": format!("Remove {name} on {computer}?"), "body": body, "button": "Remove" },
-            });
-            if state.folders_kept.is_none() {
-                said["deleteFolder"] = json!({
-                    "directory": directory,
-                    "label": "Also delete the source folder",
-                    "button": "Remove and Delete Folder",
-                    "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
-                    "can": true,
-                });
-            }
-            return answer(200, said);
+            return answer(200, state.removal_said(&directory, state.folders_kept.as_deref()));
         }
         // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
         // project off the list; nothing on disk is touched (its folder, picked, is only said to go
@@ -5659,6 +5679,7 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
+                features.push(kuvo_box::session_actions::READ_MARKS);
                 features.extend([kuvo_box::sessions::SUB_SESSIONS, kuvo_box::sessions::BY_BOTS]);
                 features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
@@ -6222,6 +6243,10 @@ impl StandIn {
                 if State::is_subagent(facts) {
                     return answer(409, json!({ "message": "Only a conversation of its own moves into a project." }));
                 }
+                if !state.projects.contains_key(&directory) {
+                    return answer(404, json!({ "message": "That project isn’t on this computer anymore." }));
+                }
+                let facts = state.sessions.get_mut(&session).expect("found above");
                 facts["kind"] = json!("project");
                 facts["project"] = json!(directory);
                 facts["directory"] = json!(directory);

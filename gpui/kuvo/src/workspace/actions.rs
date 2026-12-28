@@ -295,7 +295,7 @@ impl Workspace {
             }
             cx.notify();
         };
-        if !self.live {
+        if !self.live && !client.asleep() {
             let result = client.move_session(&session, &directory);
             done(self, result, cx);
             return;
@@ -303,7 +303,10 @@ impl Workspace {
         self.says_waking(&session, &client, cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let id = session.clone();
-            let result = cx.background_executor().spawn(async move { client.move_session(&session, &directory) }).await;
+            let result = match client.wake().await {
+                Ok(()) => cx.background_executor().spawn(async move { client.move_session(&session, &directory) }).await,
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| {
                 this.session_menu.waking.remove(&id);
                 done(this, result, cx);
@@ -466,7 +469,7 @@ impl Workspace {
     pub fn pin_session(&mut self, session: &str, pinned: bool, cx: &mut Context<Self>) {
         let Some(client) = self.begin_session_action(session, cx) else { return };
         let id = session.to_owned();
-        if !self.live {
+        if !self.live && !client.asleep() {
             match client.pin_session(&id, pinned) {
                 Ok(_) => {
                     self.session_menu.invalidate_session(&id);
@@ -483,7 +486,10 @@ impl Workspace {
         self.says_waking(&id, &client, cx);
         self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
             let pin_id = id.clone();
-            let result = cx.background_executor().spawn(async move { client.pin_session(&pin_id, pinned) }).await;
+            let result = match client.wake().await {
+                Ok(()) => cx.background_executor().spawn(async move { client.pin_session(&pin_id, pinned) }).await,
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| {
                 this.session_menu.waking.remove(&id);
                 match result {
@@ -506,7 +512,7 @@ impl Workspace {
         let Some(client) = self.begin_session_action(session, cx) else { return };
         self.session_menu.active_popover = None;
         let id = session.to_owned();
-        if !self.live {
+        if !self.live && !client.asleep() {
             match client.archive_session(&id, archived) {
                 Ok(_) => self.archived(&id, archived, cx),
                 Err(error) => {
@@ -519,7 +525,10 @@ impl Workspace {
         self.says_waking(&id, &client, cx);
         self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
             let archive_id = id.clone();
-            let result = cx.background_executor().spawn(async move { client.archive_session(&archive_id, archived) }).await;
+            let result = match client.wake().await {
+                Ok(()) => cx.background_executor().spawn(async move { client.archive_session(&archive_id, archived) }).await,
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| {
                 this.session_menu.waking.remove(&id);
                 match result {
@@ -584,8 +593,18 @@ impl Workspace {
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
         }
-        // (Not said yet, or said before its computer went to sleep: asked of it now.)
-        let confirm = confirm.filter(|_| !client.asleep());
+        // (Confirmed already, and waiting for its computer: its row says so.)
+        if self.session_menu.deleting.contains(session) {
+            return;
+        }
+        let Some(confirm) = confirm else {
+            self.session_menu.active_popover = None;
+            self.session_menu.action_error = Some(
+                kuvo_box::Error::BadAnswer("Kuvo didn’t say what deleting comes to.".into()).to_string().into(),
+            );
+            cx.notify();
+            return;
+        };
         let name = self.action_name(session, cx);
         let target = session_menu::PopoverTarget {
             session: session.to_owned(),
@@ -646,6 +665,28 @@ impl Workspace {
         if let Some(view) = self.area_view(Area::Bots).filter(|_| !self.live).cloned() {
             view.update(cx, |view, cx| view.reread_group_chats(cx));
         }
+    }
+
+    /// How deleting one on a computer that slept ended: said where it was asked, or, once that was
+    /// put away, in the sidebar.
+    pub(crate) fn deletion_ended(&mut self, session: &str, name: &str, popover: &gpui::WeakEntity<ConfirmDeletePopover>, ended: session_menu::Ended, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        self.session_menu.deleting.remove(session);
+        self.session_menu.waking.remove(session);
+        let open = matches!(&self.session_menu.active_popover, Some(ActivePopover::Delete { view, .. }) if view.entity_id() == popover.entity_id());
+        match ended {
+            session_menu::Ended::Deleted => {
+                // (Another's may be open by now: it stays.)
+                let other = self.session_menu.active_popover.take().filter(|active| !open && active.session() != session);
+                self.finish_delete(session, return_to.filter(|_| open), window, cx);
+                self.session_menu.active_popover = other;
+            }
+            ended if open => {
+                popover.update(cx, |popover, cx| popover.take(ended, cx)).ok();
+            }
+            session_menu::Ended::Asks(_) => self.session_menu.action_error = Some(format!("“{name}” isn’t deleted yet. Choose Delete again to see what would be lost.").into()),
+            session_menu::Ended::Failed(why) => self.session_menu.action_error = Some(format!("Couldn’t delete “{name}”. {why}").into()),
+        }
+        cx.notify();
     }
 
     pub fn finish_delete(&mut self, session: &str, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {

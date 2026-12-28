@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use kuvo_box::boxes::{WAKE_FAILED, Wake};
+use kuvo_box::session_actions::READ_MARKS;
 use kuvo_box::transport::{Request, Response};
 use kuvo_box::{Error, Refusal, Result};
 use serde_json::{Value, json};
@@ -27,6 +28,38 @@ pub(super) struct Sleeping {
     waking: HashMap<String, Vec<Told>>,
     held: bool,
     refused: Option<String>,
+    /// What was read of one that sleeps, by its key: taken along once it's up.
+    pub(super) reads: Vec<(String, Read)>,
+}
+
+/// What was marked read: everything there, one project's, or one conversation.
+#[derive(Clone)]
+pub(super) enum Read {
+    All,
+    Project(String),
+    Session(String),
+}
+
+impl Read {
+    fn takes(&self, session: &str, facts: &Value) -> bool {
+        match self {
+            Read::All => true,
+            Read::Project(project) => facts["project"] == json!(project),
+            Read::Session(id) => id == session,
+        }
+    }
+}
+
+/// The rows of the computer `key` with what was read of it here counted: how many that clears.
+pub(super) fn count_reads(reads: &[(String, Read)], key: &str, rows: &mut Value) -> usize {
+    let mut read = 0;
+    for (id, facts) in rows.as_object_mut().into_iter().flatten() {
+        let taken = reads.iter().any(|(on, read)| on == key && read.takes(id, facts));
+        if taken && facts.as_object_mut().and_then(|facts| facts.remove("unread")).is_some_and(|at| !at.is_null()) {
+            read += 1;
+        }
+    }
+    read
 }
 
 impl State {
@@ -83,9 +116,11 @@ impl StandIn {
     }
 
     fn up(&self, key: &str) {
-        let (peer, bots) = {
+        let (peer, bots, reads) = {
             let mut state = self.state();
             state.sleeping.asleep.remove(key);
+            let (reads, others) = std::mem::take(&mut state.sleeping.reads).into_iter().partition::<Vec<_>, _>(|(on, _)| on == key);
+            state.sleeping.reads = others;
             if let Some(cloud) = state.areas.cloud.as_mut() {
                 for sandbox in cloud.sandboxes.iter_mut().filter(|sandbox| sandbox.key.as_deref() == Some(key)) {
                     for name in ["standby", "botStatus"] {
@@ -97,10 +132,17 @@ impl StandIn {
                 }
             }
             let bots: Vec<String> = state.bots.elsewhere.iter().filter(|bot| bot["box"] == json!(key)).filter_map(|bot| bot["id"].as_str().map(str::to_owned)).collect();
-            (state.peers.get(key).cloned(), bots)
+            (state.peers.get(key).cloned(), bots, reads)
         };
         if let Some(peer) = peer {
             peer.set_down(false);
+            let mut state = peer.state();
+            for (id, facts) in state.sessions.iter_mut() {
+                if reads.iter().any(|(_, read)| read.takes(id, facts)) {
+                    facts.as_object_mut().map(|facts| facts.remove("unread"));
+                }
+            }
+            state.list_changed();
         }
         for bot in bots {
             self.bot_computer_away(&bot, None);
@@ -188,27 +230,58 @@ fn refusal(words: &str) -> Error {
     Error::Refused(Refusal::from_answer(503, json!({ "message": words, "reason": WAKE_FAILED }).to_string().as_bytes()))
 }
 
-/// What this computer's box says of something on the computer `from`, which sleeps, from what it
-/// keeps of it: where it can move, and what its menu offers.
-pub(super) fn answer(state: &State, request: &Request) -> Option<(u16, Value)> {
-    let from = query(&request.path, "from").map(decoded).filter(|_| request.method == "GET")?;
-    let route: Vec<&str> = request.route().split('/').collect();
-    match route[..] {
+/// What this computer's box answers for one that sleeps, from what it keeps of it.
+pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value)> {
+    let on = query(&request.path, "computer").map(decoded).filter(|on| state.sleeps(on));
+    match (request.method.as_str(), on) {
+        ("GET", None) => kept(state, request, &query(&request.path, "from").map(decoded)?),
+        ("GET", Some(on)) if request.route() == "kuvo/projects/remove" => {
+            let directory = query(&request.path, "directory").map(decoded)?;
+            // (Whether its folder can be deleted is only that computer's to say: offered to one
+            // that asks it again before anything is.)
+            let mut said = state.peers.get(&on)?.state().removal_said(&directory, None);
+            if query(&request.path, "confirm") != Some("kept") {
+                said.as_object_mut().map(|said| said.remove("deleteFolder"));
+            }
+            Some((200, said))
+        }
+        ("POST", Some(on)) if !state.lacks.iter().any(|lacks| lacks == READ_MARKS) => {
+            let read = match request.route().split('/').collect::<Vec<_>>()[..] {
+                ["kuvo", "sessions", "read"] => query(&request.path, "project").map_or(Read::All, |project| Read::Project(decoded(project))),
+                ["kuvo", "sessions", session, "read"] => Read::Session(session.to_owned()),
+                _ => return None,
+            };
+            let one = matches!(read, Read::Session(_));
+            let mut rows = json!(state.peers.get(&on)?.state().sessions);
+            count_reads(&state.sleeping.reads, &on, &mut rows);
+            let more = count_reads(&[(on.clone(), read.clone())], &on, &mut rows);
+            state.sleeping.reads.push((on, read));
+            state.list_changed();
+            Some((200, if one { json!({ "read": more > 0 }) } else { json!({ "read": more }) }))
+        }
+        _ => None,
+    }
+}
+
+/// Of something on the computer `from`: where it can move and what's asked first, and what its menu
+/// offers.
+fn kept(state: &State, request: &Request, from: &str) -> Option<(u16, Value)> {
+    match request.route().split('/').collect::<Vec<_>>()[..] {
         ["kuvo", "moves", "places"] => {
-            let mut places = vec![json!({ "key": "key_stand_in", "name": state.name(), "kind": "mac", "ok": true })];
-            let mut others: Vec<(&String, &StandIn)> = state.peers.iter().filter(|(key, _)| **key != from).collect();
-            others.sort_by(|a, b| a.0.cmp(b.0));
-            places.extend(others.into_iter().map(|(key, peer)| json!({ "key": key, "name": peer.state().name(), "kind": "machine", "ok": true })));
-            Some((200, json!({ "places": places })))
+            let said = state.peers.get(from).and_then(|peer| super::moves::answer(&mut peer.state(), request));
+            said.or_else(|| {
+                let mut places = vec![json!({ "key": "key_stand_in", "name": state.name(), "kind": "mac", "ok": true })];
+                let mut others: Vec<(&String, &StandIn)> = state.peers.iter().filter(|(key, _)| *key != from).collect();
+                others.sort_by(|a, b| a.0.cmp(b.0));
+                places.extend(others.into_iter().map(|(key, peer)| json!({ "key": key, "name": peer.state().name(), "kind": "machine", "ok": true })));
+                Some((200, json!({ "places": places })))
+            })
         }
         ["kuvo", "sessions", session, "actions"] => {
-            let (status, mut said) = state.peers.get(&from)?.state().session_actions_response(session);
-            if let Some(actions) = said["actions"].as_array_mut() {
-                // (Into a project of that computer: only it knows which. What deleting comes to, too.)
-                actions.retain(|action| action["id"] != "move");
-                for action in actions.iter_mut().filter(|action| action["id"] == "delete") {
-                    action.as_object_mut().map(|action| action.remove("confirm"));
-                }
+            let (status, mut said) = state.peers.get(from)?.state().session_actions_response(session);
+            // (What of a worktree goes with it is only that computer's to say.)
+            for action in said["actions"].as_array_mut().into_iter().flatten().filter(|action| action["id"] == "delete") {
+                action["confirm"]["message"] = json!("This can’t be undone.");
             }
             Some((status, said))
         }

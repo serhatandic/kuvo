@@ -3,7 +3,8 @@
 //! box marks its own read (`POST kuvo/sessions/read`, PROTOCOL.md "Session lists") and its lists
 //! say so. A computer that didn't do it is said
 //! in the sidebar's line for what didn't happen: its box's words, or that it didn't answer. One that
-//! sleeps is woken where the lists show something unread on it, and left asleep otherwise.
+//! sleeps is never woken for it: this computer's box counts it at once and takes it along the next
+//! time that one is awake (one that can't leaves it unread, and nothing is asked).
 
 use gpui::Context;
 use kuvo_box::BoxClient;
@@ -18,6 +19,8 @@ pub(crate) struct Asked {
     name: String,
     client: Option<BoxClient>,
     project: Option<String>,
+    /// It sleeps: `client` is this computer's box, which keeps it for that one.
+    later: bool,
 }
 
 
@@ -52,7 +55,7 @@ impl Workspace {
             add(&pending.id, &pending.name, false, true, true);
         }
         elsewhere.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut asked = vec![Asked { peer: None, name: self.box_name().to_string(), client: Some(self.client().clone()), project: None }];
+        let mut asked = vec![Asked { peer: None, name: self.box_name().to_string(), client: Some(self.client().clone()), project: None, later: false }];
         for (key, name, away, listed, asks) in elsewhere {
             // (Away, not connected or not reached from here, and nothing of it in the lists:
             // nothing to say.)
@@ -61,14 +64,15 @@ impl Workspace {
             }
             let there = self.client().peer(&key);
             let asleep = there.as_ref().is_some_and(BoxClient::asleep);
-            if asleep && !listing.unread_sessions().iter().any(|target| listing.computer_of(&target.session).is_some_and(|on| on.id == key)) {
+            if asleep {
+                asked.extend(self.keeps_reads().then(|| Asked { peer: Some(key), name, client: Some(self.client().clone()), project: None, later: true }));
                 continue;
             }
-            let client = there.filter(|_| !away || asleep);
+            let client = there.filter(|_| !away);
             if client.is_none() && !listed {
                 continue;
             }
-            asked.push(Asked { peer: Some(key), name, client, project: None });
+            asked.push(Asked { peer: Some(key), name, client, project: None, later: false });
         }
         self.ask_to_read(asked, cx);
     }
@@ -82,20 +86,28 @@ impl Workspace {
             None => (None, key),
         };
         let there = self.project_box(key).map(|(client, _)| client);
-        let asleep = there.as_ref().is_some_and(BoxClient::asleep);
-        if asleep && self.listing().unread_under(Some(key)).next().is_none() {
+        let later = there.as_ref().is_some_and(BoxClient::asleep);
+        if later && !self.keeps_reads() {
             return;
         }
         // (Away, it isn't asked: it didn't answer.)
-        let client = there.filter(|_| asleep || !on.as_ref().is_some_and(|on| on.away));
-        self.ask_to_read(vec![Asked { peer, name, client, project: Some(folder.to_owned()) }], cx);
+        let client = if later { Some(self.client().clone()) } else { there.filter(|_| !on.as_ref().is_some_and(|on| on.away)) };
+        self.ask_to_read(vec![Asked { peer, name, client, project: Some(folder.to_owned()), later }], cx);
+    }
+
+    /// This computer's box keeps what's read of one that sleeps.
+    pub(crate) fn keeps_reads(&self) -> bool {
+        self.client().advertises(kuvo_box::session_actions::READ_MARKS)
     }
 
     /// Reconnect by key, preserving the original scope even if the list changed.
     pub(crate) fn retry_read(&mut self, mut failed: Vec<Asked>, cx: &mut Context<Self>) {
         for ask in &mut failed {
+            let there = ask.peer.as_ref().and_then(|key| self.client().peer(key));
+            ask.later = there.as_ref().is_some_and(BoxClient::asleep);
             ask.client = match &ask.peer {
-                Some(key) => self.client().peer(key),
+                Some(_) if ask.later => self.keeps_reads().then(|| self.client().clone()),
+                Some(_) => there,
                 None => Some(self.client().clone()),
             };
         }
@@ -134,7 +146,12 @@ impl Workspace {
     /// What one computer didn't do, in its own words for a refusal.
     fn read_on(asked: &Asked) -> Option<String> {
         let Some(client) = &asked.client else { return Some(format!("{} didn’t answer.", asked.name)) };
-        client.read_all(asked.project.as_deref()).err().map(|error| Self::read_error(&asked.name, error))
+        let project = asked.project.as_deref();
+        match asked.peer.as_deref().filter(|_| asked.later) {
+            Some(on) => client.read_all_later(on, project),
+            None => client.read_all(project).map(|_| ()),
+        }
+        .err().map(|error| Self::read_error(&asked.name, error))
     }
 
     fn read_error(name: &str, error: kuvo_box::Error) -> String {

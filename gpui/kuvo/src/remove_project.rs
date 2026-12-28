@@ -2,10 +2,14 @@
 //! in that computer's words (`GET kuvo/projects/remove`, asked of this app's box with the computer
 //! named: the project leaves Kuvo, its sessions are archived, its folder and files stay on disk),
 //! with its choice to move the folder to the Trash too; then that computer removes it
-//! (`DELETE kuvo/projects`). One that sleeps is woken for it, and the button says so; closed
-//! meanwhile, what was confirmed goes on and shows again as it stands. That computer away, the box refuses in words and nothing is kept to
-//! do later: Try Again asks once more. The lists change as the boxes say; nothing is kept here but
-//! the open confirm.
+//! (`DELETE kuvo/projects`). One that sleeps is asked about from what's kept here and woken only
+//! once that's confirmed; the button says so, Cancel calls it off, and put away meanwhile it goes on
+//! and shows again as it stands. That computer away, the box refuses in words and nothing is kept
+//! to do later: Try Again asks once more. The lists change as the boxes say; nothing is kept here
+//! but the open confirm.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -13,7 +17,7 @@ use gpui::{
     div,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::session_actions::{ProjectOn, Removal};
+use kuvo_box::session_actions::{ProjectOn, Removal, RemovalSaid};
 use kuvo_ui::{ActiveTheme, StyledType, TypeSize, small::Checkbox, theme::space};
 
 use crate::workspace::Workspace;
@@ -32,13 +36,27 @@ pub struct Removing {
     computer: String,
     on: Option<String>,
     words: Option<Removal>,
+    /// Those are said from what's kept here: its computer sleeps, and is asked itself before its
+    /// folder is deleted.
+    kept: bool,
     checking: bool,
     delete_folder: bool,
     busy: bool,
     /// What its button says while its computer is woken for what was asked.
     waking: Option<String>,
+    /// Cancel calls it off while nothing has been sent.
+    called_off: Rc<Cell<bool>>,
     error: Option<String>,
     focus: FocusHandle,
+}
+
+/// How going ahead with it ended.
+enum Ended {
+    Removed,
+    /// Its computer says something else of the folder than what was confirmed: asked again.
+    Asks(Removal),
+    CalledOff,
+    Failed(kuvo_box::Error),
 }
 
 impl Removing {
@@ -59,6 +77,14 @@ async fn awake(there: Option<BoxClient>) -> kuvo_box::Result<()> {
     match there {
         Some(there) => there.wake().await,
         None => Ok(()),
+    }
+}
+
+/// Whether deleting the folder comes to what was confirmed, as its computer says it now.
+fn same_folder(asked: &Removal, live: &Removal) -> bool {
+    match (&asked.delete_folder, &live.delete_folder) {
+        (Some(asked), Some(live)) => live.can && live.directory == asked.directory && live.body == asked.body,
+        _ => false,
     }
 }
 
@@ -102,10 +128,12 @@ impl Workspace {
             computer,
             on,
             words: None,
+            kept: false,
             checking: false,
             delete_folder: false,
             busy: false,
             waking: None,
+            called_off: Rc::default(),
             error: None,
             focus,
         };
@@ -123,6 +151,9 @@ impl Workspace {
         let client = self.client().clone();
         let here = self.box_name().to_string();
         let again = self.removing_project.is_some();
+        // (One that sleeps isn't woken to ask: this computer says it from what it keeps.)
+        let kept = self.sleeping_owner(&removing).is_some();
+        let said = if kept { RemovalSaid::Kept } else { RemovalSaid::Live };
         let read = move |this: &mut Self, result: kuvo_box::Result<Removal>, removing: Removing, cx: &mut Context<Self>| {
             let (words, error) = match result {
                 Ok(words) => (Some(words), None),
@@ -132,30 +163,25 @@ impl Workspace {
                 }
                 Err(error) => (None, Some(error.to_string())),
             };
-            this.removing_project = Some(Removing { words, error, checking: false, delete_folder: false, busy: false, waking: None, ..removing });
+            this.removing_project = Some(Removing { words, kept, error, checking: false, delete_folder: false, busy: false, waking: None, ..removing });
             cx.notify();
         };
         // (Read at once where nothing's to be seen meanwhile; another computer's, waited for in
         // its open confirm.)
         if !self.live() && !again {
-            let result = client.project_removal(&removing.folder, removing.on());
+            let result = client.project_removal(&removing.folder, removing.on(), said);
             read(self, result, removing, cx);
             return;
         }
-        let there = self.sleeping_owner(&removing);
         if let Some(open) = self.removing_project.as_mut() {
             open.checking = true;
-            open.waking = there.as_ref().and_then(crate::waking::words);
             cx.notify();
         }
         self.removals_asked += 1;
         let asked = self.removals_asked;
         cx.spawn(async move |this, cx| {
             let ask = removing.clone();
-            let result = match awake(there).await {
-                Ok(()) => cx.background_executor().spawn(async move { client.project_removal(&ask.folder, ask.on()) }).await,
-                Err(error) => Err(error),
-            };
+            let result = cx.background_executor().spawn(async move { client.project_removal(&ask.folder, ask.on(), said) }).await;
             this.update(cx, |this, cx| {
                 let open = this.removing_project.as_ref().map(|open| open.key.as_str());
                 let still = if again { open == Some(removing.key.as_str()) } else { open.is_none() };
@@ -219,6 +245,7 @@ impl Workspace {
             return "Checking…".to_owned();
         }
         match &removing.words {
+            Some(_) if removing.error.is_some() => "Try Again".to_owned(),
             Some(words) => match (removing.folder_to_delete(), &words.delete_folder) {
                 (Some(_), Some(choice)) => choice.button.clone(),
                 _ => words.confirm.button.clone(),
@@ -227,9 +254,16 @@ impl Workspace {
         }
     }
 
-    /// Cancel or Escape: not while the box is removing it (its answer is the confirm's to show),
-    /// but while its computer is being woken, which can take a while: it goes on without the
-    /// confirm, and Remove Project shows it again.
+    /// Cancel or Escape: not once it's sent (its answer is the confirm's to show). While its
+    /// computer is being woken nothing has been, and it's called off.
+    pub fn cancel_remove_project(&mut self, cx: &mut Context<Self>) {
+        let Some(removing) = self.removing_project.take_if(|removing| !removing.busy || removing.waking.is_some()) else { return };
+        removing.called_off.set(true);
+        cx.notify();
+    }
+
+    /// A press outside: not while the box is removing it, but while its computer is being woken,
+    /// which can take a while: it goes on without the confirm, and Remove Project shows it again.
     pub fn close_remove_project(&mut self, cx: &mut Context<Self>) {
         if self.removing_project.as_ref().is_some_and(|removing| removing.busy && removing.waking.is_none()) {
             return;
@@ -261,16 +295,26 @@ impl Workspace {
         let (key, folder, on, delete) = (removing.key.clone(), removing.folder.clone(), removing.on.clone(), removing.folder_to_delete());
         let client = self.client().clone();
         let there = self.sleeping_owner(removing);
+        // (What deleting its folder comes to is asked of it again, where that was said from here.)
+        let asked = (removing.kept || there.is_some()).then(|| delete.is_some().then(|| removing.words.clone()).flatten()).flatten();
         let what = format!("Couldn’t remove {} on {}.", removing.name, removing.computer);
+        let not_yet = format!("{} on {} isn’t removed yet. Choose Remove Project again to see what would be lost.", removing.name, removing.computer);
         let Some(removing) = self.removing_project.as_mut() else { return };
         removing.busy = true;
         removing.waking = there.as_ref().and_then(crate::waking::words);
         removing.error = None;
+        removing.called_off = Rc::default();
+        let called_off = removing.called_off.clone();
         cx.notify();
-        let done = move |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
+        let done = move |this: &mut Self, ended: Ended, cx: &mut Context<Self>| {
+            // (Asked anew since: this one's over.)
+            if matches!(ended, Ended::CalledOff) {
+                return;
+            }
             let closed = this.removals_under_way.remove(&key).is_some();
-            match result {
-                Ok(()) => {
+            match ended {
+                Ended::CalledOff => {}
+                Ended::Removed => {
                     this.forget_project_fold(&key, cx);
                     // (The list as the box says it now, where it isn't heard as it changes.)
                     if this.removing_project.as_ref().is_some_and(|removing| removing.key == key) {
@@ -279,10 +323,23 @@ impl Workspace {
                     this.refresh_list_after_action(cx);
                 }
                 // (Its confirm was closed meanwhile: said where the list says what couldn't be done.)
-                Err(error) if closed => this.session_menu_mut().action_error = Some(format!("{what} {error}").into()),
+                Ended::Failed(error) if closed => this.session_menu_mut().action_error = Some(format!("{what} {error}").into()),
+                Ended::Asks(_) if closed => this.session_menu_mut().action_error = Some(not_yet.into()),
+                Ended::Asks(words) => {
+                    if let Some(removing) = this.removing_project.as_mut().filter(|removing| removing.key == key) {
+                        removing.delete_folder = words.delete_folder.as_ref().is_some_and(|choice| choice.can);
+                        *removing = Removing { words: Some(words), kept: false, busy: false, waking: None, ..removing.clone() };
+                    }
+                }
+                // (It didn't wake, so nothing was sent: Try Again is the same removal.)
+                Ended::Failed(error) if kuvo_box::boxes::wake_failed(&error) => {
+                    if let Some(removing) = this.removing_project.as_mut().filter(|removing| removing.key == key) {
+                        *removing = Removing { busy: false, waking: None, error: Some(error.to_string()), ..removing.clone() };
+                    }
+                }
                 // (Refused, or not known to be done: what it comes to is read again before anything
                 // is sent again, never the same removal resent.)
-                Err(error) => {
+                Ended::Failed(error) => {
                     if let Some(removing) = this.removing_project.as_mut().filter(|removing| removing.key == key) {
                         removing.busy = false;
                         removing.waking = None;
@@ -294,18 +351,44 @@ impl Workspace {
             }
             cx.notify();
         };
-        let remove = move || client.remove_project(&folder, on.as_deref().map_or(ProjectOn::Here, ProjectOn::Computer), delete.as_deref());
-        if !self.live() && there.is_none() {
-            let result = remove();
-            done(self, result, cx);
+        let remove = {
+            let (client, folder, on) = (client.clone(), folder.clone(), on.clone());
+            move || match client.remove_project(&folder, on.as_deref().map_or(ProjectOn::Here, ProjectOn::Computer), delete.as_deref()) {
+                Ok(()) => Ended::Removed,
+                Err(error) => Ended::Failed(error),
+            }
+        };
+        if !self.live() && there.is_none() && asked.is_none() {
+            let ended = remove();
+            done(self, ended, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
-            let result = match awake(there).await {
-                Ok(()) => cx.background_executor().spawn(async move { remove() }).await,
-                Err(error) => Err(error),
+            let up = awake(there).await;
+            let live = match (&up, &asked) {
+                (Ok(()), Some(_)) => Some(cx.background_executor().spawn(async move { client.project_removal(&folder, on.as_deref().map_or(ProjectOn::Here, ProjectOn::Computer), RemovalSaid::Live) }).await),
+                _ => None,
             };
-            this.update(cx, |this, cx| done(this, result, cx)).ok();
+            let ended = if called_off.get() {
+                Ended::CalledOff
+            } else {
+                match (up, live) {
+                    (Err(error), _) | (_, Some(Err(error))) => Ended::Failed(error),
+                    (_, Some(Ok(live))) if asked.as_ref().is_some_and(|asked| !same_folder(asked, &live)) => Ended::Asks(live),
+                    _ => {
+                        // (Sent from here on: there's no calling it off.)
+                        this.update(cx, |this, cx| {
+                            for removing in this.removing_project.iter_mut().chain(this.removals_under_way.values_mut()).filter(|removing| Rc::ptr_eq(&removing.called_off, &called_off)) {
+                                removing.waking = None;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                        cx.background_executor().spawn(async move { remove() }).await
+                    }
+                }
+            };
+            this.update(cx, |this, cx| done(this, ended, cx)).ok();
         })
         .detach();
     }
@@ -363,7 +446,7 @@ impl Workspace {
             .when_some(choice, |d, choice| d.choice(choice))
             .button_ids("remove-project-cancel", "remove-project-go")
             .track_focus(&removing.focus)
-            .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)))
+            .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.cancel_remove_project(cx)))
             .on_confirm(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.remove_project(cx)));
         // (Its card takes its own presses, so only the dimming around it dismisses: #5475.)
         Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)), cx))

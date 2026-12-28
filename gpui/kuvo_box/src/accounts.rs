@@ -259,6 +259,10 @@ pub struct Confirm {
     /// Deleting a session: what of its worktree the words name, sent back with the answer.
     #[serde(default)]
     pub named: Option<String>,
+    /// Said from what's kept here of a computer that sleeps: once it's up it's asked itself, and
+    /// what it says otherwise is asked before anything is done.
+    #[serde(skip)]
+    pub kept: bool,
 }
 
 /// Something that can be done with an account now, as the box says: which, its button's words,

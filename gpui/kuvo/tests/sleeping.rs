@@ -87,25 +87,62 @@ fn removal_words(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (
     workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm")
 }
 
+fn removals(here: &StandIn) -> usize {
+    here.seen_at("DELETE", "kuvo/projects").len()
+}
+
 // MARK: Removing a project
 
 #[gpui::test]
-fn a_project_on_a_sleeping_computer_is_removed_once_its_awake(cx: &mut TestAppContext) {
+fn asking_to_remove_a_project_wakes_nothing_and_confirming_it_wakes_once(cx: &mut TestAppContext) {
     let (here, _) = sleeping();
     let (workspace, cx) = open(cx, here.clone());
     ask_to_remove(cx);
-    assert_eq!(removal_words(&workspace, cx).2, "Waking devbox…");
-    assert!(here.seen_at("GET", "kuvo/projects/remove").is_empty(), "nothing is asked of one that sleeps");
-    click(cx, "remove-project-go");
-    assert_eq!(here.wakes_asked(DEVBOX), 1, "pressed again, it's the same wake");
-
-    wakes(cx, &here);
     let words = removal_words(&workspace, cx);
     assert_eq!((words.0.as_str(), words.2.as_str()), ("Remove Billing on devbox?", "Remove"));
+    click(cx, "remove-project-cancel");
+    assert!(!shown(cx, "remove-project-confirm"));
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (0, 0), "looked at and cancelled, it cost nothing");
+
+    ask_to_remove(cx);
     click(cx, "remove-project-go");
-    assert_eq!(here.seen_at("DELETE", "kuvo/projects").len(), 1);
+    assert_eq!(removal_words(&workspace, cx).2, "Waking devbox…");
+    click(cx, "remove-project-go");
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (1, 0), "pressed again, it's the same wake");
+    wakes(cx, &here);
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (1, 1), "it finishes by itself");
     assert!(!shown(cx, "remove-project-confirm") && !shown(cx, "project-Billing"));
-    assert_eq!(here.wakes_asked(DEVBOX), 1);
+}
+
+/// Its folder may have become one it can't delete: only that computer knows, and it's asked again.
+#[gpui::test]
+fn a_folder_is_only_deleted_as_its_own_computer_says_it(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    owner.keep_project_folders("Its folder stays: a session is still working there.");
+    let (workspace, cx) = open(cx, here.clone());
+    ask_to_remove(cx);
+    workspace.update(cx, |workspace, cx| workspace.pick_delete_folder(true, cx));
+    click(cx, "remove-project-go");
+    wakes(cx, &here);
+    assert_eq!(removals(&here), 0, "nothing goes that wasn't confirmed");
+    let words = removal_words(&workspace, cx);
+    assert!(words.1.contains("a session is still working there"), "{words:?}");
+    assert_eq!(words.2, "Remove");
+    click(cx, "remove-project-go");
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (1, 1));
+}
+
+#[gpui::test]
+fn a_folder_it_says_the_same_of_goes_without_asking_again(cx: &mut TestAppContext) {
+    let (here, _) = sleeping();
+    let (workspace, cx) = open(cx, here.clone());
+    ask_to_remove(cx);
+    workspace.update(cx, |workspace, cx| workspace.pick_delete_folder(true, cx));
+    click(cx, "remove-project-go");
+    wakes(cx, &here);
+    let sent = here.seen_at("DELETE", "kuvo/projects");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body.as_ref().unwrap()["deleteFolder"], "/home/sam/billing");
 }
 
 #[gpui::test]
@@ -113,11 +150,7 @@ fn a_removal_goes_on_without_its_confirm_and_is_never_asked_twice(cx: &mut TestA
     let (here, _) = sleeping();
     let (workspace, cx) = open(cx, here.clone());
     ask_to_remove(cx);
-    wakes(cx, &here);
-    // (It sleeps again before Remove is pressed.)
-    here.peer_asleep(DEVBOX);
     click(cx, "remove-project-go");
-    assert_eq!(removal_words(&workspace, cx).2, "Waking devbox…");
     workspace.update(cx, |workspace, cx| workspace.close_remove_project(cx));
     cx.run_until_parked();
     assert!(!shown(cx, "remove-project-confirm"));
@@ -128,9 +161,20 @@ fn a_removal_goes_on_without_its_confirm_and_is_never_asked_twice(cx: &mut TestA
     click(cx, "remove-project-go");
     workspace.update(cx, |workspace, cx| workspace.close_remove_project(cx));
     wakes(cx, &here);
-    assert_eq!(here.seen_at("DELETE", "kuvo/projects").len(), 1);
-    assert_eq!(here.wakes_asked(DEVBOX), 2);
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (1, 1));
     assert!(!shown(cx, "project-Billing") && !shown(cx, "session-action-error"));
+}
+
+#[gpui::test]
+fn a_removal_cancelled_while_its_computer_wakes_removes_nothing(cx: &mut TestAppContext) {
+    let (here, _) = sleeping();
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_remove(cx);
+    click(cx, "remove-project-go");
+    click(cx, "remove-project-cancel");
+    wakes(cx, &here);
+    assert_eq!(removals(&here), 0);
+    assert!(shown(cx, "project-Billing") && !shown(cx, "remove-project-confirm"));
 }
 
 #[gpui::test]
@@ -138,18 +182,17 @@ fn a_removal_whose_computer_didnt_wake_says_so_and_try_again_wakes_it_again(cx: 
     let (here, _) = sleeping();
     let (workspace, cx) = open(cx, here.clone());
     ask_to_remove(cx);
+    click(cx, "remove-project-go");
     doesnt_wake(cx, &here);
     let words = removal_words(&workspace, cx);
     assert_eq!((words.1.as_str(), words.2.as_str()), (DIDNT_WAKE, "Try Again"));
     cx.executor().advance_clock(Duration::from_secs(600));
     cx.run_until_parked();
-    assert_eq!(here.wakes_asked(DEVBOX), 1, "never again by itself");
-    assert!(here.seen_at("DELETE", "kuvo/projects").is_empty());
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (1, 0), "never again by itself");
 
     click(cx, "remove-project-go");
-    assert_eq!(here.wakes_asked(DEVBOX), 2);
     wakes(cx, &here);
-    assert_eq!(removal_words(&workspace, cx).2, "Remove");
+    assert_eq!((here.wakes_asked(DEVBOX), removals(&here)), (2, 1));
 }
 
 // MARK: Moving a bot
@@ -177,46 +220,66 @@ fn pick_studio(cx: &mut VisualTestContext) {
     click(cx, "menu-item-Studio");
 }
 
-#[gpui::test]
-fn a_bot_on_a_sleeping_computer_moves_once_its_awake(cx: &mut TestAppContext) {
-    let (here, owner) = bot_asleep();
-    let (workspace, cx) = open(cx, here.clone());
+fn moves(owner: &StandIn) -> usize {
+    owner.seen_at("POST", "kuvo/moves").len()
+}
+
+fn open_bots(cx: &mut TestAppContext, here: StandIn) -> &mut VisualTestContext {
+    let (workspace, cx) = open(cx, here);
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Bots, window, cx));
     cx.run_until_parked();
-    right_click(cx, "elsewhere-bot_mira");
-    click(cx, "menu-item-Move to…");
-    assert!(shown(cx, "menu-item-Studio"), "where it can go is said from what's kept here");
-    assert_eq!(here.wakes_asked(DEVBOX), 0, "a menu wakes nothing");
+    cx
+}
+
+#[gpui::test]
+fn a_bot_on_a_sleeping_computer_moves_once_its_confirmed(cx: &mut TestAppContext) {
+    let (here, owner) = bot_asleep();
+    let cx = open_bots(cx, here.clone());
+    pick_studio(cx);
+    assert!(shown(cx, "move-confirm"), "asked at once, from what's kept here");
+    click(cx, "move-cancel");
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (0, 0), "looked at and cancelled, it cost nothing");
     assert!(owner.seen_at("GET", "kuvo/moves/places").is_empty());
 
-    click(cx, "menu-item-Studio");
-    assert_eq!(here.wakes_asked(DEVBOX), 1);
+    pick_studio(cx);
+    click(cx, "move-go");
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 0));
     assert!(!shown(cx, "move-confirm") && !shown(cx, "move-failed"));
     wakes(cx, &here);
     assert_eq!(owner.seen_at("GET", "kuvo/moves/places").len(), 1, "its own computer says what it comes to");
-    assert!(shown(cx, "move-confirm"));
-    assert!(owner.seen_at("POST", "kuvo/moves").is_empty(), "asked first, as any move is");
+    assert!(!shown(cx, "move-confirm"), "the same: it isn't asked twice");
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
+}
+
+#[gpui::test]
+fn a_move_that_comes_to_something_else_is_asked_once_more(cx: &mut TestAppContext) {
+    let (here, owner) = bot_asleep();
+    let cx = open_bots(cx, here.clone());
+    pick_studio(cx);
+    owner.set_move_scenario(Scenario::SideChats);
     click(cx, "move-go");
-    assert_eq!(owner.seen_at("POST", "kuvo/moves").len(), 1);
-    assert_eq!(here.wakes_asked(DEVBOX), 1);
+    wakes(cx, &here);
+    assert!(shown(cx, "move-confirm"));
+    assert_eq!(moves(&owner), 0);
+    click(cx, "move-go");
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 1));
 }
 
 #[gpui::test]
 fn a_move_whose_computer_didnt_wake_says_so_and_try_again_wakes_it_again(cx: &mut TestAppContext) {
     let (here, owner) = bot_asleep();
-    let (workspace, cx) = open(cx, here.clone());
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Bots, window, cx));
-    cx.run_until_parked();
+    let cx = open_bots(cx, here.clone());
     pick_studio(cx);
+    click(cx, "move-go");
     doesnt_wake(cx, &here);
     click(cx, "notifications");
     assert!(shown(cx, "move-failed"));
-    assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/moves").len()), (1, 0));
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (1, 0));
 
     click(cx, "move-again");
     assert_eq!(here.wakes_asked(DEVBOX), 2);
     wakes(cx, &here);
-    assert!(shown(cx, "move-confirm"));
+    assert_eq!((here.wakes_asked(DEVBOX), moves(&owner)), (2, 1));
 }
 
 // MARK: A session's menu
@@ -238,41 +301,119 @@ fn a_sleeping_computers_session_is_archived_from_its_menu_on_one_wake(cx: &mut T
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().is_archived()));
 }
 
-/// A session that moved there may have the only copy of its files on that computer: only that one
-/// says what deleting comes to, and nothing is deleted before it has.
-#[gpui::test]
-fn deleting_a_sleeping_computers_session_asks_in_that_computers_words(cx: &mut TestAppContext) {
-    let (here, owner) = sleeping();
-    let (_workspace, cx) = open(cx, here.clone());
-    let deleted = |owner: &StandIn| owner.seen_at("DELETE", "kuvo/sessions/ses_invoices").len();
+fn deletions(owner: &StandIn) -> usize {
+    owner.seen_at("DELETE", "kuvo/sessions/ses_invoices").len()
+}
+
+fn ask_to_delete(cx: &mut VisualTestContext) {
     right_click(cx, "session-project-ses_invoices");
     click(cx, "menu-item-Delete…");
-    assert!(shown(cx, "confirm-delete-popover") && !shown(cx, "delete-confirm-message"));
-    click(cx, "delete-go");
-    assert_eq!((here.wakes_asked(DEVBOX), deleted(&owner)), (1, 0), "there's nothing to confirm yet");
-
-    doesnt_wake(cx, &here);
-    assert!(shown(cx, "delete-error"));
-    click(cx, "delete-go");
-    assert_eq!((here.wakes_asked(DEVBOX), deleted(&owner)), (2, 0), "Try Again asks again");
-    wakes(cx, &here);
-    assert_eq!(owner.seen_at("GET", "kuvo/sessions/ses_invoices/actions").len(), 1);
-    assert!(shown(cx, "delete-confirm-message") && !shown(cx, "delete-error"));
-    assert_eq!(deleted(&owner), 0);
-    click(cx, "delete-go");
-    assert_eq!(deleted(&owner), 1);
 }
 
 #[gpui::test]
-fn a_delete_closed_while_its_computer_wakes_deletes_nothing(cx: &mut TestAppContext) {
+fn deleting_a_sleeping_computers_session_asks_at_once_and_wakes_once_its_confirmed(cx: &mut TestAppContext) {
     let (here, owner) = sleeping();
     let (_workspace, cx) = open(cx, here.clone());
-    right_click(cx, "session-project-ses_invoices");
-    click(cx, "menu-item-Delete…");
+    ask_to_delete(cx);
+    assert!(shown(cx, "delete-confirm-message"));
+    click(cx, "delete-cancel");
+    assert_eq!((here.wakes_asked(DEVBOX), deletions(&owner)), (0, 0), "looked at and cancelled, it cost nothing");
+
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    assert_eq!((here.wakes_asked(DEVBOX), deletions(&owner)), (1, 0));
+    doesnt_wake(cx, &here);
+    assert!(shown(cx, "delete-error"));
+    click(cx, "delete-go");
+    assert_eq!((here.wakes_asked(DEVBOX), deletions(&owner)), (2, 0), "Try Again wakes it again");
+    wakes(cx, &here);
+    assert_eq!((here.wakes_asked(DEVBOX), deletions(&owner)), (2, 1), "it finishes by itself");
+    assert!(!shown(cx, "confirm-delete-popover") && !shown(cx, "session-project-ses_invoices"));
+}
+
+/// A session that moved there may have the only copy of its files on that computer: nothing is
+/// deleted before what only that computer knows was asked.
+#[gpui::test]
+fn deleting_what_only_its_computer_knows_of_is_asked_once_more(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    owner.keep_worktree_changes("ses_invoices");
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    wakes(cx, &here);
+    assert!(shown(cx, "confirm-delete-popover") && !shown(cx, "delete-error"));
+    assert_eq!(deletions(&owner), 0);
+    click(cx, "delete-go");
+    assert_eq!((here.wakes_asked(DEVBOX), deletions(&owner)), (1, 1));
+}
+
+#[gpui::test]
+fn a_delete_cancelled_while_its_computer_wakes_deletes_nothing(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
     click(cx, "delete-cancel");
     wakes(cx, &here);
+    assert_eq!(deletions(&owner), 0);
+    assert!(!shown(cx, "confirm-delete-popover") && shown(cx, "session-project-ses_invoices"));
+}
+
+#[gpui::test]
+fn a_delete_put_away_while_its_computer_wakes_goes_on_and_isnt_asked_twice(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    cx.simulate_click(gpui::point(px(1000.), px(1900.)), Modifiers::default());
+    cx.run_until_parked();
     assert!(!shown(cx, "confirm-delete-popover"));
-    assert!(owner.seen_at("DELETE", "kuvo/sessions/ses_invoices").is_empty());
+    ask_to_delete(cx);
+    assert!(!shown(cx, "confirm-delete-popover"), "its row says so");
+    wakes(cx, &here);
+    assert_eq!((here.wakes_asked(DEVBOX), deletions(&owner)), (1, 1));
+}
+
+/// Invoices, a chat of its own on devbox.
+fn chat_asleep() -> (StandIn, StandIn) {
+    let (here, owner) = sleeping();
+    owner.set_facts("ses_invoices", |facts| {
+        facts["kind"] = json!("chat");
+        facts.as_object_mut().unwrap().remove("project");
+    });
+    (here, owner)
+}
+
+fn pick_billing(cx: &mut VisualTestContext) {
+    right_click(cx, "session-chat-ses_invoices");
+    click(cx, "menu-item-Move to Project…");
+    click(cx, "menu-item-Billing");
+}
+
+#[gpui::test]
+fn a_sleeping_computers_chat_moves_into_a_project_there_once_its_picked(cx: &mut TestAppContext) {
+    let (here, owner) = chat_asleep();
+    let (workspace, cx) = open(cx, here.clone());
+    right_click(cx, "session-chat-ses_invoices");
+    click(cx, "menu-item-Move to Project…");
+    assert!(shown(cx, "menu-item-Billing"), "its projects are kept here");
+    assert_eq!(here.wakes_asked(DEVBOX), 0, "a menu wakes nothing");
+    click(cx, "menu-item-Billing");
+    assert_eq!(here.wakes_asked(DEVBOX), 1);
+    wakes(cx, &here);
+    assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/ses_invoices/move").len()), (1, 1));
+    assert_eq!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().project.clone()).as_deref(), Some("key_devbox:/home/sam/billing"));
+}
+
+#[gpui::test]
+fn a_picked_project_that_is_gone_is_said_once_its_computer_is_up(cx: &mut TestAppContext) {
+    let (here, owner) = chat_asleep();
+    let (workspace, cx) = open(cx, here.clone());
+    pick_billing(cx);
+    owner.drop_project("/home/sam/billing");
+    wakes(cx, &here);
+    assert!(shown(cx, "session-action-error"));
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().project.is_none()));
 }
 
 // MARK: Looking
@@ -305,26 +446,49 @@ fn mark_all_as_read(cx: &mut VisualTestContext) {
     click(cx, "menu-item-Mark All as Read");
 }
 
-/// Mark All as Read wakes one that sleeps only for something unread there.
+fn unread_here(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").unwrap().unread.is_some())
+}
+
+/// What's read of one that sleeps counts here at once, and it hears of it the next time it's awake.
 #[gpui::test]
-fn marking_all_as_read_leaves_a_computer_with_nothing_unread_asleep(cx: &mut TestAppContext) {
+fn marking_all_as_read_wakes_nothing_and_goes_along_later(cx: &mut TestAppContext) {
     let (here, owner) = sleeping();
-    here.unread("ses_signup", NOW);
-    let (_workspace, cx) = open(cx, here.clone());
+    owner.unread("ses_invoices", NOW);
+    let (workspace, cx) = open(cx, here.clone());
+    assert!(unread_here(&workspace, cx));
     mark_all_as_read(cx);
-    assert_eq!(here.seen_at("POST", "kuvo/sessions/read").len(), 1);
+    assert!(!unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
     assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));
-    assert!(!shown(cx, "session-action-error"));
+    assert!(owner.is_unread("ses_invoices"));
+    // (Something else wakes it.)
+    here.finish_wake(DEVBOX);
+    assert!(!owner.is_unread("ses_invoices"));
 }
 
 #[gpui::test]
-fn marking_all_as_read_wakes_a_computer_with_something_unread_once(cx: &mut TestAppContext) {
+fn reading_a_sleeping_computers_conversation_wakes_nothing_and_goes_along_later(cx: &mut TestAppContext) {
     let (here, owner) = sleeping();
     owner.unread("ses_invoices", NOW);
-    let (_workspace, cx) = open(cx, here.clone());
-    mark_all_as_read(cx);
-    assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (1, 0));
-    wakes(cx, &here);
-    assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (1, 1));
+    let (workspace, cx) = open(cx, here.clone());
+    click(cx, "session-project-ses_invoices");
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!unread_here(&workspace, cx));
+    assert_eq!(here.wakes_asked(DEVBOX), 0);
+    here.finish_wake(DEVBOX);
     assert!(!owner.is_unread("ses_invoices"));
+}
+
+/// This computer's box can't keep it yet: it stays unread, and the other is neither woken nor asked.
+#[gpui::test]
+fn a_box_that_cant_keep_whats_read_leaves_a_sleeping_computer_alone(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    here.set_lacks(&[kuvo_box::session_actions::READ_MARKS]);
+    owner.unread("ses_invoices", NOW);
+    let (workspace, cx) = open(cx, here.clone());
+    mark_all_as_read(cx);
+    assert!(unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
+    assert_eq!(here.seen_at("POST", "kuvo/sessions/read").len(), 1, "only this computer's own");
+    assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));
 }

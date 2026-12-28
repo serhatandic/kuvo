@@ -50,6 +50,7 @@ pub(crate) fn works(request: &Request) -> bool {
             | ["kuvo", "work-queue", "refs" | "seen"]
             | ["kuvo", "agents", "api", "kuvo", "limits", "refresh" | "attention"]
             | ["kuvo", "line", "watch"]
+            | ["kuvo", "sessions", "read"]
             | ["kuvo", "sessions", _, "read"]
             | ["kuvo", "bots", _, "seen"]
             | ["kuvo", "group_chats", _, "viewed"]
@@ -210,7 +211,6 @@ mod tests {
             post("kuvo/sessions"),
             post("kuvo/sessions/ses_a/send"),
             post("kuvo/sessions/ses_a/archive"),
-            post("kuvo/sessions/read?project=/srv"),
             post("kuvo/moves"),
             post("api/pty"),
             post("kuvo/git/commit"),
@@ -223,6 +223,7 @@ mod tests {
             Request::get("kuvo/sessions/ses_a/open?limit=50"),
             Request::get("kuvo/folders?path=/srv"),
             post("kuvo/sessions/ses_a/read"),
+            post("kuvo/sessions/read?project=/srv"),
             post("kuvo/bots/bot_a/seen?visit=1"),
             post("kuvo/git/changes"),
             post("kuvo/line/watch"),

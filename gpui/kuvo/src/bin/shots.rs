@@ -1270,17 +1270,17 @@ const SCREENS: &[Screen] = &[
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
-    // A rented computer that sleeps, while what was asked of it wakes it, once it didn’t wake, and once
-    // it’s up (`asleep_asks`).
+    // A rented computer that sleeps: what was confirmed wakes it, it didn’t wake, and it’s up and says
+    // something else than what was confirmed (`asleep_asks`, `asleep_confirms`).
     Screen { slug: "asleep-move-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "asleep-move-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "asleep-remove-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-delete-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-delete-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "asleep-delete-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -3769,6 +3769,32 @@ fn asleep_asks(workspace: &mut Workspace, slug: &str, window: &mut Window, cx: &
         Some("remove") => workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx),
         _ => workspace.trigger_session_action("ses_invoices", "delete", kuvo::session_menu::PopoverAnchor::Row("session-project:ses_invoices".into()), window, cx),
     }
+}
+/// Its question, which wakes nothing, answered.
+fn asleep_confirms(workspace: &mut Workspace, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    match slug.split('-').nth(1) {
+        Some("move") => {
+            let view = workspace.moves().clone();
+            window.defer(cx, move |window, cx| view.update(cx, |view, cx| view.submit(window, cx)));
+        }
+        Some("remove") => {
+            workspace.pick_delete_folder(slug.ends_with("-again"), cx);
+            workspace.remove_project(cx);
+        }
+        _ => {
+            if let Some(kuvo::session_menu::ActivePopover::Delete { view, .. }) = &workspace.session_menu().active_popover {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| view.update(cx, |view, cx| view.confirm_delete(window, cx)));
+            }
+        }
+    }
+}
+/// What only it knows, and says once it’s up.
+fn devbox_knows_more(stand_in: &StandIn) {
+    let owner = stand_in.peer_box("key_devbox").expect("devbox");
+    owner.set_move_scenario(MoveScenario::SideChats);
+    owner.keep_project_folders("Its folder stays: a session is still working there.");
+    owner.keep_worktree_changes("ses_invoices");
 }
 fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
     let owner = mira_on_devbox(stand_in);
@@ -9669,9 +9695,17 @@ fn main() -> anyhow::Result<()> {
                     window.refresh();
                 })?;
                 cx.run_until_parked();
+                if screen.slug.ends_with("-again") {
+                    devbox_knows_more(&stand_in);
+                }
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_confirms(workspace, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
                 match screen.slug.rsplit('-').next() {
                     Some("failed") => stand_in.fail_wake("key_devbox", "Couldn’t wake devbox."),
-                    Some("woken") => stand_in.finish_wake("key_devbox"),
+                    Some("again") => stand_in.finish_wake("key_devbox"),
                     _ => {}
                 }
                 cx.run_until_parked();

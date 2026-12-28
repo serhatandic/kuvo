@@ -193,9 +193,16 @@ impl Workspace {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
+        // (Asleep, it isn't woken for it: this computer's box counts it, and takes it along later.)
+        let later = told.0.clone().filter(|_| client.asleep());
+        let client = match &later {
+            Some(_) if !self.keeps_reads() => return,
+            Some(_) => self.client.clone(),
+            None => client,
+        };
         self.read_told = Some(told.clone());
         let id = told.1.clone();
-        let read = move || client.read_session(&id);
+        let read = move || later.as_deref().map_or_else(|| client.read_session(&id), |on| client.read_session_later(&id, on));
         let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, _: &mut Context<Self>| {
             if answer.is_err() && this.read_told.as_ref() == Some(&told) {
                 this.read_told = None;

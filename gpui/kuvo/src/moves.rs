@@ -80,8 +80,8 @@ pub(crate) struct Choice {
     /// A session in a project: what it leaves with, and what of that is ticked.
     project: Option<Leaving>,
     pub(crate) ticks: Ticks,
-    /// Picked while the computer it's on sleeps: that hasn't said yet whether it can go, or what
-    /// it asks first.
+    /// Picked while the computer it's on sleeps: whether it can go, and what's asked first, is said
+    /// from what's kept here. That computer says it itself once it's up.
     unasked: bool,
 }
 
@@ -596,15 +596,17 @@ impl MovesView {
     }
 
     fn pick(&mut self, choice: Choice, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
-        if choice.unasked {
+        // (With nothing to ask, picking it is the go-ahead.)
+        if choice.unasked && choice.place.confirm.is_none() {
             self.wake_to_ask(choice, return_to, window, cx);
         } else {
             self.ask_choice(choice, return_to, window, cx);
         }
     }
 
-    /// Picked while its computer sleeps: that's woken, once, and says how it can go; then it's asked
-    /// about as any other is. Nothing was moved where it can't, and Try Again starts here again.
+    /// Gone ahead with while its computer sleeps: that's woken, once, and says how it can go. Where
+    /// that's what was confirmed, it goes; anything else is asked about first. Nothing was moved
+    /// where it can't, and Try Again starts here again.
     fn wake_to_ask(&mut self, choice: Choice, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         let target = choice.target.clone();
         if self.busy(&target) {
@@ -636,6 +638,7 @@ impl MovesView {
                 };
                 let project = list.project;
                 match list.places.into_iter().find(|place| place.key == choice.place.key) {
+                    Some(place) if place.ok && project.is_none() && place.confirm.is_some() && same_question(&place, &choice.place) => view.start(Choice { place, unasked: false, ..choice }, cx),
                     Some(place) if place.ok && place.confirm.is_some() => view.ask_choice(Choice { place, project, unasked: false, ..choice }, return_to, window, cx),
                     Some(place) => {
                         let why = place.why.clone().unwrap_or_else(|| TOO_OLD.into());
@@ -988,8 +991,13 @@ impl MovesView {
         let Some(choice) = self.confirm.take() else {
             return;
         };
+        let return_to = self.return_to.clone();
         self.close_confirm(window, cx);
-        self.start(choice, cx);
+        if choice.unasked {
+            self.wake_to_ask(choice, return_to, window, cx);
+        } else {
+            self.start(choice, cx);
+        }
     }
 
     fn start(&mut self, choice: Choice, cx: &mut Context<Self>) {
@@ -1354,6 +1362,12 @@ impl MovesView {
             done(self, client.move_places(&item), window, cx);
         }
     }
+}
+
+/// Whether `now`, as its own computer asks it, comes to what `asked` said.
+fn same_question(now: &Place, asked: &Place) -> bool {
+    let message = |place: &Place| place.confirm.as_ref().map(|confirm| confirm.message.clone());
+    message(now) == message(asked)
 }
 
 const TOO_OLD: &str = "This computer needs a newer version of Kuvo for this move. It updates by itself: try again once it has.";
