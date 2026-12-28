@@ -1,5 +1,4 @@
 {
-  "accounts.rs:accounts_scope GET route": "kuvo/accounts/catalog",
   "accounts.rs:sign_in_action POST path": "kuvo/sign-in/action",
   "areas.rs:unlink_computer POST format!(\"kuvo/computers/{}/{route}\", segment(key))": "kuvo/computers/:key/unlink kuvo/computers/:key/unlink-and-wipe",
   "areas.rs:use_limit_reset POST route": "kuvo/agents/api/kuvo/limits/reset",
