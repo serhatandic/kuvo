@@ -15,13 +15,13 @@ pub async fn check(
     engine: &Engine, home: &Path, mac: bool, session: &str, data: &Value,
     tool: &str, user_request: Option<&str>,
 ) -> Result<bool, String> {
-    Ok(request(engine, home, mac, session, data, tool, user_request).await?.is_some())
+    Ok(request(engine, home, mac, session, data, tool, user_request, None).await?.is_some())
 }
 
 /// The id of the person's message, also stable across retries of a tool call.
 pub async fn request(
     engine: &Engine, home: &Path, mac: bool, session: &str, data: &Value,
-    tool: &str, user_request: Option<&str>,
+    tool: &str, user_request: Option<&str>, page: Option<&str>,
 ) -> Result<Option<String>, String> {
     if data["id"] != session || data["parentID"].is_string() || data["metadata"]["kuvo"]["engineFor"].is_string() {
         return Ok(None);
@@ -32,8 +32,8 @@ pub async fn request(
     let Ok(Some(turn)) = source.current_turn(session).await else { return Ok(None) };
     // Includes steers that actually joined this turn. A long turn can
     // span several pages. Require the exact live start even after a resume.
-    let Some(rows) = engine.turn_prompts(session).await else { return Ok(None) };
-    let Some(id) = asked(&rows, &turn, quote, tool) else { return Ok(None) };
+    let Some(rows) = engine.turn_prompts_while(session, accepts(tool, page)).await else { return Ok(None) };
+    let Some(id) = quoted(&rows, &turn, quote) else { return Ok(None) };
     Ok((source.current_turn(session).await.ok().flatten().as_deref() == Some(&turn)).then(|| id.to_owned()))
 }
 
@@ -47,18 +47,42 @@ async fn allowed(home: &Path, data: &Value, mac: bool, tool: &str) -> Result<boo
     }
 }
 
-fn asked<'a>(rows: &'a [Value], turn: &str, quote: &str, tool: &str) -> Option<&'a str> {
-    let id = quoted(rows, turn, quote)?;
-    // Moving the conversation also ends the work going on here. A steer
-    // alone can't move a turn another agent or a wake-up started.
-    if tool == "move_session" {
-        written(rows.iter().find(|row| row["id"] == turn)?)?;
+/// Once a tool may have brought in outside words, don't let this turn
+/// leave instructions that agents will act on later without a decision.
+fn accepts(tool: &str, page: Option<&str>) -> impl Fn(&Value) -> bool + use<> {
+    let lasts = match tool {
+        "bot_propose" | "bot_change" | "set_job" | "skill_propose" | "skill_change" => true,
+        "settings_change" => page.is_none_or(crate::settings::is_instructions),
+        _ => false,
+    };
+    move |row| !lasts || row["type"] != "assistant" || !row["content"].as_array().into_iter().flatten().any(outside)
+}
+
+/// All agents' recorded steps have the same shape. Other servers' tools
+/// can have arbitrary names (including just server_tool), so allow known
+/// local steps and keep the card on a web search, fetch or unknown step.
+/// Never inspect the text of a file, command or result to decide this.
+fn outside(part: &Value) -> bool {
+    if part["type"] != "tool" { return false; }
+    let Some(name) = part["name"].as_str() else { return true };
+    if own_tools::tool(name).is_some() {
+        let tool = own_tools::bare_tool(name, &part["state"]["input"]);
+        return tool.starts_with("browser_") || tool.starts_with("integration_")
+            || matches!(tool.as_str(), "call_tool" | "read_conversation" | "group_chat_read");
     }
-    Some(id)
+    let name = name.strip_prefix("functions.").unwrap_or(name).to_ascii_lowercase();
+    !matches!(name.as_str(),
+        "read" | "write" | "edit" | "multiedit" | "patch" | "apply_patch" | "glob" | "grep" | "list" | "ls"
+        | "lints" | "lsp" | "shell" | "bash" | "execute" | "exec_command" | "write_stdin"
+        | "skill" | "think" | "plan" | "plan_enter" | "plan_exit" | "todowrite" | "todoread"
+        | "question" | "request_user_input" | "request_user_input_async" | "askuserquestion")
 }
 
 fn quoted<'a>(rows: &'a [Value], turn: &str, quote: &str) -> Option<&'a str> {
     let start = rows.iter().position(|row| row["id"] == turn && row["type"] == "user")?;
+    // A steer updates what the person wants. It can't turn a wake-up,
+    // letter or other automatic start into the person's own turn.
+    written(&rows[start])?;
     let live = &rows[..=start];
     if live.iter().any(|row| row["type"] == "idle") { return None; }
     let row = live.iter().find(|row| row["type"] == "user")?;
@@ -103,11 +127,48 @@ mod tests {
     }
 
     #[test]
-    fn a_move_also_checks_the_first_message_when_a_person_steers() {
+    fn a_steer_cannot_make_an_automatic_turn_the_persons() {
         let steer = json!({"id":"second","type":"user","text":"Move this to Studio","metadata":{"kuvo":{"person":true}}});
         for first in ["[Wake-up] Work", "[Message from Mira] Work"] {
             let rows = [steer.clone(), json!({"id":"first","type":"user","text":first,"metadata":{"kuvo":{"person":false}}})];
-            assert_eq!(asked(&rows, "first", "Move this to Studio", "move_session"), None);
+            assert_eq!(quoted(&rows, "first", "Move this to Studio"), None);
+        }
+    }
+
+    #[test]
+    fn outside_steps_and_opaque_tools_keep_the_card_only_for_lasting_instructions() {
+        for (name, input) in [
+            ("websearch", json!({})), ("web_fetch", json!({})), ("WebSearch", json!({})),
+            ("kuvo_browser_snapshot", json!({})),
+            ("mcp__kuvo__call_tool", json!({"name":"browser_navigate"})),
+            ("kuvo_integration_call", json!({"integration":"mail"})),
+            ("kuvo_integration_mail__search", json!({})), ("mail_search", json!({})),
+            ("mcp__calendar__read", json!({})), ("kuvo_read_conversation", json!({})),
+            ("tool", json!({})), ("", json!({})),
+        ] {
+            let row = json!({"type":"assistant","content":[{"type":"text","text":"One moment."},
+                {"type":"tool","name":name,"state":{"input":input,"status":"completed"}}]});
+            for tool in ["bot_propose", "bot_change", "set_job", "skill_propose", "skill_change"] {
+                assert!(!accepts(tool, None)(&row), "{tool} after {name}");
+            }
+            assert!(!accepts("settings_change", Some(" Instructions "))(&row));
+            for page in ["models", "usage", "general"] {
+                assert!(accepts("settings_change", Some(page))(&row));
+            }
+            assert!(accepts("move_session", None)(&row));
+            assert!(accepts("service_change", None)(&row));
+        }
+    }
+
+    #[test]
+    fn local_steps_and_a_previous_change_leave_a_short_request_available() {
+        let start = json!({"id":"msg_yes","type":"user","text":"yes","metadata":{"kuvo":{"person":true}}});
+        for name in ["shell", "functions.exec_command", "read", "grep", "edit", "kuvo_skill_read", "kuvo_bot_propose", "mcp__kuvo__call_tool"] {
+            let row = json!({"type":"assistant","content":[{"type":"tool","name":name,
+                "state":{"input":{"name":"skill_propose"},"content":[{"text":"websearch"}]}}]});
+            assert!(accepts("bot_propose", None)(&row), "{name}");
+            assert!(accepts("skill_propose", None)(&row), "{name}");
+            assert_eq!(quoted(&[row, start.clone()], "msg_yes", "yes"), Some("msg_yes"));
         }
     }
 

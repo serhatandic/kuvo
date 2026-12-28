@@ -595,7 +595,7 @@ impl Work {
         let request = match (&caller, args.get("user_request").and_then(Value::as_str)) {
             (Some(caller), Some(quote)) if matches!(name, "bot_propose" | "bot_change" | "set_job" | "skill_propose" | "skill_change" | "service_change" | "settings_change") => {
                 match kuvo_services::direct::request(self.list.engine(), &self.home, self.settings.is_mac(),
-                    &caller.session, &caller.data, name, Some(quote)).await {
+                    &caller.session, &caller.data, name, Some(quote), args.get("page").and_then(Value::as_str)).await {
                     Ok(id) => id,
                     Err(why) => return Ok(refused(why)),
                 }

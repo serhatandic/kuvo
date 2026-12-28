@@ -1,5 +1,5 @@
 // A computer with a conversation whose agent uses Kuvo's tools, and the person's answers to what it
-// asks on cards. Real: the box and its tool program. Stand-ins: the agent (a scripted Grok, on full
+// asks on cards. Real: the box and its tool program. Stand-ins: the agent (scripted, on full
 // access) and the relay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -42,11 +42,11 @@ export async function desk(t, env = {}) {
       await desk.start();
     },
     /** One turn in which the agent runs these tools through its own tool server, and what each said. */
-    async agent(calls, session = SESSION, message) {
+    async agent(calls, session = SESSION, message, earlierSteps = []) {
       turns++;
       const text = message ?? `turn ${turns}.`;
       const before = box.agents.heard().filter(line => line.mcp).length;
-      box.agents.script(text, calls.flatMap(([name, args], at) => {
+      box.agents.script(text, [...earlierSteps, ...calls.flatMap(([name, args], at) => {
         // (A connected service's are called as they are.)
         const direct = name.startsWith("integration_");
         const through = direct ? args : { name, arguments: args };
@@ -57,7 +57,7 @@ export async function desk(t, env = {}) {
           { mcp: { name: tool, arguments: through } },
           { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: "Done." } },
         ];
-      }));
+      })]);
       const id = `msg_turn${String(turns).padStart(4, "0")}`;
       const sent = await request(record, "POST", `kuvo/agents/api/session/${session}/prompt`, { id, text }, app, 45000);
       assert.equal(sent.status, 200, sent.text);

@@ -529,6 +529,8 @@ mod tests {
             "When a Kuvo tool takes user_request",
             "only if they clearly asked for that change",
             "Reversible changes can happen at once with Undo",
+            "After reading the web or a connected service",
+            "Raising or removing a usage cap always asks",
         ] {
             assert!(told.contains(words), "{words}: {told}");
         }

@@ -5,17 +5,24 @@ one (`bot_change`) and ask to delete one (`bot_delete`). The tools are in
 `kuvo_work::work::agent_tools::bots`, what they do to a bot in `kuvo_work::bots::by_agents`.
 
 **Making a bot or team.** A clear request for a new bot and its job can start it here with
-Undo. The conversation checks the person's words and permissions (`kuvo_services::direct`,
+Undo. The conversation checks who started the turn, the person's words, permissions and whether
+an earlier step brought in outside words (`kuvo_services::direct`,
 [how Kuvo works](how-kuvo-works.md)). A suggestion stays an offer. Without that check, when
 revising an open proposal or when a member runs elsewhere, the person still decides on a card.
 Deleting a bot with `bot_delete` always asks. Only the person's answer can apply a card.
 
 **Undo on the creation line.** `Proposals::plan_once` keeps the local plans before making anything,
 keyed by conversation, message and names. Retries take those ids, the same wake-ups and the same
-first messages. The line says the chat and wake-ups go too. If any member has worked, been written
+first messages. The line says the chat and wake-ups go too and that Kuvo asks before deleting work.
+If any member has worked, been written
 to or edited, or its state is uncertain, Undo brings up the usual Delete cards for the team before
 anything goes. The check runs again under the bot's edit lock. Rewinding a conversation leaves
 these bots in place. The person can remove them explicitly.
+
+The asking computer can vouch for the request. Only the owner can check a bot's work and
+edits under its lock before Undo removes it. Remote `delete` takes an approved name and
+doesn't perform that check. The remote operations also don't give the asker a receipt to
+recover the creation or job change and its Undo if the owner's reply is lost.
 
 `POST kuvo/bots` and
 `DELETE kuvo/bots/:id` take only the person's app and paired devices, so a command an agent runs

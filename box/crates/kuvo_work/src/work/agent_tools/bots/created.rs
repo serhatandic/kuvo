@@ -31,7 +31,7 @@ impl Work {
         names.sort();
         let key = json!(["create", request, names]).to_string();
         let done = AtOnce {
-            kind: KIND, title: draft.title, words: "Created. Undo deletes the chat and cancels wake-ups.".into(),
+            kind: KIND, title: draft.title, words: "Created. Undo removes the chat and wake-ups. Kuvo asks first if work has started.".into(),
             line: None, look: None, undo: "Undo", show: None, changes: vec![], open: None,
             payload: json!({ "do": "created", "members": all }),
         };
@@ -84,7 +84,7 @@ impl Work {
             step["open"] = json!(format!("bot:{id}"));
             step["look"] = json!(look);
         } else {
-            step["words"] = json!("Created. Undo deletes their chats and cancels their wake-ups.");
+            step["words"] = json!("Created. Undo removes their chats and wake-ups. Kuvo asks first if work has started.");
         }
         let bots = made.iter().map(|(name, id, _)| format!("{name} ({id})")).collect::<Vec<_>>();
         let mut result = said(format!("Created {}. The user can undo that here. Don’t send the job again. {}", listed(&bots), failures.join(" ")));

@@ -156,6 +156,10 @@ pub fn is_app(page: &str) -> bool {
     page.trim().eq_ignore_ascii_case(app::PAGE)
 }
 
+pub(crate) fn is_instructions(page: &str) -> bool {
+    named(page) == Ok(Section::Instructions)
+}
+
 /// The page an agent names: by its id, or as it's titled.
 fn named(page: &str) -> Result<Section, String> {
     let asked = page.trim().to_lowercase().replace(['_', ' '], "-");
@@ -325,7 +329,13 @@ fn row_lines(seen: impl Into<Seen>, row: &Value, whole: bool, indent: &str) -> S
     if changes {
         let _ = match why_not(row) {
             Some(why) => write!(out, " [can't be changed now: {why}]"),
-            None => write!(out, " [{}] was={}", says(judged(seen, id, None, None)), row["revision"].as_str().unwrap_or_default()),
+            None => {
+                let mark = judged(seen, id, None, None);
+                let rule = if section == Section::Usage && mark == Mark::Requested && id.starts_with("cap-") {
+                    "asks the person unless they requested a lower cap".into()
+                } else { says(mark) };
+                write!(out, " [{rule}] was={}", row["revision"].as_str().unwrap_or_default())
+            }
         };
     }
     for key in ["aside", "words", "busy", "versionWords"] {
@@ -600,13 +610,14 @@ impl AgentSettings {
             if given_values["runs"] == "local" || public() { return Err("Add a command, or a public https address, with service_add. Here you add only a server on the user's own computer or network.".into()); }
         }
         let mark = judged(seen, given.row, given.action, action);
-        let lowers = given.value.as_f64().zip(row["confirmBelow"]["value"].as_f64()).is_some_and(|(value, limit)| value < limit);
+        let warns = given.value.as_f64().zip(row["confirmBelow"]["value"].as_f64()).is_some_and(|(value, limit)| value < limit);
         match mark {
             Mark::Never(why) | Mark::Elsewhere(why) => Err(why.into()),
-            Mark::Requested if direct && !lowers && row.get("confirm").is_none() && !row["value"].is_null()
+            Mark::Requested if direct && !warns && row.get("confirm").is_none() && !row["value"].is_null()
+                && (section != Section::Usage || model_settings::lowers_cap(&ctx, row, given.value).await)
                 && (section != Section::Instructions || row["value"].as_str().is_some_and(|old| old.chars().count() <= 20_000)) =>
                 self.done(ctx, &given, row, action, filled_in, was).await.map(|did| Asked::Done(Box::new(did))),
-            Mark::Does if !lowers => self.done(ctx, &given, row, action, filled_in, was).await.map(|did| Asked::Done(Box::new(did))),
+            Mark::Does if !warns => self.done(ctx, &given, row, action, filled_in, was).await.map(|did| Asked::Done(Box::new(did))),
             _ => {
                 let title = heading(section, &page, row, action);
                 Ok(Asked::Card(Box::new(Wanted {

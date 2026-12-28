@@ -7,6 +7,7 @@ mod app;
 mod archived;
 pub use app::{AppSettings, PAGE as APP_PAGE};
 mod by_agents;
+pub(crate) use by_agents::is_instructions;
 pub use by_agents::{AgentSettings, Asked, Did, Step, Wanted, is_app};
 mod claude;
 mod computer;

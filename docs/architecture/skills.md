@@ -178,6 +178,10 @@ same functions as the page's buttons:
 | `skill_change` with `turn_on` | A verified request has Undo. Otherwise the person gets a card. |
 | `skill_change` with `restore` | Still asks. Deleting again would start a different removal with a new lifetime. |
 
+A save, edit or turn-on still asks after a web, browser or connected service step in this turn.
+Undo for a switch follows the skill through edits and updates. It checks the source and
+restoration key for a managed skill, the folder for a local one or the id for a built-in one.
+
 An add card holds each file as the agent's request found it, and the yes adds exactly that: a
 repository is fetched again at the same commit, and a folder or ZIP that says something else by then
 is shown again instead (`Keep::payload`). Services and MCP servers have the same (`service_tools.rs`,

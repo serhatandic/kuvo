@@ -387,16 +387,47 @@ async fn keep_usage(ctx: &Context, parts: Map<String, Value>, based: &Value) -> 
     Ok(ctx.settings.usage.save_parts(parts, based, ctx.for_agent).await?.is_some())
 }
 
+async fn current_caps(ctx: &Context, at: &Value) -> Result<crate::usage::caps::Caps, Refusal> {
+    let answer = ctx.ask(Method::GET, USAGE, None).await?;
+    let data = answer.get("data").unwrap_or(&answer);
+    if data["versions"]["pauseCaps"] != at["based"] { return Err(stale(usage(ctx).await)); }
+    serde_json::from_value(data["settings"]["pauseCaps"].clone()).ok()
+        .or_else(|| data["versions"]["pauseCaps"].is_null().then(crate::usage::caps::Caps::default))
+        .ok_or_else(|| bad("Usage caps couldn’t be read."))
+}
+
+/// A new account setting overrides even a conversation's own limit. When
+/// following the default, it has to lower every limit it could replace.
+fn tighter(caps: &crate::usage::caps::Caps, id: &str, value: &Value) -> bool {
+    use crate::usage::caps::{parse, Thresholds};
+    let Some(next) = value.as_str().and_then(|v| parse(v).ok()).flatten().filter(|p| *p > 0) else { return false };
+    let (account, window) = if let Some(window) = id.strip_prefix("cap-default-") {
+        (None, window)
+    } else if let Some((account, window)) = id.strip_prefix("cap-account-").and_then(|id| id.rsplit_once(':')) {
+        (Some(account), window)
+    } else { return false };
+    let get: fn(&Thresholds) -> Option<u8> = match window {
+        "session" => |t| t.session,
+        "weekly" => |t| t.weekly,
+        _ => return false,
+    };
+    let lower = |was: u8| was == 0 || next < was;
+    if let Some(account) = account {
+        if let Some(was) = caps.accounts.get(account).and_then(get) { return lower(was); }
+        if !caps.conversations.values().filter_map(get).all(lower) { return false; }
+    }
+    get(&caps.default).is_none_or(lower)
+}
+
+pub(super) async fn lowers_cap(ctx: &Context, row: &Value, value: &Value) -> bool {
+    current_caps(ctx, row).await.is_ok_and(|caps| tighter(&caps, row["id"].as_str().unwrap_or_default(), value))
+}
+
 pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     let id = at["id"].as_str().ok_or_else(no_action)?;
     if id.starts_with("cap-") {
-        let answer = ctx.ask(Method::GET, USAGE, None).await?;
-        let data = answer.get("data").unwrap_or(&answer);
-        let mut caps = serde_json::from_value::<crate::usage::caps::Caps>(data["settings"]["pauseCaps"].clone()).ok()
-            .or_else(|| data["versions"]["pauseCaps"].is_null().then(crate::usage::caps::Caps::default))
-            .ok_or_else(|| bad("Usage caps couldn’t be read."))?;
-        if data["versions"]["pauseCaps"] != at["based"] { return Err(stale(usage(ctx).await)); }
-        // (Empty is off for a default and no extra cap for an account, as 0 is.)
+        let mut caps = current_caps(ctx, at).await?;
+        // Empty follows the default on an account. Zero explicitly turns the cap off.
         let percent = value.as_str().ok_or_else(|| bad(crate::usage::caps::REFUSED))
             .and_then(|text| crate::usage::caps::parse(text).map_err(bad))?
             .filter(|p| *p > 0 || id.starts_with("cap-account-"));
@@ -533,6 +564,30 @@ pub(super) const USAGE_MARKS: &[Marked] = &[
 mod tests {
     use super::*;
     use accounts::account_row;
+
+    #[test]
+    fn only_a_tighter_cap_can_skip_the_card() {
+        use crate::usage::caps::Caps;
+        let mut caps: Caps = serde_json::from_value(json!({
+            "default":{"weekly":80}, "accounts":{"mine":{"weekly":60, "session":0}},
+            "conversations":{"ses_one":{"weekly":40}}
+        })).unwrap();
+        let default = "cap-default-weekly";
+        let mine = "cap-account-mine:weekly";
+        for (id, current) in [(default, 80), (mine, 60), ("cap-account-other:weekly", 40)] {
+            for value in ["", "off", "0", "0%", "100", "unknown"] {
+                assert!(!tighter(&caps, id, &json!(value)), "{id} = {value}");
+            }
+            assert!(!tighter(&caps, id, &json!(current.to_string())));
+            assert!(!tighter(&caps, id, &json!((current + 1).to_string())));
+            assert!(tighter(&caps, id, &json!(format!("{} %", current - 1))));
+        }
+        assert!(tighter(&caps, "cap-default-session", &json!("80")));
+        assert!(tighter(&caps, "cap-account-mine:session", &json!("50")));
+        caps.conversations.clear();
+        assert!(tighter(&caps, "cap-account-other:weekly", &json!("70")));
+        assert!(!tighter(&caps, "cap-account-other:weekly", &json!("90")));
+    }
 
     #[test]
     fn the_suggestions_row_says_why_nothing_is_suggested() {
