@@ -90,8 +90,7 @@ fn only(row: &Value, id: &str, fields: &[&str]) -> Value {
 }
 
 /// Of the picker's answer (`offered`), only what says which models run here: each provider, and its
-/// models with their names and levels. Every account of an agent runs the same ones, so they're said
-/// once, by one that listed them. In one order, so the same models are the same list. An agent none
+/// models with their names, levels and marks. Accounts share a list on other computers. An agent none
 /// of whose accounts has listed them (after a sign-in, say) is told as it was `before`.
 fn told_of(offered: &Value, before: &Value) -> Value {
     let unlisted: BTreeSet<_> = list(offered, "listing").filter_map(Value::as_str).collect();
@@ -101,17 +100,26 @@ fn told_of(offered: &Value, before: &Value) -> Value {
     let asked: BTreeSet<_> = list(&before["offered"], "listing").map(base).collect();
     let as_before: BTreeSet<_> = list(&before["offered"], "models").map(|model| base(&model["providerID"]))
         .filter(|id| unknown.contains(id) && !asked.contains(id)).collect();
-    let in_order = |rows: &mut dyn Iterator<Item = Value>| {
-        let mut rows: Vec<_> = rows.collect();
-        rows.sort_by_cached_key(Value::to_string);
-        rows.dedup();
-        rows
-    };
     // (The usual aliases of an agent that listed none stand in only where nothing else is known.)
-    let models = list(offered, "models")
+    let mut rows: Vec<_> = list(offered, "models")
         .filter(|model| { let id = base(&model["providerID"]); !account(model) || unknown.contains(id) && !as_before.contains(id) })
         .chain(list(&before["offered"], "models").filter(|model| as_before.contains(base(&model["providerID"]))))
-        .map(|model| only(model, "providerID", &["providerID", "id", "name", "side", "aliases", "efforts"]));
+        .collect();
+    // Stable within each account: known_here already gives the picker's order. The unsuffixed
+    // account goes first, then any extra models in account ID order, regardless of who replied first.
+    rows.sort_by_key(|&row| (base(&row["providerID"]), row["providerID"].as_str()));
+    let mut seen = BTreeSet::new();
+    let models: Vec<_> = rows.into_iter()
+        .filter(|&row| seen.insert((base(&row["providerID"]), row["id"].as_str())))
+        .map(|row| {
+            let mut model = only(row, "providerID", &["id", "name", "side", "aliases", "efforts"]);
+            for mark in ["hidden", "retiring", "free"] {
+                if row[mark] == true {
+                    model[mark] = true.into();
+                }
+            }
+            model
+        }).collect();
     let mut agents = BTreeMap::new();
     // (A provider that's an agent's by the agent's name, not by an account's.)
     let mut providers: BTreeMap<_, _> = list(offered, "providers").map(|row| {
@@ -130,11 +138,14 @@ fn told_of(offered: &Value, before: &Value) -> Value {
     }
     let mut told = json!({
         "known": offered["known"],
-        "models": in_order(&mut { models }),
+        "models": models,
         "providers": providers.into_values().collect::<Vec<_>>(),
     });
     if offered["unavailable"].is_array() {
-        told["unavailable"] = json!(in_order(&mut list(offered, "unavailable").map(|row| only(row, "id", &["id", "state"]))));
+        let mut unavailable: Vec<_> = list(offered, "unavailable").map(|row| only(row, "id", &["id", "state"])).collect();
+        unavailable.sort_by_cached_key(Value::to_string);
+        unavailable.dedup();
+        told["unavailable"] = json!(unavailable);
     }
     let listing: Vec<_> = unknown.difference(&as_before).collect();
     if !listing.is_empty() {
@@ -148,6 +159,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_model_list_costs_only_its_names_levels_and_true_marks() {
+        use kuvo_wire::mail::Envelope;
+
+        let measure = |per_provider: usize| {
+            let mut providers = Vec::new();
+            let mut models = Vec::new();
+            for (provider, name, agent, count) in [
+                ("codex-cli", "Codex", "codex", 12),
+                ("claude-code", "Claude Code", "claude", 6),
+                ("north", "North", "", per_provider),
+                ("west", "West", "", per_provider),
+                ("east", "East", "", per_provider),
+            ] {
+                let mut row = json!({"id":provider,"name":name});
+                if !agent.is_empty() {
+                    row["account"] = json!({"agent":agent,"agentName":name});
+                }
+                providers.push(row);
+                for n in (1..=count).rev() {
+                    let mut model = json!({
+                        "providerID":provider, "id":format!("{provider}-river-{n:02}"),
+                        "name":format!("{name} River {n:02}"), "aliases":[],
+                        "side":if agent.is_empty() { "engine" } else { "agents" },
+                        "efforts":["low","medium","high"],
+                    });
+                    if !agent.is_empty() && n == 1 { model["hidden"] = true.into(); }
+                    if provider == "west" && n == 2 { model["retiring"] = true.into(); }
+                    models.push(model);
+                }
+            }
+            let offered = json!({"known":{"engine":true,"agents":true},"providers":providers,"models":models});
+            let catalog = serde_json::from_value(told_of(&offered, &Value::Null)).unwrap();
+            let told = json!(ToldModels::new(catalog));
+            let size = told.to_string().len();
+            let mut content = told;
+            let at = 1_800_000_000_000_u64;
+            content["at"] = at.into();
+            let fields = json!({"at":at,"models":content,"n":at * 1000});
+            let mail = Envelope(fields.as_object().unwrap().clone());
+            (size, mail.packed_frame_size().ok())
+        };
+        let (size, packed) = measure(20);
+        let packed = packed.unwrap();
+        eprintln!("78 models: {size} bytes, {packed} packed");
+        assert_eq!(size, 10_741 + 44);
+        assert!(packed <= 900, "{packed}");
+        assert_eq!(measure(700).0, 279_547 + 44);
+    }
+
+    #[test]
+    fn other_computers_get_the_picker_order_and_marks_once_per_agent() {
+        let model = |provider: &str, id: &str| json!({
+            "providerID":provider, "id":id, "name":id, "side":"agents", "aliases":[], "efforts":[]
+        });
+        let mut internal = model("agent", "archive");
+        internal["hidden"] = true.into();
+        let mut retired = model("agent", "early");
+        retired["retiring"] = true.into();
+        let mut newest = model("agent", "zenith");
+        newest["hidden"] = false.into();
+        newest["retiring"] = false.into();
+        let main = vec![internal.clone(), retired.clone(), newest, model("agent", "lake")];
+        let work = vec![model("agent@work", "lake"), model("agent@work", "zenith")];
+        let mut free = model("another", "peak");
+        free["side"] = "engine".into();
+        free["free"] = true.into();
+        let other = vec![free.clone()];
+        let tell = |parts: [&Vec<Value>; 3]| {
+            let models: Vec<_> = parts.into_iter().flatten().collect();
+            let offered = json!({"known":{"agents":true,"engine":true},"models":models});
+            let catalog = serde_json::from_value(told_of(&offered, &Value::Null)).unwrap();
+            serde_json::to_vec(&ToldModels::new(catalog)).unwrap()
+        };
+        let bytes = tell([&work, &other, &main]);
+        assert_eq!(bytes, tell([&main, &work, &other]));
+        let told: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(told["catalog"]["offered"]["models"], json!([
+            internal, retired, model("agent", "zenith"), model("agent", "lake"), free
+        ]));
+    }
+
+    #[test]
     fn what_the_person_does_with_the_models_is_not_a_change_of_them() {
         let model = |id: &str| json!({"providerID":"codex-cli","id":id,"name":id,"side":"agents","aliases":[],"efforts":["low"],"speeds":[{"id":"fast","name":"Fast"}]});
         let provider = json!({"id":"codex-cli","name":"Codex","speed":"fast","account":{"agent":"codex","agentName":"Codex","id":"default","name":"Codex","shortName":"Codex","plan":"Pro"}});
@@ -155,8 +248,9 @@ mod tests {
         let one = told_of(&json!({"known":known,"models":[model("sol"),model("astra")],"providers":[provider],"starred":[],"starting":{"providerID":"codex-cli","id":"sol"}}), &Value::Null);
         let mut slower = provider.clone();
         slower.as_object_mut().unwrap().remove("speed");
-        let other = told_of(&json!({"known":known,"models":[model("astra"),model("sol")],"providers":[slower],"starred":[{"providerID":"codex-cli","id":"sol"}],"starting":{"providerID":"codex-cli","id":"astra"},"generations":{"codex":"2"}}), &Value::Null);
+        let other = told_of(&json!({"known":known,"models":[model("sol"),model("astra")],"providers":[slower],"starred":[{"providerID":"codex-cli","id":"sol"}],"starting":{"providerID":"codex-cli","id":"astra"},"generations":{"codex":"2"}}), &Value::Null);
         assert_eq!(one, other);
+        assert_ne!(one, told_of(&json!({"known":known,"models":[model("astra"),model("sol")],"providers":[provider]}), &Value::Null));
         assert_eq!(one["agents"], json!([{"id":"codex","name":"Codex"}]));
         let read: Catalog = serde_json::from_value(one.clone()).unwrap();
         assert_eq!(serde_json::to_value(read).unwrap(), one);

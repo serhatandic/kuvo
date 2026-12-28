@@ -327,6 +327,10 @@ most: unchanged models never make a mail of their own. A receiver that keeps ano
 changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
 models as far as it knows them: no agent is started to list them. One that never listed its own is in
 the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
+Within a provider the catalog keeps the sending picker's order. Models marked `hidden` or
+`retiring` can still name an existing conversation. They never enter `toSignIn` or `startsOn`.
+Free models also stay out of sign-in choices. These optional marks are sent only when true.
+Through beta 106, senders sorted the models as text and omitted the marks.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
