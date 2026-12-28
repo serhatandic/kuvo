@@ -16,8 +16,9 @@ kuvo_log = { path = "../../box/crates/kuvo_log" }
 kuvo_words = { path = "../../box/crates/kuvo_words" }
 # The app as it's installed on Windows: its links, and the launcher that opens its versions.
 kuvo_installed_app = { path = "../../box/crates/kuvo_installed_app" }
-# The box's route contract, that the stand-in is held to (`stand_in::contract`).
-kuvo_protocol = { path = "../../box/crates/kuvo_protocol", optional = true }
+# What the box and its clients name alike (a site's key), and the route contract the stand-in is
+# held to (`stand_in::contract`). `kuvo_box` has it too, so it's in the app shipped either way.
+kuvo_protocol = { path = "../../box/crates/kuvo_protocol" }
 anyhow = "1"
 # The installer's steps, handed from the thread that runs it to the window.
 async-channel = "2.5"
@@ -95,7 +96,7 @@ embed-resource = "3"
 
 [features]
 # The made-up box (`--stand-in`), and reading it at once for shots and tests; not in the app shipped.
-stand-in = ["kuvo_box/stand-in", "dep:kuvo_protocol"]
+stand-in = ["kuvo_box/stand-in"]
 # Offscreen rendering for the shots binary; pulls in GPUI's test support.
 shots = ["stand-in", "gpui/test-support", "gpui_platform/test-support"]
 

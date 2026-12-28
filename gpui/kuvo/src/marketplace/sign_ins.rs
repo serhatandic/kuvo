@@ -82,11 +82,14 @@ impl Switching {
 pub(super) enum Begin {
     #[default]
     Nothing,
-    /// Sign In on All, as pressed.
+    /// For a shot: Sign In on All, as pressed.
+    #[cfg(feature = "stand-in")]
     All,
-    /// The token form of this computer's row.
+    /// For a shot: the token form of this computer's row.
+    #[cfg(feature = "stand-in")]
     Token,
-    /// The name being changed.
+    /// For a shot: the name being changed.
+    #[cfg(feature = "stand-in")]
     Rename,
     /// From Connect on its row, or on what a link led to: connecting starts at once.
     Connect,
@@ -331,6 +334,7 @@ impl MarketplaceView {
         }
         match begin {
             Begin::Nothing => {}
+            #[cfg(feature = "stand-in")]
             Begin::All => {
                 let title = match self.sheet_item().and_then(|item| item.pick.clone()) {
                     Some(pick) => pick.button(&self.picked_names()).unwrap_or_default(),
@@ -338,6 +342,7 @@ impl MarketplaceView {
                 };
                 self.sign_in_all(title, window, cx);
             }
+            #[cfg(feature = "stand-in")]
             Begin::Token => {
                 let here = self.here_key().unwrap_or_default();
                 if let Some(row) = self.row_of(&here)
@@ -346,6 +351,7 @@ impl MarketplaceView {
                     self.row_action(&row, &action, window, cx);
                 }
             }
+            #[cfg(feature = "stand-in")]
             Begin::Rename => self.start_rename(window, cx),
             #[cfg(feature = "stand-in")]
             Begin::Pasted(how) => {
