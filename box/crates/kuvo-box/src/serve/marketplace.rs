@@ -48,6 +48,7 @@ impl MarketplacePeers for PeerBridge {
             here: true,
             available: true,
             present: true,
+            standby: false,
             supports_skill_removal: true,
             supports_integrations: true, supports_vault_key: true,
             supports_fleet: true,
@@ -64,6 +65,7 @@ impl MarketplacePeers for PeerBridge {
                 here: false,
                 available: online && view.advertises(&peer.key, "marketplace"),
                 present: online,
+                standby: view.on_standby(&peer.key, now) && view.advertises(&peer.key, "marketplace"),
                 supports_skill_removal: view.advertises(&peer.key, "marketplace.skills.remove"),
                 supports_vault_key: view.advertises(&peer.key, "marketplace.vault-key"),
                 supports_integrations: view.advertises(&peer.key, "marketplace.integrations"),
@@ -128,6 +130,7 @@ impl MarketplacePeers for PeerBridge {
                     body: act.body.as_object().cloned(),
                 }).await {
                     Ok(answer) => (answer.status, answer.value),
+                    Err(memory_read::Error::Wake(error)) => (503, json!({"reason":"wakeFailed","message":error.to_string()})),
                     Err(_) => (503, json!({"message":format!("{} didn't answer the sign-in request. Try again.", peer.name)})),
                 };
             }

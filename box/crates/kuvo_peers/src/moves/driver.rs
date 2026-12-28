@@ -135,16 +135,13 @@ impl Handle {
     }
 
     pub(super) async fn begin(&self, request: Request) -> Result<Journal, Refusal> {
-        // A move to a rented computer on standby wakes it, and begins once it answers: nothing
-        // of it leaves here before. (One that doesn't wake in time is refused as away.)
-        if let Some(key) = decode_exact(&request.to)
-            && self.3.sleeping_rental(&key)
-        {
+        if let Some(key) = decode_exact(&request.to) {
             let needs: &[&str] = match request.kind {
+                Kind::Chat if request.project => &["moves", "moves.agents", super::PROJECTS],
                 Kind::Chat => &["moves"],
                 Kind::Bot | Kind::Group => &["moves", "moves.agents"],
             };
-            self.3.wake_and_wait(key, needs, ownership::WakeStatus::WORK_WAITS).await;
+            self.3.before_work(key, needs).await?;
         }
         let (result, receive) = oneshot::channel();
         self.0

@@ -340,13 +340,19 @@ pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&
     let moment = |at| kuvo_store::time_labels::card_moment(at, facts.now, &facts.zone).map(|t| t.words).unwrap_or_default();
     let place = |m: &Member| lookup(m.admission.computer.as_deref().unwrap_or(""), m.computer_name.as_ref());
     let away = |c: &Computer| c.freshness == Freshness::Unavailable;
+    let waiting = |computer: &Computer| {
+        match computer.notice.as_ref().filter(|note| **note != reconnecting(&computer.name)) {
+            Some(note) => (Why::Queued, note.clone()),
+            None => (Why::Offline, format!("{} is offline", computer.name)),
+        }
+    };
     if let Some(grant) = &group_chat.grant {
         let id = &grant.key.member;
         let computer = place(group_chat.member(id)?);
         let limit = limit(group_chat, grant).filter(|l| l.until.is_none_or(|until| until > facts.now));
         let until = limit.and_then(|l| l.until);
         let (why, words) = if away(&computer) {
-            (Why::Offline, format!("{} is offline", computer.name))
+            waiting(&computer)
         } else if limit.is_some() {
             (Why::Limit, until.map_or_else(|| "at its usage limit".into(), |at| format!("at its limit until {}", moment(at))))
         } else if delivered(group_chat, grant) {
@@ -376,7 +382,7 @@ pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&
     let id = m.admission.member.as_ref()?;
     let leads = *id == group_chat.leader_id();
     let (why, words) = if away(&computer) {
-        (Why::Offline, format!("{} is offline", computer.name))
+        waiting(&computer)
     } else {
         (Why::Sending, "it hasn’t joined yet".into())
     };
@@ -756,7 +762,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Optio
     let away = |id: &MemberId| {
         let there = owner(reader, id).ok().or_else(|| group_chat.member(id)?.admission.computer.clone())?;
         view.roster.members.iter()
-            .find(|m| encode(&m.key) == there && view.relay_connected && view.away(&m.key))
+            .find(|m| encode(&m.key) == there && view.relay_connected && view.away(&m.key) && !view.wakes_by_itself(&m.key))
             .map(|m| m.name.clone())
     };
     let results = (0..group_chat.results.len()).map(|i| result(group_chat, i, &waiting, &away, now)).collect::<Reply<Vec<_>>>()?;

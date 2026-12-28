@@ -73,7 +73,7 @@ impl std::fmt::Display for Unanswered {
         f.write_str(match self {
             Self::Away => AWAY_WORDS,
             Self::TimedOut => "it didn't answer in time",
-            Self::Sandbox => "Kuvo couldn't reach the sandbox",
+            Self::Sandbox => "it’s on standby",
         })
     }
 }
@@ -81,7 +81,7 @@ impl std::fmt::Display for Unanswered {
 impl Unanswered {
     pub fn advice(self, name: &str, doing: &str) -> String {
         if self == Self::Sandbox {
-            return format!("Kuvo couldn't reach {name}, so {doing}. Check computers_read for its status and try again.");
+            return format!("{name} is on standby, so {doing}.");
         }
         format!(
             "{name} isn't answering: it may be asleep, off or offline, so {doing}. Nothing can wake it from here: try again once it's back (a wake-up can remind you), or do it on another computer."
@@ -123,7 +123,7 @@ pub(crate) fn tool_of(name: &str) -> Option<Tool> {
 impl Work {
     fn unanswered(&self, peer: &Member, unreachable: bool) -> Unanswered {
         let view = self.peers.view();
-        if view.advertises(&peer.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE) {
+        if view.on_standby(&peer.key, self.peers.now()) {
             Unanswered::Sandbox
         } else if unreachable || view.away(&peer.key) {
             Unanswered::Away
@@ -135,7 +135,7 @@ impl Work {
     /// Date the saved listing by its local receipt, even on a computer without the account.
     pub(super) fn standby_copy(&self, peer: &Member) -> Option<String> {
         let view = self.peers.view();
-        if !view.wakes_by_itself(&peer.key) || !view.listed_away(&peer.key, self.peers.now()) {
+        if !view.on_standby(&peer.key, self.peers.now()) {
             return None;
         }
         let announcement = view.announcement(&encode(&peer.key))?;
@@ -294,6 +294,23 @@ impl Work {
     pub async fn read_elsewhere(&self, tool: &str, peer: Member, caller: &Caller) -> Said {
         let name = name_of(&peer);
         let older = older_words(&name);
+        if let Some(note) = self.standby_copy(&peer) {
+            let view = self.peers.view();
+            let now = self.peers.now();
+            let id = encode(&peer.key);
+            let rows: Vec<String> = if tool == "list_models" {
+                view.runs_on(now).computers.into_iter().filter(|row| row.computer.id == id)
+                    .flat_map(|row| row.offered.models).map(|model| {
+                        let value = json!(model);
+                        format!("- {}/{}", model.provider_id, value["id"].as_str().unwrap_or_default())
+                    }).collect()
+            } else {
+                view.list_origins(now).filter(|(_, origin)| origin.computer.id == id)
+                    .flat_map(|(lists, _)| &lists.projects).map(|project| format!("- {}", project.directory)).collect()
+            };
+            let list = if rows.is_empty() { "No entries are kept here.".into() } else { rows.join("\n") };
+            return said(format!("{name} ({note})\n{list}"));
+        }
         if !self.peers.view().advertises(&peer.key, STARTS) {
             return refused(older);
         }
@@ -362,6 +379,10 @@ impl Work {
                 )),
                 Went::Offline { .. } | Went::Away { .. } if unbound => live_only(),
                 Went::Offline { .. } => said(offline),
+                Went::Away { why: Unanswered::Sandbox, kept: true, .. } =>
+                    said(format!("{name} is on standby. Your {verb} is kept for when it wakes.")),
+                Went::Away { why: Unanswered::Sandbox, .. } =>
+                    refused(format!("{name} is on standby. Nothing was sent.")),
                 Went::Away {
                     why, kept: false, ..
                 } => refused(format!("{name} isn't answering ({why}). Try again later.")),
@@ -411,7 +432,10 @@ impl Work {
             } else {
                 ("isn't", "it")
             };
-            let reason = if includes_sandbox { String::new() } else { format!(" ({AWAY_WORDS})") };
+            if includes_sandbox {
+                return said(format!("Your {verb} is kept for {} in case the session is there. You’ll hear if it was.", away.join(" and ")));
+            }
+            let reason = format!(" ({AWAY_WORDS})");
             return said(format!(
                 "There's no session {session} here, or on your other computers that answered. {} {are} answering{reason}: your {verb} is kept for {them}, in case it's there, and you'll hear if it was.",
                 away.join(" and ")
@@ -554,6 +578,7 @@ impl Work {
                 rows,
                 paged: Told::of(&given),
                 as_of: None,
+                standby: false,
                 away: None,
             });
         }
@@ -572,6 +597,7 @@ impl Work {
             rows: before.rows.iter().map(row_value).collect(),
             paged: None,
             as_of: Some(before.at),
+            standby: self.standby_copy(peer).is_some(),
             away: Some(away),
         })
     }
@@ -590,6 +616,7 @@ pub struct RowsThere {
     /// only its latest (as it last told, or from an earlier Kuvo).
     pub(super) paged: Option<Told>,
     pub as_of: Option<i64>,
+    pub standby: bool,
     pub away: Option<String>,
 }
 

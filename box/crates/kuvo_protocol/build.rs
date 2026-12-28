@@ -386,6 +386,17 @@ fn build() -> Result<(), Box<dyn Error>> {
     finished_pages::extend(&mut answers)?;
     free_model::extend(&mut answers)?;
     worded_facts::extend(&mut answers)?;
+    // Only a failure before dispatch may say that the work was never sent.
+    for route in &mut answers.routes {
+        if matches!(route.route.as_str(),
+            "POST kuvo/computers/:key/connect" | "GET kuvo/projects/remove"
+            | "DELETE kuvo/projects" | "POST kuvo/moves")
+        {
+            route.answers.insert(503, serde_json::from_value(serde_json::json!({
+                "object": {"message":"string","reason?":"string"}
+            }))?);
+        }
+    }
 
     let required = read(&protocol.join("gate-required.txt"), false)?;
     let baseline: Vec<_> = required

@@ -30,6 +30,8 @@ pub const FEATURES: &[&str] = &[
     "computers",
     // (`kuvo/computers/stale`: the quiet line of a page whose computer isn't answering, #994.)
     "computers.stale",
+    crate::setup_lists::read_marks::FEATURE,
+    "sandbox.work",
     crate::manage::MANAGE_FEATURE,
     crate::manage::RELAY_LEASE_FEATURE,
     crate::session_follow::FEATURE,
@@ -189,12 +191,19 @@ pub fn register(
             async move {
                 let key = call.param("key").unwrap_or_default();
                 if let Some(target) = kuvo_wire::keys::decode_exact::<32>(key) {
-                    if follows.request_wake(target, true).await {
+                    let work = query(&call.request.path, "wait").as_deref() == Some("work");
+                    let ready = if work {
+                        follows.prepare_work(target).await?
+                    } else {
+                        follows.request_wake(target, true).await
+                    };
+                    if ready {
                         return Ok(RouteReply::json::<202>(serde_json::from_value(json!({})).expect("an empty answer fits the route")));
                     }
                     // A refused wake can't be retried by a relay reconnect.
                     if let Some(crate::ownership::WakeStatus::Retry) = follows.wake_status(target) {
-                        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Couldn’t wake the sandbox."));
+                        return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
+                            json!({"reason":"wakeFailed","message":"Couldn’t wake the sandbox."})));
                     }
                 }
                 connect(&state.view(), state.now(), key, follows.reach_again()).await
@@ -1568,6 +1577,48 @@ mod stale_tests {
         Arc::make_mut(&mut view.announced).get_mut(&id).unwrap().heard = Some(retry + 1);
         check(&view, retry + 1, Reach::Connected, true);
         check(&view, retry + TRY_FOR, Reach::Connected, true);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_or_timed_out_start_waits_for_a_new_attempt() {
+        use crate::{directory::{ComputerKey, Member, Roster}, session::ComputerKind, setup_lists::ResidentPeers};
+        use crate::ownership::{Custody, CustodyFuture, CustodyStatus, Handle, Request, SetupState, WakeStatus};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        struct Relay(AtomicUsize);
+        impl Custody for Relay {
+            fn wake(&self, _: ComputerKey) -> CustodyFuture<'_, bool> {
+                Box::pin(async {
+                    let n = self.0.fetch_add(1, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    n != 0
+                })
+            }
+            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> { unreachable!() }
+            fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
+            fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let key = [7; 32];
+        let member = Member { id: None, key, address: None, name: "Lab".into(), kind: ComputerKind::Machine };
+        let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]), members: vec![member] };
+        let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(|| 1_796_547_600_000)).await.unwrap();
+        let devices = Devices::load(home.path(), "Here".into(), ComputerKind::Machine).await.unwrap().devices;
+        let relay = Arc::new(Relay(AtomicUsize::new(0)));
+        let handle = Handle::new(peers.reader(), None, devices, || SetupState {
+            id: Some(format!("set_{}", encode(&[1; 16]))), grants_current: true, ..Default::default()
+        }).with_custody(Some(relay.clone()), false, move |_, peer| peer == &key);
+        let first = handle.before_work(key, &["moves"]);
+        let second = handle.before_work(key, &["projects.remove.remote"]);
+        let (a, b) = tokio::join!(first, second);
+        assert_eq!(a.unwrap_err().to_string(), "Couldn’t wake Lab.");
+        assert!(b.is_err());
+        assert!(!handle.wake_rental(key, false).await);
+        assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+        let since = tokio::time::Instant::now();
+        assert!(handle.before_work(key, &[]).await.is_err());
+        assert_eq!(since.elapsed(), WakeStatus::WORK_WAITS);
+        assert!(!handle.wake_rental(key, false).await);
+        assert_eq!(relay.0.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

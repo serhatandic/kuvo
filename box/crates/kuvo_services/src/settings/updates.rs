@@ -117,8 +117,8 @@ pub async fn read(ctx: &Context) -> Value {
             name: if told.origin.here { &title } else { &told.origin.computer.name },
             here: told.origin.here,
             // (A Kuvo from before accounts were told can be away too: that's `Older` to them.)
-            away: !told.origin.here && told.origin.standing.away() && told.origin.standing.updating() != Some(true),
-            can: at == Standing::Answers,
+            away: !told.origin.here && !told.origin.rental && told.origin.standing.away() && told.origin.standing.updating() != Some(true),
+            can: at == Standing::Answers && !(told.origin.rental && told.origin.standing.away()),
             kuvo,
             agents: if told.origin.here { own_agents.as_deref() }
                 else { told.accounts.as_ref().filter(|_| at == Standing::Answers).map(|accounts| &accounts.rows[..]) },
@@ -148,7 +148,7 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
 
 pub async fn act(ctx: &Context, row: &Value, action: &Value) -> Result<(), Refusal> {
     let told = ctx.settings.peers.view().accounts(ctx.settings.peers.now());
-    let answers = |each: &&Told| each.origin.here || standing(each, None) == Standing::Answers;
+    let answers = |each: &&Told| each.origin.here || (!each.origin.standing.away() && standing(each, None) == Standing::Answers);
     let on = row["value"]["on"].as_array().map(Vec::as_slice).unwrap_or_default();
     let one = row["id"].as_str().and_then(|id| id.strip_prefix("computer-"));
     // Each computer it's for, and there, which account's agent is updated (none: it looks for a release).

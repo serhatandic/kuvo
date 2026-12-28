@@ -58,6 +58,15 @@ neither the desktop app nor another computer receives the credentials. See [agen
   account once, in turn, and a second press joins that round. Claude's idle grant check never
   launches a CLI just for a reset deadline. A limits feed a client opened may request a full
   reading when a known account has no reading, only turn data or stale limits.
+- **Last usage before standby.** A query's latest summary and the last complete record
+  copy can arrive at different times. Use the summary time only for its own query.
+  A draining guest offers its tail once to each connected personal reader that
+  advertises `sandbox.work`. After the session flush it recounts local usage and
+  serves packed pages from each reader's committed cursor. The whole exchange has
+  three seconds, with no retry or extension of the idle clock. A reader that commits
+  the final scanned, issue-free page has coverage through standby. A new connection,
+  an interrupted observation or a restart drops this in-memory proof. A missing
+  handoff leaves a dated note and the ordinary copy can continue next time.
 - **No periodic wake.** With no connected client and no deadline, usage has no periodic wake: it
   reads on demand and at known deadlines, never polling every signed-in computer. Insights keeps
   its index current from file-watch events with saved per-file checkpoints, and reads serve the

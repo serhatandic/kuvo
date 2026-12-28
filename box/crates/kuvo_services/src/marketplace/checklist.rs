@@ -305,7 +305,7 @@ impl MarketplaceService {
             return self.connections.connect_token(app, token).await.map_err(|e| (e.status, e.message));
         }
         if !token_shape(token) { return Err((400, "Enter the personal access token issued by the service.".into())); }
-        if !c.present { return Err((503, format!("{} is away. It can be saved there when it’s back.", c.name))); }
+        if !c.present && !c.standby { return Err((503, format!("{} is away. It can be saved there when it’s back.", c.name))); }
         if !c.supports_token_copy { return Err((409, format!("{} takes a token from here once Kuvo updates.", c.name))); }
         let (status, _) = self.peers.send_token(&c.key, &app.id, &crate::marketplace::connections::credentials_name(app), token).await;
         // (The other computer's own reason, in words naming it: its answer is written as "this

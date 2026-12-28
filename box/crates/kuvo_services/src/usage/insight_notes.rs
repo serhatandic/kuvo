@@ -11,7 +11,15 @@ const NAMED: usize = 2;
 pub(super) fn notes(behind: &[Value], silent: &[Value], now: i64, zone: &TimeZone) -> Vec<String> {
     let name = |row: &Value| row["name"].as_str().unwrap_or("Another computer").to_owned();
     let (older, late): (Vec<&Value>, Vec<&Value>) = behind.iter().chain(silent).partition(|row| row["older"] == true);
+    let (sleeping, late): (Vec<_>, Vec<_>) = late.into_iter().partition(|row| row["standby"] == true);
     let mut notes = vec![];
+    for row in sleeping {
+        let who = name(row);
+        notes.push(match row["at"].as_i64() {
+            Some(at) => format!("{who}’s usage is from {}", when(at, now, zone)),
+            None => format!("{who} hasn’t sent its usage yet"),
+        });
+    }
     if late.iter().any(|row| row["cutOff"] == true) {
         let whose = match late.as_slice() {
             [one] => format!("{}’s", name(one)),
@@ -70,6 +78,7 @@ mod tests {
     fn it_says_which_computers_are_behind_why_and_since_when() {
         let said = |behind: Value, silent: Value| notes(behind.as_array().unwrap(), silent.as_array().unwrap(), NOW, &TimeZone::UTC);
         assert!(said(json!([]), json!([])).is_empty());
+        assert_eq!(said(json!([{"name":"Lab","standby":true}]), json!([])), ["Lab hasn’t sent its usage yet"]);
         let lab = json!({"id":"lab","name":"Lab","away":true,"at":NOW - 3 * HOUR});
         let mini = json!({"id":"mini","name":"Mini","away":true,"at":NOW - 72 * HOUR});
         assert_eq!(said(json!([lab]), json!([])), ["Lab is offline · its usage is from 06:00, updated once it’s back"]);

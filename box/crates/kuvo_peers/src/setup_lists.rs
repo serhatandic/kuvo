@@ -49,6 +49,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod announced;
+pub mod read_marks;
 mod view;
 pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_INSTRUCTIONS_IMPORT, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES};
 pub use view::*;
@@ -364,6 +365,7 @@ enum Change {
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
     RentalPlans(Arc<RentalPlans>),
+    ReadMarks(ComputerKey, read_marks::Edit, oneshot::Sender<Result<u64, kuvo_server::Refusal>>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
     TransferWorker,
@@ -863,6 +865,7 @@ impl Resident {
             .map(|peer| (peer.key, word::Word::read(&copy_path(&run, &peer.key, word::FILE))))
             .collect();
         let view = View {
+            read_marks: Arc::new(read_marks::load(&run, &roster)),
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
             local: Arc::new(local),
@@ -1065,6 +1068,12 @@ impl Resident {
                             }
                         }
                     },
+                    Some(Change::ReadMarks(key, edit, done)) => {
+                        let result = self.edit_marks(key, edit, clock()).await;
+                        if !self.view.unchanged_since(&publish.borrow()) { hand_over(&publish, &self.view); }
+                        let _ = done.send(result);
+                        continue;
+                    }
                     Some(Change::RentalPlans(plans)) => {
                         if self.view.rental_plans.as_deref() != Some(&plans) {
                             self.view.rental_plans = Some(plans);
@@ -1320,6 +1329,8 @@ impl Resident {
                 let roster = self.view.roster.clone();
                 let member = |key: &ComputerKey| roster.member(key).is_some();
                 self.view.lists.retain(|key, _| member(key));
+                Arc::make_mut(&mut self.view.read_marks).retain(|id, _|
+                    kuvo_wire::keys::decode_exact::<32>(id).is_some_and(|key| member(&key)));
                 self.view.models.retain(|key, _| member(key));
                 self.view.earlier_accounts.retain(|key, _| member(key));
                 self.view.notice_copies.retain(|key, _| member(key));
@@ -2157,6 +2168,10 @@ mod announced_tests {
         assert_eq!(names.iter().filter(|&&name| name == crate::moves::PROJECTS).count(), 1);
         // An unchanged announcement reuses its revision instead of repeating the directory.
         assert_eq!(announcement(&view.features()), now);
+        let before: Vec<_> = names.iter().copied().filter(|&name| name != "sandbox.work").collect();
+        assert_eq!(now.len(), announcement(&before).len() + 15);
+        let before: Vec<_> = names.iter().copied().filter(|&name| name != read_marks::FEATURE).collect();
+        assert_eq!(now.len(), announcement(&before).len() + 21);
         names.retain(|&name| name != crate::moves::PROJECTS);
         assert_eq!(now.len(), announcement(&names).len() + 17);
         names.push("projects.bringBack");

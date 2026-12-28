@@ -452,6 +452,17 @@ fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
     })).unwrap());
     // Its plan is live: on standby.
     view.rental_plans = Some(Arc::new([(PEER, plan("ready"))].into()));
+    let (_, origin) = view.list_origins(NOW).next().unwrap();
+    let actions = [SessionAction::Open, SessionAction::Manage];
+    assert_eq!(origin.remote(&actions).actions, actions);
+    assert!(origin.remote(&[]).actions.is_empty());
+    let from = kuvo_wire::keys::encode(&PEER);
+    let menu = view.standby_menu(&from, "ses_sandbox", NOW).unwrap();
+    assert!(menu["actions"].as_array().unwrap().iter().any(|a| a["id"] == "rename"));
+    assert!(menu["actions"].as_array().unwrap().iter().any(|a| a["id"] == "move"));
+    let delete = menu["actions"].as_array().unwrap().last().unwrap();
+    assert_eq!(delete["confirm"], json!({"title":"Delete “On the sandbox”?", "label":"Delete", "message":"This can’t be undone."}));
+    assert!(view.standby_menu(&from, "ses_another", NOW).is_none());
     assert!(!away(&view));
     // Its plan is paused or ended: away.
     view.rental_plans = Some(Arc::new([(PEER, plan("paused"))].into()));

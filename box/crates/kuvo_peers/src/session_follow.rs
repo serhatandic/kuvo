@@ -614,6 +614,13 @@ impl Follows {
         match &self.rentals { Some(rentals) => rentals.wake_rental(peer, retry).await, None => false }
     }
 
+    pub(crate) async fn prepare_work(&self, peer: ComputerKey) -> Result<bool, ownership::WakeFailed> {
+        let Some(owners) = &self.rentals else { return Ok(false) };
+        if !owners.active_rental(&peer) { return Ok(false); }
+        owners.before_work(peer, &[]).await?;
+        Ok(true)
+    }
+
     /// The pages this box's own clients were given.
     pub(crate) fn given(&self) -> &Mutex<page::Given> {
         &self.given
@@ -778,9 +785,15 @@ impl Follows {
         if suggests && view.announced.get(computer).is_some_and(|said| said.features.is_some() && !said.features_cut && !said.supports(SUGGESTIONS)) {
             return refused(StatusCode::NOT_FOUND, "That computer doesn’t suggest prompts yet.");
         }
-        // An explicit conversation view is demand. Cached lists do not enter this route.
-        if resource != Resource::Location && !suggests && view.relay_connected {
-            let _ = self.request_wake(peer.key, false).await;
+        // Stream restoration, a location lookup and a cached page are all passive.
+        // Only the person opening a missing page requests work through Connect.
+        let newest = resource == Resource::Messages && query_value(query, "cursor").is_none();
+        if self.rentals.as_ref().is_some_and(|owners| owners.sleeping_rental(&peer.key)) {
+            return if newest {
+                self.last_copy(&view, &peer, session).await
+            } else {
+                refused(StatusCode::SERVICE_UNAVAILABLE, &format!("{} is on standby.", peer.name))
+            };
         }
         if view
             .announced
@@ -794,7 +807,6 @@ impl Follows {
         }
         // The newest page is kept as it's carried, and answered from there while its computer
         // is away (asked again meanwhile, so the next read finds it as soon as it answers).
-        let newest = resource == Resource::Messages && query_value(query, "cursor").is_none();
         let welcomed = view.relay_connected && self.relay.is_some();
         if newest && (!welcomed || view.reach.away_since(computer).is_some()) {
             let trying = view.reaching.get(&peer.key).is_some_and(|at| {
@@ -867,11 +879,6 @@ impl Follows {
         let unanswered = if sent.is_ok() {
             match opened.head(events, newest).await {
                 Ok(answer) => {
-                    // A live socket may be the old guest fenced while its provider stop is in
-                    // flight. Only a refusal (not every ordinary live read) renews demand.
-                    if answer.status == StatusCode::SERVICE_UNAVAILABLE && !suggests && let Some(rentals) = &self.rentals {
-                        let _ = rentals.wake_rental_after_refusal(peer.key).await;
-                    }
                     if !newest {
                         return answer;
                     }
@@ -921,8 +928,9 @@ impl Follows {
             .filter(|seen| *seen != 0);
         let mut away = json!({"computer": peer.computer()});
         // A rented computer stopped while idle is on standby, not away: it wakes when it's used.
-        if self.rentals.as_ref().is_some_and(|rentals| rentals.is_rental(&peer.key)) {
+        if self.rentals.as_ref().is_some_and(|rentals| rentals.sleeping_rental(&peer.key)) {
             away["standby"] = true.into();
+            if kept.is_none() { away["missing"] = true.into(); }
         }
         let wake = self.wake_status(peer.key).map(|status| {
             let said = status.said(&peer.name);
@@ -1082,9 +1090,6 @@ impl Opened {
                 return Err(Box::new(self));
             };
             if newest && status >= 500 {
-                if status == 503 && let Some(rentals) = &self.follows.rentals {
-                    let _ = rentals.wake_rental_after_refusal(self.peer.key).await;
-                }
                 return Err(Box::new(self));
             }
             break (status, kind, part);

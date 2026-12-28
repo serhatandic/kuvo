@@ -32,6 +32,12 @@ pub fn register(
                 .map_or("", |(_, query)| query);
             let project = url::form_urlencoded::parse(query.as_bytes())
                 .find_map(|(key, value)| (key == "project").then(|| value.into_owned()));
+            if let Some(computer) = url::form_urlencoded::parse(query.as_bytes())
+                .find_map(|(key, value)| (key == "computer").then(|| value.into_owned()))
+            {
+                let read = engine.mark_there(computer, None, project).await?;
+                return Ok(RouteReply::json::<200>(route::Status200 { read: read.into() }));
+            }
             let mut read = 0u64;
             let mut available = false;
             let mut incomplete = false;

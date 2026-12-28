@@ -33,8 +33,8 @@ lost box/service eventually stops. No keep-on switch or hour cap on any plan:
 legitimate long-running work renews the lease throughout.
 
 **Wake on use.** Any paired computer can request wake with scoped authorization.
-Opening a live session, terminal or files, sending or starting work wakes it, not
-browsing cached lists. The nearest box accepts a send in its [durable outbox](message-delivery.md#who-retries)
+Sending or starting work wakes it. A person opening something missing from the local
+copy can request a wake. Browsing saved lists and restoring subscriptions are passive. The nearest box accepts a send in its [durable outbox](message-delivery.md#who-retries)
 and requests a wake. Even when the relay [holds encrypted mail](../../relay/README.md),
 keep the outbox entry until the owner acknowledges. Retry with the same operation ID.
 A connected guest waiting to sleep can withdraw its drain on the next heartbeat
@@ -44,10 +44,57 @@ to 90 seconds for that permission. Peer mail retries with the same call ID.
 Subscription Ready includes sleep; connection readiness requires an authenticated
 peer answering, not boat's running state. Target 10 seconds to connect (95% within
 30 seconds, measured cold). Where the user acted, show “Waking Sandbox…”, after 15
-seconds “Taking longer than usual…”, after two minutes (or a refused wake) “Couldn’t wake
+seconds “Taking longer than usual…”, after 90 seconds (or a refused wake) “Couldn’t wake
 Sandbox” with Try Again, retaining the queue; the Computers row says only “Waking…”.
 Boxes supply these states; clients only draw them. Never Offline, away or asleep for
 normal sleep (“Standby · wakes automatically” on its page); keep the cached transcript visible.
+
+### Which requests start a sandbox
+
+Use `ownership::Handle::before_work` before sending an immediate request. The first
+caller reserves the wake before contacting custody. Other callers share its answer
+and 90-second deadline, even when the caller that started it goes away. Each waits
+for the features it needs and the two computers' admission to work. A refusal or
+timeout ends the attempt. A new user request can try again. The existing relay and
+account service coordinate different computers' demand for the same rental.
+
+| Path | Kind | Decision on standby |
+| --- | --- | --- |
+| Connect for work, direct desktop and paired requests | Action | Wakes before the direct call. Legacy Connect answers on acceptance |
+| Open a file, terminal or missing conversation explicitly | Action | Wakes through Connect for work when no copy can answer |
+| Conversation follow, location, queue and suggestions | Look | Never. The newest page uses its last copy, with a missing flag where needed |
+| Mark a conversation or all listed turns read, optionally in one project | Action | Waits. Save each unread turn’s end here, hide that mark immediately and deliver only those exact turns on the next connection |
+| Merged sessions and projects, session menu, hover actions | Look | Never. Offer Move to Project for an idle, unarchived standalone chat. Ask the first Delete question here |
+| Confirm Delete or choose a project for a chat | Action | Wakes. Check the owner’s live question, asking again if it changed, or let it validate the selected project |
+| Move destinations, move progress, receipts and notices | Look | Never. The nearest computer can list candidates for another source |
+| Bot and standalone chat move questions, Remove Project preview | Look | Never. Use the kept names and ordinary wording. Cancelling uses no start |
+| Confirm a move or choose a destination for a project session | Action | Wakes source for live checks and destination for transfer. Project options require the source’s files. The move journal owns recovery |
+| Confirm Remove Project | Action | Wakes. Recheck the owner’s warnings and folder choice. Ask again when either changes |
+| Projects to start in and placement polling | Look | Never. Use retained projects on standby |
+| Retry or cancel a placement, choose which environment files to share | Action | Wakes. The owner has the placement and current files |
+| Attachments and project transfer already in progress | Sync | Waits for presence. Continued transfers use existing progress |
+| Session messages and submissions | Action | Wakes through encrypted custody. Retain the operation until owner acknowledgement. Files travel with their sender |
+| Delivery outcomes, owner snapshots and background retry | Look or sync | Never start a fresh wake. Retain the existing receipt or operation |
+| Send a new agent letter | Action | Wakes before posting. The existing letter outbox waits on further attempts |
+| Agent conversation reads, letter notices, read receipts and replies | Look or sync | Never. A pending letter waits for delivery |
+| Start or resume an agent session | Action | Wakes the chosen owner. Searching for an unknown owner never wakes every computer |
+| Agent session, model, project, bot, settings, computer and move status reads | Look | Never. Use known listings and say what is missing |
+| Agent stop, stop all, switch model, compact, answer by ask ID | Action | Waits where the call can be kept. An answer without an ID requires live admission |
+| Bot name, appearance, personality, job line, model, effort and deletion via nearest | Action | Waits in held edits. A guest checks pending IDs before firing scheduled jobs |
+| Create a bot, edit memory or job text with a base, agent changes with approval or Undo | Action | Wakes. These need live owner validation or revision checks |
+| Work Queue changes on main, shared settings, bot pins | Action | Waits through the existing queue or setup replication |
+| Session management, archive, queue and wake-up changes | Action | Wakes for direct owner writes including cancellations |
+| Work Queue summary, attachment discovery, settings and archived lists | Look | Never. Use saved copies where available |
+| Per-computer accounts, Marketplace writes and sign-in | Action | Wakes on the immediate lane. Sign-in status and automatic checks never wake |
+| Library list and outputs, Vault activity and Marketplace browsing | Look | Never. Report missing copies separately |
+| Hide a Library item, change a single-holder Vault item or copy a token | Action | Wakes when the holder is required. Secrets stay on the existing protected lane |
+| Shared Vault, setup lists, library and search copies, group chat replication | Sync | Waits for presence |
+| Account plan mirror, update checks, handover, grants, renewal and fleet status | Maintenance | Never |
+| Insights, account hours, limits and refresh | Look or sync | Never. The guest offers its final usage before stopping |
+
+Delaying additional owner writes would require a durable operation ID, the
+revision or permission the user acted on, an owner receipt, and ordering against
+the owner's next work. The immediate lanes have no such general outbox.
 
 **Scheduled work.** The account service holds each rental's next UTC wake/check
 deadline and revision, not the instructions; the box's `kuvo_work::wakes` owns routines,

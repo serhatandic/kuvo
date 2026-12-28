@@ -227,9 +227,12 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
                 let key = format!("activity-{}", source.key);
                 let title = format!("Activity on {}", source.name);
                 let Some(read) = source.read else {
-                    known.status.push(
-                        json!({"id":key,"kind":"status","title":title,"line":"This computer isn’t answering. Its activity isn’t listed."}),
-                    );
+                    let line = if source.standby {
+                        "This computer is on standby. Its activity isn’t listed."
+                    } else {
+                        "This computer isn’t answering. Its activity isn’t listed."
+                    };
+                    known.status.push(json!({"id":key,"kind":"status","title":title,"line":line}));
                     continue;
                 };
                 match parts.part(&key, ctx.refresh, read) {

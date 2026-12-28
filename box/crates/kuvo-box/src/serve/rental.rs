@@ -304,6 +304,7 @@ pub(super) fn start(
     terminals: kuvo_services::terminals::Terminals,
     resident_peers: std::sync::Arc<kuvo_peers::setup_lists::ResidentPeers>,
     mut updates: Option<crate::updates::RentalWake>,
+    insights: kuvo_services::usage::insights::Service,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let Runtime { guest, mut state, gate } = runtime;
@@ -326,6 +327,7 @@ pub(super) fn start(
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last = None;
         let mut was_drained = false;
+        let mut offered_usage = false;
         let mut last_reason = None;
         let mut revoked = false;
         let mut last_handover = None;
@@ -407,6 +409,7 @@ pub(super) fn start(
                 updates.as_mut().is_none_or(|worker| worker.can_sleep(overdue))
             });
             let drained = decision.is_ok();
+            if !drained { offered_usage = false; }
             if gate.blocked() == Some(Blocked::Unpaid) && !revoked {
                 revoked = true;
                 terminals.stop_all();
@@ -423,6 +426,13 @@ pub(super) fn start(
             if !changed && !drained && drained == was_drained && said_main == Some(main) && last.is_some_and(|sent: std::time::Instant| sent.elapsed() < heartbeat_every) { continue; }
             if drained && !was_drained {
                 if tokio::time::timeout(Duration::from_secs(3), local.flush()).await.is_err() { continue; }
+                // One bounded handoff per drain. A missing reader or a failed
+                // heartbeat must never hold this lease or start a second transfer.
+                if !offered_usage && let Some(relay) = resident_peers.relay_handle() {
+                    offered_usage = true;
+                    let _ = tokio::time::timeout(Duration::from_secs(3),
+                        super::usage_history_peers::before_sleep(&insights, &peers, &relay)).await;
+                }
                 let disk = guest.file.clone();
                 if !tokio::task::spawn_blocking(move || kuvo_os::files::sync_file_system(&disk)).await.is_ok_and(|result| result.is_ok()) { continue; }
             }

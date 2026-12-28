@@ -289,7 +289,11 @@ impl Work {
         for (peer, each) in peers.iter().zip(answers) {
             let Some(each) = each else {
                 let name = name_of(peer);
-                unseen.push(format!("{name} isn't answering, so your sessions there aren't listed."));
+                if self.standby_copy(peer).is_some() {
+                    unseen.push(format!("{name} is on standby. No session list is kept here."));
+                } else {
+                    unseen.push(format!("{name} isn't answering, so your sessions there aren't listed."));
+                }
                 continue;
             };
             let (at, name) = (Some(there.len()), &each.name);
@@ -314,6 +318,7 @@ impl Work {
                 let nothing = items.is_empty();
                 page.take(told, items);
                 match &each.away {
+                    Some(_) if each.standby => unseen.push(format!("{name} is on standby. Only sessions kept here are included.")),
                     Some(_) if through => unseen.push(format!("{name} isn't answering, so only the latest sessions it told of are looked through: there may be older ones.")),
                     // (Its rows say it, where any are listed.)
                     Some(away) if nothing => unseen.push(format!("{name} isn't answering ({away}): nothing it last told of is on this page, and what's new there isn't known.")),
@@ -381,6 +386,7 @@ impl Work {
                 Some(each) => {
                     let name = &each.name;
                     match &each.away {
+                        Some(_) if each.standby => format!("On {name}, on standby. Showing the last sessions kept here."),
                         Some(away) => {
                             let when = each
                                 .as_of

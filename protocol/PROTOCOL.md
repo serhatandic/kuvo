@@ -802,10 +802,36 @@ seen time. Standby alone only says the computer wakes automatically.
 A rented computer stopped while idle is on standby, never away or offline: its Computers row says
 `sandbox.standby` (its `title` "Available"; `reach` stays `away` for older clients), its rows in the
 setup lists aren't `away` and carry no `lastSeen`, and a conversation read through the nearest box
-has `away.standby`. Opening it wakes it: the page's `wake` is `{state, message, retry?}` (`starting`,
-`delayed` after 15 s, `retry` after two minutes or when the wake was refused, with Try Again's
+has `away.standby`. With `sandbox.work` a missing copy also has `away.missing: true`.
+The read never wakes it. The page's `wake` is `{state, message, retry?}` (`starting`,
+`delayed` after 15 s, `retry` after 90 seconds or when the wake was refused, with Try Again's
 label), shown where the user acted; the row says only `Waking…` meanwhile. Try Again is
-`POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
+`POST kuvo/computers/:key/connect`.
+
+With `sandbox.work` use `POST kuvo/computers/:key/connect?wait=work` on the nearest
+computer before a direct action or a person opening something missing. It shares
+one start for up to 90 seconds, returning 202 when the owner can take work.
+Then send the direct request once with its usual timeout. For actions handled by the
+nearest computer, including project removal, that computer handles the wait itself.
+A failed wake before sending returns 503 with `reason: "wakeFailed"` and a message.
+Try Again may start a fresh attempt. Keep existing operation IDs for uncertain delivery.
+Never request a wake on reconnect, refresh, a list, a follow or an agent read.
+Use ordinary held bot edits and shared setup changes wherever they apply.
+
+For a saved session menu use `GET kuvo/sessions/:id/actions?from=<computer key>`.
+A standalone chat may offer Move to Project. Choose the project before waking.
+The provisional Delete question has no `named`. Confirm it before waking, then
+read the owner's menu and use only its current confirmation and `named`. Show
+any changed warning and get a new confirmation before deleting anything.
+
+For `GET kuvo/projects/remove?directory=…&computer=…`, add `confirm=kept` to
+preview removal on standby. Its folder choice is provisional. Without this
+opt-in a standby answer omits the unchecked folder deletion option. After
+confirmation, wait for work and use `confirm=live` to require the owner's
+answer. Recheck the folder, availability and selected warning, including any
+worktree changes. If they differ, ask again. Cancel never sends a deletion.
+
+An ended plan stays listed while its data can be exported, with
 `sandbox.line` (`tone: urgent` in its last day, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
 account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
@@ -1035,6 +1061,14 @@ Other moves retain their existing contract.
 Side chats and wake-ups go with it. A background command or subagent in any of the
 conversations blocks the move. Sessions it started, unanswered asks, Vault items,
 integrations and browser sign-ins stay on the source.
+
+With `sandbox.work` on the nearest computer, add `from=<source key>` to
+`GET kuvo/moves/places?kind=…&id=…` to list candidates for a sleeping source.
+A bot or standalone chat offers a provisional `confirm`. Only after confirmation,
+wait for the source and check the selected destination against its own answer.
+Ask again if the warning changes. Where there is no provisional question, in
+particular for a session in a project, selecting the destination requires the
+source to inspect the files and offer project options.
 
 Ask the source for `GET kuvo/moves/places`. For each destination show `places[].confirm`
 when `ok` is true, or `why` and `note` when false. Both computers must be connected for
@@ -1638,6 +1672,13 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   project, including its bots and descendants. Group chats aren't filed under projects; they
   are included only with no scope. Call the route on each relevant computer for the whole setup.
   Never send the project scope to a computer without that capability: it would mark everything read.
+  With `sandbox.read-marks` on the nearest computer, use either read route there
+  with `?computer=<sleeping owner key>` and optionally `&project=<owner directory>`
+  on the bulk route. Only unread conversation turns already listed here count.
+  This has no effect on group chat or bot seen actions. The local copy changes
+  immediately. Only matching unread turn end times are sent when the owner
+  advertises the feature and reconnects. A later reply stays unread. Never send
+  the computer selector to an older computer or wake for a read mark.
   Without `sessions.read`, use the computer's own `GET kuvo/sessions/list` and
   `POST kuvo/sessions/<id>/read` (`sessions.actions`) for unread conversations, plus its
   bot and group seen routes if supported. The individual route reads up to the latest turn
@@ -2656,7 +2697,10 @@ What a client must know that the routes don't say.
   count was whole. `behindComputers` names others whose latest may be
   missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
   known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
-  `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
+  `line.usage-on-demand` the reader supplies a cursor, including for a last copy
+  offered at rental drain with `sandbox.work`. A sleeping guest with a confirmed final
+  copy needs no note. An incomplete one has `standby: true` and the time of its
+  last known figures where available. Looking at Insights (this route, `plan_limits` with what was used)
   can ask the others for what changed since the saved cursor. Ordinary reads are coalesced for
   15 seconds, or two seconds while a page has `more: true`. A manual refresh can ask at once.
   The desktop screen can include `summary` on its pull, with the query key, period,

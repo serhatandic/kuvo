@@ -1,0 +1,258 @@
+// Two real residents, moves, project service and authenticated peer mail. Only the
+// provider, account, relay and coding agents stand in. Nothing invokes a real agent.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createInterface } from "node:readline";
+import { used } from "./usage-fixture.mjs";
+import path from "node:path";
+import { test } from "node:test";
+import { openLine, until } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { rentedSandbox } from "./rented-sandbox.mjs";
+
+const app = { "x-kuvo-from": "app" };
+const write = (file, value) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, value);
+};
+
+async function pair(t, seed, drain = false) {
+  const sandbox = await rentedSandbox(t);
+  const { computer, leases } = await bench(t, { agents: true, handover: true, presenceEvents: true });
+  const desk = await computer("Desk", undefined, () => sandbox.mainEnv);
+  const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical: true });
+  const traffic = [];
+  const start = async box => {
+    const env = drain ? { KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_RELAY_TRAFFIC: "1",
+      ...(box === guest && { KUVO_TEST_RENTAL_IDLE_MS: "20000" }) } : {};
+    box.process = box.start(undefined, env);
+    if (drain) createInterface({ input: box.process.child.stderr }).on("line", line => {
+      if (/^relay-frame seat(?:Part)?\.insights /.test(line))
+        traffic.push([box === guest ? "guest" : "desk", Number(line.split(" ").at(-1))]);
+    });
+    box.listener = await box.process.ready();
+    const ask = box.connect(box.listener);
+    box.ask = (method, route, body) => ask(method, route, body, app, 120000);
+    box.key = (await ask("GET", "kuvo/setup")).json.you.key;
+    return ask;
+  };
+  await seed(desk, guest);
+  await sandbox.rent(await start(desk));
+  const joined = await guest.command(["install", "--rental-join"]);
+  assert.equal(joined.code, 0, joined.log);
+  sandbox.service.ready(sandbox.rental.key);
+  const plan = async asleep => {
+    sandbox.service.setSleeping(asleep);
+    assert.equal((await desk.ask("GET", "kuvo/account/subscriptions")).status, 200);
+  };
+  const row = async () => (await desk.ask("GET", "kuvo/computers")).json.computers.find(r => r.key === guest.key);
+  const resume = async () => {
+    await plan(false);
+    await start(guest);
+    await until(async () => (await row())?.reach === "connected", "Guest never connected", 45000);
+  };
+  await resume();
+  const sleep = async () => {
+    await guest.process.stop();
+    await plan(true);
+    await until(async () => (await row())?.sandbox?.standby, "Guest never reached standby", 45000);
+  };
+  const connect = () => desk.ask("POST", "kuvo/computers/" + guest.key + "/connect?wait=work", {});
+  // Wait for demand before resuming. No clock-dependent overlap is needed.
+  const waking = async action => {
+    const before = leases.wakes;
+    leases.acceptWakes = true;
+    const answer = action();
+    await until(() => leases.wakes > before, "No wake requested", 10000);
+    await resume();
+    const result = await answer;
+    assert.equal(leases.wakes, before + 1);
+    return result;
+  };
+  return { desk, guest, leases, sleep, connect, waking, traffic, rental: sandbox.rental, start };
+}
+
+test("remove a sleeping computer’s project, retry a refused wake and share the next one", { timeout: 240000 }, async t => {
+  let directory, file;
+  const { desk, guest, sleep, leases, connect, waking } = await pair(t, (_, guest) => {
+    directory = path.join(guest.env.HOME, "Sandbox round trip");
+    file = path.join(guest.home, "box/projects.json");
+    fs.mkdirSync(directory);
+    write(file, JSON.stringify({ version: 1, projects: [{ directory, name: "Sandbox round trip", id: "prj_standby" }] }));
+  });
+  const query = "?computer=" + guest.key + "&directory=" + encodeURIComponent(directory);
+  const preview = mode => desk.ask("GET", "kuvo/projects/remove" + query + "&confirm=" + mode);
+  await sleep();
+  const kept = await preview("kept");
+  assert.equal(kept.status, 200, kept.text);
+  assert.equal(kept.json.deleteFolder.can, true);
+  assert.equal((await preview("live")).status, 503);
+  assert.equal(leases.wakes, 0, "opening or cancelling the question must not start the guest");
+  const failure = await connect();
+  assert.equal(failure.status, 503, failure.text);
+  assert.equal(failure.json.reason, "wakeFailed", failure.text);
+  assert.equal(leases.wakes, 1);
+  const [first, ready] = await waking(() => Promise.all([connect(), connect()]));
+  assert.equal(first.status, 202, first.text);
+  const shown = await preview("live");
+  assert.equal(shown.status, 200, shown.text);
+  assert.deepEqual(kept.json.confirm, shown.json.confirm);
+  assert.deepEqual(kept.json.deleteFolder, shown.json.deleteFolder);
+  assert.equal(ready.status, 202, ready.text);
+  assert.ok(!JSON.parse(fs.readFileSync(file)).projects[0].removed);
+  await sleep();
+  const removed = await waking(() => desk.ask("DELETE", "kuvo/projects" + query, {}));
+  assert.equal(removed.status, 200, removed.text);
+  assert.ok(JSON.parse(fs.readFileSync(file)).projects[0].removed);
+  assert.ok(fs.existsSync(directory));
+});
+
+for (const what of ["bot", "chat", "project"]) {
+  test("move a " + what + " to standby and home again, looking first never wakes it", { timeout: 360000 }, async t => {
+    const kind = what === "bot" ? "bot" : "chat";
+    const session = "ses_traveller", id = kind === "bot" ? "bot_traveller1" : session;
+    const { desk, guest, sleep, connect, waking, leases } = await pair(t, desk => {
+      const bot = path.join(desk.home, "bots", id);
+      const directory = what === "project" ? path.join(desk.env.HOME, "travels")
+        : kind === "bot" ? path.join(bot, "workspace") : path.join(desk.home, "chats");
+      write(path.join(directory, "note"), "a round trip");
+      desk.agents.seed(session, { directory, title: "Traveller", metadata: kind === "bot" ? { kuvo: { bot: id } } : {} });
+      if (kind === "bot") {
+        write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Traveller", model: { providerID: "grok-cli", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+        for (const [name, value] of [["directory", directory], ["session", session], ["via", "bridge"], ["MEMORY.md", "Remember"]]) write(path.join(bot, name), value);
+      }
+    });
+    const places = "kuvo/moves/places?kind=" + kind + "&id=" + id;
+    const ready = async (from, to) => until(async () =>
+      (await from.ask("GET", places)).json?.places?.find(p => p.key === to.key && p.ok && p.confirm),
+      "The owner could not offer the move", 30000);
+    const move = (from, to) => from.ask("POST", "kuvo/moves", {
+      kind, id, to: to.key, receipt: true, ...(what === "project" && { project: true, env: false }),
+    });
+    const finish = async (from, to, begun) => {
+      assert.equal(begun.status, 202, begun.text);
+      const trip = begun.json.move.id;
+      await until(async () => {
+        const reply = await from.ask("GET", "kuvo/moves/receipt?id=" + trip);
+        assert.notEqual(reply.json?.state, "failed", reply.text);
+        return reply.json?.state === "done" && !fs.existsSync(path.join(from.home, "run/moves", trip + ".json"));
+      }, () => from.process.log() + to.process.log(), 60000);
+      assert.ok(fs.existsSync(path.join(to.home, "agents/sessions", session, "session.json")));
+    };
+    await ready(desk, guest);
+    await sleep();
+    await ready(desk, guest);
+    assert.equal(leases.wakes, 0);
+    await finish(desk, guest, await waking(() => move(desk, guest)));
+    await ready(guest, desk);
+    const before = (await guest.ask("GET", places)).json.places.find(p => p.key === desk.key);
+    await sleep();
+    for (let n = 0; n < 30; n++) {
+      const menu = await desk.ask("GET", places + "&from=" + guest.key);
+      assert.equal(menu.status, 200, menu.text);
+      assert.deepEqual(menu.json.places.map(p => [p.key, p.ok]), [[desk.key, true]]);
+      if (what === "project") assert.equal(menu.json.places[0].confirm, undefined);
+      else assert.deepEqual(menu.json.places[0].confirm, before.confirm);
+    }
+    if (what === "bot") {
+      for (let n = 1; n <= 10; n++) {
+        const held = await desk.ask("PATCH", "kuvo/bots/" + id + "?on=" + guest.key, { name: "Traveller " + n });
+        assert.equal(held.status, 202, held.text);
+      }
+    } else {
+      const actions = await desk.ask("GET", "kuvo/sessions/" + session + "/actions?from=" + guest.key);
+      assert.equal(actions.status, 200, actions.text);
+      assert.ok(actions.json.actions.some(action => action.id === "rename"));
+      assert.equal(actions.json.actions.some(action => action.id === "move"), what === "chat");
+      const question = actions.json.actions.find(action => action.id === "delete").confirm;
+      assert.equal(question.named, undefined);
+      assert.equal(question.message, "This can’t be undone.");
+    }
+    assert.equal(leases.wakes, 1);
+    const answer = await waking(connect);
+    assert.equal(answer.status, 202, answer.text);
+    if (what === "bot") {
+      await until(async () => (await guest.ask("GET", "kuvo/bots")).json.bots
+        .some(bot => bot.id === id && bot.name === "Traveller 10"), "the last held name never arrived", 30000);
+    }
+    await ready(guest, desk);
+    await finish(guest, desk, await move(guest, desk));
+    assert.equal(leases.wakes, 2);
+  });
+}
+
+test("the guest leaves its last usage before standby without an open Insights page", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, sleep, rental, traffic } = await pair(t, (desk, guest) => {
+    used(desk, 1, 12000, 2000);
+    used(guest, 7);
+  }, true);
+  await until(() => rental.drains > 0, () => guest.process.log(), 90000, 100);
+  await sleep();
+  // Count the complete encrypted exchange, including both sides of the receipt.
+  const bytes = traffic.reduce((sum, [, n]) => sum + n, 0);
+  t.diagnostic(`Drain after 12,000 local calls and one remote call: ${bytes} bytes ${JSON.stringify(traffic)}`);
+  assert.deepEqual(traffic.map(([who]) => who).sort(), ["desk", "desk", "guest", "guest"]);
+  assert.ok(bytes > 0 && bytes < 2048);
+  const look = async () => (await desk.ask("GET", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC")).json.data;
+  let data;
+  await until(async () => {
+    data = await look();
+    return data?.totals?.tokens === 12007 && !data.asOf && !data.updatingComputers;
+  }, () => JSON.stringify(data?.computerNotes), 30000, 250);
+  assert.equal(data.behindComputers, undefined);
+  assert.equal(data.computerNotes, undefined);
+  assert.equal(leases.wakes, 0);
+  assert.equal(traffic.length, 4, "reading while asleep sent another page or request");
+});
+
+test("standby read marks survive a restart and never read a later turn", { timeout: 180000 }, async t => {
+  const time = Date.now() - 60000;
+  const file = (guest, id) => path.join(guest.home, "agents/sessions", id, "session.json");
+  const finish = (guest, id, idle) => {
+    const header = JSON.parse(fs.readFileSync(file(guest, id)));
+    header.time = { created: time - 10, updated: idle, idle };
+    header.outcome = "succeeded";
+    write(file(guest, id), JSON.stringify(header));
+    write(path.join(path.dirname(file(guest, id)), "messages.json"), JSON.stringify([
+      { id: "msg_" + id.slice(4), type: "idle", outcome: "succeeded", time: { created: idle } },
+    ]));
+  };
+  const ids = ["ses_apples", "ses_oranges", "ses_lemons"];
+  let folder;
+  const { desk, guest, leases, sleep, start, connect, waking } = await pair(t, (_, box) => {
+    folder = path.join(box.env.HOME, "Orchard");
+    for (const id of ids) {
+      box.agents.seed(id, { directory: id === ids[2] ? folder + " elsewhere" : folder, title: id });
+      finish(box, id, time);
+    }
+  });
+  const merged = async expected => {
+    const line = await openLine(desk.listener, "", "kuvo/setup/sessions/list/events", app, 30000);
+    try {
+      for await (const row of line.frames()) {
+        if (ids.every((id, i) => row.sessions?.[id] && (row.sessions[id].unread ?? null) === expected[i])) return;
+      }
+      assert.fail("No matching merged list");
+    } finally { line.close(); }
+  };
+  await merged([time, time, time]);
+  await sleep();
+  const on = "?computer=" + guest.key;
+  const one = () => desk.ask("POST", "kuvo/sessions/" + ids[0] + "/read" + on, {});
+  assert.deepEqual((await one()).json, { read: true });
+  assert.deepEqual((await one()).json, { read: false });
+  await merged([null, time, time]);
+  const project = "kuvo/sessions/read" + on + "&project=" + encodeURIComponent(folder);
+  assert.deepEqual((await desk.ask("POST", project, {})).json, { read: 1 });
+  await merged([null, null, time]);
+  await desk.process.stop();
+  await start(desk);
+  await merged([null, null, time]);
+  assert.equal(leases.wakes, 0);
+  finish(guest, ids[1], time + 2000);
+  assert.equal((await waking(connect)).status, 202);
+  await until(() => JSON.parse(fs.readFileSync(file(guest, ids[0]))).time.viewed === time,
+    "the guest never got the read mark", 30000);
+  await merged([null, time + 2000, time]);
+  assert.equal(leases.wakes, 1);
+});

@@ -153,7 +153,7 @@ impl Resident {
                     && let Some(member) = view.roster.member(&key)
                 {
                     if !member.name.is_empty() { item["onlyOnComputerName"] = json!(member.name); }
-                    item["onlyOnComputerAway"] = json!(!view.relay_connected || view.standing(key, peers.now()).away());
+                    item["onlyOnComputerAway"] = json!(!view.wakes_by_itself(&key) && (!view.relay_connected || view.standing(key, peers.now()).away()));
                 }
             }
         }
@@ -209,8 +209,8 @@ impl Resident {
         })
     }
 
-    pub fn start_fleet(self: &Arc<Self>, setup: kuvo_setup::SetupHandle, peers: kuvo_peers::setup_lists::Reader, relay: kuvo_peers::relay::RelayHandle) {
-        if let Some(fleet) = super::copies::Fleet::start(self.clone(), setup, peers, relay) {
+    pub fn start_fleet(self: &Arc<Self>, setup: kuvo_setup::SetupHandle, peers: kuvo_peers::setup_lists::Reader, relay: kuvo_peers::relay::RelayHandle, owners: kuvo_peers::ownership::Handle) {
+        if let Some(fleet) = super::copies::Fleet::start(self.clone(), setup, peers, relay, owners) {
             let _ = self.fleet.set(fleet);
         }
     }

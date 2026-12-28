@@ -191,6 +191,9 @@ pub struct Service {
     peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
     // When all of a computer's usage was last here, by this one's clock.
     peer_whole: Arc<Mutex<BTreeMap<String, i64>>>,
+    // Only this observed connection can vouch for the end of a guest's work.
+    // Losing contact with the relay, restarting or seeing it again loses that proof.
+    last_pages: Arc<Mutex<BTreeSet<String>>>,
     // The computers whose time in there is still to be read from the index, and forgotten in it.
     whole_due: Arc<Mutex<(BTreeSet<String>, BTreeSet<String>)>>,
     // When somebody last looked at usage here, which is when others are asked for theirs.
@@ -272,6 +275,7 @@ impl Service {
             engine_ready: Arc::default(),
             issues: Arc::default(),
             scope: Arc::default(),
+            last_pages: Arc::default(),
             history_peers: Arc::new(Mutex::new(peer_history)),
             history_file: Arc::new(history_file),
             index_changes: tokio::sync::watch::channel(0).0,
