@@ -859,3 +859,13 @@ revision on both changes. An on that skips a revision in that setup clears the
 waiting events, failures, crashes and daily totals before sending resumes. This
 can discard an extra batch if several people chose on. No clock comparison or
 new setup value is involved.
+
+### Settings imported during an update trial
+
+In `box/settings.db`, the `opencode-trial` area of `setting` records the layout and
+SHA-256 digests by setting from the merged 0.7.2 files. It exists only for a first
+import during a trial. The import and receipt commit together. While Kuvo writes
+a projection it also remembers the proposed digests so a stop on either side of
+the rename is safe. Another trial takes only changed or removed settings. An
+ordinary start retires the receipt. A settled beta home has no receipt and its
+older files stay retired.

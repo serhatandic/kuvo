@@ -321,7 +321,16 @@ impl Settings {
         if start_over::begun(&self.home)? {
             return Err(io::Error::other("The previous settings replacement is still pending."));
         }
-        self.bring_in(true)
+        self.bring_in(true)?;
+        // A broken legacy file must not veto admission. The trial import rolls
+        // back as a unit, leaving the last good settings (or no import) intact.
+        // initialize() can retry it after admission, just as on an ordinary start.
+        let imported = kuvo_os::mac_box::mac_home_checked(&self.home)
+            .and_then(|mac| crate::settings::stage(&self.home, mac));
+        if let Err(error) = imported {
+            eprintln!("Kuvo could not read the computer's earlier settings: {error}");
+        }
+        Ok(())
     }
 
     fn bring_in(&self, on_trial: bool) -> io::Result<()> {
@@ -465,6 +474,25 @@ mod tests {
                 assert_eq!(std::fs::metadata(home.path().join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn unreadable_legacy_settings_do_not_veto_the_update_or_replace_a_deny() {
+        let home = earlier();
+        let trial = Settings::of(home.path());
+        let file = "box/opencode.json";
+        put(home.path(), file, "{bad");
+        trial.stage().unwrap();
+        assert!(!crate::settings::are_its_own(home.path()));
+        assert!(crate::settings::initialize(home.path(), false).is_err());
+        let deny = json!([{"action":"shell","resource":"git *","effect":"deny"}]);
+        put(home.path(), file, &json!({"permissions":deny}).to_string());
+        trial.stage().unwrap();
+        put(home.path(), file, "{bad again");
+        trial.stage().unwrap();
+        crate::settings::initialize(home.path(), false).unwrap();
+        assert_eq!(read(home.path(), SETTINGS).unwrap()["permissions"], deny);
+        assert_eq!(std::fs::read_to_string(home.path().join(file)).unwrap(), "{bad again");
     }
 
     #[test]

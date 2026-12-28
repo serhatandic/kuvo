@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After a failed update, Kuvo brings over the settings you changed in 0.7.2, including any new rules that deny access. An unreadable settings file no longer blocks the update.
 - A computer that missed you turning usage sharing off and back on discards what it recorded while away.
 - A Vault permission that was waiting for an answer no longer gives an agent access to a replacement item. Changes that only reduce access still apply after an edit.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
