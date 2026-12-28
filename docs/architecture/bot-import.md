@@ -125,8 +125,18 @@ Bringing bots over is a run kept by the box, not one long request the client wai
 
 The fixtures are invented, not copied from anyone's real account.
 
-Persona becomes the bot's job and instructions. Imported memory lives in `memory/kuvo-import.md`,
-referenced by its normal MEMORY.md. Skill packages go through the regular skill package writer
+Persona becomes the bot's job and instructions. Imported memory lives in `memory/kuvo-import.md`.
+The main notes link to it and drop the starter paragraph’s “Nothing yet.” Unnamed memories
+share a list under “Brought over from Grok Bot” or “Brought over from OpenBot”. The first
+heading gives the file its title on the bot’s page. Each memory starts a bullet and its
+continuation lines are indented, including its own Markdown. Named files keep their headings.
+
+Preview compares whole entries, including the `## Memory` sections written by betas 105
+and 106. An update reads the file again under the bot’s edit lock and adds only missing
+entries. Older sections and personal notes stay as written, even when the export leaves
+them out. Unchanged notes stay in place. If the notes change during staging, the update stops.
+
+Skill packages go through the regular skill package writer
 into the bot's own skills (`skills.md`, "A bot's own skills"); its job doesn't mention them.
 
 Wake-ups use the importing computer's clock. The export skill's manifest gives a working
