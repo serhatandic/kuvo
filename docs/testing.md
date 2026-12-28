@@ -106,6 +106,8 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
   scripts/heavy.sh box node --test protocol/conformance/two-boxes.test.mjs
 ```
 
+For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. Use the signed program in scenarios that start with the two computers already paired.
+
 Once a computer has started, its setup is in `run/setup.db`, and `run/link.json` has only a small part of it. In `setup-store.mjs`, `readSetup` reads all of it and `seedEarlierSetup` gives a stopped computer another one; in Rust, `kuvo_store::link::read` and `write`. A scenario that writes `run/link.json` itself after the first start is stopped with an error, as the computer wouldn't read it.
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
