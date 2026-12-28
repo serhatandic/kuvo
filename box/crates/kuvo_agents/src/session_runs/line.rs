@@ -208,6 +208,7 @@ pub(super) enum Request {
     },
     StopBackground {
         session: String,
+        commands: bool,
         reply: Reply<bool>,
     },
     /// The box's answer to a line that asked before it went on: whether it still waited for it.
@@ -719,7 +720,7 @@ impl Service {
                 }.await;
                 let _ = reply.send(answer);
             }
-            Request::StopBackground { session, reply } => {
+            Request::StopBackground { session, commands, reply } => {
                 if self.store.background().has_helpers(&session) {
                     state.conversation(&session).decline_own = true;
                     if let Some(own) = state.conversation(&session).own.take() {
@@ -729,7 +730,7 @@ impl Service {
                         self.discard_pending_own(&session).await;
                     }
                 }
-                let _ = reply.send(self.stop_background(&session).await);
+                let _ = reply.send(self.stop_background(&session, commands).await);
             }
             Request::Compact { session, reply } => {
                 let _ = reply.send(self.compact(state, &session, false).await);
@@ -3462,14 +3463,16 @@ impl Service {
         !children.is_empty()
     }
 
-    pub(super) async fn stop_background(&self, session: &str) -> io::Result<bool> {
+    pub(super) async fn stop_background(&self, session: &str, commands: bool) -> io::Result<bool> {
         if self.store.read(session).await?.is_none() {
             return Ok(false);
         }
         self.stop_native_children(session).await;
         let background = self.store.background();
-        for job in background.running(session, false) {
-            background.stop(&job.id).await;
+        if commands {
+            for job in background.running(session, false) {
+                background.stop(&job.id).await;
+            }
         }
         if background.has_helpers(session) {
             let roster = self.agents.roster();

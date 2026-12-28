@@ -5390,6 +5390,7 @@ test("a project session goes with a private copy and keeps home untouched", { ti
   assert.equal(receipt.move.keepOpen,false);
   assert.deepEqual(receipt.stays,{files:[".env"],count:1});
   await moveRetired(here,move,()=>[from.log(),to.log()].join("\n"));
+  assert.equal((await request(source, "POST", "kuvo/moves/" + move + "/cancel", {})).status, 409);
   const info = readJSON(path.join(agentFolder(there),id,"session.json"));
   assert.ok(!info.metadata?.kuvo?.chat);
   assert.notEqual(info.location.directory,directory);
@@ -5398,6 +5399,33 @@ test("a project session goes with a private copy and keeps home untouched", { ti
   write(path.join(info.location.directory,"page"),"away");
   assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"home");
   assert.equal(fs.readFileSync(path.join(directory,".env"),"utf8"),"local-only");
+});
+
+test("ordinary chats still move in both directions beside beta 105", {
+  skip: !process.env.KUVO_LEAD_BIN, timeout: 120000
+}, async t => {
+  const {computer, relay} = await agentBench(t);
+  const here = await computer("new"), there = await computer("old", boxBinary(process.env.KUVO_LEAD_BIN));
+  here.env.KUVO_TEST_PROJECT_MOVES = "1";
+  const {main, member} = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  here.agents.seed("ses_to105", {directory:path.join(here.home, "chats")});
+  there.agents.seed("ses_from105", {directory:path.join(there.home, "chats")});
+  const newer = here.start(), older = there.start();
+  const [current, old] = await Promise.all([newer.ready(), older.ready()]);
+  for (const [from, to, listener, peer, id] of [
+    [here, there, current, member, "ses_to105"],
+    [there, here, old, main, "ses_from105"],
+  ]) {
+    await readyToMove(listener, id, peer);
+    const start = await request(listener, "POST", "kuvo/moves", {kind:"chat", id, to:peer.key, receipt:true});
+    assert.equal(start.status, 202, start.text);
+    const move = start.json.move.id;
+    await moveRetired(from, move, () => newer.log()+older.log(), 35000);
+    const receipt = await request(listener, "GET", "kuvo/moves/receipt?id="+move);
+    assert.equal(receipt.json.state, "done", receipt.text);
+    assert.ok(!hasAgentSession(from,id) && hasAgentSession(to,id));
+  }
 });
 
 test("a project move refuses beta 105 before the copy and 105 leaves the trip data alone", {
@@ -5446,10 +5474,20 @@ test("canceling a project at the step leaves the conversation and files on the s
   const id="ses_cancelProject",directory=path.join(here.env.HOME,"folder");
   write(path.join(directory,"page"),"only");
   here.agents.seed(id,{directory});
+  const side="ses_cancelSide";
+  here.agents.seed(side,{directory,metadata:{kuvo:{sideOf:id}}});
   const from=here.start(),to=there.start();
   const [source]=await Promise.all([from.ready(),to.ready()]);
   await readyToMove(source,id,member);
   await here.agents.holdTurn(id);
+  saveRunning(here.home, { [side]: { commands: Array.from({length:25}, (_,n)=>({
+    id:"cmd_"+n, command:"make "+n, started:Date.now(),
+  })) } });
+  const preview = (await request(source,"GET","kuvo/moves/places?kind=chat&id="+id)).json.project;
+  assert.equal(preview.stopCount,25);
+  assert.ok(preview.stops.length && preview.stops.every(item=>item.session===side));
+  assert.ok(Buffer.byteLength(JSON.stringify(preview))<1024);
+  saveRunning(here.home,{});
   const body={kind:"chat",id,to:member.key,receipt:true,project:true};
   const start=await request(source,"POST","kuvo/moves",body);
   assert.equal(start.status,202,start.text);
@@ -5460,16 +5498,21 @@ test("canceling a project at the step leaves the conversation and files on the s
     assert.notEqual(reply.json.state,"failed",reply.text);
     return reply.json.move?.phase==="step";
   },()=>from.log()+"\n"+to.log(),20000);
+  const fence=readJSON(path.join(here.home,"run/moves",move+".json"));
+  assert.deepEqual(fence.sessions,[id,side]);
+  const prompt=await request(source,"POST",`kuvo/agents/api/session/${side}/prompt`,{id:"msg_tooLate",text:"Stay put"},agentHeaders);
+  assert.equal(prompt.status,409,prompt.text);
   const canceled=await request(source,"POST","kuvo/moves/"+move+"/cancel",{});
   assert.equal(canceled.status,200,canceled.text);
-  await here.agents.finishTurn(id);
   await until(async()=>(await receipt()).json?.state==="failed","cancellation wasn't recorded",15000);
+  assert.equal(here.agents.sent("session/cancel").length,0);
+  await here.agents.finishTurn(id);
   assert.ok(hasAgentSession(here,id));
   assert.ok(!hasAgentSession(there,id));
   assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"only");
 });
 
-test("a project trip shares the final copy, leaves a missing agent and sends local settings only on yes", {timeout:90000},async t=>{
+test("a project trip refuses a missing agent before holding anyone, then takes one whole family", {timeout:90000},async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("team-home"),there=await computer("team-away");
   here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
@@ -5488,7 +5531,19 @@ test("a project trip shares the final copy, leaves a missing agent and sends loc
   await here.agents.holdTurn(id);
   const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
   assert.deepEqual(places.json.project.sessions.map(s=>s.id).sort(),[other,stays].sort());
-  const start=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,with:[other,stays],env:true,receipt:true});
+  const move = {kind:"chat",id,to:member.key,project:true,env:true,receipt:true};
+  assert.equal((await request(source,"POST","kuvo/moves",move)).status,409);
+  const take = withIds => request(source,"POST","kuvo/moves",{...move, with:withIds, envFiles:places.json.project.env.files});
+  const refused = await take([other, stays]);
+  assert.equal(refused.status,202,refused.text);
+  await until(async () => {
+    const reply = await request(source, "GET", "kuvo/moves/receipt?id=" + refused.json.move.id);
+    assert.notEqual(reply.json.move?.phase, "step", "a refused family must never pause");
+    if (reply.json.state !== "failed") return false;
+    assert.match(reply.text, /Claude Code/);
+    return true;
+  }, () => from.log() + to.log(), 20000);
+  const start = await take([other]);
   assert.equal(start.status,202,start.text);
   const receipt=()=>request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
   const waitFor=fn=>until(async()=>{
@@ -5500,8 +5555,12 @@ test("a project trip shares the final copy, leaves a missing agent and sends loc
   write(path.join(directory,"page"),"last");
   await here.agents.finishTurn(id);
   const done=await waitFor(row=>row.state==="done");
-  assert.ok(done.note);
-  await until(()=>hasAgentSession(there,other)&&!hasAgentSession(here,other),"Second session did not arrive",30000);
+  assert.equal(done.move.keepOpen, false);
+  assert.ok(hasAgentSession(there,other));
+  await moveRetired(here, start.json.move.id, () => from.log()+to.log());
+  assert.ok(!hasAgentSession(here,other));
+  assert.equal((await request(source,"POST","kuvo/moves/"+start.json.move.id+"/cancel",{})).status,409);
+  assert.equal(there.agents.inputs().filter(text=>text.includes("Continue the work")).length,0);
   assert.ok(hasAgentSession(here,stays) && !hasAgentSession(there,stays));
   const placed=session=>readJSON(path.join(agentFolder(there),session,"session.json")).location.directory;
   const folder=placed(id);
@@ -5517,32 +5576,51 @@ test("a project trip shares the final copy, leaves a missing agent and sends loc
   }
 });
 
-test("a project session cut off at the step limit continues once at its destination", {timeout:90000},async t=>{
+for (const cancel of [false, true]) test("a project session cut off at the step limit continues once " +
+  (cancel ? "at home on Cancel" : "at its destination after restart"), {timeout:90000},async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("step-home"),there=await computer("step-away");
   here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
   here.env.KUVO_TEST_SHORT_MOVE_STEP="1";
+  here.env.KUVO_TEST_HOLD_TRIP="cut";
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_stepLimit",directory=path.join(here.env.HOME,"site");
   write(path.join(directory,"page"),"pending");
   here.agents.seed(id,{directory});
-  const from=here.start(),to=there.start();
-  const [source,target]=await Promise.all([from.ready(),to.ready()]);
+  let from=here.start(),to=there.start();
+  let [source,target]=await Promise.all([from.ready(),to.ready()]);
   await readyToMove(source,id,member);
   await here.agents.holdTurn(id);
   const start=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
   assert.equal(start.status,202,start.text);
-  await until(async()=>{
-    const reply=await request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
-    assert.notEqual(reply.json.state,"failed",reply.text);
-    return reply.json.state==="done";
-  },()=>from.log()+"\n"+to.log(),45000);
-  const continued=()=>there.agents.inputs().filter(text=>text.includes("Continue the work"));
-  await until(()=>continued().length,"The interrupted turn did not go on",15000);
-  const rows=await there.agents.rows(target,id);
+  // The stand-in waits on a file. Let it acknowledge the interrupt once it really arrived.
+  await until(() => here.agents.cancelled(id), () => from.log()+to.log(),15000);
+  await here.agents.finishTurn(id);
+  // Restart between the turn writer recording a real interruption and queueing its continuation.
+  const cuts = (await here.agents.rows(source,id)).map(row => row.metadata?.kuvo?.moveCut).filter(Boolean);
+  assert.deepEqual(cuts.map(cut => cut.at),["timeout"]);
+  assert.ok(!savedQueue(here.home,id)?.waiting?.length);
+  const move = start.json.move.id;
+  if (cancel) {
+    const answer = await request(source,"POST","kuvo/moves/"+move+"/cancel",{});
+    assert.equal(answer.status,200,answer.text);
+  } else {
+    await from.stop();
+    delete here.env.KUVO_TEST_HOLD_TRIP;
+    from = here.start();
+    source = await from.ready();
+  }
+  await moveRetired(here,move,()=>from.log()+"\n"+to.log(),45000);
+  const reply=await request(source,"GET","kuvo/moves/receipt?id="+move);
+  assert.equal(reply.json.state,cancel ? "failed" : "done",reply.text);
+  const owner = cancel ? here : there;
+  const continued = place => place.agents.inputs().filter(text=>text.includes("Continue the work"));
+  await until(()=>continued(owner).length,"The interrupted turn did not go on",15000);
+  const rows=await owner.agents.rows(cancel ? source : target,id);
   assert.ok(rows.some(row=>row.type==="user"&&row.text?.includes("fixture-turn-")));
-  assert.equal(continued().length,1);
+  assert.equal(continued(owner).length,1);
+  assert.equal(continued(cancel ? there : here).length,0);
 });
 
 
@@ -5590,4 +5668,214 @@ test("beta 105 can reopen a project sent between two newer computers and keeps u
   assert.deepEqual(fs.readFileSync(path.join(at, "base.json")), before);
   assert.equal(readJSON(placement).placements[0].trip,trip);
   assert.deepEqual(readJSON(journal).trip, {id:trip});
+});
+
+test("a project pause ignores first words and cuts only after the tool finishes", {timeout: 60000}, async t => {
+  const {computer, relay} = await agentBench(t);
+  const here = await computer("step-source"), there = await computer("step-target");
+  const {member} = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  for (const place of [here, there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
+  const id = "ses_stepTool", directory = path.join(here.env.HOME, "site");
+  write(path.join(directory, "page"), "pending");
+  here.agents.seed(id, {directory});
+  const from = here.start(), to = there.start(), log = () => from.log() + to.log();
+  const [source, target] = await Promise.all([from.ready(), to.ready()]);
+  await readyToMove(source, id, member);
+  const text = "Observe a whole step";
+  here.agents.script(text, [
+    { until: "first-words" },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Starting now." } } },
+    { update: { sessionUpdate: "tool_call", toolCallId: "building", title: "Build", kind: "other", status: "in_progress", rawInput: {} } },
+    { until: "finish-step" },
+    { update: { sessionUpdate: "tool_call_update", toolCallId: "building", status: "completed", rawOutput: "Built." } },
+    "hang",
+  ]);
+  const prompt = request(source,"POST","kuvo/agents/api/session/"+id+"/prompt",{id:"msg_observe",text},agentHeaders);
+  await until(() => here.agents.inputs().some(input => input.includes(text)), log, 15000);
+  const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
+  assert.equal(start.status,202,start.text);
+  const journal = path.join(here.home, "run/moves", start.json.move.id+".json");
+  await until(() => readJSON(journal).turns?.[id], log, 15000);
+  here.agents.go("first-words");
+  assert.equal((await prompt).status,200);
+  await until(async () => (await here.agents.rows(source,id)).some(row =>
+    row.content?.some(block => block.type === "tool" && block.state?.status === "running")), log, 15000);
+  assert.equal(here.agents.sent("session/cancel").length,0);
+  here.agents.go("finish-step");
+  await moveRetired(here,start.json.move.id,log);
+  const cuts = (await there.agents.rows(target,id)).map(row => row.metadata?.kuvo?.moveCut).filter(Boolean);
+  assert.deepEqual(cuts,[{turn:"msg_observe",at:"step"}]);
+  await until(() => there.agents.inputs().some(input => input.includes("Continue the work")),log,15000);
+  assert.equal(there.agents.inputs().filter(input => input.includes("Continue the work")).length,1);
+});
+
+test("one project move owns the whole family after restarts and Cancel in every phase", {timeout: 480000}, async t => {
+  for (const phase of ["copying", "step", "sending", "starting", "done"]) {
+    const committed = phase === "starting" || phase === "done";
+    for (const cancel of committed ? [true] : [true, false]) {
+      await t.test(phase + (cancel ? " with Cancel" : " resumed"), async t => {
+        const {computer, relay} = await agentBench(t);
+        const here = await computer("family-home"), there = await computer("family-away");
+        const {member} = seedPeerSetup(here.home, relay.url);
+        seedPeerSetup(there.home, relay.url, 2);
+        for (const place of [here,there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
+        here.env.KUVO_TEST_HOLD_TRIP = phase;
+        const id = "ses_family", other = "ses_member", side = "ses_side", child = "ses_child";
+        const directory = path.join(here.env.HOME, "site");
+        write(path.join(directory, "page"), "the only page");
+        for (const session of [id, other]) here.agents.seed(session, {directory});
+        here.agents.seed(side, {directory, metadata: {kuvo: {sideOf:other}}});
+        here.agents.seed(child, {directory, parent:side});
+        const waiting = {id:"msg_keep", text:"A message for the side chat"};
+        saveQueue(here.home,side,{paused:true,held:[],userPaused:true,waiting:[waiting]});
+        let from = here.start(), to = there.start(), [source] = await Promise.all([from.ready(), to.ready()]);
+        const logs = () => from.log()+"\n"+to.log();
+        await readyToMove(source,id,member);
+        setWakes(here.home,other,{hold:"paused",wakes:{ "4102444800-tomorrow": "Keep this wake" }});
+        const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,with:[other],project:true,receipt:true});
+        assert.equal(start.status,202,start.text);
+        const move = start.json.move.id;
+        const journal = place => path.join(place.home,"run/moves",move+".json");
+        const record = place => fs.existsSync(journal(place)) && readJSON(journal(place));
+        const status = () => request(source,"GET","kuvo/moves/receipt?id="+move);
+        if (phase === "done") await moveRetired(here,move,logs);
+        else await until(async () => {
+          const reply = await status();
+          assert.notEqual(reply.json.state,"failed",reply.text);
+          assert.notEqual(reply.json.state,"done",reply.text);
+          if (reply.json.move?.phase !== phase) return false;
+          if (phase === "copying") return fs.existsSync(path.join(there.home,"run/trips",move+".json"));
+          if (phase === "step") return record(here).turns;
+          return record(there).setUpAt;
+        },logs,25000);
+        if (phase !== "done") assert.deepEqual(record(here).sessions,[id,other,side,child]);
+        // Both stop at the durable boundary. Bring them up in either order, with no
+        // shared in-memory owner, timers, queued requests or acknowledgements.
+        await from.stop();
+        await to.stop();
+        if (!cancel) delete here.env.KUVO_TEST_HOLD_TRIP;
+        if (cancel) {
+          from = here.start();
+          source = await from.ready();
+          const answer = await request(source,"POST","kuvo/moves/"+move+"/cancel",{});
+          assert.equal(answer.status,committed ? 409 : 200,answer.text);
+          if (phase === "starting") {
+            await from.stop();
+            delete here.env.KUVO_TEST_HOLD_TRIP;
+            from = here.start();
+            source = await from.ready();
+          }
+          to = there.start();
+          await to.ready();
+        } else {
+          to = there.start();
+          await to.ready();
+          from = here.start();
+          source = await from.ready();
+        }
+        await moveRetired(here,move,logs,75000);
+        const gaveUp = cancel && !committed;
+        const owner = gaveUp ? here : there, empty = gaveUp ? there : here;
+        const receipt = await status();
+        assert.equal(receipt.json.state,gaveUp ? "failed" : "done", receipt.text + logs());
+        assert.equal(readJSON(path.join(there.home,"run/moves/decisions",move+".json")).as,gaveUp ? "dropped" : "switched");
+        assert.ok(!record(there));
+        for (const session of [id,other,side,child]) {
+          assert.ok(hasAgentSession(owner,session),session);
+          assert.ok(!hasAgentSession(empty,session),session);
+          const location = readJSON(path.join(agentFolder(owner),session,"session.json")).location.directory;
+          assert.equal(fs.readFileSync(path.join(location,"page"),"utf8"),"the only page");
+        }
+        assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"the only page");
+        assert.equal(fs.existsSync(path.join(there.home,"run/trips",move,"work")),!gaveUp);
+        assert.deepEqual(savedQueue(owner.home,side).waiting.map(w=>w.message.id),[waiting.id]);
+        assert.ok(!savedQueue(empty.home,side)?.waiting?.length);
+        assert.equal(wakesOf(owner.home,other).hold,"paused");
+        assert.equal(wakesOf(owner.home,other).wakes[0].note,"Keep this wake");
+        assert.ok(!wakesOf(empty.home,other).there);
+      });
+    }
+  }
+});
+
+test("an accepted answer still waiting in the agent line keeps a project at home", {timeout: 60000}, async t => {
+  const {computer, relay} = await agentBench(t);
+  const here = await computer("answer-home"), there = await computer("answer-away");
+  const {member} = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  for (const place of [here,there]) place.env.KUVO_TEST_PROJECT_MOVES = "1";
+  here.env.KUVO_TEST_SHORT_MOVE_STEP = "1";
+  const id = "ses_answer", directory = path.join(here.env.HOME, "site");
+  write(path.join(directory,"page"),"pending");
+  here.agents.seed(id,{directory});
+  const from = here.start(), to = there.start(), logs = () => from.log() + to.log();
+  const [source] = await Promise.all([from.ready(),to.ready()]);
+  await readyToMove(source,id,member);
+  await here.agents.holdTurn(id);
+  const answer = {id:"msg_keepAnswer", text:"SQLite", cardAnswer:"submitted"};
+  saveLine(here.home,id,[answer]);
+  const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
+  assert.equal(start.status,202,start.text);
+  await until(async () => {
+    const result = await request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
+    assert.notEqual(result.json.state,"done",result.text);
+    if (result.json.state !== "failed") return false;
+    assert.match(result.json.message,/answer is still on its way/);
+    return true;
+  },logs,15000);
+  assert.equal(here.agents.sent("session/cancel").length,0);
+  assert.deepEqual(savedLine(here.home,id).map(({id,text,cardAnswer})=>({id,text,cardAnswer})),[answer]);
+  assert.ok(hasAgentSession(here,id) && !hasAgentSession(there,id));
+});
+
+for (const cancel of [false, true]) test("a project tells only the side chat the full command it stopped " +
+  (cancel ? "at home on Cancel" : "after switching"), {timeout: 90000}, async t => {
+  const {computer,relay} = await agentBench(t);
+  const configure = folder => {
+    const root = path.join(folder,"account");
+    return {PATH:standInCodex(root), CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root, KUVO_TEST_PROJECT_MOVES:"1"};
+  };
+  const here = await computer("commands-home",boxBinary(),configure), there = await computer("commands-away",boxBinary(),configure);
+  const {member} = seedPeerSetup(here.home,relay.url);
+  seedPeerSetup(there.home,relay.url,2);
+  if (cancel) here.env.KUVO_TEST_HOLD_TRIP = "sending";
+  const id = "ses_parent", side = "ses_sideCommand", directory = path.join(here.env.HOME,"site");
+  write(path.join(directory,"page"),"first");
+  here.agents.seed(id,{directory});
+  seedCodexSession(here.home,side,{directory,metadata:{kuvo:{sideOf:id}}});
+  const command = "npm run watch -- " + "long-argument-".repeat(16) + "end";
+  const text = "Watch the files";
+  write(path.join(here.env.KUVO_CODEX_ROOT,"codex-script.json"),JSON.stringify({[text]:[
+    ["item/started",{item:{type:"commandExecution",id:"watch",command}}],
+    {terminals:[{processId:"p-watch",itemId:"watch",command}]},
+  ]}));
+  const from = here.start(), to = there.start(), logs = () => from.log()+to.log();
+  const [source] = await Promise.all([from.ready(),to.ready()]);
+  await readyToMove(source,id,member);
+  const prompt = await request(source,"POST","kuvo/agents/api/session/"+side+"/prompt",{id:"msg_watch",text},agentHeaders);
+  assert.equal(prompt.status,200,prompt.text);
+  await until(async () => (await here.agents.rows(source,side)).some(row=>row.type==="idle"), logs,15000);
+  await until(async () => {
+    const preview = (await request(source,"GET","kuvo/moves/places?kind=chat&id="+id)).json.project;
+    return preview.stops.some(job => job.session === side && job.command.length < command.length);
+  },logs,15000);
+  const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
+  assert.equal(start.status,202,start.text);
+  const move = start.json.move.id;
+  if (cancel) {
+    const journal = path.join(there.home,"run/moves",move+".json");
+    await until(() => fs.existsSync(journal) && readJSON(journal).setUpAt, logs,25000);
+    const answer = await request(source,"POST","kuvo/moves/"+move+"/cancel",{});
+    assert.equal(answer.status,200,answer.text);
+  }
+  await moveRetired(here,move,logs,30000);
+  const status = await request(source,"GET","kuvo/moves/receipt?id="+move);
+  assert.equal(status.json.state,cancel ? "failed" : "done",status.text+logs());
+  const moved = session => {
+    const file = path.join(agentFolder(cancel ? here : there),session,"agent.json");
+    return fs.existsSync(file) ? readJSON(file).kuvoInstructions?.["kuvo.moved"] ?? "" : "";
+  };
+  assert.ok(moved(side).includes(command));
+  assert.ok(!moved(id).includes("npm run watch"));
 });

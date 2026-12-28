@@ -673,10 +673,6 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn finish_move_step<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<String>> {
-        Box::pin(async move { self.runs()?.finish_move_step(id).await })
-    }
-
     fn prepare_move<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.taken(id).await?;

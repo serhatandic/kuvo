@@ -485,36 +485,39 @@ pub(crate) fn register_start(
     engine: kuvo_engine::Engine,
 ) {
     let run = peers.run.clone();
+    let cancel = driver.clone();
     registry.register::<kuvo_protocol::routes::post_kuvo_moves_id_cancel::Spec, _, _>(
         Access::Any,
         move |call| {
             let run = run.clone();
+            let cancel = cancel.clone();
             async move {
                 let id = call.param("id").unwrap_or_default();
-                let _lock =
-                    kuvo_store::locks::try_file_lock(&run.join("moves/.admission-edit.lock"))
-                        .map_err(|_| result_unavailable())?;
-                let row = Journal::read(&run, id)
-                    .map_err(|_| result_unavailable())?
-                    .ok_or_else(result_unavailable)?;
-                let Some(leader) = row.extra.get("trip").and_then(|t| t["id"].as_str()) else {
-                    return Err(result_unavailable());
-                };
-                let first = Journal::read(&run, leader).map_err(|_| result_unavailable())?;
-                if row.role != Role::From
-                    || row.stage.switched()
-                    || first.is_none_or(|r| r.stage.switched() || r.role != Role::From)
+                if move_id(id).is_none() { return Err(result_unavailable()); }
                 {
-                    return Err(Refusal::new(
-                        StatusCode::CONFLICT,
-                        "The session has already switched computers.",
-                    ));
+                    let _lock = kuvo_store::locks::file_lock_within(
+                        &run.join("moves/.admission-edit.lock"), std::time::Duration::from_secs(1),
+                    ).map_err(|_| Refusal::new(StatusCode::CONFLICT, super::driver::MOVING))?;
+                    let switched = || Refusal::new(StatusCode::CONFLICT, "The session has already switched computers.");
+                    match Journal::read(&run, id).map_err(|_| result_unavailable())? {
+                        Some(row) if row.role == Role::From && row.extra.contains_key("trip") => {
+                            if row.stage.switched() { return Err(switched()); }
+                            if row.live() {
+                                kuvo_store::files::write_atomic(&run.join("moves").join(format!("{id}.cancel")), b"1")
+                                    .map_err(|_| result_unavailable())?;
+                            }
+                        }
+                        None => {
+                            let done = OUTCOME.read(&run.join("moves").join(format!("{id}.outcome.json")))
+                                .map_err(format_refusal)?.ok_or_else(result_unavailable)?;
+                            let outcome: Outcome = serde_json::from_value(done.fields.into()).map_err(|_| result_unavailable())?;
+                            if outcome.ok && outcome.movement.is_some_and(|m| m.trip.is_some()) { return Err(switched()); }
+                            if !outcome.project { return Err(result_unavailable()); }
+                        }
+                        _ => return Err(result_unavailable()),
+                    }
                 }
-                kuvo_store::files::write_atomic(
-                    &run.join("moves").join(format!("{leader}.cancel")),
-                    b"1",
-                )
-                .map_err(|_| result_unavailable())?;
+                cancel.cancel(id.to_owned()).await?;
                 Ok(RouteReply::json::<200>(route_shape(json!({}))?))
             }
         },
@@ -574,9 +577,10 @@ pub(crate) fn register_start(
                 sessions.sort_by_key(|v|v["working"]!=true);
                 let count=sessions.len();
                 sessions.truncate(20);
+                let ids = mover.family(&ids).await?;
                 let (stops, stop_count)=super::background::commands(&look.run,&ids,look.now());
                 let mut about=json!({"name":preview.name,"sessions":sessions,"stops":stops});
-                if stop_count>20 {about["stopCount"]=json!(stop_count)}
+                if stop_count>0 {about["stopCount"]=json!(stop_count)}
                 if count>20 {about["sessionCount"]=json!(count)}
                 if !preview.env.is_empty(){about["env"]=json!({"files":preview.env})}
                 if busy {

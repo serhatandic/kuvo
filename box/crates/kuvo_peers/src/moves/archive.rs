@@ -288,6 +288,9 @@ fn plain_members(root: &Path) -> io::Result<Vec<(String, PathBuf, u64)>> {
             return Err(io::ErrorKind::InvalidData.into());
         }
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| {
+        a.0.starts_with("trip-settings/").cmp(&b.0.starts_with("trip-settings/"))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     Ok(files)
 }

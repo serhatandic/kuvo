@@ -84,6 +84,83 @@ pub(super) fn original(run: &Path, row: &Journal) -> io::Result<Option<PathBuf>>
     }
 }
 
+/// The same database transaction holds (or releases) all wake-ups. The old holds
+/// are durable before the first edit, so a restart can repeat either operation.
+pub(super) fn hold_trip(run: &Path, row: &mut Journal) -> io::Result<()> {
+    if on_trial(run)? { return Err(io::Error::other(UPDATED)); }
+    if !row.extra.contains_key("wakeHolds") {
+        let mut holds = serde_json::Map::new();
+        for id in &row.sessions {
+            if let Some(place) = kept(run, id)? {
+                if place.hold.as_deref().and_then(owner).is_some() {
+                    return Err(io::Error::other(super::driver::MOVING));
+                }
+                holds.insert(id.clone(), serde_json::json!(place.hold));
+            }
+        }
+        row.extra.insert("wakeHolds".into(), holds.into());
+        row.save(run)?;
+    }
+    trip_wakes(run, row, WakeAction::Hold)
+}
+
+enum WakeAction { Hold, Release, Forget }
+
+fn trip_wakes(run: &Path, row: &Journal, action: WakeAction) -> io::Result<()> {
+    let Some(holds) = row.extra.get("wakeHolds").and_then(Value::as_object) else { return Ok(()) };
+    database(run).write(|tables| {
+        for (id, held) in holds {
+            let Some(mut place) = tables.place(id)? else { continue };
+            let ours = place.hold.as_deref().and_then(owner) == Some(&row.id);
+            match action {
+                WakeAction::Hold => place.hold = Some(marker(row)),
+                WakeAction::Release if ours => place.hold = held.as_str().map(str::to_owned),
+                WakeAction::Forget if ours => { tables.remove_place(id)?; continue; }
+                _ => continue,
+            }
+            tables.put_place(&place)?;
+        }
+        Ok(())
+    }).map_err(unread)
+}
+
+pub(super) fn pack_trip(run: &Path, row: &Journal) -> io::Result<Vec<Contents>> {
+    database(run).read(|tables| {
+        let mut wakes = Vec::new();
+        for id in &row.sessions {
+            if let Some(mut all) = tables.all(id)? {
+                all.place.hold = row.extra["wakeHolds"][id].as_str().map(str::to_owned);
+                wakes.push(all.for_another_computer());
+            }
+        }
+        Ok(wakes)
+    }).map_err(unread)
+}
+
+pub(super) fn place_trip(run: &Path, row: &mut Journal, dir: &Path, wakes: &Value) -> io::Result<()> {
+    let mut wakes: Vec<Contents> = serde_json::from_value(wakes.clone())?;
+    let mut holds = serde_json::Map::new();
+    for all in &mut wakes {
+        let id = all.place.id.clone();
+        if !row.sessions.contains(&id) || holds.contains_key(&id) { return Err(invalid()); }
+        holds.insert(id.clone(), serde_json::json!(all.place.hold));
+        all.place = Place {
+            id: id.clone(), session: Some(id), directory: dir.to_str().ok_or_else(invalid)?.into(),
+            hold: Some(marker(row)), retry: None,
+        };
+    }
+    row.extra.insert("wakeHolds".into(), holds.into());
+    row.save(run)?;
+    database(run).write(|tables| {
+        for all in wakes {
+            tables.remove_place(&all.place.id)?;
+            from_files::superseded(tables, &all.place.id)?;
+            tables.put_all(&all.for_another_computer())?;
+        }
+        Ok(())
+    }).map_err(unread)
+}
+
 pub(super) fn hold(run: &Path, row: &mut Journal, now: Millis) -> io::Result<()> {
     let _bot_ownership = if row.kind == Some(Kind::Bot) {
         if !super::driver::movable_id(Kind::Bot, &row.thing) {
@@ -148,6 +225,7 @@ pub(super) fn carry(run: &Path, row: &Journal) -> io::Result<()> {
 
 /// They live on the other computer now, and here in the trash with its folder.
 pub(super) fn forget(run: &Path, row: &Journal) -> io::Result<()> {
+    if row.extra.contains_key("trip") { return trip_wakes(run, row, WakeAction::Forget); }
     if original(run, row)?.is_none() {
         return Ok(());
     }
@@ -190,6 +268,7 @@ pub(super) fn place(run: &Path, row: &mut Journal, staged: &Path, chats: &Path) 
 }
 
 pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
+    if row.extra.contains_key("trip") { return trip_wakes(run, row, WakeAction::Release); }
     if !row.extra.contains_key("folder") && row.extra.get("placed") != Some(&Value::Bool(true)) {
         return Ok(());
     }
@@ -228,6 +307,7 @@ pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
 }
 
 pub(super) fn discard(run: &Path, row: &Journal) -> io::Result<()> {
+    if row.extra.contains_key("trip") { return trip_wakes(run, row, WakeAction::Forget); }
     if row.extra.get("placed") != Some(&Value::Bool(true))
         || kept(run, &row.thing)?.and_then(|place| place.hold).as_deref().and_then(owner) != Some(row.id.as_str())
     {

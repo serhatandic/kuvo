@@ -153,6 +153,20 @@ pub struct ProjectTrip {
 }
 
 pub trait ProjectTrips: Send + Sync {
+    fn returning(&self, _folder: &std::path::Path, _peer: &str) -> bool { false }
+    fn arrived<'a>(&'a self, _id: &'a str, _session: &'a str) -> futures_util::future::BoxFuture<'a, io::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn retired<'a>(&'a self, _session: &'a str) -> futures_util::future::BoxFuture<'a, io::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn freeze(&self, _trip: &ProjectTrip, _names: Option<&[String]>) -> io::Result<()> { Ok(()) }
+    fn check_source(&self, _trip: &ProjectTrip) -> io::Result<()> { Ok(()) }
+    fn bundle(&self, _trip: &ProjectTrip, _carry: &std::path::Path) -> io::Result<()> { Ok(()) }
+    /// Idempotent, after the decision has been saved. Only an admitted receiver has a carry.
+    fn settle(&self, _peer: &str, _trip: &str, admitted: bool, _carry: Option<&std::path::Path>) -> io::Result<()> {
+        if admitted { Ok(()) } else { Err(io::ErrorKind::Unsupported.into()) }
+    }
     fn inspect<'a>(
         &'a self,
         folder: &'a std::path::Path,

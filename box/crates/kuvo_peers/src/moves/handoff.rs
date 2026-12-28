@@ -4,7 +4,12 @@
 use std::{collections::BTreeSet, io, path::Path};
 
 use kuvo_store::{files, locks::try_file_lock};
-use serde_json::Value;
+use serde_json::{Value, json};
+use crate::setup_lists::Reader;
+use kuvo_engine::{Engine, ProjectTrip};
+use std::{collections::BTreeMap, time::Duration};
+use tokio::{sync::watch, time::Instant};
+use super::{AgentMoves, wake_folder};
 
 use super::{
     Activation, DEPARTED_FOR, DEPARTURE, Departure, Journal, Kind, Role, Stage, departures, journal_file,
@@ -12,6 +17,156 @@ use super::{
     receipt::{Decided, Decision, Receipts},
 };
 use crate::reach::Millis;
+
+/// A worker owns the journal only until the conversations can be packed. The move loop
+/// remains available for peer messages, cancellations and unrelated transfers throughout.
+pub(super) async fn prepare(
+    reader: &Reader,
+    engine: &Engine,
+    agents: &AgentMoves,
+    row: &mut Journal,
+    trip: ProjectTrip,
+    mut cancel: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let run = reader.run.as_ref();
+    if row.cancelled(run) || *cancel.borrow() { return Err(stayed()); }
+    let places = engine.project_places().ok_or(io::ErrorKind::WouldBlock)?;
+    let runs = agents.carrying.runs();
+    let sessions = &agents.sessions;
+    let send = |last| places.trips().send(&trip, last);
+    if row.extra["phase"] == "copying" {
+        let result = tokio::select! {
+            _ = cancel.changed() => return Err(stayed()),
+            result = send(false) => result,
+        };
+        result?;
+        if testing("copying") {
+            let _ = cancel.changed().await;
+            return Err(stayed());
+        }
+        if row.cancelled(run) { return Err(stayed()); }
+        // This single write fences local prompts, forwarded work, Stop and Hold together.
+        row.extra.insert("queueSettled".into(), true.into());
+        row.extra.insert("progressAt".into(), reader.now().into());
+        row.set_phase(run, "step")?;
+    }
+    if row.extra["phase"] == "step" {
+        sessions.settle_writes(&row.sessions).await?;
+        for id in &trip.sessions {
+            sessions.prepare(id).await.map_err(io::Error::other)?;
+        }
+        if agents.carrying.families(&trip.sessions).await? != row.sessions {
+            return Err(io::Error::other("The sessions in this folder changed. Try the move again."));
+        }
+        for id in &row.sessions {
+            runs.ready_to_move(id).await?;
+        }
+        if !row.extra.contains_key("turns") {
+            let current = runs.turns();
+            let turns: BTreeMap<_, _> = row.sessions.iter()
+                .filter_map(|id| current.get(id).map(|turn| (id, turn))).collect();
+            let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
+                1_000
+            } else {
+                120_000
+            };
+            row.extra.insert("turns".into(), json!(turns));
+            row.extra.insert("stepUntil".into(), (reader.now() + limit).into());
+            row.save(run)?;
+        }
+        wake_folder::hold_trip(run, row)?;
+        if testing("step") {
+            let _ = cancel.changed().await;
+            return Err(stayed());
+        }
+        let until = row.extra["stepUntil"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
+        let deadline = Instant::now() + Duration::from_millis((until - reader.now()).clamp(0, 120_000) as u64);
+        let now = row.extra["progressAt"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
+        let check = || {
+            let view = reader.view();
+            let heard = view.announced.get(&trip.peer).and_then(|entry| entry.heard);
+            if *cancel.borrow() || run.join("moves").join(format!("{}.cancel", trip.id)).exists()
+                || reader.now().saturating_sub(now) > 600_000
+                || !view.relay_connected || view.reach.peer_is_away(&trip.peer, heard, reader.now())
+            {
+                return Err(stayed());
+            }
+            Ok(())
+        };
+        let turns = intents(row)?;
+        // Drain even the losing siblings. A first error must never abandon an in-flight cut.
+        let results = futures_util::future::join_all(turns.iter().map(|(id, turn)| {
+            runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
+        })).await;
+        check()?;
+        for result in results { result?; }
+        if testing("cut") {
+            let _ = cancel.changed().await;
+            return Err(stayed());
+        }
+        reconcile(agents, row).await?;
+        for id in row.sessions.clone() {
+            runs.ready_to_move(&id).await?;
+            runs.stop_move_commands(&id, check, |command| {
+                let stops = row.extra.entry("stops").or_insert_with(|| json!({}));
+                if stops[&id].is_null() { stops[&id] = json!([]); }
+                stops[&id].as_array_mut().ok_or(io::ErrorKind::InvalidData)?.push(command.into());
+                row.save(run)
+            }).await?;
+        }
+        sessions.settle(&row.sessions).await.map_err(io::Error::other)?;
+        check()?;
+        row.extra.insert("progressAt".into(), reader.now().into());
+        row.set_phase(run, "sending")?;
+    }
+    if row.cancelled(run) || *cancel.borrow() { return Err(stayed()); }
+    let left = tokio::select! {
+        _ = cancel.changed() => return Err(stayed()),
+        result = send(true) => result?,
+    };
+    row.extra.insert("left".into(), json!(left));
+    row.extra.insert("progressAt".into(), reader.now().into());
+    row.save(run)
+}
+
+/// Private staging only. The project's own folder is never a removal target.
+pub(super) fn discard_trip(run: &Path, peer: &str, id: &str, source: bool) -> io::Result<()> {
+    let at = run.join("trips").join(id);
+    let path = at.with_extension("json");
+    let Some(record) = files::read(&path)? else { return Ok(()) };
+    let record: Value = serde_json::from_slice(&record)?;
+    if record["peer"] != peer || record["source"] != source || record["version"] != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if at.try_exists()? {
+        let _transfer = try_file_lock(&at.join(".transfer"))?;
+        files::remove_tree_synced(&at)?;
+    }
+    files::remove_file_synced(&path)
+}
+
+/// Hold at a durable boundary in the two-computer crash scenario.
+pub(super) fn testing(phase: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var("KUVO_TEST_HOLD_TRIP").as_deref() == Ok(phase)
+}
+
+fn stayed() -> io::Error {
+    io::Error::other("The session stayed here.")
+}
+
+fn intents(row: &Journal) -> io::Result<BTreeMap<String, String>> {
+    Ok(row.extra.get("turns").cloned().map(serde_json::from_value).transpose()?.unwrap_or_default())
+}
+
+/// Replay only a cut the turn writer actually committed, still under the whole family's fence.
+pub(super) async fn reconcile(agents: &AgentMoves, row: &Journal) -> io::Result<()> {
+    for (id, turn) in intents(row)? {
+        if agents.carrying.runs().cut_for_move(&id, &turn).await? {
+            agents.sessions.continue_cut(&id, &turn).await?;
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn begin_activation(
     run: &Path,

@@ -357,11 +357,16 @@ pub(crate) fn replay(
         }
         // Replaying a drop must not take a copy back. If a journal claims a
         // live copy, the transfer actor must perform that step.
-        if op == "drop" && record.role == Role::To && !record.dropping {
+        if op == "drop" && record.role == Role::To && (!record.dropping || record.extra.contains_key("trip")) {
             return Ok(None);
         }
     }
 
+    // Project aborts can precede the offer. Only the driver can confirm that the
+    // private folder and unadmitted settings have actually been removed.
+    if op == "drop" && given["project"] == true {
+        return Ok(None);
+    }
     let receipts = Receipts::open(run);
     let Some(decision) = receipts
         .for_peer(id, peer)?

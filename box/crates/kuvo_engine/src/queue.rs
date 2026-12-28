@@ -1685,7 +1685,7 @@ struct CarriedWaiting {
 
 /// Keep the continuation in the queue owned by the conversation. Cancellation
 /// releases it here, a switch releases it there. Its id is stable across retries.
-pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str, needed: bool) -> io::Result<()> {
+pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str) -> io::Result<()> {
     let _guard = engine.turn(session).await;
     let id = format!(
         "msg_{}",
@@ -1704,10 +1704,8 @@ pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str, ne
     engine
         .queues
         .put(session, move |state| {
-            if !needed {
-                state.waiting.retain(|row| row.id != id);
-                state.order.retain(|item| item != &id);
-            } else if !state.contains(&id) && !state.held_for_person() {
+            // Keep the continuation under the existing hold. Only its owner can resume it.
+            if !state.contains(&id) {
                 let next = Waiting {
                     id: id.clone(),
                     text,
