@@ -1,9 +1,10 @@
 // Recover the queue and retain decisions after their events have left the history.
 import assert from "node:assert/strict";
+import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, until } from "./adapter.mjs";
+import { boxBinary, queueOpening, queueReady, until } from "./adapter.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { forgetSteps, savedRows, saveItems } from "./queue-store.mjs";
 
@@ -84,3 +85,36 @@ for (const previous of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS
     assert.equal(copy().assigneeByUser, 1);
   });
 }
+
+test("a missing Work Queue on one computer starts empty only after confirmation", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t);
+  const studio = await computer("Studio");
+  const app = { "x-kuvo-from": "app" };
+  const route = "kuvo/work-queue/start-empty";
+  const first = studio.start();
+  const before = studio.connect(await first.ready());
+  await queueReady(before);
+  assert.equal((await before("POST", "kuvo/work-queue/items", { operation: "one", title: "First" }, app)).status, 200);
+  await first.stop();
+  for (const name of readdirSync(queueRoot(studio)).filter(name => name.startsWith("queue.db"))) {
+    rmSync(path.join(queueRoot(studio), name));
+  }
+  const second = studio.start();
+  const ask = studio.connect(await second.ready());
+  const list = () => ask("GET", "kuvo/work-queue?owner=all", undefined, app);
+  await until(async () => !queueOpening(await list()), "the queue never opened");
+  assert.equal((await list()).status, 500);
+  const preview = await ask("POST", route, { confirm: false }, app);
+  assert.equal(preview.status, 200, preview.text);
+  assert.equal(preview.json.started, false);
+  assert.equal((await list()).status, 500);
+  const started = await ask("POST", route, { confirm: true }, app);
+  assert.equal(started.status, 200, started.text);
+  assert.deepEqual((await list()).json.items, []);
+  assert.equal((await ask("POST", "kuvo/work-queue/items", { operation: "two", title: "Second" }, app)).status, 200);
+  assert.equal((await ask("POST", route, { confirm: true }, app)).status, 409);
+  await second.stop();
+  const after = studio.connect(await studio.start().ready());
+  await queueReady(after);
+  assert.deepEqual((await after("GET", "kuvo/work-queue?owner=all")).json.items.map(item => item.title), ["Second"]);
+});

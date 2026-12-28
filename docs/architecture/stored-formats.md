@@ -879,3 +879,11 @@ time wins against another retired or visible event, with ties going to the
 person. The ordinary field stamp still travels with the edit for older peers.
 An absent field leaves only the known history, as on beta 105 and 106.
 Events already lost before upgrading cannot be reconstructed.
+
+### Starting a missing Work Queue empty
+
+The local app can check eligibility at `POST kuvo/work-queue/start-empty` with
+`confirm: false` before offering Start Empty. Only `confirm: true` starts it.
+Only the sole computer in the setup can accept it. It rechecks for a missing
+database and an empty inventory under the writer lock, then clears the existing
+missing flag in the database. The receipt stays in place. No format change.

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
 - A paused group chat remembers that you took a task back, even after 50 more edits.
 - After a failed update, Kuvo brings over the settings you changed in 0.7.2, including any new rules that deny access. An unreadable settings file no longer blocks the update.
 - A computer that missed you turning usage sharing off and back on discards what it recorded while away.
