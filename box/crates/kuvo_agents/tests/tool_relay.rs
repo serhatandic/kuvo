@@ -1012,7 +1012,7 @@ fn command_server(name: &str, env: kuvo_os::platform::Environment) -> ComputerSe
 }
 
 fn starts(log: &Path) -> usize {
-    std::fs::read_to_string(log).map_or(0, |said| said.lines().count())
+    std::fs::read_to_string(log).unwrap().lines().count()
 }
 
 // "one that couldn't be reached as the agent started is given to
@@ -1096,53 +1096,41 @@ async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
     let scratch = tempfile::tempdir().unwrap();
     let log = scratch.path().join("starts.log");
     let relay = bench(|record| ToolRelay::new(record, program("said", None)));
-    // (A second where it's a few minutes.)
-    let second = Duration::from_secs(1);
-    relay.set_timing(RelayTiming { check_every: second, ..RelayTiming::default() });
+    let interval = RelayTiming::default().check_every;
     let mut env = kuvo_os::platform::Environment::new();
     env.insert("RELAY_PROBE".into(), "refuses".into());
     env.insert("RELAY_STARTS".into(), log.clone().into());
     let found = ComputerServers { servers: vec![command_server("files", env)], key: "files".into() };
     let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
-    let refused = std::time::Instant::now();
-    let (_, connection, _) = post(&servers[0], initialize(), None).await;
+    // A real child has to run between jumps. Keep Tokio from advancing its
+    // clock on its own while the relay waits for the child's pipe. The real
+    // command deadline still bounds the whole exchange if the child hangs.
+    let (done, waiting) = std::sync::mpsc::channel();
+    let deadline = servers[0].timeout;
+    let guard = tokio::task::spawn_blocking(move || waiting.recv_timeout(deadline));
+    tokio::time::pause();
+    let (_, connection, refused) = post(&servers[0], initialize(), None).await;
     assert!(connection.unwrap().starts_with("unavailable-"));
-    let checked = |count: usize| {
-        let relay = relay.clone();
-        let (found, log) = (found.clone(), log.clone());
-        async move {
-            assert_eq!(relay.servers_key("ses_one", &found).await, "files");
-            for _ in 0..200 {
-                if starts(&log) >= count {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            starts(&log)
-        }
+    // The probe writes before it answers. A failed launch also gives a
+    // stand-in, but must never count as the probe refusing initialization.
+    assert_eq!(refused["result"]["instructions"], "The files server couldn't start: no token.");
+    assert_eq!(starts(&log), 1);
+    let check = async |expected| {
+        assert_eq!(relay.servers_key("ses_one", &found).await, "files");
+        assert_eq!(starts(&log), expected);
     };
-    assert_eq!(checked(1).await, 1, "not started again at the next messages");
-    assert_eq!(checked(1).await, 1);
-    // Its next messages, until it's started again: when that was.
-    let started = |count: usize| {
-        let relay = relay.clone();
-        let (found, log) = (found.clone(), log.clone());
-        async move {
-            let deadline = std::time::Instant::now() + second * 5;
-            while starts(&log) < count {
-                assert!(std::time::Instant::now() < deadline, "not checked again within {:?}", second * 5);
-                relay.servers_key("ses_one", &found).await;
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            std::time::Instant::now()
-        }
-    };
-    let again = started(2).await;
-    assert!(again - refused >= second, "checked once it's due, not before: after {:?}", again - refused);
-    let third = started(3).await;
-    // (Less the moment it took to see the second start.)
-    assert!(third - again >= second * 2 - Duration::from_millis(100), "then twice as long: after {:?}", third - again);
-    assert_eq!(starts(&log), 3);
+    check(1).await;
+    check(1).await;
+    for (count, wait) in [(1, interval), (2, interval * 2)] {
+        let tick = Duration::from_nanos(1);
+        tokio::time::advance(wait - tick).await;
+        check(count).await;
+        tokio::time::advance(tick).await;
+        check(count + 1).await;
+    }
+    tokio::time::resume();
+    done.send(()).unwrap();
+    guard.await.unwrap().unwrap();
     relay.shutdown().await;
 }
 
