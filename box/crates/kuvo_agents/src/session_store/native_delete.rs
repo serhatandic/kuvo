@@ -1,7 +1,9 @@
 //! Retire native transcripts using the saved vendor identity, never the Kuvo
 //! session ID or a whole shared project/account directory.
 
-use super::{SessionHeader, SessionStore, native_earlier, read_agent, read_header, slots, valid_id};
+use super::{
+    SessionHeader, SessionStore, native_earlier, read_agent, read_header, slots, valid_id,
+};
 use crate::accounts::{Accounts, AgentKind, Provider};
 use kuvo_store::home::Home;
 use serde_json::{Map, Value};
@@ -102,6 +104,8 @@ fn shared(root: &Path, id: &str, kind: AgentKind, native: &str) -> io::Result<bo
             {
                 return Ok(true);
             }
+        } else if entry.path().join("agent.json").try_exists()? {
+            return Err(io::Error::other("Another session has no readable header"));
         }
     }
     Ok(false)
@@ -146,98 +150,248 @@ pub(super) fn folder_is_plain(root: &Path, folder: &Path) -> io::Result<bool> {
     plain_chain(store_anchor(root), folder)
 }
 
-pub(super) fn retire(root: &Path, folder: &Path, id: &str) -> io::Result<()> {
-    // Only an actual box store has agent account settings alongside it.
-    let Some(base) = root
-        .parent()
-        .filter(|_| root.ends_with("agents/sessions"))
-        .and_then(Path::parent)
-    else {
-        return Ok(());
-    };
-    let home = Home::new(base.to_owned())?;
-    if !plain_chain(home.root(), folder)? {
+const PENDING: &str = "native-removals";
+
+/// A receipt has an identity, never a deletion path. Re-resolve accounts and
+/// check ownership again after a restart just as on the first attempt.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Pending {
+    format_version: u32,
+    session: String,
+    provider: String,
+    native: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory: Option<String>,
+}
+
+impl Pending {
+    fn name(&self) -> io::Result<String> {
+        use sha2::{Digest, Sha256};
+        Ok(format!(
+            "{}.json",
+            hex::encode(Sha256::digest(serde_json::to_vec(self)?))
+        ))
+    }
+
+    fn finish(&self, root: &Path, path: &Path) -> io::Result<()> {
+        if self.format_version != 1
+            || !valid_id(&self.session)
+            || path.file_name() != Some(self.name()?.as_ref())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // A conversation might have returned since the deletion.
+        match fs::symlink_metadata(root.join(&self.session)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        }
+        let provider = Provider::parse(&self.provider).ok_or(io::ErrorKind::InvalidData)?;
+        if !valid_native(provider.kind, &self.native) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if !shared(root, "", provider.kind, &self.native)? {
+            let home = Home::new(store_anchor(root).to_owned())?;
+            remove(
+                &home,
+                &Accounts::for_home(&home),
+                self.directory.as_deref(),
+                &provider,
+                &self.native,
+            )?;
+        }
+        // A shared thread belongs to its remaining owner, who will retire it.
+        kuvo_store::files::remove_file_synced(path)
+    }
+}
+
+type Removals = Vec<(PathBuf, Pending)>;
+
+/// Save the work before the session's only record of the thread can go.
+/// A full disk leaves the original conversation in place.
+pub(super) fn prepare(root: &Path, folder: &Path, id: &str) -> io::Result<Removals> {
+    let mut pending = Vec::new();
+    if !root.ends_with("agents/sessions") {
+        return Ok(pending);
+    }
+    if !folder_is_plain(root, folder)? {
         return Err(io::Error::other("Session folder is not a plain directory"));
     }
     let Some(header) = plain_header(folder, id)? else {
-        return Ok(());
+        return Ok(pending);
     };
-    let accounts = Accounts::for_home(&home);
     let mut agent = record(folder)?;
     let mut threads = lanes(folder, &header, &mut agent)?;
     match native_earlier::threads(&agent) {
-        Ok(earlier) => {
-            for thread in earlier {
-                if !threads
-                    .iter()
-                    .any(|(p, n)| *p == thread.0 && n.eq_ignore_ascii_case(&thread.1))
-                {
-                    threads.push(thread);
-                }
-            }
-        }
+        Ok(earlier) => threads.extend(earlier),
         Err(error) => eprintln!("Keeping the earlier native conversations of {id}: {error}"),
     }
+    publish(root, id)?;
+    let directory = staging(root, id);
+    let mut seen = std::collections::HashSet::new();
     for (provider, native) in threads {
-        // (OpenCode deletes its own, and Grok Build's are in the conversation's own folder.)
-        if matches!(provider.kind, AgentKind::OpenCode | AgentKind::Cursor) {
+        if !valid_native(provider.kind, &native)
+            || !seen.insert((provider.clone(), native.to_ascii_lowercase()))
+        {
             continue;
         }
-        let is_shared = match shared(root, id, provider.kind, &native) {
-            Ok(shared) => shared,
-            Err(error) => {
-                eprintln!(
-                    "Could not verify ownership of {} transcript for {id}: {error}",
-                    provider.kind.name()
-                );
-                continue;
-            }
+        let request = Pending {
+            format_version: 1,
+            session: id.into(),
+            directory: if provider.kind == AgentKind::Claude && provider.account == "default" {
+                header.directory().map(str::to_owned)
+            } else {
+                None
+            },
+            provider: provider.to_string(),
+            native,
         };
-        if is_shared {
-            eprintln!(
-                "Keeping shared {} transcript for {id}",
-                provider.kind.name()
-            );
+        let path = directory.join(request.name()?);
+        kuvo_store::files::create_private_dirs(&directory)?;
+        if !plain_chain(store_anchor(root), &directory)? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        kuvo_store::files::write_secret(&path, &serde_json::to_vec(&request)?)?;
+        pending.push((path, request));
+    }
+    Ok(pending)
+}
+
+fn staging(root: &Path, id: &str) -> PathBuf {
+    root.with_file_name(PENDING).join("retiring").join(id)
+}
+
+/// Only the atomic rename into this directory proves deletion. An absent
+/// original is insufficient: the conversation could have moved instead.
+fn publish(root: &Path, id: &str) -> io::Result<()> {
+    let stage = staging(root, id);
+    if !directory_or_missing(store_anchor(root), &stage)? {
+        return Ok(());
+    }
+    let detached = stage.join("session");
+    let committed = directory_or_missing(store_anchor(root), &detached)?;
+    for entry in fs::read_dir(&stage)?.collect::<io::Result<Vec<_>>>()? {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        if let Err(error) = remove(&home, &accounts, &header, &provider, &native) {
+        if !plain_file(&path) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let request =
+            kuvo_store::files::read_json::<Pending>(&path)?.ok_or(io::ErrorKind::InvalidData)?;
+        let name = request.name()?;
+        if request.format_version != 1
+            || request.session != id
+            || path.file_name() != Some(name.as_ref())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if committed {
+            kuvo_store::files::replace_synced(&path, &root.with_file_name(PENDING).join(name))?;
+        } else {
+            kuvo_store::files::remove_file_synced(&path)?;
+        }
+    }
+    if committed {
+        kuvo_store::files::remove_tree_synced(&detached)?;
+    }
+    kuvo_store::files::remove_empty_dir_synced(&stage)
+}
+
+pub(super) fn retire(root: &Path, folder: &Path, pending: Removals) -> io::Result<()> {
+    let Some((_, first)) = pending.first() else {
+        return kuvo_store::sqlite::retire_agent_session(folder);
+    };
+    let detached = staging(root, &first.session).join("session");
+    kuvo_store::sqlite::detach_agent_session(folder, &detached)?;
+    if let Err(error) = publish(root, &first.session) {
+        eprintln!("Will finish retiring {}: {error}", first.session);
+        return Ok(());
+    }
+    for (path, request) in pending {
+        let path = root.with_file_name(PENDING).join(path.file_name().unwrap());
+        if let Err(error) = request.finish(root, &path) {
             eprintln!(
-                "Could not identify or remove {} transcript for {id}: {error}",
-                provider.kind.name()
+                "Will retry native transcript removal for {}: {error}",
+                request.session
             );
         }
     }
     Ok(())
 }
 
-fn remove(
-    home: &Home,
-    accounts: &Accounts,
-    header: &SessionHeader,
-    provider: &Provider,
-    native: &str,
-) -> io::Result<()> {
-    let kind = provider.kind;
-    let valid = match kind {
+impl SessionStore {
+    pub(super) async fn retry_native_removals(&self) -> io::Result<()> {
+        let root = self.root.clone();
+        if !root.ends_with("agents/sessions") {
+            return Ok(());
+        }
+        let directory = root.with_file_name(PENDING);
+        if !plain_chain(store_anchor(&root), &directory)? {
+            return Ok(());
+        }
+        let deleting = self.native_delete_lock().await?;
+        tokio::task::spawn_blocking(move || {
+            let _deleting = deleting;
+            let retiring = directory.join("retiring");
+            if directory_or_missing(store_anchor(&root), &retiring)? {
+                for entry in fs::read_dir(retiring)? {
+                    let name = entry?.file_name();
+                    if let Some(id) = name.to_str().filter(|name| valid_id(name))
+                        && let Err(error) = publish(&root, id)
+                    {
+                        eprintln!("Could not finish retiring {id}: {error}");
+                    }
+                }
+            }
+            for entry in fs::read_dir(&directory)? {
+                let path = entry?.path();
+                if path.extension().is_none_or(|ext| ext != "json") || !plain_file(&path) {
+                    continue;
+                }
+                let result = kuvo_store::files::read_json::<Pending>(&path).and_then(|pending| {
+                    if let Some(request) = pending {
+                        request.finish(&root, &path)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    eprintln!("Could not yet retire a native transcript: {error}");
+                }
+            }
+            Ok(())
+        })
+        .await?
+    }
+}
+
+fn valid_native(kind: AgentKind, native: &str) -> bool {
+    match kind {
         AgentKind::Claude | AgentKind::Codex => {
             native.len() == 36 && uuid::Uuid::parse_str(native).is_ok()
         }
-        _ => {
+        AgentKind::Antigravity => {
             !native.is_empty()
                 && native.len() <= 128
                 && native
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         }
-    };
-    if !valid {
-        return Err(io::Error::other("Unrecognized native conversation ID"));
+        // OpenCode uses its own API. Grok Build goes with the session directory.
+        AgentKind::Cursor | AgentKind::OpenCode => false,
     }
-    if matches!(kind, AgentKind::Cursor | AgentKind::OpenCode) {
-        return Err(io::Error::other(
-            "This agent's conversations aren't deleted file by file",
-        ));
-    }
+}
+
+fn remove(
+    home: &Home,
+    accounts: &Accounts,
+    directory: Option<&str>,
+    provider: &Provider,
+    native: &str,
+) -> io::Result<()> {
+    let kind = provider.kind;
     let agents = home.root().join("agents");
     let mut homes = Vec::new();
     if provider.account != "default" {
@@ -251,11 +405,11 @@ fn remove(
             .into_iter()
             .find(|a| a.provider() == *provider)
             .ok_or_else(|| io::Error::other("Agent account is no longer configured"))?;
-        homes.extend(accounts.home(&account));
+        homes.push(accounts.home(&account).ok_or(io::ErrorKind::InvalidData)?);
     } else {
         match kind {
             AgentKind::Claude => {
-                if let Some(directory) = header.directory() {
+                if let Some(directory) = directory {
                     homes.extend(crate::claude::config_home(Path::new(directory), None));
                 }
                 homes.push(agents.join("claude/home"));
@@ -268,7 +422,6 @@ fn remove(
             _ => unreachable!(),
         }
     }
-    let mut found = false;
     for path in homes {
         // Trust the box root (which may live under macOS's /var alias), but
         // reject links in every component below it, including the agent home.
@@ -278,29 +431,31 @@ fn remove(
             path.as_path()
         };
         if !path.is_absolute() || path.components().any(|p| p == Component::ParentDir) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if !directory_or_missing(anchor, &path)? {
+            if provider.account != "default" {
+                return Err(io::ErrorKind::NotFound.into());
+            }
             continue;
         }
-        if !plain_chain(anchor, &path)? {
-            continue;
-        }
-        found |= match kind {
+        match kind {
             AgentKind::Claude => {
-                let mut any = false;
                 for project in dirs(anchor, &path.join("projects"))? {
-                    any |= remove_exact(anchor, &project.join(format!("{native}.jsonl")), false)?;
-                    any |= remove_exact(anchor, &project.join(native), true)?;
+                    remove_exact(anchor, &project.join(format!("{native}.jsonl")), false)?;
+                    remove_exact(anchor, &project.join(native), true)?;
                 }
                 // Claude also keeps undo data, hooks and tasks by this native
                 // session UUID, and a debug log and agent-specific todo files.
                 for sub in ["file-history", "session-env", "tasks"] {
-                    any |= remove_exact(anchor, &path.join(sub).join(native), true)?;
+                    remove_exact(anchor, &path.join(sub).join(native), true)?;
                 }
-                any |= remove_exact(
+                remove_exact(
                     anchor,
                     &path.join("debug").join(format!("{native}.txt")),
                     false,
                 )?;
-                any |= matching_files(anchor, &path.join("todos"), |name| {
+                matching_files(anchor, &path.join("todos"), |name| {
                     name.strip_prefix(&format!("{native}-agent-"))
                         .and_then(|tail| tail.strip_suffix(".json"))
                         .is_some_and(|agent| {
@@ -310,20 +465,19 @@ fn remove(
                                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                         })
                 })?;
-                any
             }
             AgentKind::Codex => {
-                let mut any = rollouts(anchor, &path.join("archived_sessions"), native)?;
+                rollouts(anchor, &path.join("archived_sessions"), native)?;
                 let sessions = path.join("sessions");
-                any |= rollouts(anchor, &sessions, native)?;
+                rollouts(anchor, &sessions, native)?;
                 for year in dirs(anchor, &sessions)? {
                     for month in dirs(anchor, &year)? {
                         for day in dirs(anchor, &month)? {
-                            any |= rollouts(anchor, &day, native)?;
+                            rollouts(anchor, &day, native)?;
                         }
                     }
                 }
-                any |= matching_files(anchor, &path.join("shell_snapshots"), |name| {
+                matching_files(anchor, &path.join("shell_snapshots"), |name| {
                     let Some(tail) = name.strip_prefix(native) else {
                         return false;
                     };
@@ -334,27 +488,22 @@ fn remove(
                             .and_then(|s| s.strip_suffix(".sh").or_else(|| s.strip_suffix(".ps1")))
                             .is_some_and(numeric)
                 })?;
-                any
             }
             AgentKind::Antigravity => {
                 let acp = path.join("profile/antigravity-acp");
-                let mut any = false;
                 for suffix in [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"] {
-                    any |= remove_exact(
+                    remove_exact(
                         anchor,
                         &acp.join("conversations").join(format!("{native}{suffix}")),
                         false,
                     )?;
                 }
-                any |= remove_exact(anchor, &acp.join("brain").join(native), true)?;
-                any
+                remove_exact(anchor, &acp.join("brain").join(native), true)?;
             }
             _ => unreachable!(),
         };
     }
-    if !found {
-        return Err(io::Error::other("No matching native files found"));
-    }
+    // Already absent is success, including after a stop before the receipt went.
     Ok(())
 }
 
@@ -371,6 +520,15 @@ fn linked(meta: &fs::Metadata) -> bool {
 }
 
 pub(crate) fn plain_chain(anchor: &Path, path: &Path) -> io::Result<bool> {
+    inspect_chain(anchor, path, false)
+}
+
+/// A link, special file or broken home is not evidence the transcript is gone.
+fn directory_or_missing(anchor: &Path, path: &Path) -> io::Result<bool> {
+    inspect_chain(anchor, path, true)
+}
+
+fn inspect_chain(anchor: &Path, path: &Path, strict: bool) -> io::Result<bool> {
     let relative = path.strip_prefix(anchor).map_err(io::Error::other)?;
     let mut current = anchor.to_owned();
     for part in std::iter::once(None).chain(relative.components().map(Some)) {
@@ -381,6 +539,7 @@ pub(crate) fn plain_chain(anchor: &Path, path: &Path) -> io::Result<bool> {
         }
         match fs::symlink_metadata(&current) {
             Ok(meta) if meta.is_dir() && !linked(&meta) => {}
+            Ok(_) if strict => return Err(io::ErrorKind::InvalidData.into()),
             Ok(meta) if linked(&meta) => {
                 eprintln!(
                     "Keeping linked native conversation path {}",
@@ -401,35 +560,38 @@ fn plain_file(path: &Path) -> bool {
 }
 
 fn dirs(anchor: &Path, folder: &Path) -> io::Result<Vec<PathBuf>> {
-    if !plain_chain(anchor, folder)? {
+    if !directory_or_missing(anchor, folder)? {
         return Ok(Vec::new());
     }
     let mut result = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
-        if plain_chain(anchor, &entry.path())? {
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if linked(&metadata) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if metadata.is_dir() {
             result.push(entry.path());
         }
     }
     Ok(result)
 }
 
-fn remove_exact(anchor: &Path, path: &Path, directory: bool) -> io::Result<bool> {
-    if !plain_chain(
+fn remove_exact(anchor: &Path, path: &Path, directory: bool) -> io::Result<()> {
+    if !directory_or_missing(
         anchor,
         path.parent()
             .ok_or_else(|| io::Error::other("Missing parent"))?,
     )? {
-        return Ok(false);
+        return Ok(());
     }
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
     if linked(&meta) {
-        eprintln!("Keeping linked native conversation path {}", path.display());
-        return Ok(false);
+        return Err(io::ErrorKind::InvalidData.into());
     }
     if directory && meta.is_dir() {
         kuvo_os::files::remove_plain_beneath(
@@ -444,16 +606,16 @@ fn remove_exact(anchor: &Path, path: &Path, directory: bool) -> io::Result<bool>
             false,
         )?;
     } else {
-        return Ok(false);
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(true)
+    Ok(())
 }
 
 fn numeric(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn rollouts(anchor: &Path, folder: &Path, native: &str) -> io::Result<bool> {
+fn rollouts(anchor: &Path, folder: &Path, native: &str) -> io::Result<()> {
     matching_files(anchor, folder, |name| {
         let Some(stem) = name
             .strip_suffix(".jsonl.zst")
@@ -493,16 +655,15 @@ fn matching_files(
     anchor: &Path,
     folder: &Path,
     matches: impl Fn(&str) -> bool,
-) -> io::Result<bool> {
-    if !plain_chain(anchor, folder)? {
-        return Ok(false);
+) -> io::Result<()> {
+    if !directory_or_missing(anchor, folder)? {
+        return Ok(());
     }
-    let mut found = false;
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         if entry.file_name().to_str().is_some_and(&matches) {
-            found |= remove_exact(anchor, &entry.path(), false)?;
+            remove_exact(anchor, &entry.path(), false)?;
         }
     }
-    Ok(found)
+    Ok(())
 }

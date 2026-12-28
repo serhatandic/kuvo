@@ -256,3 +256,99 @@ async fn a_thread_named_under_an_unknown_account_or_agent_stays_and_one_nobody_n
         }
     }
 }
+
+#[tokio::test]
+async fn saved_files_of_a_deleted_thread_go_after_the_account_is_readable_again() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let other = rollout(home.path(), "home", FIRST);
+    let settings = home.path().join("agents/accounts.json");
+    fs::rename(&settings, settings.with_extension("aside")).unwrap();
+    assert!(store.delete(ID).await.unwrap());
+    assert!(!record(home.path(), ID).exists() && file.exists());
+    fs::rename(settings.with_extension("aside"), &settings).unwrap();
+    let restarted = SessionStore::new(home.path().join("agents/sessions"));
+    restarted.look_after_snapshots().await.unwrap();
+    assert!(!file.exists() && other.exists());
+}
+
+#[tokio::test]
+async fn saved_files_are_checked_again_for_owners_on_retry() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    create(&store, OTHER).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    fresh(&store, ID, WORK, SECOND).await;
+    let kept = rollout(home.path(), "work", FIRST);
+    let gone = rollout(home.path(), "work", SECOND);
+    let path = record(home.path(), OTHER);
+    put(&path, "{");
+    assert!(store.delete(ID).await.unwrap());
+    assert!(kept.exists() && gone.exists());
+    put(&path, "{}");
+    fresh(&store, OTHER, WORK, FIRST).await;
+    store.retry_native_removals().await.unwrap();
+    assert!(kept.exists() && !gone.exists());
+    assert!(store.delete(OTHER).await.unwrap());
+    assert!(!kept.exists());
+}
+
+#[tokio::test]
+async fn saved_files_are_safe_on_either_side_of_retiring_the_session() {
+    for committed in [false, true] {
+        let (home, store) = box_home();
+        create(&store, ID).await;
+        fresh(&store, ID, WORK, FIRST).await;
+        let file = rollout(home.path(), "work", FIRST);
+        let folder = store.folder(ID).unwrap();
+        let pending = super::super::native_delete::prepare(&store.root, &folder, ID).unwrap();
+        assert_eq!(pending.len(), 1);
+        let receipt = pending[0].0.clone();
+        let retired = home
+            .path()
+            .join("agents/native-removals/retiring")
+            .join(ID)
+            .join("session");
+        if committed {
+            fs::create_dir_all(retired.parent().unwrap()).unwrap();
+            kuvo_store::sqlite::detach_agent_session(&folder, &retired).unwrap();
+        }
+        let restarted = SessionStore::new(home.path().join("agents/sessions"));
+        restarted.retry_native_removals().await.unwrap();
+        assert_eq!(file.exists(), !committed);
+        assert_eq!(folder.exists(), !committed);
+        assert!(!receipt.exists() && !retired.exists());
+    }
+}
+
+#[tokio::test]
+async fn saved_files_prepared_before_a_move_stay_with_the_moved_session() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let folder = store.folder(ID).unwrap();
+    super::super::native_delete::prepare(&store.root, &folder, ID).unwrap();
+    let restarted = SessionStore::new(home.path().join("agents/sessions"));
+    assert!(restarted.retire_moved(ID).await.unwrap());
+    restarted.retry_native_removals().await.unwrap();
+    assert!(file.exists());
+}
+
+#[tokio::test]
+async fn saved_files_wait_for_a_managed_home_to_be_a_directory_again() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let account = home.path().join("agents/codex/accounts/work");
+    fs::rename(&account, account.with_extension("aside")).unwrap();
+    put(&account, "unavailable");
+    assert!(store.delete(ID).await.unwrap());
+    fs::remove_file(&account).unwrap();
+    fs::rename(account.with_extension("aside"), &account).unwrap();
+    store.retry_native_removals().await.unwrap();
+    assert!(!file.exists());
+}

@@ -80,6 +80,8 @@ pub const KEPT: &[Kept] = &[
     theirs("**/.kuvo-write-*", DRAFT),
 
     // Accounts and coding agents.
+    theirs("agents/native-removals/retiring/", "The detached session folder is removed, retried after a stop"),
+    each("agents/native-removals/*.json", 256, "The session stayed, another session owns the thread or the native files are gone"),
     whole("agents/accounts.json", 256, ONE),
     whole("agents/removed.json", 64, ONE),
     whole("agents/{limits,limits-peers,limits-resets}.json", 512, "Its account or computer is removed"),

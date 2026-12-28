@@ -257,6 +257,9 @@ impl SessionStore {
     /// names, so a store from before that none names can't be undone into. While a record
     /// can't be read, no store from before goes.
     pub(crate) async fn look_after_snapshots(&self) -> io::Result<()> {
+        if let Err(error) = self.retry_native_removals().await {
+            eprintln!("Checking pending native transcript removals: {error}");
+        }
         let root = self.root.clone();
         // (Only a store from before each kept its own list needs the conversations' notes.)
         let joining = self.snapshots.any_without_roots()?;
@@ -1234,18 +1237,15 @@ impl SessionStore {
         let id_owned = id.to_owned();
         let outputs = self.home().and_then(|home| crate::saved_outputs::folder(&crate::saved_outputs::root(&home), id));
         let deleted = self.mutate_existing(id, move |folder| {
+            let _deleting = _deleting;
+            let pending = native_delete::prepare(&root, folder, &id_owned)?;
             // (What its commands printed: what can't go now goes after its week.)
             if let Some(outputs) = outputs {
                 let _ = std::fs::remove_dir_all(outputs);
             }
-            // Ambiguous, inaccessible or old native state must never prevent
-            // the portable conversation from being deleted.
-            if let Err(error) = native_delete::retire(&root, folder, &id_owned) {
-                eprintln!("Could not identify native conversation files for {id_owned}: {error}");
-            }
             let _rewriting = rewrites::begin(folder);
             lines.forget(&id_owned)?;
-            sqlite::retire_agent_session(folder)
+            native_delete::retire(&root, folder, pending)
         }).await?;
         if deleted {
             self.selection_changed(id);

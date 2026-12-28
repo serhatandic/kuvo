@@ -264,6 +264,15 @@ pub fn retire_agent_session(folder: &Path) -> io::Result<()> {
     crate::files::remove_tree_synced(folder)
 }
 
+/// Like retirement, but make the original name disappear atomically. The caller
+/// owns the durable record for removing the detached files after a stop.
+pub fn detach_agent_session(folder: &Path, to: &Path) -> io::Result<()> {
+    close_progress(folder);
+    let _lease = crate::locks::file_lock(&transcript_lease(folder)?)?;
+    if to.try_exists()? { return Err(io::ErrorKind::AlreadyExists.into()); }
+    crate::files::replace_synced(folder, to)
+}
+
 /// A closed maker database in WAL mode can lack its shared-memory side file.
 /// The caller has checked that no WAL needs replaying before supplying an immutable URI.
 pub fn open_immutable_index(uri: &str, busy: Duration) -> Result<Connection, Error> {
