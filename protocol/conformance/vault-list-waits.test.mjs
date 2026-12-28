@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { relayAddress, until } from "./adapter.mjs";
+import { boxBinary, relayAddress, until } from "./adapter.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { readSetup } from "./setup-store.mjs";
 import {
@@ -108,3 +108,44 @@ test("the main computer changes in the middle of an import, and every login is t
     [main, desk] = [desk, main];
   }
 });
+
+for (const older of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN])) {
+  const from = older ? path.basename(older) : "a current computer";
+  test(`a Vault permission in flight from ${from} belongs only to the password it was given for`, { timeout: LONG }, async t => {
+    const fixture = await bench(t);
+    const peers = older ? { ...fixture, computer: name => fixture.computer(name, name === "Lab" ? boxBinary(older) : undefined) } : fixture;
+    const [main, desk] = await joined(peers);
+    const login = await add(main, "Mail");
+    await has(desk, ["Mail"], "the copy never came");
+    const address = each => relayAddress(Buffer.from(readSetup(linkFile(each)).secret, "base64url"));
+    const grant = () => desk.ask("POST", VAULT + "/grants", { item: login.id, who: { bot: "bot_fixture1" }, how: "own" }, app, 60_000);
+    const allowed = async () => (await main.ask("GET", VAULT + "/grants", undefined, app)).json.grants
+      .some(row => row.item === login.id && row.who.bot === "bot_fixture1");
+    const held = [];
+    const release = fixture.relay.intercept(address(desk), address(main), packet => { held.push(packet); return true; });
+    const waiting = grant();
+    const intents = path.join(desk.computer.home, "box/vault/grant-intents-v1");
+    try {
+      await until(() => held.length && fs.existsSync(intents) && fs.readdirSync(intents).some(name => name.length === 22), "the permission never waited");
+      const changed = await main.ask("PATCH", VAULT + "/items/" + login.id,
+        { expectedChanged: login.changed, values: { password: secret("Replacement") } }, app, 60_000);
+      assert.equal(changed.status, 200, changed.text);
+    } finally {
+      release();
+      for (const packet of held) fixture.relay.replay(packet);
+    }
+    const refused = await waiting;
+    assert.equal(refused.status, 409, refused.text);
+    if (older) assert.match(refused.json.message, /Lab.*update/);
+    assert.ok(!await allowed());
+    await until(async () => (await desk.ask("POST", VAULT + "/items/" + login.id + "/same",
+      { values: { password: secret("Replacement") } }, app)).json?.same === true, "the new copy never came", 60_000);
+    // An older sender has no revision to give for a changed item. It can
+    // still grant an unchanged item. A current sender can grant either.
+    const target = older ? await add(main, "Shop") : login;
+    if (older) await has(desk, ["Mail", "Shop"], "the second login never came");
+    const fresh = await desk.ask("POST", VAULT + "/grants", { item: target.id, who: { bot: "bot_fixture1" }, how: "own" }, app, 60_000);
+    assert.equal(fresh.status, 200, fresh.text);
+    assert.equal(await allowed(), !older);
+  });
+}

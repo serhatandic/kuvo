@@ -954,3 +954,8 @@ and reset when the copy succeeds, the holder changes or it comes back online.
 If only one row fails validation or a constraint, the holder commits the
 other rows and acknowledges the refused revision. Even after a restart
 the rental sends that conversation again only when it changes.
+
+A Vault grant includes the item revision with the existing request. A 22-character
+revision adds 40 JSON bytes per grant attempt, independent of the list or history
+(`a_lost_grant_reply_never_allows_the_replacement`, 5,001 items). No new messages
+or idle bytes. The signed list and its distribution are unchanged.
