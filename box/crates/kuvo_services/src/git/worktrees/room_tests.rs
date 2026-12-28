@@ -1833,7 +1833,7 @@ async fn saved_files_charge_the_private_pack_and_copies_against_bytes_freed() {
     let freed = here.away().await.unwrap();
     assert!(freed > 400 * 1024 && freed < 640 * 1024, "{freed}");
     here.go_on(&here.root).await.unwrap();
-    change(here.home.path(), |records| records.returned[0].back = 1).await.unwrap();
+    assert!(change(here.home.path(), |records| records.returned[0].back = 1).await.is_ok());
     here.sweep().await;
     assert!(git_in(&here.project, &["for-each-ref", "refs/kuvo/bases"]).is_empty());
     assert!(std::fs::read_dir(here.home.path().join("box/put-away-git")).unwrap().next().is_none());
@@ -1852,7 +1852,7 @@ async fn saved_files_resume_on_the_branch_after_an_unfinished_beta_checkout() {
         }
         // No confirmation of a completed checkout, as on a stop in Git or
         // an earlier version. Nothing is allowed to discard later edits.
-        change(here.home.path(), |records| records.moving[0].ready = false).await.unwrap();
+        assert!(change(here.home.path(), |records| records.moving[0].ready = false).await.is_ok());
         let aside = here.records().moving[0].aside.clone();
         if edited {
             write(&aside.join(".env"), "kept");

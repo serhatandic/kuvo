@@ -648,7 +648,7 @@ impl Owner {
                 root: tree.root.clone(), project: tree.project.clone(), id: key.clone(), to: To::Away,
                 aside: aside(&tree.root, "away", &key), ready: false, mark: saved.mark.clone(),
             };
-            change(&self.home, |records| records.moving.push(moving)).await.map_err(unread)?;
+            change(&self.home, |records| records.moving.push(moving)).await.map_err(|_| unread(()))?;
             let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &key, &state, None).await?;
             self.at(Step::Kept).await;
             if !left_empty(&tree.root) || State::leftover(gitdir, head)? != state {
