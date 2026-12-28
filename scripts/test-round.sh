@@ -79,7 +79,9 @@ if [ "${ONLY_APP:-}" != 1 ] || [ "${APPBOX:-1}" != 0 ]; then
     prepare box box.out || fail "BOX build FAILED"
     if [ "${APP:-}" = 1 ] && [ -n "$CR" ] && [ "${SNAP:-1}" = 1 ]; then
         # A parallel crate test can relink the default executable with fixture features.
-        export KUVO_TEST_BOX_BIN="$T/box/target/round-kuvo-box"
+        # (Its usual name in a debug folder: the tests tell a development build by that.)
+        export KUVO_TEST_BOX_BIN="$T/box/target/round/debug/kuvo-box"
+        mkdir -p "${KUVO_TEST_BOX_BIN%/*}"
         ln box/target/debug/kuvo-box "$KUVO_TEST_BOX_BIN"
     fi
 fi
