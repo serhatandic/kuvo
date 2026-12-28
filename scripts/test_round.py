@@ -1,6 +1,7 @@
 """Drive a round in disposable Git checkouts. Only the compilers are stand-ins."""
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import tempfile
@@ -36,6 +37,17 @@ class Round(unittest.TestCase):
         """)
         program(self.root / "scripts/cargo-box.sh", """
             if [ "$1" = test ]; then
+                if [ -p "$HOME/started" ]; then
+                    echo "$*" >>"$HOME/commands"
+                    echo "$3" >"$HOME/started"
+                    if [ "$3" = kuvo-box ]; then
+                        read -r go <"$HOME/release"
+                    elif [ "$3" = broken ]; then
+                        echo "test a_real_failure ... FAILED"
+                        echo "test result: FAILED. 0 passed; 1 failed"
+                        exit 101
+                    fi
+                fi
                 echo "test result: ok. 1 passed; 0 failed"
                 exit 0
             fi
@@ -108,8 +120,39 @@ class Round(unittest.TestCase):
         self.assertIn("APP exit=0 passed=2 failed=0", lines)
         self.assertCountEqual([line.split()[1] for line in lines if line.startswith("CONF ")],
                               ["x", "y", "settings-everywhere", "app-routes"])
-        self.assertEqual([line.split()[1] for line in lines if line.startswith("RUST ")],
-                         ["kuvo_engine", "other", "kuvo_store"])
+        self.assertCountEqual([line.split()[1] for line in lines if line.startswith("RUST ")],
+                              ["kuvo_engine", "other", "kuvo_store"])
+
+    def test_short_crates_finish_while_the_box_runs_and_failures_still_count(self):
+        crate = self.root / "box/crates/kuvo-box"
+        crate.mkdir(parents=True)
+        (crate / "Cargo.toml").write_text("agent-runtime-fixture = []\n")
+        self.git("add", ".")
+        head = self.commit()
+        (self.logs / "merge7.log").write_text(f"merged={head}\nbuilt=0\ncheck=0\ndone=1\n")
+        for name in ("started", "release"):
+            os.mkfifo(self.home / name)
+        with open(self.home / "started", "r+b", buffering=0) as started, \
+                open(self.home / "release", "r+b", buffering=0) as release, \
+                self.run_round("7", "broken kuvo-box last", "x") as job:
+            active = []
+            try:
+                while len(active) < 4 and select.select([started], [], [], 5)[0]:
+                    active.append(started.readline().decode().strip())
+            finally:
+                release.write(b"go\n")
+                out = job.communicate(timeout=20)[0]
+            self.assertEqual(job.returncode, 0, out)
+        self.assertCountEqual(active, ["kuvo-box", "broken", "last", "kuvo_store"])
+        self.assertIn("test -p kuvo-box --features agent-runtime-fixture --tests --no-fail-fast",
+                      (self.home / "commands").read_text().splitlines())
+        lines = (self.logs / "after-7/summary.log").read_text().splitlines()
+        self.assertIn("RUST broken exit=101 passed=0 failed=1", lines)
+        self.assertIn("RUSTFAIL broken test a_real_failure ... FAILED", lines)
+        self.assertCountEqual([line.split()[1] for line in lines if line.startswith("RUST ")], active)
+        self.assertLess(lines.index("RUST last exit=0 passed=1 failed=0"),
+                        lines.index("RUST kuvo-box exit=0 passed=1 failed=0"))
+        self.assertEqual(lines[-1], "DONE")
 
     def test_round_rejects_new_unexplained_waits_before_building(self):
         scenario = self.root / "protocol/conformance/x.test.mjs"

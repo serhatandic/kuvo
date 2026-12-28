@@ -213,6 +213,11 @@ A repeat can use `WAIT` for the first compile log. The first number names the
 summary. Crates and scenarios run once each, including the usual store, settings
 and app route checks. Use a new number for each independent round.
 
+The app suite and `kuvo-box` go first when selected. As either finishes, the
+next crate can start. The two jobs use the usual Cargo wrappers, so one crate
+can compile while another runs. Read the summary by crate name, as results
+arrive in completion order. Scenarios still wait for all Rust and Helper tests.
+
 The merge prepares vectors with `python3 -I scripts/round-build.py routes "$(git rev-parse HEAD)"`.
 The round reuses checked copies in a detached checkout. Under
 `~/.kuvo-code-build/test-rounds` the last two snapshots of each kind keep
