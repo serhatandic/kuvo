@@ -63,7 +63,7 @@ impl Placements {
             }
         }
         if !at.join("choice.json").try_exists()? {
-            self.freeze(&trip, None)?;
+            self.freeze(&trip, None, None)?;
         }
         let sent = self.build_pass(&trip, true, 0, &disk, None)?;
         let mut kept = record(&at)?;

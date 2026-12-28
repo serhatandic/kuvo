@@ -150,11 +150,15 @@ pub trait ProjectTrips: Send + Sync {
     /// The visiting sessions can run and the incoming journal is gone.
     fn activated(&self, _id: &str) {}
     fn check_source(&self, trip: &ProjectTrip) -> io::Result<()>;
-    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>) -> io::Result<()>;
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, identity: Option<&str>) -> io::Result<()>;
+    fn can_admit(&self, peer: &str, id: &str, carry: &std::path::Path) -> io::Result<()>;
+    /// After the switch decision the files own their recovery, including every side chat.
+    fn admit<'a>(
+        &'a self, peer: &'a str, id: &'a str, carry: &'a std::path::Path, family: &'a [String],
+    ) -> futures_util::future::BoxFuture<'a, io::Result<()>>;
     fn bundle(&self, trip:&ProjectTrip, carry:&std::path::Path) -> io::Result<()>;
     fn settle(&self,peer:&str,trip:&str,admitted:bool,carry:Option<&std::path::Path>)->io::Result<()>;
     fn returning(&self,folder:&std::path::Path,peer:&str)->bool;
-    fn arrived<'a>(&'a self,id:&'a str,session:&'a str)->futures_util::future::BoxFuture<'a,io::Result<()>>;
     fn quiet(&self,session:&str);
     fn home(&self,folder:&std::path::Path)->Option<(String,Value)>;
     fn deleting<'a>(&'a self,folder:&'a std::path::Path)->futures_util::future::BoxFuture<'a,io::Result<Option<String>>>;
@@ -175,6 +179,7 @@ pub trait ProjectTrips: Send + Sync {
 
 #[derive(Default)]
 pub struct TripPreview {
+    pub identity: String,
     pub name: String,
     pub env: Vec<String>,
     pub home: Option<String>,

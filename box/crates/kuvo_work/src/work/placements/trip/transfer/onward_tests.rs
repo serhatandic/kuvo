@@ -92,7 +92,7 @@ fn onward_passes_keep_arrival_entries_or_fail_closed_without_the_record() {
                 assert_eq!(fs::read(folder.join("nested/file")).unwrap(), b"original");
             }
         };
-        owner.freeze(&t, None).unwrap();
+        owner.freeze(&t, None, None).unwrap();
         let first = owner.build_pass(&t, false, 0, &disk, seed).unwrap();
         assert_eq!(first.seed.is_some(), seeded);
         let first_dir = root_dir.join("first-pass");

@@ -195,7 +195,7 @@ impl ProjectTrips for Placements {
         Ok(())
     }
 
-    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>) -> io::Result<()> {
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, _identity: Option<&str>) -> io::Result<()> {
         settings::freeze(&self.home, trip, names)
     }
     fn bundle(&self, trip: &ProjectTrip, carry: &Path) -> io::Result<()> {
@@ -214,8 +214,14 @@ impl ProjectTrips for Placements {
     fn returning(&self, folder: &Path, peer: &str) -> bool {
         self.origin_at(folder).is_some_and(|o| o.computer == peer)
     }
-    fn arrived<'a>(&'a self, id: &'a str, session: &'a str) -> Answering<'a, io::Result<()>> {
+    fn can_admit(&self, _peer: &str, _id: &str, _carry: &Path) -> io::Result<()> {
+        Ok(())
+    }
+    fn admit<'a>(
+        &'a self, peer: &'a str, id: &'a str, carry: &'a Path, _family: &'a [String],
+    ) -> Answering<'a, io::Result<()>> {
         Box::pin(async move {
+            self.settle(peer, id, true, Some(carry))?;
             let row = record(&root(&self.home, id)?)?;
             if row.home {
                 if let Err(e) = self.home_action(id, "arrive").await {
@@ -226,7 +232,9 @@ impl ProjectTrips for Placements {
                     self.release(row.sessions.clone());
                 }
             }
-            self.show_trip(id, session, &row)?;
+            for session in &row.sessions {
+                self.show_trip(id, session, &row)?;
+            }
             Ok(())
         })
     }

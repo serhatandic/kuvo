@@ -77,6 +77,8 @@ pub(super) struct Request {
     env: Option<bool>,
     #[serde(rename = "envFiles")]
     env_files: Option<Vec<String>>,
+    #[serde(rename = "envIdentity")]
+    env_identity: Option<String>,
 }
 
 #[derive(Clone)]
@@ -665,7 +667,7 @@ impl Driver {
             if trip.env == Some(true) && names.is_none_or(|names| names.is_empty() || names.len() > 20) {
                 return Err(settings_refusal("Choose which local settings files to take."));
             }
-            trips.freeze(&trip, names).map_err(|error| {
+            trips.freeze(&trip, names, request.env_identity.as_deref()).map_err(|error| {
                 if trip.env == Some(true) && error.kind() == io::ErrorKind::InvalidInput {
                     settings_refusal(error.to_string())
                 } else {
@@ -2889,6 +2891,8 @@ impl Driver {
 
     fn check_folder(&self, row: &Journal) -> io::Result<()> {
         if let Some(trip) = row.extra.get("trip") {
+            let carry = self.staged(&row.id).join("received-carry");
+            self.trips()?.can_admit(&row.peer, &row.id, &carry)?;
             for root in row.roots()? {
                 let folder = self.trips()?.receive(&row.peer, &row.id, &root)?;
                 if trip["folder"] != json!(folder) {
@@ -2937,10 +2941,7 @@ impl Driver {
             handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
             if row.extra.contains_key("trip") {
                 let carry = self.staged(&row.id).join("received-carry");
-                self.trips()?.settle(&row.peer, &row.id, true, Some(&carry))?;
-                for root in row.roots()? {
-                    self.trips()?.arrived(&row.id, &root).await?;
-                }
+                self.trips()?.admit(&row.peer, &row.id, &carry, &row.sessions).await?;
             }
             for prior in left::read(self.run_dir())?
                 .into_iter()
