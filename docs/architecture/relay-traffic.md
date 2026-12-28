@@ -857,3 +857,22 @@ The test checks the chart, each ranking and the total. The first answer is
 large. A change must fit under 4,096 bytes and one exchange with each peer.
 Only a reader holding the exact answer to this query asks for changes. A
 missed answer, missing base or older reader can always use complete groups.
+
+## A long turn on the setup lists
+
+In `setup-list-traffic.test.mjs`, Lab has 2,000 sessions. During one turn
+the agent writes twelve chunks and runs twelve commands. Studio and Spare
+both see the Work Queue item go from To do to In progress and back. Both
+need the running state even with the app closed. The saved changes were the
+start (running, at work and the update time) and the end (those fields and
+unread). There were no intermediate tool updates on this path. The aggregate
+traffic counter cannot identify the fields in historical messages.
+
+Those four edits to the two peers and four receipts cost 2,357 bytes.
+With a small edit checked by the next base or heartbeat, the four edits
+cost 1,776 bytes and no separate receipts. At 100 outgoing edits per minute
+across a setup, that mix projects to 3,535,500 and 2,664,000 bytes an hour
+respectively. The test requires just four frames under 2,200 bytes together.
+A bot's name or job appears in the agent announcement and no longer repeats
+its unchanged activity. The two-computer tests drop an edit and check repair
+both at the next edit and after silence. Earlier readers still send receipts.

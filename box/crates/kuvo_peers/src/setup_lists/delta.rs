@@ -1,6 +1,6 @@
 //! Revisioned list mail. A recipient applies a delta only to its exact base.
-//! An acknowledged copy is the sender's only baseline; a returning peer
-//! either confirms the next revision or asks for a complete compatible copy.
+//! On ordered connections, small edits can name the preceding edit directly.
+//! A gap at the next edit or heartbeat starts the usual inventory comparison.
 use super::*;
 use lists::{BotActivity, Catalog, Project, Queued, Session, Waiting};
 
@@ -12,6 +12,8 @@ pub(super) const CHECK: &str = "line.setup-lists-check";
 pub(super) const ROWS: &str = "line.setup-list-rows";
 /// Reads what changed of a session, where one before gets its whole row (`fields`).
 pub(super) const FIELDS: &str = "line.setup-list-fields";
+/// Small changes can follow one another without a receipt for each.
+pub(super) const CHAIN: &str = "line.setup-list-chain";
 
 /// (Which sessions are at work, and what waits for the person since when, are said whether or not
 /// somebody looks: the Work Queue of every computer shows its items' statuses by it.)
@@ -153,6 +155,9 @@ fn by_fields(delta: &Delta, before: &Lists) -> Value {
         });
     }
     if !fields.is_empty() {
+        if said["sessions"].as_array().is_some_and(Vec::is_empty) {
+            said.as_object_mut().unwrap().shift_remove("sessions");
+        }
         said["sessionFields"] = Value::Object(fields);
     }
     said
@@ -191,7 +196,11 @@ impl Delta {
                 &was.iter().map(|(id, bot)| (id.as_str(), bot)).collect(),
                 &now.iter().map(|(id, bot)| (id.as_str(), bot)).collect(),
             );
-            self.bot_rows = rows.into_iter().map(|(id, bot)| (id.to_owned(), bot.clone())).collect();
+            // A name, look or job is announced separately. Only compare
+            // the wire fields of rows whose in-memory values differ.
+            self.bot_rows = rows.into_iter().filter(|(id, bot)| {
+                was.get(*id).is_none_or(|old| json!(old) != json!(bot))
+            }).map(|(id, bot)| (id.to_owned(), bot.clone())).collect();
             self.bots_gone = gone.into_iter().map(str::to_owned).collect();
             self.bots = None;
         }
@@ -258,6 +267,8 @@ impl Delta {
             && self.accounts.is_none()
             && self.asked.is_none()
             && self.bots.is_none()
+            && self.bot_rows.is_empty() && self.bots_gone.is_empty()
+            && self.project_rows.is_empty() && self.projects_gone.is_empty()
             && self.pull_reason.is_none()
     }
 
@@ -491,7 +502,7 @@ pub(super) const ON_THE_WAY: Millis = 3_000;
 
 #[derive(Default)]
 pub(super) struct SendState {
-    acknowledged: Option<(Millis, Arc<Lists>)>,
+    baseline: Option<(Millis, Arc<Lists>)>,
     // What the other computer is asked to compare with what it kept: when it was first asked, and
     // the lists. Once until it confirms them, so that what it can't take goes whole at last.
     checking: Option<(Check, Millis, Arc<Lists>)>,
@@ -513,13 +524,13 @@ impl SendState {
     pub fn acknowledge(&mut self, at: Millis) -> bool {
         if at == 0 {
             self.pending = None;
-            self.acknowledged = None;
+            self.baseline = None;
             self.checking = None;
             return true;
         }
         if self.pending.as_ref().is_some_and(|(rev, _, _)| *rev == at) {
             let (_, _, lists) = self.pending.take().expect("matching pending");
-            self.acknowledged = Some((at, lists));
+            self.baseline = Some((at, lists));
             self.checked = false;
             true
         } else {
@@ -534,7 +545,7 @@ impl SendState {
         // (Never behind what it keeps, whatever this computer's clock says.)
         self.latest_revision = self.latest_revision.max(has.base);
         if has.same() {
-            self.acknowledged = Some((has.base, lists));
+            self.baseline = Some((has.base, lists));
             self.checked = false;
             return true;
         }
@@ -543,7 +554,7 @@ impl SendState {
         let Some(delta) = difference(&lists, &check, has, at) else { return true };
         self.unread = has.unread.clone();
         if delta.empty() {
-            self.acknowledged = Some((has.base, lists));
+            self.baseline = Some((has.base, lists));
             self.checked = false;
             return true;
         }
@@ -556,7 +567,7 @@ impl SendState {
 
     /// Takes a part that's read by now as told, where it's what the other computer kept.
     fn read_since(&mut self, current: &Lists) {
-        let Some((_, told)) = self.acknowledged.as_mut().filter(|_| !self.unread.is_empty()) else { return };
+        let Some((_, told)) = self.baseline.as_mut().filter(|_| !self.unread.is_empty()) else { return };
         for ((name, before), (_, now)) in unread(told).into_iter().zip(unread(current)) {
             if !before || now { continue; }
             let Some(theirs) = self.unread.remove(name) else { continue };
@@ -580,7 +591,7 @@ impl SendState {
         now: Millis,
         forced: bool,
     ) {
-        self.acknowledged = None;
+        self.baseline = None;
         self.pending = None;
         self.checking = None;
         let digest = Sha256::digest(content.to_string()).into();
@@ -623,7 +634,7 @@ impl SendState {
             // A peer may be unable to read this particular delta. Do not let
             // reconnect retries keep later, readable edits behind it forever.
             self.pending = None;
-            self.acknowledged = None;
+            self.baseline = None;
         }
         let waits = |sent: Millis| match repeat {
             Repeat::No => true,
@@ -636,7 +647,7 @@ impl SendState {
         }
         // Nothing is known here of what it has, as this computer just started or that one was
         // away: it may have kept these lists, which go whole only if it hasn't or can't say.
-        if self.acknowledged.is_none() && self.pending.is_none() {
+        if self.baseline.is_none() && self.pending.is_none() {
             if let Some((_, asked, _)) = self.checking.as_ref().filter(|(_, asked, _)| (0..60_000).contains(&now.saturating_sub(*asked))) {
                 if waits(*asked) {
                     self.asked |= repeat == Repeat::Asked;
@@ -659,13 +670,13 @@ impl SendState {
         // If the acknowledgement was lost, repeat the same delta. Either the receiver
         // still has its base or it can acknowledge the duplicate. Newer edits
         // follow as soon as this revision is acknowledged.
-        let retry = self.pending.as_ref().filter(|_| self.acknowledged.is_some());
+        let retry = self.pending.as_ref().filter(|_| self.baseline.is_some());
         let (at, first_sent, current) = match retry {
             Some((at, sent, pending)) => (*at, *sent, pending.clone()),
             None => (now.max(self.latest_revision.saturating_add(1)), now, current),
         };
         self.read_since(&current);
-        let (field, content) = if let Some((base, old)) = self.acknowledged.as_ref() {
+        let (field, mut content) = if let Some((base, old)) = self.baseline.as_ref() {
             // Older readers age out the copy by its own receipt time, even while
             // receiving activity. Only they still need a periodic list revision.
             let confirm = peer.supports(REVISION);
@@ -674,10 +685,10 @@ impl SendState {
                 return confirm.then_some(*base);
             }
             let delta = Delta::between(old, &current, *base, at);
+            let delta = if peer.supports(ROWS) { delta.by_rows(old) } else { delta };
             if !refresh && delta.empty() {
                 return confirm.then_some(*base);
             }
-            let delta = if peer.supports(ROWS) { delta.by_rows(old) } else { delta };
             let content = if peer.supports(FIELDS) { by_fields(&delta, old) } else { serde_json::to_value(delta).expect("delta serializes") };
             ("setupListsDelta", content)
         } else {
@@ -691,6 +702,15 @@ impl SendState {
         self.latest_revision = at;
         let sent = match along.filter(|_| field == "setupListsDelta" && content.to_string().len() <= ALONG) {
             Some(along) => {
+                // A new small edit will be checked by the next base or
+                // setupListsAt. Keep positive receipts for repairs and retries.
+                if self.pending.is_none() && peer.supports(CHAIN) && peer.supports(REVISION) && peer.supports(CHECK) {
+                    content["chain"] = json!(true);
+                    *along = Some(content);
+                    self.baseline = Some((at, current));
+                    self.checked = false;
+                    return None;
+                }
                 *along = Some(content);
                 true
             }
@@ -702,7 +722,7 @@ impl SendState {
             // Some parts might have landed; don't try another delta until a
             // fresh complete copy has established the baseline.
             self.pending = None;
-            self.acknowledged = None;
+            self.baseline = None;
         }
         None
     }
@@ -906,9 +926,9 @@ mod tests {
         assert!(rows == 0 && delta.empty());
         let told = compare(&json!(Check::of(&now, 90)), Some(&copy(&kept))).unwrap().unread;
         let state = |current: &Lists| {
-            let mut state = SendState { acknowledged: Some((40, Arc::new(now.clone()))), unread: told.clone(), ..Default::default() };
+            let mut state = SendState { baseline: Some((40, Arc::new(now.clone()))), unread: told.clone(), ..Default::default() };
             state.read_since(current);
-            Delta::between(&state.acknowledged.unwrap().1, current, 40, 91)
+            Delta::between(&state.baseline.unwrap().1, current, 40, 91)
         };
         // Read later, it goes only where it isn't what the other computer kept.
         assert!(state(&kept).empty());
@@ -1007,6 +1027,11 @@ mod tests {
         take_copy(scratch.path(), key, LIST_FILE, Some(full), 10, &mut parts, &mut copies).unwrap();
         let mut after = before.clone();
         let bots = after.bots.as_mut().unwrap();
+        // Names and jobs go in agentsDelta. A change there mustn't
+        // send even an empty list revision, or repeat unchanged activity.
+        bots.get_mut("bot_02").unwrap().name = Some("New name".into());
+        assert!(Delta::between(&before, &after, 10, 11).by_rows(&before).empty());
+        let bots = after.bots.as_mut().unwrap();
         bots.insert("bot_03".into(), bot(3, "working"));
         bots.insert("bot_99".into(), bot(99, "idle"));
         bots.remove("bot_05");
@@ -1019,6 +1044,7 @@ mod tests {
         assert_eq!(told["projectRows"].as_array().unwrap().len(), 1);
         assert!(told.get("bots").is_none() && told.get("projects").is_none());
         assert_eq!(take(scratch.path(), key, told, 11, &mut parts, &mut copies, &mut journals).unwrap(), Some(11));
+        after.bots.as_mut().unwrap().get_mut("bot_02").unwrap().name = None;
         assert_eq!(copies[&key].value, after);
 
         let kept = fs::read_to_string(copy_path(scratch.path(), &key, JOURNAL_FILE)).unwrap();

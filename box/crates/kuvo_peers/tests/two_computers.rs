@@ -177,7 +177,9 @@ impl Two {
                 let asked = sent.iter().rposition(|sent| sent.from == side && sent.arrives && asks(sent));
                 asked.is_some_and(|at| !sent[at..].iter().any(|sent| sent.from != side && answers(sent)))
             };
-            if open(&|sent| lists(sent, &["setupLists", "setupListsDelta", "setupListsCheck"]), &|sent| lists(sent, &["setupListsAck", "setupListsHas"])) {
+            let needs_reply = |sent: &Sent| lists(sent, &["setupLists", "setupListsCheck"])
+                || sent.mail.0.get("setupListsDelta").is_some_and(|delta| delta["chain"] != true);
+            if open(&needs_reply, &|sent| lists(sent, &["setupListsAck", "setupListsHas"])) {
                 return Err(format!("{} hasn't answered {}'s lists", NAMES[1 - side], NAMES[side]));
             }
             // (What it kept, where that isn't all: the rest is to come. One asked twice says it twice
@@ -443,6 +445,7 @@ async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
     tokio::time::resume();
     let said = two.arrived(&[(0, &last)]).await;
     assert_eq!(kinds(&said, 0, "setupListsDelta").len(), 1, "{said:?}");
+    assert!(kinds(&said, 1, "setupListsAck").is_empty(), "a small edit needs no return trip: {said:?}");
     assert_eq!(kinds(&said, 0, "agentsDelta").len(), 1, "{said:?}");
     assert_eq!(kinds(&said, 0, "activity").len(), 1, "{said:?}");
     let bytes = |said: &[(usize, String, usize)], kind: &str| kinds(said, 0, kind)[0].2;
@@ -450,6 +453,28 @@ async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
     two.at(0).local(studio.clone()).await;
     let said = two.arrived(&[(0, &studio)]).await;
     assert!(bytes(&said, "agentsDelta") < 1_600, "{said:?}");
+}
+
+#[tokio::test]
+async fn the_edit_after_a_lost_list_change_repairs_the_gap_without_a_whole_list() {
+    let (two, ..) = both().await;
+    let mut dropped = false;
+    two.lose(move |side, mail| {
+        if side == 0 && !dropped && mail.0.contains_key("setupListsDelta") {
+            dropped = true;
+            return true;
+        }
+        false
+    });
+    let mut edits = vec![(3, Some("Lost title"))];
+    two.at(0).local(lists("studio", 2, &edits)).await;
+    two.says(&["setupListsDelta"]).await;
+    edits.push((4, Some("Next title")));
+    let latest = lists("studio", 3, &edits);
+    two.at(0).local(latest.clone()).await;
+    let said = two.arrived(&[(0, &latest)]).await;
+    assert!(kinds(&said, 0, "setupLists").is_empty(), "{said:?}");
+    assert_eq!(kinds(&said, 1, "setupListsAck").len(), 2, "one gap and one confirmed repair: {said:?}");
 }
 
 #[tokio::test]
@@ -488,7 +513,7 @@ async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothin
     let bytes: usize = kinds(&said, 0, "agentsDelta").iter().map(|(.., bytes)| bytes).sum();
     assert!(bytes > 0 && bytes < 4_000, "{said:?}");
 
-    for lost in [&["setupListsDelta"][..], &["agentsDelta"], &["setupListsDelta", "agentsDelta"], &["setupListsAck"]] {
+    for lost in [&["setupListsDelta"][..], &["agentsDelta"], &["setupListsDelta", "agentsDelta"]] {
         let title = format!("Lost: {lost:?}");
         two.lose(move |_, mail| lost.iter().any(|field| mail.0.contains_key(*field)));
         let studio = lists("studio", 3, &[(5, Some(&title))]);

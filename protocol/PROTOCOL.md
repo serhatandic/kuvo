@@ -243,9 +243,12 @@ establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A
 `setupListsDelta` names `base` and `at`, changed session rows in `sessions`, deleted
 IDs in `gone`, and replacement sections (projects, waiting, queues, catalog, bots) only
 where changed. The receiver applies it only to the exact base, acknowledges the result,
-or asks for a full copy with `setupListsAck: 0`. A reconnect can resume the last
-acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confirms
-that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
+or asks for repair with `setupListsAck: 0`. With `line.setup-lists-revision`, an
+activity heartbeat confirms the base with `setupListsAt`. Only an exact match renews it.
+With `line.setup-list-chain` and the inventory check below, a small edit may say
+`chain: true`. The next edit names its result as the base without waiting for a
+positive receipt. A gap at that edit, reconnect or heartbeat gets the same zero
+reply. Full copies, repairs and earlier readers keep positive receipts. Earlier delta readers
 still get an empty delta each minute, and whole-list readers still get full copies.
 With `line.setup-list-rows`, bots and projects that changed go one by one: `botRows` and
 `projectRows`, with `botsGone` and `projectsGone` for the others. Projects are then in the order of

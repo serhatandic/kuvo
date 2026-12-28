@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo uses fewer messages to keep the Work Queue up to date across computers while agents work.
 - Keeping Insights open uses less data when another computer records new calls.
 - When you move work between computers, the others use less data to follow its progress.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
