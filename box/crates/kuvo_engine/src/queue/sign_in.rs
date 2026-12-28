@@ -335,7 +335,16 @@ pub(crate) async fn check(
     // An earlier check (including the move preflight) cannot release work.
     // Ask the selected slot again as each waiting message reaches the head.
     let refresh = saved.ordered || saved.held_for_sign_in();
-    let reading = engine.sign_in_reading(&model, Some(session), refresh).await;
+    let mut reading = engine.sign_in_reading(&model, Some(session), refresh).await;
+    // A killed version check can hide an intact program. Give it the same
+    // second look as opening a turn, before a hold can prevent that turn.
+    if matches!(&reading, Some(Reading::Missing(Need { first: First::Install, side: Side::Agents, .. })))
+        && !saved.held_for_sign_in() && failed_at.is_none()
+        && let Some(source) = &engine.agent_models
+        && source.recheck_program(&model.provider).await?
+    {
+        reading = engine.sign_in_reading(&model, Some(session), true).await;
+    }
     let identity = if failed_at.is_some() {
         let credential = match &reading {
             Some(Reading::Ready(_, login)) => login.as_deref(),
@@ -344,6 +353,11 @@ pub(crate) async fn check(
         account(engine, &model.provider, credential).await
     } else {
         None
+    };
+    let side = if crate::models::agent_provider(&model.provider) {
+        Side::Agents
+    } else {
+        Side::Engine
     };
     let (need, failed) = match reading {
         Some(Reading::Checking(account)) if failed_at.is_none() => {
@@ -382,7 +396,7 @@ pub(crate) async fn check(
             Need {
                 account,
                 first: First::SignIn,
-                side: Side::Agents,
+                side,
                 why: Why::Ended,
             },
             Some(mark(rejected_mark.await.as_deref())),
@@ -395,11 +409,6 @@ pub(crate) async fn check(
                 }
                 return Ok(refused);
             }
-            let side = if crate::models::agent_provider(&model.provider) {
-                Side::Agents
-            } else {
-                Side::Engine
-            };
             (
                 Need {
                     account,

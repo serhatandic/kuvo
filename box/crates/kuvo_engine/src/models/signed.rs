@@ -60,6 +60,22 @@ impl Need {
     pub fn shown(&self, waiting: bool, bot: Option<&str>, wake: Option<&str>) -> Value {
         let name = &self.account.name;
         let words = match (wake, waiting, self.why) {
+            _ if self.first == First::Install => {
+                let program = match self.side {
+                    Side::Agents => name.split_once(" · ").map_or(name.as_str(), |(agent, _)| agent),
+                    Side::Engine => "OpenCode",
+                };
+                let install = if program == name {
+                    format!("Sign In installs {program} on {{computer}} first.")
+                } else {
+                    format!("To sign in to {name}, Kuvo installs {program} on {{computer}} first.")
+                };
+                match wake {
+                    Some(wake) => format!("{wake} is waiting. {install}"),
+                    None if waiting => format!("Your message is waiting. {install}"),
+                    None => install,
+                }
+            }
             (Some(wake), _, _) => {
                 format!("{wake} is waiting. {name} isn’t signed in on {{computer}}.")
             }
@@ -122,8 +138,7 @@ impl Engine {
         {
             return Some(Reading::Ready(account, None));
         }
-        // While the server is down its last list only supplies names. The
-        // credentials come from the current database, including an empty one.
+        // While the server is down only the current database can confirm a credential.
         let credential = if lease.is_some() {
             let catalog = catalog.as_ref()?;
             let Some(row) = listed else {
@@ -150,6 +165,13 @@ impl Engine {
             let found = ids.into_iter().find(|(provider, _)| provider == id);
             if found.is_none() {
                 if let Some(row) = listed {
+                    // Settings and project keys need no database credential. If OpenCode
+                    // offered this provider without one, only a live read can settle it.
+                    if !row.connections.iter().any(|c| c["type"] == "credential")
+                        && catalog.as_ref().is_some_and(|list| list.available(id, list.named(model).is_some()))
+                    {
+                        return Some(Reading::Checking(account));
+                    }
                     if row.methods.is_empty() {
                         return None;
                     }

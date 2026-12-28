@@ -119,12 +119,14 @@ impl ResidentAgents {
 
     /// Someone needs `kind`'s agent (none: any): a program of it that was found wanting is looked at
     /// again, and there again if it's whole after all.
-    pub(crate) async fn look_again(&self, kind: Option<AgentKind>) {
+    pub async fn look_again(&self, kind: Option<AgentKind>) -> bool {
         let back = crate::program_updates::whole::look_again(&self.home, kind).await;
+        if back.is_empty() { return false; }
         for entry in self.roster().all().iter().filter(|entry| back.contains(&entry.account.kind)) {
             entry.credentials_changed().await;
             self.feed.emit("integration.updated", serde_json::json!({ "integrationID": entry.account.provider().to_string() }));
         }
+        true
     }
 
     /// Tell clients on `feed` (the one the agents' adapters tell on).

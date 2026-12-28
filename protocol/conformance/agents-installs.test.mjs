@@ -358,6 +358,7 @@ test("a session finds its agent's program again that the system killed as it was
   fs.rmSync(short);
   await box.prompt(id, "Hello");
   assert.match(JSON.stringify(await box.idles(id)), /Hello yourself/);
+  assert.deepEqual(box.sent("turn/start").map(turn => turn.params.model), ["gpt-test"]);
   assert.notEqual((await row("codex-cli")).state, "notInstalled");
 });
 

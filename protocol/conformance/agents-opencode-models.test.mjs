@@ -157,24 +157,32 @@ describe("OpenCode's models", { skip }, () => {
   });
 
   test("a conversation's model says what it needs: a key, with a plan's hint, or a sign-in", { timeout: 90000 }, async () => {
+    const needs = (id, name, first) => ({
+      account: { id, name, shortName: name }, side: "engine", first, why: "never",
+      words: `${name} isn’t signed in on {computer} yet.`,
+    });
     assert.deepEqual(await readiness({ providerID: "openai", id: "gpt-5.5" }), {
       model: { providerID: "openai", id: "gpt-5.5" }, runs: false, missing: "key", provider: "codex", account: { id: "openai", name: "OpenAI" },
+      needs: needs("openai", "OpenAI", "key"),
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "gpt-5.5 needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" },
     });
     assert.deepEqual(await readiness({ providerID: "anthropic", id: "claude-opus-4-5" }), {
       model: { providerID: "anthropic", id: "claude-opus-4-5" }, runs: false, missing: "key", provider: "claude", account: { id: "anthropic", name: "Anthropic" },
+      needs: needs("anthropic", "Anthropic", "key"),
       refusal: "claude-opus-4-5 needs an Anthropic key: add one, or choose another model.",
       action: { do: "addKey", label: "Add Key", help: "Add an Anthropic key" },
     });
     assert.deepEqual(await readiness({ providerID: "github-copilot", id: "gpt-5.5" }), {
       model: { providerID: "github-copilot", id: "gpt-5.5" }, runs: false, missing: "signIn", provider: "copilot", account: { id: "github-copilot", name: "GitHub Copilot" },
+      needs: needs("github-copilot", "GitHub Copilot", "signIn"),
       refusal: "gpt-5.5 needs a sign-in to GitHub Copilot: sign in, or choose another model.",
       action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
     });
     assert.deepEqual(await readiness({ providerID: "opencode", id: "claude-opus-4-5" }), {
       model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", provider: "opencode", account: { id: "opencode", name: providerName },
+      needs: needs("opencode", providerName, "signIn"),
       refusal: `claude-opus-4-5 needs a sign-in to ${providerName}: sign in, or choose another model.`,
       action: { do: "signIn", label: "Sign In", help: `Sign in to ${providerName}` },
     });
@@ -267,12 +275,17 @@ describe("OpenCode's models", { skip }, () => {
     const next = await call("POST", "kuvo/sessions", { folder: other, model: STAND_IN });
     assert.equal(next.status, 200, next.text);
     const nextID = next.json.info?.id ?? next.json.session;
-    assert.equal((await call("POST", `kuvo/sessions/${nextID}/send`, { id: "msg_runAgain", words: "Hello again.", delivery: "steer" })).status, 200);
+    // This provider uses its key from settings. No sign-in is saved in OpenCode's database.
+    const sent = await call("POST", `kuvo/sessions/${nextID}/send`, { id: "msg_runAgain", words: "Hello again.", delivery: "steer" });
+    assert.equal(sent.status, 200, sent.text);
+    assert.notEqual(sent.json.waits, true, sent.text);
     const gone = await until(async () => {
       const answer = await call("GET", `kuvo/sessions/models?sessions=${id}`);
       return answer.json?.sessions?.[id]?.missing && answer.json.sessions[id];
     }, "The gone model was never said to be gone.", 60000, 250);
     assert.equal(gone.refusal, "Zero is no longer among Freebie’s models: choose another model.", JSON.stringify(gone));
     assert.equal(gone.missing, "gone");
+    assert.equal(gone.action.do, "choose");
+    assert.equal(gone.needs, undefined);
   });
 });
