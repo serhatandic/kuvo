@@ -21,7 +21,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
-from time import monotonic
+from time import monotonic, time
 
 TARGET = 'aarch64-apple-darwin'
 PROGRAMS = ('kuvo-box', 'kuvo-keeper', 'kuvo-starter')
@@ -186,7 +186,7 @@ def probe(folder):
 
 
 def lane(kind, folder, env, *args):
-    start = monotonic()
+    start = time()
     sp.run(['scripts/heavy.sh', kind, sys.executable, '-I', 'scripts/measure-rust-profiles.py',
             '--worker', kind, str(start), *map(str, args)], env=env, check=True)
     return json.loads((folder/'result').read_text())
@@ -195,7 +195,7 @@ def lane(kind, folder, env, *args):
 def worker(kind, queued, *args):
     if not os.getenv('KUVO_HEAVY_HELD') or kind not in ('rust-box', 'box'):
         sys.exit('The script starts its own workers.')
-    wait = round(monotonic()-float(queued), 2)
+    wait = round(time()-float(queued), 2)
     folder = Path.home()
     if folder.parent != Path.cwd().parent or not folder.parent.name.startswith('measure-'):
         sys.exit('Expected the disposable measurement home.')
