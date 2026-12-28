@@ -264,12 +264,11 @@ pub fn progress(home: &Home) -> Option<String> {
     if !owns_updates(home) {
         return None;
     }
-    files::text_of(&home.run().join(STEP)).or_else(|| {
-        home.run()
-            .join(CHECKING)
-            .exists()
-            .then(|| Step::Checking.words().to_owned())
-    })
+    // The keeper sets CHECKING before removing the manual request. Follow that
+    // handoff from the request to the check, then to any work on the release.
+    let run = home.run();
+    let checking = run.join(CHECK_NOW).exists() || run.join(CHECKING).exists();
+    files::text_of(&run.join(STEP)).or_else(|| checking.then(|| Step::Checking.words().to_owned()))
 }
 
 /// What the updater is doing at this moment, by its own word. A release it knows of isn't one it's
@@ -290,7 +289,6 @@ pub fn doing(home: &Home) -> Doing {
         Some(step) if step == Step::Installing.words() => Doing::Installing,
         Some(step) if step != Step::Checking.words() => Doing::Preparing,
         Some(_) => Doing::Looking,
-        None if owns_updates(home) && home.run().join(CHECK_NOW).exists() => Doing::Looking,
         None => Doing::Nothing,
     }
 }
@@ -331,6 +329,23 @@ fn step(home: &Home, step: Option<Step>) {
     };
     if let Err(error) = result {
         eprintln!("Recording keeper update progress: {error}");
+    }
+}
+
+/// Keep the step visible through the outcome write, including its error paths.
+/// After a crash, progress ignores a dead owner and the next updater clears STEP on startup.
+struct ActiveStep<'a>(&'a Home);
+
+impl<'a> ActiveStep<'a> {
+    fn begin(home: &'a Home, phase: Step) -> Self {
+        step(home, Some(phase));
+        Self(home)
+    }
+}
+
+impl Drop for ActiveStep<'_> {
+    fn drop(&mut self) {
+        step(self.0, None);
     }
 }
 
@@ -755,10 +770,8 @@ impl Updater {
             }) {
                 return Ok(());
             }
-            step(home, Some(Step::Downloading));
-            let result = self.prepare(&candidate).await;
-            step(home, None);
-            if let Err(failure) = result {
+            let _preparing = ActiveStep::begin(home, Step::Downloading);
+            if let Err(failure) = self.prepare(&candidate).await {
                 let (error, download) = failure.details();
                 if error.kind() != io::ErrorKind::WouldBlock {
                     let reason: String = fleet::release_error_message(&error)
@@ -842,10 +855,8 @@ impl Updater {
             } else {
                 None
             };
-            step(home, Some(Step::Installing));
-            let result = candidate.activate(home, clock_now(home)).await;
-            step(home, None);
-            if let Err(error) = result {
+            let _installing = ActiveStep::begin(home, Step::Installing);
+            if let Err(error) = candidate.activate(home, clock_now(home)).await {
                 let at = kuvo_store::now_ms();
                 let code = update_status::failure_code(&error, update_status::FailureStage::Start);
                 let _ = update_status::note_failure(
@@ -1468,6 +1479,22 @@ mod tests {
             assert_eq!(doing(&home), Doing::Looking, "{marker}");
             std::fs::remove_file(home.run().join(marker)).unwrap();
         }
+    }
+
+    #[test]
+    fn a_failed_outcome_write_still_ends_preparation() {
+        use super::{ActiveStep, Home, Outcome, STEP, Step, update_status};
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        let marker = home.run().join(STEP);
+        std::fs::create_dir_all(home.run().join(".update-state.lock")).unwrap();
+        let finish = || {
+            let _preparing = ActiveStep::begin(&home, Step::Downloading);
+            assert!(marker.exists());
+            update_status::note_last(&home, 100, Outcome::Failed { version: None, message: "Download failed".into() })
+        };
+        assert!(finish().is_err());
+        assert!(!marker.exists());
     }
 
     #[test]
