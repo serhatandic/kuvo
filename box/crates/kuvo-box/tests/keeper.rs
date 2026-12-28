@@ -301,6 +301,8 @@ fn a_keeper_restart_recovers_the_resident_and_pause_ends_the_start() {
     assert!(computer.home.join("run/off").is_file());
 }
 
+const HOLD_OR_RESUME: u8 = 0;
+
 /// The same keeper entry point as `kuvo-box keep`. Only its timer advances,
 /// on the parent's signal after a real process has exited. Other processes
 /// (including every resident, select, off and resident-info) run as usual.
@@ -311,6 +313,15 @@ fn keep_on_test_clock() {
     let clock = async {
         let mut input = tokio::io::stdin();
         while let Ok(seconds) = input.read_u8().await {
+            if seconds == HOLD_OR_RESUME {
+                // Hold this single-thread runtime between rounds until the
+                // parent has changed the selection and ended the old process.
+                fs::write(home.run().join("keeper-held"), "").unwrap();
+                let mut resume = [0];
+                std::io::stdin().read_exact(&mut resume).unwrap();
+                assert_eq!(resume, [HOLD_OR_RESUME]);
+                continue;
+            }
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(seconds.into())).await;
             tokio::time::resume();
@@ -335,6 +346,15 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     if std::env::var_os("KUVO_TEST_TRIAL_CLOCK").is_some() {
         return keep_on_test_clock();
     }
+    damaged_release(false);
+}
+
+#[test]
+fn a_release_is_tried_even_when_the_previous_resident_exits_during_selection() {
+    damaged_release(true);
+}
+
+fn damaged_release(old_exits: bool) {
     let computer = Computer::new();
     computer.stage(INITIAL, "0.8.0-beta.1", true);
     computer.stage(GOOD, "0.8.0-beta.2", true);
@@ -358,6 +378,15 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     });
     eprintln!("good release confirmed");
 
+    if old_exits {
+        if keeper.0.stdin.is_some() {
+            advance(&mut keeper, HOLD_OR_RESUME);
+            until(Duration::from_secs(10), "keeper holds its next round", || {
+                computer.home.join("run/keeper-held").exists().then_some(())
+            });
+        }
+        end(&second);
+    }
     computer.control(&["select", BAD]);
     let racing = computer
         .command()
@@ -378,6 +407,22 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     fs::write(&notes, "written during trial\n").unwrap();
     eprintln!("bad release selected, resident stopped and a new write made");
     assert_eq!(fs::read_to_string(&selector).unwrap(), BAD);
+    if keeper.0.stdin.is_some() {
+        // A stale PID alone doesn't say the keeper has seen the switch. It
+        // removes this record after reaping the old resident, before starting
+        // the selected release. The clock is read between rounds.
+        let record = computer.home.join("run/keeper-resident.json");
+        if old_exits {
+            assert!(record.exists());
+            advance(&mut keeper, HOLD_OR_RESUME);
+        }
+        until(
+            Duration::from_secs(10),
+            "keeper reaps the previous resident",
+            || (!record.exists()).then_some(()),
+        );
+        eprintln!("keeper reaped the previous resident, advancing the trial clock");
+    }
     advance(&mut keeper, 120);
     until(Duration::from_secs(135), "bad release rolls back", || {
         (fs::read_to_string(&selector).ok()?.as_str() == GOOD).then_some(())
@@ -1207,6 +1252,39 @@ fn stage_stand_in(computer: &Computer) -> PathBuf {
     bin.join("kuvo-box")
 }
 
+/// The trial must wake on its own even if the selected resident neither exits
+/// nor answers a single health request.
+#[cfg(unix)]
+#[test]
+fn a_trial_ends_while_its_resident_is_still_running_and_never_answers() {
+    let computer = Computer::new();
+    computer.stage(GOOD, "0.8.0-beta.2", true);
+    stage_stand_in(&computer);
+    computer.control(&["select", GOOD]);
+    computer.control(&["select", INITIAL]);
+    let run = computer.home.join("run");
+    fs::write(run.join("link.version"), env!("CARGO_PKG_VERSION")).unwrap();
+    let mut keeper = ChildGuard(
+        computer.keeper_with_clock().env("KUVO_TEST_SILENT_BOX", "").spawn().unwrap(),
+    );
+    let resident = nth_stand_in(&computer, 1);
+    assert_eq!(resident.state(), ProcessState::Live);
+    assert_eq!(fs::read_to_string(run.join("previous")).unwrap(), GOOD);
+    advance(&mut keeper, 120);
+    // An external binary uses its own real clock.
+    let limit = if keeper.0.stdin.is_some() { 20 } else { 135 };
+    until(Duration::from_secs(limit), "the silent trial rolls back", || {
+        (fs::read_to_string(computer.home.join(SELECTOR)).ok()? == GOOD).then_some(())
+    });
+    assert_eq!(resident.state(), ProcessState::Stale);
+    assert_eq!(stand_ins(&computer).len(), 1);
+    assert!(fs::read_to_string(run.join("update-cannot-reason")).unwrap()
+        .contains("No resident answered within 120 seconds"));
+    computer.ready(Some(&resident));
+    computer.control(&["off"]);
+    Computer::wait_exit(&mut keeper);
+}
+
 /// A box that answers is left alone, and so is one a debugger stopped. One that hangs is started again
 /// once its next can write its files, and where that one hangs too, at most three times.
 #[cfg(unix)]
@@ -1568,9 +1646,10 @@ fn a_box_another_has_replaced_stops_without_another_write() {
 #[test]
 fn a_keeper_finishes_a_rollback_killed_at_any_step() {
     // What each step of `rollback` has written when the keeper dies after it.
-    let cuts: [(&str, &[&str]); 4] = [
+    let cuts: [(&str, &[&str]); 5] = [
         ("the decision", &[]),
         ("the refusal", &["update-cannot"]),
+        ("the refusal with a reason", &["update-cannot", "reason"]),
         ("the selector", &["update-cannot", "selector"]),
         ("the trial's previous release", &["update-cannot", "selector", "no previous"]),
     ];
@@ -1583,7 +1662,12 @@ fn a_keeper_finishes_a_rollback_killed_at_any_step() {
         let run = computer.home.join("run");
         fs::write(run.join("keeper-rollback"), GOOD).unwrap();
         fs::write(run.join("update-engine-hold.json"), "{}").unwrap();
-        if written.contains(&"update-cannot") {
+        let reported = "The resident could not start (PermissionDenied)";
+        if written.contains(&"reason") {
+            let refusal = "123 0.8.0-beta.2 123456789abc\n";
+            fs::write(run.join("update-cannot-reason"), format!("{refusal}{reported}\n")).unwrap();
+            fs::write(run.join("update-cannot"), refusal).unwrap();
+        } else if written.contains(&"update-cannot") {
             fs::write(run.join("update-cannot"), "0.8.0-beta.2 refused\n").unwrap();
         }
         if written.contains(&"selector") {
@@ -1602,6 +1686,11 @@ fn a_keeper_finishes_a_rollback_killed_at_any_step() {
         );
         for file in ["keeper-rollback", "previous", "update-engine-hold.json"] {
             assert!(!run.join(file).exists(), "killed after {cut}: {file}");
+        }
+        if written.contains(&"reason") {
+            let refusal = fs::read_to_string(run.join("update-cannot")).unwrap();
+            let reason = fs::read_to_string(run.join("update-cannot-reason")).unwrap();
+            assert_eq!(reason, format!("{refusal}{reported}\n"));
         }
         computer.control(&["off"]);
         Computer::wait_exit(&mut keeper);

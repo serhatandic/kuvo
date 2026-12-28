@@ -38,7 +38,7 @@ static TIMING: LazyLock<Timing> = LazyLock::new(|| {
         .expect("valid fleet timing")
 });
 
-/// Time from selecting a trial release for its resident to answer.
+/// Time for a trial resident to answer from the first start attempt or adoption.
 pub fn keeper_trial_limit() -> Duration {
     Duration::from_millis(TIMING.keeper_trial_ms)
 }
