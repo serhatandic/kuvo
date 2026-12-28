@@ -161,6 +161,24 @@ impl QueueStore {
         self.messages.read(move |db| store.read_queue(db, &session)).await
     }
 
+    /// Check the last committed queues together, without joining the writer.
+    /// Only for a move's preliminary check, never for the copy itself.
+    pub(crate) fn check_saved_waits(
+        home: &Path, sessions: &[String], accepts: bool,
+    ) -> Result<(), (Option<String>, crate::MoveEngineError)> {
+        use crate::MoveEngineError::UnreadableQueue;
+        kuvo_store::messages::read_in(home, |db| {
+            Ok(sessions.iter().try_for_each(|session| {
+                load(db, session)
+                    .map_err(|error| UnreadableQueue(error.into()))
+                    .and_then(|queue| queue.check_move(accepts))
+                    .map_err(|error| (Some(session.clone()), error))
+            }))
+        })
+        .map_err(|error| (None, UnreadableQueue(error.into())))?
+        .unwrap_or(Ok(()))
+    }
+
     pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
         self.put(session, Queue::resume).await.map(drop)
     }

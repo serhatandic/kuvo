@@ -4490,12 +4490,12 @@ test("a paused queue moves with its messages in order and resumes the first one"
   // Hold the message's save after the request has registered its durable
   // write admission.
   release = holdMessages(here.home);
-  let finishedWrite = false;
+  let finishedWrite;
   const pending = request(a, "POST", queue + "/add", draft)
-    .then(response => { finishedWrite = true; return response; });
-  const writes = () => fs.readdirSync(path.join(here.home, "run/move-prompt-writes"))
-    .some(name => name.startsWith(createHash("sha256").update(session).digest("hex") + "-"));
-  await Promise.race([until(writes, "The queue write was not admitted"),
+    .then(response => { finishedWrite = response; return response; });
+  const writes = path.join(here.home, "run/move-prompt-writes");
+  const prefix = createHash("sha256").update(session).digest("hex") + "-";
+  const admitted = await Promise.race([until(() => fs.readdirSync(writes).find(name => name.startsWith(prefix)), "The queue write was not admitted"),
     pending.then(response => assert.fail("The admitted write did not reach the gate: " + response.text))]);
   const move = await request(a, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(move.status, 202, move.text);
@@ -4505,9 +4505,9 @@ test("a paused queue moves with its messages in order and resumes the first one"
     return row.stage === "holding" && row.step !== "check";
   }, "The source did not hold the conversation");
   const late = request(a, "POST", queue + "/add", { id: "msg_queueTooLate", text: "Keep this on the source." });
-  // A real admission marker exists while the save is outstanding.
-  assert.ok(writes());
-  assert.equal(finishedWrite, false, "The admitted queue write was not held");
+  // The original admission must survive, even if the late request also registers.
+  assert.ok(!finishedWrite, `The admitted save already answered ${finishedWrite?.status} ${finishedWrite?.text}`);
+  assert.ok(fs.existsSync(path.join(writes, admitted)), "The outstanding save lost its admission");
   assert.equal(offeredEarly, false, "The source offered a copy before the admitted write finished");
   released = true;
   release();
@@ -4626,11 +4626,15 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
   frames = [];
   const source = here.start(), destination = there.start();
   const [resident] = await Promise.all([source.ready(), destination.ready()]);
-  for (const early of [true, false]) {
-    const id = early ? "ses_queuePayloadGone" : "ses_queuePayloadCorrupt";
+  for (const [id, item, early, side] of [
+    ["ses_queuePayloadGone", "msg_deletedPayload", true],
+    ["ses_queuePayloadBeside", "msg_sidePayload", true, "ses_sidePayloadGone"],
+    ["ses_queuePayloadCorrupt", "msg_corruptPayload", false],
+  ]) {
     here.agents.seed(id, { title: "Queued move", directory, updated: Date.now() });
+    if (side) here.agents.seed(side, { title: "Other question", directory, metadata: { kuvo: { sideOf: id } } });
     await readyToMove(resident, id, member);
-    const base = "kuvo/sessions/" + id, item = early ? "msg_deletedPayload" : "msg_corruptPayload";
+    const base = "kuvo/sessions/" + (side ?? id);
     const stopped = await request(resident, "POST", base + "/stop");
     assert.equal(stopped.json?.paused, true, stopped.text);
     const queued = await request(resident, "POST", base + "/queue/add", { id: item, text: "Keep this queued prompt." });
@@ -4640,15 +4644,22 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
     else alter = item;
     try {
       const begun = await request(resident, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
-      assert.equal(begun.status, 202, begun.text);
-      const outcome = await until(async () => {
-        const reply = await request(resident, "GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
-        return reply.json?.state === "failed" && reply.json;
-      }, "The conversation was allowed to move with an unreadable queued payload", 15000);
-      if (early) assert.equal(outcome.message, "A message waiting for “Queued move” couldn’t be read. The move stopped. Check the queue before trying again.");
-      else assert.ok(outcome.message);
+      if (early) {
+        assert.equal(begun.status, 409, begun.text);
+        assert.equal(begun.json.message, side
+          ? "Its side chat “Other question” has a waiting message Kuvo couldn’t read. Check its queue before moving “Queued move”."
+          : "A message waiting for “Queued move” couldn’t be read. Check the queue before trying again.");
+      } else {
+        assert.equal(begun.status, 202, begun.text);
+        const outcome = await until(async () => {
+          const reply = await request(resident, "GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+          return reply.json?.state === "failed" && reply.json;
+        }, "The conversation was allowed to move with an unreadable queued payload", 15000);
+        assert.ok(outcome.message);
+      }
       assert.deepEqual([frames.includes("offer"), frames.includes("switch")], [!early, false]);
       assert.ok(hasAgentSession(here, id));
+      if (side) assert.ok(hasAgentSession(here, side));
     } finally {
       restore?.();
     }
