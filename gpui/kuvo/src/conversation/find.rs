@@ -129,7 +129,7 @@ impl Search {
     }
 
     /// Where the match is drawn, once its message is shown.
-    fn spot(&self) -> Option<Spot> {
+    pub(super) fn spot(&self) -> Option<Spot> {
         let (message, nth) = self.current.as_ref()?;
         let hits: Vec<_> = self.hits.iter().filter(|(of, _)| of.as_ref() == message).collect();
         // (Its message says it there as its computer has it; one changed since has what's left.)
@@ -186,6 +186,7 @@ impl ConversationView {
     fn close_find(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(search) = self.search.take() {
             self.selection.highlight_matches(HashMap::new());
+            self.list.leave_line();
             window.focus(&search.return_to, cx);
             if back && search.went && !self.list.has_moved() {
                 match &search.return_at {
@@ -283,7 +284,9 @@ impl ConversationView {
         }));
     }
 
-    fn reveal_spot(&mut self, spot: Spot, find: bool) {
+    /// Brings `spot` into view with the next frame drawn, which measures its line before it's placed:
+    /// no frame shows anything in between. A match (`find`) stays there while messages come.
+    fn reveal_spot(&mut self, mut spot: Spot, find: bool) {
         let Some(ix) = self.entries.iter().position(|entry| entry.key() == spot.unit.row.as_ref()) else { return };
         if find {
             let folds = entries::search_folds(&self.entries[ix], Some(&spot.unit.path));
@@ -293,15 +296,10 @@ impl ConversationView {
                 }
             }
             self.selection.activate_match(spot.clone());
+            // (Where a line wraps is also the end of the one before: inside its first character.)
+            spot.offset += 1;
         }
-        // Anchor a newly opened block by row before measuring its line. While following
-        // the tail the list may otherwise measure the line from the end of the chat.
-        if find || self.selection.point_for(&spot.unit, spot.offset).is_none() {
-            self.list.request_reveal(spot.unit.row.to_string(), px(0.));
-            self.list.reveal_at(ix);
-        }
-        let top = if self.search.is_some() { inset() } else { px(0.) };
-        self.selection.reveal(spot, top, self.list.bottom_inset());
+        self.list.show_line(spot, find);
     }
 
     pub(super) fn transcript_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
