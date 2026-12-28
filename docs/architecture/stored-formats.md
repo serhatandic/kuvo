@@ -916,3 +916,10 @@ A later start keeps the newest archive and retires older ones only if SQLite
 can verify the current schema version, integrity and an empty pending table.
 Unreadable copies, nonempty journals and unknown files stay with the Vault.
 The sealed pending change can be the last place a password exists.
+
+### A waiting integration key that conflicts with a command grant
+
+A rejected replacement uses the existing unlisted local item format with a new
+ID, the proposed revision and no grants. Its durable intent retires only after the
+typed value is safe. A restart recognizes that revision. The setup list, its
+permissions, peer replies and older readers are unchanged.

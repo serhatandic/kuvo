@@ -934,6 +934,26 @@ impl Vault {
         self.start_transaction(transaction)
     }
 
+    /// A refused replacement is a separate, unlisted item. Only release the original
+    /// ID for edits once the typed value is durable. Its revision identifies a retry
+    /// after a stop between installation and retiring the intent.
+    pub(in crate::vault) fn keep_conflicting_key(&mut self, proposal: &Proposal, here: &str) -> Result<()> {
+        let mut item = proposal.item.clone().ok_or_else(bad_intent)?;
+        let values = proposal.values.as_ref().ok_or_else(bad_intent)?;
+        if !self.fleet_items()?.iter().any(|kept| kept.id != proposal.id
+            && kept.fleet_setup == item.fleet_setup && kept.revision == item.revision
+            && kept.only_on_computer.as_deref() == Some(here))
+        {
+            item.id = items::new_id("v_")?;
+            item.origin = Some(here.into());
+            item.only_on_computer = Some(here.into());
+            let values = values.iter().map(|(name, secret)| (name.clone(), Secret::new(secret.expose().into()))).collect();
+            self.install_fleet_copy(item, values, None, None, false, here)?;
+            super::super::cut("key kept")?;
+        }
+        self.drop_fleet_pending(&proposal.id)
+    }
+
     /// Keeps a new item the main can't take, for the person to decide about.
     pub(in crate::vault) fn keep_unlisted(&mut self, proposal: &Proposal, here: &str) -> Result<()> {
         let (Some(item), Some(values)) = (&proposal.item, &proposal.values) else { return Ok(()) };
@@ -1569,6 +1589,36 @@ mod scenarios {
             }
             assert_eq!(std::fs::read_to_string(home.path().join("box/vault/activity.jsonl")).unwrap().lines().count(), 40, "{step:?}");
         }
+    }
+
+    #[test]
+    fn a_conflicting_key_is_kept_once_before_the_original_can_be_removed() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        let given = json!({"kind":"key","name":"Staging","values":{"value":"typed-fixture"}});
+        let mut waiting = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+            Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))).unwrap();
+        waiting.before = Some("previous".into());
+        waiting.item.as_mut().unwrap().integration_approvals.push("integration".into());
+        vault.keep_fleet_pending(&waiting).unwrap();
+        crate::vault::cut_at(Some("key kept"));
+        assert!(vault.keep_conflicting_key(&waiting, "here").is_err());
+        crate::vault::cut_at(None);
+        drop(vault);
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.prime().unwrap();
+        let waiting = vault.fleet_pending().unwrap().pop().unwrap();
+        vault.keep_conflicting_key(&waiting, "here").unwrap();
+        assert!(!vault.waits(&waiting.id));
+        let kept = vault.fleet_items().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_ne!(kept[0].id, waiting.id);
+        assert_eq!(vault.backend_values(&kept[0].id).unwrap()["value"].expose(), "typed-fixture");
+        let removal = Proposal { item: None, values: None, ..waiting };
+        vault.keep_fleet_pending(&removal).unwrap();
+        vault.drop_fleet_pending(&removal.id).unwrap();
+        assert_eq!(vault.backend_values(&kept[0].id).unwrap()["value"].expose(), "typed-fixture");
     }
 
     #[test]

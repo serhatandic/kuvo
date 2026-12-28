@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
 - Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
 - If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
 - A paused group chat remembers that you took a task back, even after 50 more edits.

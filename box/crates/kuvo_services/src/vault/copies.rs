@@ -172,6 +172,14 @@ impl Proposal {
     pub(super) fn fits(&self, catalogue: &Catalogue) -> bool {
         self.follows(catalogue.item(&self.id))
     }
+    // A key approved for an integration must never inherit command permissions.
+    // Recognize this from the signed list, even with a main that answers only 409.
+    fn conflicts_with_grant(&self, catalogue: &Catalogue) -> bool {
+        !self.inline_key && self.before.is_some()
+            && self.item.as_ref().is_some_and(|item| !item.integration_approvals.is_empty())
+            && catalogue.grants.iter().any(|grant| grant.item == self.id)
+    }
+
     /// Whether it's a change of the item as the list has it.
     fn follows(&self, listed: Option<&Item>) -> bool {
         listed.and_then(|item| item.revision.as_deref()) == self.before.as_deref()
@@ -1724,6 +1732,12 @@ impl Fleet {
                     vault.settle_fleet_pending(&proposal, &catalogue, &here)
                 })
                 .await?;
+                resident.vault_changed();
+                continue;
+            }
+            if setup.has_list() && proposal.sender == here && proposal.conflicts_with_grant(&catalogue) {
+                let here = here.clone();
+                blocking(resident, move |vault| vault.keep_conflicting_key(&proposal, &here)).await?;
                 resident.vault_changed();
                 continue;
             }
