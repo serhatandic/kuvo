@@ -2270,10 +2270,13 @@ fn usage_turned_off_on_a_member_while_the_main_restarts_holds_everywhere() {
     two.stop_box("A");
     // B's "on" can't reach A, and the "off" made after it is the one that counts.
     std::thread::scope(|both| {
-        both.spawn(|| b.set_analytics(true));
-        std::thread::sleep(Duration::from_secs(1));
-        both.spawn(|| two.start_box("A"));
-        std::thread::sleep(Duration::from_millis(500));
+        let on = both.spawn(|| b.set_analytics(true));
+        until("B to take its on locally while A is away", Duration::from_secs(5), || {
+            b.analytics().ok().filter(|status| status.enabled)
+        });
+        // A has published its new listener. The earlier change must still be in flight.
+        two.start_box("A");
+        assert!(!on.is_finished(), "B's on already finished before A restarted");
         let off = b.set_analytics(false).expect("turned off on B");
         assert!(!off.enabled && !off.sending, "{off:?}");
     });

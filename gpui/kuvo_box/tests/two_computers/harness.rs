@@ -9,7 +9,8 @@
 //! with `KUVO_TEST_BOX_BIN`). Nothing real is reached, and no `KUVO_*` of whoever runs the tests
 //! reaches the boxes. They go with the test: dropped (a panic too), or with the test's process
 //! killed, the fixture's input ends and it stops them by their pids and removes their homes; the
-//! fixture killed, what it started is tied to it (adapter.mjs `tied`). One pair runs at a time.
+//! fixture killed, what it started is tied to it (adapter.mjs `tied`). Each pair has its own
+//! fixture, relay, listeners and homes.
 //!
 //! A test that stalls fails. The app's client waits for an answer for as long as the computer it
 //! asked is there, so a request one never answers would hold a wait past its time, and the build
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -52,8 +53,35 @@ const BETWEEN: Duration = Duration::from_secs(600);
 /// How long a stalled test may take to fail once its two computers are stopped.
 const FAILING: Duration = Duration::from_secs(60);
 
-/// Eight processes and two relays a pair: one pair at a time, whatever the test threads.
-static ONE_PAIR: Mutex<()> = Mutex::new(());
+// The window tests (including Chrome) also use this file. Keep their single pair and
+// normal window lifetime. Only the client tests own every view until the test ends.
+fn client_tests() -> bool {
+    env!("CARGO_CRATE_NAME") == "two_computers"
+}
+
+/// One place per live fixture, from startup through cleanup. Allow a core per resident
+/// and cap the total even with more test threads. Most residents use about 30 MiB on
+/// the Mini, with the large archive and its readers costing several times that.
+static PAIRS: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let limit = if client_tests() { (cores / 2).clamp(1, 6) } else { 1 };
+    async_channel::bounded(limit)
+});
+
+struct PairSlot;
+
+impl PairSlot {
+    fn take() -> Self {
+        PAIRS.0.send_blocking(()).unwrap();
+        Self
+    }
+}
+
+impl Drop for PairSlot {
+    fn drop(&mut self) {
+        PAIRS.1.try_recv().unwrap();
+    }
+}
 
 /// One of the two computers.
 #[derive(Debug, Clone)]
@@ -277,7 +305,7 @@ pub struct TwoComputers {
     fixture: Mutex<(Fixture, u64)>,
     process: Arc<Process>,
     watched: Arc<Watched>,
-    _one: MutexGuard<'static, ()>,
+    _slot: PairSlot,
 }
 
 impl TwoComputers {
@@ -319,7 +347,7 @@ impl TwoComputers {
     }
 
     fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>, agent_on_b: Option<&str>) -> TwoComputers {
-        let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let slot = PairSlot::take();
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
         let binary = std::env::var_os("KUVO_TEST_BOX_BIN").map(PathBuf::from).unwrap_or_else(|| manifest.join("../../box/target/debug/kuvo-box"));
@@ -389,7 +417,7 @@ impl TwoComputers {
             changed: Condvar::new(),
         });
         MINE.set(Arc::downgrade(&watched));
-        let two = TwoComputers { a, b, relay: ready["relay"].as_str().unwrap_or_default().to_owned(), boxes, dial, fixture: Mutex::new((fixture, 0)), process, watched, _one: one };
+        let two = TwoComputers { a, b, relay: ready["relay"].as_str().unwrap_or_default().to_owned(), boxes, dial, fixture: Mutex::new((fixture, 0)), process, watched, _slot: slot };
         let (watched, process, boxes) = (two.watched.clone(), two.process.clone(), two.boxes.clone());
         let test = std::thread::current().name().unwrap_or("a two-computer test").to_owned();
         std::thread::Builder::new().name(test).spawn(move || watched.watch(&process, &boxes)).expect("a thread to watch the test");
@@ -542,6 +570,13 @@ impl Drop for TwoComputers {
     fn drop(&mut self) {
         // The app lets go of them first; then the fixture stops them.
         self.boxes.stop();
+        // No next view will use A's line. Close it now, or the resident spends its
+        // entire 1.5 s shutdown grace period waiting for the app's idle stream.
+        if client_tests() {
+            self.app().line().set_timing(kuvo_box::line::LineTiming {
+                quiet: Duration::ZERO, linger: Duration::ZERO, ..Default::default()
+            });
+        }
         self.process.stop();
         self.watched.change(|doing| doing.over = true);
         // (A test that took no notice of what it was blocked on being ended fails all the same.)
