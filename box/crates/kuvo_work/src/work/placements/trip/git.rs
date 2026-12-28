@@ -702,6 +702,24 @@ pub(super) fn capture(
         }
     }
     let others = real.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    // --directory would collapse a whole ignored directory into one
+    // name and lose local settings inside it.
+    let ignored = real.run(&[
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ":(icase,glob)**/.env",
+        ":(icase,glob)**/.env.*",
+    ])?;
+    let settings = utf8(&others)?
+        .split_terminator('\0')
+        .chain(utf8(&ignored)?.split_terminator('\0'))
+        .filter(|name| private(name) && !name.split('/').any(pack::skipped) && valid(name))
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
     for name in utf8(&others)?.split_terminator('\0').filter(|n| !skip(n)) {
         if let Some(nested) = name.strip_suffix('/') {
             left.insert(nested.to_owned());
@@ -790,6 +808,7 @@ pub(super) fn capture(
             None,
         )?;
     }
+    left.extend(settings);
     // Give Git the exact inventory checked above. A private file created
     // during the copy must not slip in, and a staged addition may be ignored.
     if !names.is_empty() {

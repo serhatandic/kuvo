@@ -153,6 +153,10 @@ pub struct ProjectTrip {
 }
 
 pub trait ProjectTrips: Send + Sync {
+    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()>;
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>) -> io::Result<()>;
+    fn bundle(&self, trip:&ProjectTrip, carry:&std::path::Path) -> io::Result<()>;
+    fn settle(&self,peer:&str,trip:&str,admitted:bool,carry:Option<&std::path::Path>)->io::Result<()>;
     fn returning(&self,folder:&std::path::Path,peer:&str)->bool;
     fn arrived<'a>(&'a self,id:&'a str,session:&'a str)->futures_util::future::BoxFuture<'a,io::Result<()>>;
     fn quiet(&self,session:&str);
@@ -177,7 +181,7 @@ pub struct TripPreview {
     pub name: String,
     pub env: Vec<String>,
     pub home: Option<String>,
-    pub refusals: std::collections::BTreeMap<String, String>,
+    pub copying_settings: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

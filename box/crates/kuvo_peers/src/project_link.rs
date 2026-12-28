@@ -57,7 +57,34 @@ pub enum Unanswered {
     Refused(String),
 }
 
-type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Answer, String>>>>>;
+type Waiting = Arc<Mutex<HashMap<String, Pending>>>;
+struct Pending {
+    peer: ComputerKey,
+    reply: oneshot::Sender<Result<Answer,String>>,
+    progress: Option<(String, tokio::sync::watch::Sender<u64>)>,
+}
+struct Registered<'a>(&'a Waiting, String);
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.0.lock() { waiting.remove(&self.1); }
+    }
+}
+
+// The last answer covers the entire folder. Successful reads of that
+// pack by that computer renew the deadline, with no extra relay messages.
+async fn while_progressing(
+    mut answer: oneshot::Receiver<Result<Answer,String>>,
+    mut progress: tokio::sync::watch::Receiver<u64>,
+    within: Duration,
+) -> Option<Result<Answer,String>> {
+    loop {
+        tokio::select! {
+            result = &mut answer => return result.ok(),
+            Ok(()) = progress.changed() => {},
+            _ = tokio::time::sleep(within) => return None,
+        }
+    }
+}
 
 enum Answer {
     Value(Value),
@@ -119,7 +146,7 @@ impl Link {
                         drop(permit);
                     });
                 } else {
-                    serving.answered(id, said);
+                    serving.answered(*key, id, said);
                 }
             }
         });
@@ -136,7 +163,17 @@ impl Link {
             let chunk = &said["chunk"];
             let (Some(pack), Some(offset), Some(len)) = (chunk["pack"].as_str(), chunk["offset"].as_u64(), chunk["len"].as_u64()) else { return };
             match source.chunk(from, pack.to_owned(), offset, (len as u32).min(CHUNK)).await {
-                Ok(bytes) => json!({"id": id, "bytes": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+                Ok(bytes) => {
+                    if let Ok(waiting)=self.waiting.lock() {
+                        for waiter in waiting.values().filter(|w| w.peer==from) {
+                            if let Some((hash,progress))=&waiter.progress && hash==pack {
+                                let end=offset.saturating_add(bytes.len() as u64);
+                                progress.send_if_modified(|at| if end>*at { *at=end; true } else {false});
+                            }
+                        }
+                    }
+                    json!({"id": id, "bytes": base64::engine::general_purpose::STANDARD.encode(bytes)})
+                },
                 Err(error) => json!({"id": id, "failed": error.to_string()}),
             }
         };
@@ -148,8 +185,8 @@ impl Link {
         };
     }
 
-    fn answered(&self, id: &str, said: &Map<String, Value>) {
-        let Some(waiter) = self.waiting.lock().ok().and_then(|mut waiting| waiting.remove(id)) else { return };
+    fn answered(&self, from: ComputerKey, id: &str, said: &Map<String, Value>) {
+        let Some(waiter) = self.waiting.lock().ok().and_then(|mut waiting| { if waiting.get(id)?.peer != from {return None} waiting.remove(id) }) else { return };
         let answer = if let Some(value) = said.get("answer") {
             Ok(Answer::Value(value.clone()))
         } else if let Some(bytes) = said.get("bytes").and_then(Value::as_str) {
@@ -157,7 +194,7 @@ impl Link {
         } else {
             Err(said.get("failed").and_then(Value::as_str).unwrap_or("It couldn't.").to_owned())
         };
-        let _ = waiter.send(answer);
+        let _ = waiter.reply.send(answer);
     }
 
     async fn question(&self, peer: ComputerKey, contents: Value, within: Duration) -> Result<Answer, Unanswered> {
@@ -171,12 +208,14 @@ impl Link {
         drop(view);
         let id = question_id().map_err(|_| Unanswered::Unknown)?;
         let (reply, answer) = oneshot::channel();
-        if let Ok(mut waiting) = self.waiting.lock() { waiting.insert(id.clone(), reply); }
+        let (sent,progress) = tokio::sync::watch::channel(0);
+        let tracking = contents.pointer("/ask/tripPack/pack/id").and_then(Value::as_str).map(|id| (id.to_owned(),sent));
+        let _registration = Registered(&self.waiting,id.clone());
+        if let Ok(mut waiting) = self.waiting.lock() { waiting.insert(id.clone(), Pending {peer, reply, progress:tracking}); }
         let mut contents = contents;
         contents["id"] = id.clone().into();
         let asked = self.relay.sender.mail(host, envelope(contents)).await.is_ok();
-        let answer = if asked { tokio::time::timeout(within, answer).await.ok().and_then(Result::ok) } else { None };
-        if let Ok(mut waiting) = self.waiting.lock() { waiting.remove(&id); }
+        let answer = if asked { while_progressing(answer,progress,within).await } else { None };
         match answer {
             Some(Ok(answer)) => Ok(answer),
             Some(Err(why)) => Err(Unanswered::Refused(why)),
@@ -234,4 +273,19 @@ impl Link {
             rentals.wake_and_wait(*peer, &[FEATURE], crate::ownership::WakeStatus::WORK_WAITS).await;
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused=true)]
+async fn a_project_waits_for_silence_instead_of_limiting_the_total_copy_time() {
+    let (_reply,answer)=oneshot::channel();
+    let (chunks,watch)=tokio::sync::watch::channel(0);
+    let task=tokio::spawn(while_progressing(answer,watch,Duration::from_secs(600)));
+    for i in 1..10 {
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert!(!task.is_finished());
+        chunks.send(i).unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(601)).await;
+    assert!(task.await.unwrap().is_none());
 }

@@ -92,7 +92,8 @@ fn onward_passes_keep_arrival_entries_or_fail_closed_without_the_record() {
                 assert_eq!(fs::read(folder.join("nested/file")).unwrap(), b"original");
             }
         };
-        let first = owner.build_pass(&t, false, &disk, seed, false).unwrap();
+        owner.freeze(&t, None).unwrap();
+        let first = owner.build_pass(&t, false, 0, &disk, seed, false).unwrap();
         assert_eq!(first.seed.is_some(), seeded);
         let first_dir = root_dir.join("first-pass");
         let first_tree = receive(
@@ -107,9 +108,9 @@ fn onward_passes_keep_arrival_entries_or_fail_closed_without_the_record() {
         let path = at.with_extension("json");
         let stored = fs::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        assert!(owner.build_pass(&t, true, &disk, None, false).is_err());
+        assert!(owner.build_pass(&t, true, 1, &disk, None, false).is_err());
         fs::write(path, stored).unwrap();
-        let last = owner.build_pass(&t, true, &disk, None, false).unwrap();
+        let last = owner.build_pass(&t, true, 1, &disk, None, false).unwrap();
         let c = root_dir.join("third");
         let origin = root_dir.join("original.json");
         let delivered = receive_with_base(

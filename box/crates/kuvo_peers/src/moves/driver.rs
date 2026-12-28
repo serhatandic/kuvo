@@ -75,6 +75,8 @@ pub(super) struct Request {
     #[serde(default)]
     with: Vec<String>,
     env: Option<bool>,
+    #[serde(rename="envFiles")]
+    env_files: Option<Vec<String>>,
     #[serde(skip)]
     joining: Option<kuvo_engine::ProjectTrip>,
 }
@@ -582,6 +584,9 @@ impl Driver {
                     env: request.env,
                 }
             };
+            if trip.id==row.id {
+                self.engine.project_places().ok_or_else(unavailable)?.trips().freeze(&trip,request.env_files.as_deref()).map_err(|e|Refusal::new(StatusCode::CONFLICT,e.to_string()))?;
+            }
             row.extra.insert("trip".into(), json!(trip));
             row.extra.insert("phase".into(), "copying".into());
         }
@@ -608,6 +613,7 @@ impl Driver {
                     project: true,
                     with: Vec::new(),
                     env: None,
+                    env_files: None,
                     joining: Some(trip.clone()),
                 };
                 if Box::pin(self.begin(other)).await.is_err() {
@@ -1552,6 +1558,9 @@ impl Driver {
             }
             // These describe this particular bundle. Publish them with its
             // generation and hash in stage_manifest, before the first offer.
+            if let Some(trip)=trip.as_ref().filter(|t|t.id==row.id) {
+                self.engine.project_places().ok_or(io::ErrorKind::WouldBlock)?.trips().bundle(trip,&path)?;
+            }
             row.digest = Some(packed.digest);
             row.left_of = packed.left;
             Some(path)
@@ -1986,6 +1995,7 @@ impl Driver {
             session.remove_retired(id).await.map_err(io::Error::other)?;
         }
         if row.extra.contains_key("trip") && let Some(places)=self.engine.project_places(){
+            if row.extra["trip"]["id"]==row.id {places.trips().settle(&row.peer,&row.id,true,None)?;}
             places.trips().retired(&row.thing).await?;
         }
         session_notes::discard(self.run_dir(), &row.sessions, None)?;
@@ -2890,6 +2900,7 @@ impl Driver {
             }
             if let Some(id)=row.extra.get("trip").and_then(|t|t["id"].as_str()) {
                 let places=self.engine.project_places().ok_or(io::ErrorKind::WouldBlock)?;
+                if id==row.id {places.trips().settle(&row.peer,id,true,Some(&self.staged(id).join("received-carry")))?;}
                 places.trips().arrived(id,&row.thing).await?;
             }
             self.tell_moved(&engine, row).await;

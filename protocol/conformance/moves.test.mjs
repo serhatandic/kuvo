@@ -5488,7 +5488,7 @@ test("a project trip shares the final copy, leaves a missing agent and sends loc
   await here.agents.holdTurn(id);
   const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
   assert.deepEqual(places.json.project.sessions.map(s=>s.id).sort(),[other,stays].sort());
-  const start=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,with:[other,stays],env:true,receipt:true});
+  const start=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,with:[other,stays],env:true,envFiles:places.json.project.env.files,receipt:true});
   assert.equal(start.status,202,start.text);
   const receipt=()=>request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
   const waitFor=fn=>until(async()=>{
@@ -5803,3 +5803,41 @@ for (const git of [false,true]) {
     assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),page);
   });
 }
+
+test("a project approval freezes only the listed settings before the step", {timeout:90000}, async t=>{
+  const {computer,relay}=await agentBench(t);
+  const here=await computer("settings-here"), there=await computer("settings-there");
+  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
+  const {member}=seedPeerSetup(here.home,relay.url);
+  seedPeerSetup(there.home,relay.url,2);
+  const id="ses_settings", directory=path.join(here.env.HOME,"site");
+  const secret=randomBytes(48).toString("hex");
+  write(path.join(directory,"page"),"first");
+  write(path.join(directory,".env"),secret);
+  here.agents.seed(id,{directory,title:id});
+  const from=here.start(),to=there.start();
+  const [source]=await Promise.all([from.ready(),to.ready()]);
+  await readyToMove(source,id,member);
+  await here.agents.holdTurn(id);
+  const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
+  const envFiles=places.json.project.env.files;
+  assert.deepEqual(envFiles,[".env"]);
+  const body={kind:"chat",id,to:member.key,project:true,env:true,envFiles,receipt:true};
+  const start=await request(source,"POST","kuvo/moves",body);
+  assert.equal(start.status,202,start.text);
+  const receipt=async fn=>until(async()=>{
+    const reply=await request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
+    assert.notEqual(reply.json.state,"failed",reply.text);
+    return fn(reply.json)&&reply.json;
+  },()=>from.log()+to.log(),40000);
+  await receipt(row=>row.move?.phase==="step");
+  write(path.join(directory,".env"),"changed");
+  write(path.join(directory,".env.production"),"new");
+  await here.agents.finishTurn(id);
+  const done=await receipt(row=>row.state==="done");
+  assert.deepEqual(done.stays,{files:[".env",".env.production"],count:2});
+  const work=readJSON(path.join(agentFolder(there),id,"session.json")).location.directory;
+  assert.ok(fs.readFileSync(path.join(work,".env"),"utf8")===secret);
+  assert.ok(!fs.existsSync(path.join(work,".env.production")));
+  assert.ok(!from.log().includes(secret)&&!to.log().includes(secret));
+});

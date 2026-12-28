@@ -554,9 +554,8 @@ pub(crate) fn register_start(
             let mut preview=kuvo_engine::TripPreview::default();
             let mut issue=None;
             if let Some(folder)=&folder {
-                let peers=view.roster.members.iter().filter(|peer|Some(peer.key)!=view.roster.here && view.advertises(&peer.key,super::PROJECT_MOVES)).map(|p|kuvo_wire::keys::encode(&p.key)).collect();
                 let places=engine.project_places().ok_or_else(result_unavailable)?;
-                match places.trips().inspect(folder,peers).await {
+                match places.trips().inspect(folder,Vec::new()).await {
                     Ok(value)=>preview=value,
                     Err(e)=>{issue=Some(e.to_string());preview.name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
                 }
@@ -583,6 +582,10 @@ pub(crate) fn register_start(
                     let agent=model.as_ref().and_then(|m|kuvo_agents::accounts::Provider::of_model(&m.provider)).map(|p|p.kind.display_name()).unwrap_or("The agent");
                     about["words"]=format!("{agent} finishes its current step, then goes on there.").into();
                 }
+                if preview.copying_settings {
+                    let words=about["words"].as_str().unwrap_or("");
+                    about["words"]=format!("{words} The local settings you approved go with this project.").trim().into();
+                }
                 fit_project(&mut about,count);
                 details=Some(about);
             }
@@ -597,7 +600,7 @@ pub(crate) fn register_start(
                     else if folder.is_some() && !starting_moves(&view, &key, accepted, lane) && !view.advertises(&peer.key,super::PROJECT_MOVES) {
                         Some((format!("{name} needs a newer version of Kuvo. It updates by itself."),"Needs a Kuvo update"))
                     }
-                    else if let Some(why)=issue.as_ref().or_else(||preview.refusals.get(&key)) {
+                    else if let Some(why)=issue.as_ref() {
                         Some((why.clone(),"Check the project"))
                     }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }

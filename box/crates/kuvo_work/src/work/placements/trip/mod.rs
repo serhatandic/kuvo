@@ -276,7 +276,11 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
         for entry in fs::read_dir(folder.join(&prefix))? {
             let entry = entry?;
             let name = entry.file_name().into_string().map_err(|_| damaged())?;
-            if skip(&name) || name.eq_ignore_ascii_case(".git") {
+            if private(&name) {
+                left.insert(format!("{prefix}{name}"));
+                continue;
+            }
+            if pack::skipped(&name) || name.eq_ignore_ascii_case(".git") {
                 continue;
             }
             let path = format!("{prefix}{name}");
@@ -689,12 +693,19 @@ fn receive_with_base(
 /// The only way to read a private overlay. The caller obtains consent from
 /// the local project, never from a peer. No values enter the placement archive.
 pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs::File>> {
-    if !consent
-        || !valid(name)
+    if !consent || !overlay_name(folder, name)? {
+        return Ok(None);
+    }
+    kuvo_os::files::open_plain(&folder.join(name)).map(Some)
+}
+
+// Listing local settings must not open them before the person consents.
+fn overlay_name(folder: &Path, name: &str) -> io::Result<bool> {
+    if !valid(name)
         || !source::env_like(&name.to_ascii_lowercase())
         || super::live::behind_link(folder, name)
     {
-        return Ok(None);
+        return Ok(false);
     }
     if folder.join(".git").try_exists()? {
         let git = Git::at(folder);
@@ -702,10 +713,10 @@ pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs
         if let Some(flag) = status.first()
             && !git::hidden(*flag)
         {
-            return Ok(None);
+            return Ok(false);
         }
     }
-    kuvo_os::files::open_plain(&folder.join(name)).map(Some)
+    Ok(true)
 }
 
 /// A sparse checkout can have hundreds of thousands of protected names.

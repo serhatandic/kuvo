@@ -200,3 +200,64 @@ impl Landing {
         Ok(())
     }
 }
+
+impl Landing {
+    /// A private destination has no live sessions before admission. Each
+    /// pass starts at the last acknowledged tree. It may already be part
+    /// way through checkout after a restart. Refuse any unrelated edits.
+    pub(in crate::work::placements::trip) fn update_copy(
+        &self,
+        prior: &Snapshot,
+        next: &Snapshot,
+    ) -> io::Result<()> {
+        let plain = prior.git.is_none();
+        let git = self.git(plain)?;
+        let tree = |s: &Snapshot| match &s.git {
+            Some(t) => Ok(t.clone()),
+            None => self.current(&git, s),
+        };
+        let before = tree(prior)?;
+        let after = tree(next)?;
+        if before.branch != after.branch {
+            return Err(changed("The branch"));
+        }
+        let p = Plan {
+            project: identity(&self.folder)?,
+            action: Action::Land,
+            plain,
+            before,
+            after,
+            reverse: None,
+            report: Report::default(),
+        };
+        self.available(&p, &git)?;
+        if !plain && !self.matches_repo(&p, &git)? {
+            return Err(changed("The staged files"));
+        }
+        if let Some(name) = self.checkout(&p, &git, false, true)?.first() {
+            return Err(changed(name));
+        }
+        if !plain {
+            let real = Git::at(&self.folder);
+            let stored = git.index_path()?.with_file_name("pass");
+            git.send(&p.after, Some(&p.before), &stored)?;
+            real.import(&stored)?;
+            if git.index_tree()? != p.after.index {
+                real.run(&["read-tree", "-i", "-m", &p.before.index, &p.after.index])?;
+            }
+            if p.before.head != p.after.head
+                && real.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])? != p.after.head
+            {
+                let target = p.after.head.as_deref().ok_or_else(damaged)?;
+                let empty = "0".repeat(target.len());
+                real.run(&[
+                    "update-ref",
+                    "HEAD",
+                    target,
+                    p.before.head.as_deref().unwrap_or(&empty),
+                ])?;
+            }
+        }
+        Ok(())
+    }
+}

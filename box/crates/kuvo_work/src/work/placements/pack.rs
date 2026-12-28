@@ -536,12 +536,20 @@ pub(super) fn forget_old(home: &Path) {
     }
 }
 
+// A trip grants one peer access to this digest. Another trip or a
+// legacy placement can independently use the same content.
+pub(super) fn recipient(home:&Path, id:&str, peer:&str) -> PathBuf {
+    packs(home).join(format!("{id}.{}.for", hex::encode(sha2::Sha256::digest(peer.as_bytes()))))
+}
+
 /// `len` bytes of pack `id` from `offset`, for `from` (only the computer it was made for).
 pub fn chunk(home: &Path, from: &str, id: &str, offset: u64, len: u32) -> io::Result<Vec<u8>> {
     let gone = || io::Error::new(io::ErrorKind::NotFound, "There's no such pack here.");
     if !valid_id(id) { return Err(gone()); }
-    let owner = std::fs::read_to_string(owner_path(home, id)).map_err(|_| gone())?;
-    if owner.trim() != from { return Err(gone()); }
+    if !recipient(home,id,from).is_file() {
+        let owner = std::fs::read_to_string(owner_path(home, id)).map_err(|_| gone())?;
+        if owner.trim() != from { return Err(gone()); }
+    }
     part_of(&pack_path(home, id), offset, len).map_err(|error| if error.kind() == io::ErrorKind::NotFound { gone() } else { error })
 }
 

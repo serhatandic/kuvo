@@ -35,17 +35,17 @@ tree nor the index sends all its names again.
 For 2,500 conversations the project part of the chooser is 967 bytes,
 including the full count. A settings question is only shown if every
 name fits. The project link tests count JSON payloads before framing. A disk probe
-takes 17 bytes and its answer 110. A final offer for one conversation
-with a 4 GB pack takes 440 bytes, its receipt 79. The home pointer
+takes 17 bytes and its answer 110. Naming the selected source folder
+takes 28 bytes and the reply offering a previously copied commit takes 198. A final offer for one conversation
+with a 4 GB pack takes 433 bytes, its receipt 79. The home pointer
 takes 112 bytes, a return probe 57. A return offer naming 20 of 2,500
-files left away takes 1,056 bytes. Reuse names one
-placement and commit. A request for 24 KiB of approved settings takes 84
-bytes and its answer 32,797, including base64. A sparse checkout with
+files left away takes 1,049 bytes. Reuse names one
+placement and commit. Approved settings travel once inside the conversation bundle. A sparse checkout with
 2,500 protected paths and 30 edits names 20 of those edits in 242 bytes
 including the count. Only the local base keeps all the protected names.
 Chunks use the existing 46,000 byte project link. The folder has no
-subscription. Probes run on opening the chooser and sending, transfers
-only during the move.
+subscription. Only the selected computer gets a disk question and transfer.
+Opening the chooser makes no project link requests.
 
 The December 24, 2026 measurements point to processor time as the limit, since
 24,000 idle connections in pairs would nearly fill the relay's one core.

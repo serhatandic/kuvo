@@ -724,7 +724,20 @@ sessions and local folder. Its directory holds immutable first and final
 snapshots, pack receipts and staged data. The move can resume from these
 records after a restart. Older versions ignore the directory. A new version
 stops when the record is newer. A move cancellation is an empty marker.
-A partial copy expires after one day.
+A transfer has at most six numbered passes. Its first-N.json snapshots
+and pass-N.json receipts stay until the admission decision. sending.json
+records the next pass. pending.json pins the identity of the first private
+checkout across a rename. Partial packs in parts/ are kept by digest for
+one day. Each recipient has a separate grant beside the shared pack.
+An admitted marker protects a working copy from late cancellation. On an
+explicit give-up, only the aborted marker remains for one day.
+
+choice.json names the approved files and the source folder identity. The
+private settings/ directory holds at most 20 plain files of at most 1 MB
+each through admission or cancellation. Their bytes travel only as private
+trip-settings/ members of the conversation carry. An optional tripSettings
+on a local project remembers the folder identity and approved names only.
+Older readers ignore it. A legacy copyEnv yes alone grants no trip access.
 
 The same record can have an origin, with a random return token, the computer,
 the project name and the original trip. Only the local departure supplies the

@@ -109,8 +109,8 @@ pub(super) fn receive_return(
     if !same_folder(&kept.folder, &kept.identity)? {
         return Err(changed_home());
     }
-    let start = if offer.last {
-        at.join("first.json")
+    let start = if offer.pass > 0 {
+        at.join(format!("first-{}.json", offer.pass - 1))
     } else {
         base.join("base.json")
     };
@@ -152,11 +152,11 @@ pub(super) fn receive_return(
         landing.preflight()?;
     }
     write(
-        &at.join(if offer.last {
-            "base.json"
+        &if offer.last {
+            at.join("base.json")
         } else {
-            "first.json"
-        }),
+            at.join(format!("first-{}.json", offer.pass))
+        },
         &incoming,
     )?;
     Ok(())

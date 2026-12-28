@@ -152,7 +152,6 @@ pub struct Placements {
     home: PathBuf,
     settings: WorkSettings,
     link: Arc<OnceLock<Link>>,
-    overlays: trip::transfer::Overlays,
     kept: Arc<Mutex<Kept>>,
     /// The kept file is newer or damaged: it's left as it is, and nothing is placed.
     unreadable: bool,
@@ -240,7 +239,6 @@ impl Placements {
             home: home.to_owned(),
             settings,
             link: Arc::default(),
-            overlays: Default::default(),
             kept: Arc::new(Mutex::new(kept)),
             unreadable,
             told: watch::channel(0).0,
@@ -1646,7 +1644,6 @@ impl Placements {
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
         if ask.get("tripDisk").is_some()
             || ask.get("tripPack").is_some()
-            || ask.get("tripEnv").is_some()
         {
             return self
                 .trip_answer(from, &ask)

@@ -266,7 +266,12 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/trips/*/outcome.json` | one each | 16 KB | Until deleted or a week after landing |
 | `run/trips/*/retired` | one each | 1 KB | A week in the trash |
 | `run/trips/*/{first,base,original}.json` | one each | 256 MB | While away and one week for Undo |
-| `run/trips/*/{sending,sent,pending}.json` | one each | 4 KB | A day after copying |
+| `run/trips/*/{sending,sent,pending,choice}.json` | one each | 4 KB | Through the transfer decision |
+| `run/trips/*/first-*.json` | one each | 256 MB | At most six snapshots until the handoff |
+| `run/trips/*/pass-*.json` | one each | 32 KB | At most six receipts until handoff |
+| `run/trips/*/{admitted,aborted}` | one each | 1 KB | Until the trip is retired |
+| `run/trips/*/settings/*` | one each | 1 MB | At most twenty files until the transfer decision |
+| `run/trips/parts/` | by others | — | One day since receiving bytes |
 | `run/trips/*/` | by others | — | Unfinished for a day, while away, or the Undo week |
 | `run/trips/*/landing/state.json` | one each | 4 KB | A week after landing or the next landing here |
 | `run/trips/*/landing/{land,undo,put-back}.json` | one each | 256 MB | Saved trees and conflicts through Undo |
