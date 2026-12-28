@@ -1,9 +1,8 @@
 //! An agent's way to these pages: `settings_read` and `settings_change`. They read and change a
 //! page as its own controls do (`mutate`, with the row's revision), so an agent can do nothing a
 //! person's click can't, and an open page shows it at once. What an agent may do by itself is the
-//! row's mark (`kuvo_protocol::settings_pages::marks`): done, asked on a card, or refused. The
-//! box judges that here, from the row, whatever mode the conversation is in and whoever the agent
-//! says asked. A secret is never said, nor taken from an agent. One on another of the person's
+//! row's mark (`kuvo_protocol::settings_pages::marks`). Only Requested values can move from
+//! a card to an Undo when the conversation verified the user's request. A secret is never said, nor taken from an agent. One on another of the person's
 //! computers is judged and changed there, the same way (`from_others`).
 use super::{from_others::Elsewhere, *};
 use crate::proposals::Later;
@@ -63,7 +62,7 @@ pub struct Back {
 impl Back {
     /// Whether it's a change an agent makes without asking: only such a one has an Undo.
     fn may(&self, seen: Seen, control: Option<&Value>) -> bool {
-        judged(seen, &self.row, self.action.as_deref(), control) == Mark::Does
+        matches!(judged(seen, &self.row, self.action.as_deref(), control), Mark::Does | Mark::Requested)
     }
 }
 
@@ -145,12 +144,20 @@ pub(super) fn judged(seen: impl Into<Seen>, row: &str, action: Option<&str>, con
     let warns = control.is_some_and(|control| {
         ["confirm", "sheet", "opens"].iter().any(|key| control.get(key).is_some()) || control["style"] == "destructive"
     });
-    if marked == Mark::Does && warns { Mark::Asks } else { marked }
+    match marked {
+        Mark::Requested if other || warns => Mark::Asks,
+        Mark::Does if warns => Mark::Asks,
+        _ => marked,
+    }
 }
 
 /// Whether an agent names the app's own page (`super::app`), which no computer keeps.
 pub fn is_app(page: &str) -> bool {
     page.trim().eq_ignore_ascii_case(app::PAGE)
+}
+
+pub(crate) fn is_instructions(page: &str) -> bool {
+    named(page) == Ok(Section::Instructions)
 }
 
 /// The page an agent names: by its id, or as it's titled.
@@ -280,6 +287,7 @@ pub(super) fn owner_of(row: &Value) -> Option<&str> {
 fn says(mark: Mark) -> String {
     match mark {
         Mark::Does => "you can".into(),
+        Mark::Requested => "asks the person unless they requested this change".into(),
         Mark::Asks => "asks the person".into(),
         Mark::Elsewhere(tool) => format!("use {tool}"),
         Mark::Never(_) => "person only".into(),
@@ -321,7 +329,13 @@ fn row_lines(seen: impl Into<Seen>, row: &Value, whole: bool, indent: &str) -> S
     if changes {
         let _ = match why_not(row) {
             Some(why) => write!(out, " [can't be changed now: {why}]"),
-            None => write!(out, " [{}] was={}", says(judged(seen, id, None, None)), row["revision"].as_str().unwrap_or_default()),
+            None => {
+                let mark = judged(seen, id, None, None);
+                let rule = if section == Section::Usage && mark == Mark::Requested && id.starts_with("cap-") {
+                    "asks the person unless they requested a lower cap".into()
+                } else { says(mark) };
+                write!(out, " [{rule}] was={}", row["revision"].as_str().unwrap_or_default())
+            }
         };
     }
     for key in ["aside", "words", "busy", "versionWords"] {
@@ -549,10 +563,15 @@ impl AgentSettings {
 
     // (On the heap, here and in `done`: under a tool's call, reading and changing a page is deep.)
     pub(super) fn change_for<'a>(&'a self, args: &'a serde_json::Map<String, Value>, other: bool) -> Later<'a, Asked> {
-        Box::pin(async move { self.asked(args, other).await.unwrap_or_else(Asked::Refused) })
+        Box::pin(async move { self.asked(args, other, false).await.unwrap_or_else(Asked::Refused) })
     }
 
-    async fn asked(&self, args: &serde_json::Map<String, Value>, other: bool) -> Result<Asked, String> {
+    /// Only the computer with the conversation can verify the person's message.
+    pub fn requested_change<'a>(&'a self, args: &'a serde_json::Map<String, Value>) -> Later<'a, Asked> {
+        Box::pin(async move { self.asked(args, false, true).await.unwrap_or_else(Asked::Refused) })
+    }
+
+    async fn asked(&self, args: &serde_json::Map<String, Value>, other: bool, direct: bool) -> Result<Asked, String> {
         let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
         let none = Value::Null;
         if text("page").is_some_and(is_app) {
@@ -571,7 +590,7 @@ impl AgentSettings {
         match judged(seen, given.row, given.action, None) {
             Mark::Never(why) => return Err(why.into()),
             Mark::Elsewhere(tool) => return Err(format!("That's done with another tool: {tool}. Nothing was changed.")),
-            Mark::Does | Mark::Asks => {}
+            Mark::Does | Mark::Requested | Mark::Asks => {}
         }
         if given.action.is_none() && given.value.is_null() {
             return Err("Give the row's new value, or the action to do.".into());
@@ -591,10 +610,14 @@ impl AgentSettings {
             if given_values["runs"] == "local" || public() { return Err("Add a command, or a public https address, with service_add. Here you add only a server on the user's own computer or network.".into()); }
         }
         let mark = judged(seen, given.row, given.action, action);
-        let lowers = given.value.as_f64().zip(row["confirmBelow"]["value"].as_f64()).is_some_and(|(value, limit)| value < limit);
+        let warns = given.value.as_f64().zip(row["confirmBelow"]["value"].as_f64()).is_some_and(|(value, limit)| value < limit);
         match mark {
             Mark::Never(why) | Mark::Elsewhere(why) => Err(why.into()),
-            Mark::Does if !lowers => self.done(ctx, &given, row, action, filled_in, was).await.map(|did| Asked::Done(Box::new(did))),
+            Mark::Requested if direct && !warns && row.get("confirm").is_none() && !row["value"].is_null()
+                && (section != Section::Usage || model_settings::lowers_cap(&ctx, row, given.value).await)
+                && (section != Section::Instructions || row["value"].as_str().is_some_and(|old| old.chars().count() <= 20_000)) =>
+                self.done(ctx, &given, row, action, filled_in, was).await.map(|did| Asked::Done(Box::new(did))),
+            Mark::Does if !warns => self.done(ctx, &given, row, action, filled_in, was).await.map(|did| Asked::Done(Box::new(did))),
             _ => {
                 let title = heading(section, &page, row, action);
                 Ok(Asked::Card(Box::new(Wanted {
@@ -922,22 +945,32 @@ mod tests {
     }
 
     #[test]
+    fn these_values_have_an_undo_for_a_verified_request_here() {
+        for (section, row) in [
+            (Section::Instructions, "instructions"), (Section::Storage, "worktrees-folder"),
+            (Section::Worktrees, "projects-folder"), (Section::Models, "suggestion-model"),
+            (Section::Models, "suggestion-thinking"), (Section::Models, "suggest-bots"),
+            (Section::Usage, "cap-default-weekly"), (Section::Usage, "cap-account-claude:session"),
+            (Section::Away, "keep-awake:studio"),
+        ] {
+            assert_eq!(judged(section, row, None, None), Mark::Requested);
+            assert_eq!(judged(Seen { section, other: true }, row, None, None), Mark::Asks);
+        }
+    }
+
+    #[test]
     fn what_gives_power_deletes_or_interrupts_asks_and_secrets_money_and_the_way_in_are_never_an_agents() {
         for (section, row, action) in [
-            (Section::Instructions, "instructions", None),
             (Section::Permissions, "start", None),
             (Section::Permissions, "start:devbox", None),
             (Section::Permissions, "different", Some("on-devbox")),
             (Section::Permissions, "add", Some("add")),
             (Section::Computer, "other-computers", None),
             (Section::Permissions, "rule-c2hlbGw", None),
-            (Section::Usage, "cap-default-weekly", None),
-            (Section::Usage, "cap-account-claude:session", None),
             (Section::Updates, "kuvo-versions", None),
             (Section::Updates, "agent-versions", None),
             (Section::Updates, "agent-codex", Some("update")),
             (Section::Updates, "kuvo", Some("look")),
-            (Section::Storage, "worktrees-folder", None),
             (Section::Storage, "worktrees-done", Some("put-away")),
             (Section::Storage, "worktrees-in-use", Some("put-away")),
             (Section::Storage, "worktrees-alone", Some("put-back")),
@@ -945,11 +978,8 @@ mod tests {
             (Section::Storage, "older-copies", Some("clear")),
             (Section::Archived, "delete-all", Some("delete-all")),
             (Section::Archived, "session-ses_a", Some("delete")),
-            (Section::Worktrees, "projects-folder", None),
             (Section::Agents, "agents", Some("add")),
             (Section::Agents, "claude-code", Some("import")),
-            (Section::Models, "suggestion-model", None),
-            (Section::Models, "suggestion-thinking", None),
             (Section::Mcp, "servers", Some("add")),
             (Section::Skills, "places", Some("add")),
             (Section::Accounts, "agents-updates", Some("updateAll")),

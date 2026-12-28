@@ -49,6 +49,40 @@ pub fn sandbox(paid: &Paid, state: &str) -> Value {
     }
 }
 
+/// The plan line on a sandbox's page. Both pending fields can be present even when
+/// just one changes. Compare them with the sandbox's own terms in effect today.
+pub fn plan_line(
+    (plan, billing): (&str, &str),
+    (pending_plan, pending_billing): (Option<&str>, Option<&str>),
+    day: Option<&str>,
+    stops: bool,
+    name: impl Fn(&str) -> Option<String>,
+    includes_licence: impl Fn(&str) -> Option<bool>,
+) -> String {
+    let next = pending_plan.unwrap_or(plan);
+    let billed = pending_billing.filter(|period| *period != billing);
+    let changing = !stops && (next != plan || billed.is_some());
+    let mut words = if stops {
+        day.map_or_else(|| "It isn’t renewed".into(), |day| format!("Works until {day}, and isn’t renewed"))
+    } else if changing {
+        let to = name(next).map(|name| format!(" to {name}")).unwrap_or_default();
+        let when = day.map_or_else(|| "at renewal".into(), |day| format!("on {day}"));
+        match billed {
+            Some(period) => format!("Changes{to}, billed {period}, {when}"),
+            None => format!("Changes{to} {when}"),
+        }
+    } else {
+        day.map(|day| format!("Renews {day}")).unwrap_or_default()
+    };
+    if includes_licence(plan) == Some(true) {
+        words.push_str(if words.is_empty() { "Includes your work licence" } else { " · includes your work licence" });
+        if changing && includes_licence(next) == Some(false) {
+            words.push_str(" until then");
+        }
+    }
+    words
+}
+
 fn renewing(paid: &Paid) -> String {
     sentence(paid.price.map(str::to_owned).into_iter().chain(paid.day.map(|day| format!("renews {day}"))))
 }

@@ -440,18 +440,14 @@ impl RunManager {
         let Some(bot) = plan else {
             return Outcome::Failed("Couldn’t read its files — try again.".into());
         };
-        let choice = Choice {
-            key: rec.key.clone(),
-            decision: rec.decision,
-        };
         let result = match (find(&self.bots, &rec.identity), rec.decision) {
             // Already imported (e.g., race/recovery): never double it.
             (Some(existing), Decision::Import) => Ok((BotState::Imported, existing)),
-            (None, Decision::Import) => make(&self.bots, &bot, &choice, rec.identity.clone())
+            (None, Decision::Import) => make(&self.bots, &bot, rec.identity.clone())
                 .await
                 .map(|id| (BotState::Imported, id)),
             (Some(existing), Decision::Update) => {
-                update(&self.bots, &bot, &choice, rec.identity.clone(), &existing)
+                update(&self.bots, &bot, rec.identity.clone(), &existing)
                     .await
                     .map(|()| (BotState::Updated, existing))
             }

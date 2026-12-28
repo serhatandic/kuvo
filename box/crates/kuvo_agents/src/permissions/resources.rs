@@ -6,6 +6,7 @@ use super::{
     turn,
 };
 use crate::session::PermissionAsk;
+use kuvo_store::session_rules::{self, Mode};
 use serde_json::Value;
 use std::{
     io,
@@ -17,6 +18,16 @@ pub struct Resources(Policy);
 
 impl Resources {
     pub async fn load(home: &Path, session: &Value) -> io::Result<Self> {
+        Self::read(home, session, None).await.map(|(rules, _)| rules)
+    }
+
+    /// The tool itself, including the conversation's current approval. Read both from
+    /// the same settings, with the same project Blocks as for its resources.
+    pub async fn for_tool(home: &Path, session: &Value, mac: bool) -> io::Result<(Self, Mode)> {
+        Self::read(home, session, Some(mac)).await
+    }
+
+    async fn read(home: &Path, session: &Value, tool: Option<bool>) -> io::Result<(Self, Mode)> {
         let directory = session["location"]["directory"]
             .as_str()
             .or(session["directory"].as_str())
@@ -26,7 +37,10 @@ impl Resources {
         let home = home.to_owned();
         let session = session.clone();
         tokio::task::spawn_blocking(move || {
-            let desktop = kuvo_os::mac_box::mac_home_checked(&home)?;
+            let desktop = match tool {
+                Some(mac) => mac,
+                None => kuvo_os::mac_box::mac_home_checked(&home)?,
+            };
             let loaded = kuvo_store::settings::load(&home, desktop)?;
             let mut blocks = Vec::new();
             let here = kuvo_store::session_rules::Here::with(&home, kuvo_store::session_rules::from_settings(loaded.as_ref(), desktop));
@@ -39,9 +53,12 @@ impl Resources {
             let mut policy = Policy::new(directory, Some(blocks));
             policy.agent_rules.clear();
             policy.person_home = kuvo_os::platform::person_home();
-            policy.session_rules =
-                settings::converted(kuvo_store::session_rules::said(&session, &here));
-            Ok(Self(policy))
+            policy.session_rules = settings::converted(if tool.is_some() {
+                session_rules::now(&session, &here)
+            } else {
+                session_rules::said(&session, &here)
+            });
+            Ok((Self(policy), session_rules::mode(&session, &here)))
         })
         .await?
     }

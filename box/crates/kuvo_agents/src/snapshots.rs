@@ -1502,11 +1502,7 @@ async fn git_within(
     snapshot: Option<(&Repository, bool)>,
     input: Option<Vec<u8>>,
 ) -> io::Result<Output> {
-    let mut command = if background {
-        kuvo_os::process::background_command(kuvo_os::git::program())
-    } else {
-        tokio::process::Command::new(kuvo_os::git::program())
-    };
+    let mut command = kuvo_os::git::async_command_for(kuvo_os::git::program(), background);
     // Inherited Git paths (a hook or another git command's environment) don't
     // identify the snapshot repository.
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
@@ -1542,8 +1538,6 @@ async fn git_within(
                 "core.quotepath=false",
                 "-c",
                 "core.symlinks=true",
-                "-c",
-                "core.longpaths=true",
                 "-c",
                 "gc.auto=0",
                 "-c",

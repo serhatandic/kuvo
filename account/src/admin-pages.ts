@@ -165,7 +165,8 @@ function licence(deps: Deps, owner: Signedin, hidden: string): string {
 function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): string {
   const run = failureRun(deps);
   const on = salesOpen(deps, "rentals", owner.accountId);
-  const providerPauses = listProviderPauses(deps).filter(pause => pause.endedAt === null && pause.kind !== "failures");
+  const providerPauses = listProviderPauses(deps).filter(pause =>
+    pause.endedAt === null && pause.kind !== "failures" && deps.providers.pauseApplies(deps.db, pause));
   const problem = openingProblem(deps, "rentals");
   const pauses = pauseLines(deps);
   const hint = problem ?? (deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout."

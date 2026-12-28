@@ -1081,7 +1081,9 @@ async fn late_task_end_scenario(root: PathBuf) {
         .split_inclusive('\n')
         .any(|line| line.ends_with('\n') && line.contains("late fixture task completed"))
     {
-        files.changed().await;
+        // The holder keeps the journal open. macOS can withhold the write
+        // event until close, so also look for the complete line every 50 ms.
+        let _ = tokio::time::timeout(Duration::from_millis(50), files.changed()).await;
     }
     let (runtime, agents, runs) = open_resident(&root).await;
     let store = runtime.sessions();

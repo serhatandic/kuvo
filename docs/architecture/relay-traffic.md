@@ -312,6 +312,23 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
+## A requested bot on another computer
+
+`kuvo_peers::calls::tests::requested_bot_mail_cost` budgets the four mail envelopes of a
+successful request on the first try. The example uses 5,000 bot rows, 10,000 earlier messages
+and a 226-byte job. Creation also names the project and model and sets one weekday wake-up.
+The first four counts are encoded JSON bytes before compression and link framing. The last
+column includes compression and link headers, with limits of 1,200 and 1,050 bytes respectively.
+
+| Change | Request | Answer | Two acknowledgements | Total JSON | Four packed frames |
+|---|---:|---:|---:|---:|---:|
+| Create Scout | 735 | 336 | 194 | 1,265 | 1,090 |
+| Replace the job | 574 | 264 | 194 | 1,032 | 970 |
+
+The conversation sends the input once, to the owner alone. The owner resolves the plan
+and keeps the previous job. A lost answer can be looked up by id. There is no periodic
+traffic. These figures exclude retries and ordinary bot activity and list updates.
+
 ## A question for the agent that started a session
 
 An ask here costs no relay mail when the starter is here. With a starter elsewhere,

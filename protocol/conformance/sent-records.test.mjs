@@ -14,10 +14,10 @@ const base = "kuvo/sessions/" + session;
 const picture = Buffer.alloc(400_000, 7).toString("base64");
 const message = (id, text) => ({ id, text, message: { files: [{ name: "shot.png", uri: "data:image/png;base64," + picture }] } });
 
-async function computerOn(t, name) {
+async function computerOn(t, name, model) {
   const { computer } = await bench(t, { agents: true });
   const here = await computer(name);
-  here.agents.seed(session, { directory: here.home });
+  here.agents.seed(session, { directory: here.home, model });
   return here;
 }
 const heard = (here, text) => here.agents.prompts().filter(prompt => prompt.includes(text)).length;
@@ -72,14 +72,25 @@ for (const step of steps) {
   });
 }
 
-test("words given back because the agent needs a sign-in are given back again, and aren't kept", { timeout: 60000 }, async t => {
-  const here = await computerOn(t, "given-back");
-  here.agents.signOut();
+test("words given back for a model that's gone are given back again after choosing another, and aren't kept", { timeout: 60000 }, async t => {
+  const here = await computerOn(t, "given-back", "acp-retired");
   const record = await here.start().ready();
   const draft = message("msg_back", "Given back to the composer");
+  const model = async () => (await request(record, "GET", "kuvo/sessions/models?sessions=" + session)).json.sessions[session];
+  await until(async () => (await model())?.missing === "gone", "The model was never listed as gone.");
   const refused = await offer(record, draft);
-  assert.equal(refused.json.answer.restore.text, draft.text, refused.text);
+  assert.equal(refused.status, 200, refused.text);
+  assert.deepEqual(refused.json.answer.restore, { text: draft.text }, refused.text);
+  assert.equal(refused.json.answer.action.do, "choose");
+
+  // A fresh decision would send it now. The same draft must get its original reply.
+  const changed = await request(record, "POST", `kuvo/agents/api/session/${session}/model`,
+    { model: { providerID: "antigravity", id: "acp-test" } }, desktop);
+  assert.equal(changed.status, 200, changed.text);
+  await until(async () => (await model())?.runs, "The selected model never became available.");
   assert.deepEqual((await offer(record, draft)).json, refused.json);
+  assert.deepEqual(here.agents.prompts(), []);
+  assert.equal(recordsOf(here).length, 1);
   assert.ok(short(here, draft.text));
 });
 

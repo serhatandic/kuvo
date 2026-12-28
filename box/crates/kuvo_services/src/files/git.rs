@@ -7,7 +7,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 /// Options before every command the box runs by itself (`OWN` in `src/shared/git.ts`).
 const OWN: &[&str] = &[
@@ -40,10 +39,7 @@ pub(crate) struct Listed {
 /// The files git has in `folder` (tracked and new, without what it ignores, names as they are), as
 /// many as `limit`, git stopped once there are enough. None where git failed (outside a repository).
 pub(crate) async fn names(folder: &Path, limit: usize) -> Option<Listed> {
-    let mut git = Command::new(kuvo_os::git::program());
-    if kuvo_os::platform::ON_WINDOWS {
-        git.args(["-c", "core.longpaths=true"]);
-    }
+    let mut git = kuvo_os::git::async_command();
     let mut child = git
         .args(["-c", "core.quotepath=off"])
         .args(OWN)

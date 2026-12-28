@@ -228,11 +228,12 @@ fn own(turn: &[&Value], whole: bool, failed: bool) -> Own {
             cards.extend(words.iter().rev().find(|words| words.row == at).map(|words| words.message));
         }
         for (n, part) in row["content"].as_array().into_iter().flatten().enumerate().filter(|(_, part)| part["type"] == "tool") {
-            let card = asks(part);
+            let did = changed(row, part);
+            let card = asks(part, did);
             if card {
                 cards.extend(words.iter().rev().find(|words| (words.row, words.part) < (at, n)).filter(|words| words.stepped_at == Some((at, n))).map(|words| words.message));
             }
-            if card || shown_in_flow(part) || pictured(part) || changed(row, part) {
+            if card || shown_in_flow(part) || pictured(part) || did {
                 any = true;
                 parts[at].push((n, 0));
             }
@@ -401,7 +402,7 @@ pub fn groups_answer(row: &Value) -> bool {
 pub const ON_A_CARD: &str = "on a card in this conversation";
 
 /// A tool that puts a card before the person.
-fn asks(part: &Value) -> bool {
+fn asks(part: &Value, did: bool) -> bool {
     let answered = |words: &str| part["state"]["content"].as_array().into_iter().flatten().any(|each| each["text"].as_str().is_some_and(|text| text.contains(words)));
     let name = bare_tool(part["name"].as_str().unwrap_or_default(), &part["state"]["input"]);
     matches!(
@@ -410,7 +411,8 @@ fn asks(part: &Value) -> bool {
             | "vault_ask" | "browser_ask_code" | "browser_ask_user" | "make_project" | "skill_propose" | "bot_propose"
             | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change" | "move_session"
             | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem" | "mac_ask"
-    ) && (!matches!(name.as_str(), "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem" | "mac_ask") || answered(ON_A_CARD))
+    ) && !(did && matches!(name.as_str(), "bot_propose" | "skill_propose"))
+        && (!matches!(name.as_str(), "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem" | "mac_ask") || answered(ON_A_CARD))
         && (name != "use_limit_reset" || part["state"]["input"]["withdraw"] != true)
         && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
 }

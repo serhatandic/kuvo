@@ -31,7 +31,7 @@ pub struct InHand {
 }
 
 impl InHand {
-    async fn take(&self, key: &str) -> Option<OwnedMutexGuard<()>> {
+    pub(in crate::work) async fn take(&self, key: &str) -> Option<OwnedMutexGuard<()>> {
         let call = {
             let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
             calls.retain(|_, call| call.strong_count() > 0);

@@ -201,8 +201,11 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
 
     let mut merged = MergedList::default();
     let mut told = BTreeMap::new();
+    let cuts = std::cell::Cell::new(0);
     let step = |merged: &mut MergedList, told: &mut BTreeMap<String, Facts>, view: &View| {
+        CUTS.set(0);
         let next = merged.next(view, NOW);
+        cuts.set(CUTS.get());
         let said = match &next {
             Next::Changed { sessions, gone } => Some((sessions.keys().cloned().collect::<Vec<_>>(), gone.clone())),
             _ => None,
@@ -219,6 +222,7 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     list.seq += 1;
     set(&mut view, &list);
     assert_eq!(step(&mut merged, &mut told, &view), Some((vec!["ses_0007".to_owned()], vec![])));
+    assert_eq!(cuts.get(), 0, "neither Chats nor Pinned moved for a title change");
     // (The other computer's parts are in the list: its project, archived row, ask and reason.)
     let line = merged.line().unwrap();
     assert!(line.projects.keys().any(|key| key.contains("peer")), "{:?}", line.projects.keys());
@@ -259,6 +263,18 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     // Nothing at all: nothing told.
     assert_eq!(step(&mut merged, &mut told, &view), None);
     assert_eq!(merged.wholes, 1, "this computer's rows alone are applied row by row");
+    // The same ID becomes the newest, then pinned, then part of a group chat.
+    for more in [
+        json!({"updated": 35}),
+        json!({"updated": 35, "pinned": true}),
+        json!({"updated": 35}),
+        json!({"updated": 35, "groupChat": true}),
+    ] {
+        list.sessions.insert("ses_0012".into(), here("chat", "Conversation 12", more));
+        list.seq += 1;
+        set(&mut view, &list);
+        step(&mut merged, &mut told, &view);
+    }
     // The project renamed here: its archived group is named anew, row by row still.
     list.projects.insert("/work/app".into(), serde_json::from_value(json!({"name": "App renamed", "asking": 0, "working": 1, "updated": 10, "shown": ["ses_app1"], "total": 4})).unwrap());
     list.seq += 1;

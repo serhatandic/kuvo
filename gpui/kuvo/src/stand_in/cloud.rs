@@ -348,24 +348,14 @@ impl Cloud {
         let price = plan["shown"][sandbox.billing]["shortTotals"][0].as_str().map(str::to_owned);
         let title = format!("{} sandbox", name(sandbox.plan));
         let title = price.map_or(title.clone(), |price| format!("{title} · {price}"));
-        let mut words = Vec::new();
-        if sandbox.pending.0.is_some() || sandbox.pending.1.is_some() {
-            let to = name(sandbox.pending.0.unwrap_or(sandbox.plan));
-            words.push(match sandbox.pending.1 {
-                Some(billing) => format!("Changes to {to}, billed {billing}, at renewal"),
-                None => format!("Changes to {to} at renewal"),
-            });
-        }
         let renews = crate::plans::long_day(sandbox.renews);
-        words.extend(renews.as_ref().map(|day| if sandbox.ends { format!("Works until {day}, and isn’t renewed") } else { format!("Renews {day}") }));
-        if plan["includesLicence"] == true {
-            words.push("includes your work licence".into());
-        }
-        let words = words.join(" · ");
-        let mut chars = words.chars();
-        let words: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
         // (A granted plan says its grant instead, and has nothing to pay; it's cancelled all the same.)
         if !granted {
+            let words = paid::plan_line(
+                (sandbox.plan, sandbox.billing), sandbox.pending, renews.as_deref(), sandbox.ends,
+                |id| offer(id)["name"].as_str().map(str::to_owned),
+                |id| offer(id)["includesLicence"].as_bool(),
+            );
             rental["planLine"] = json!({ "title": title, "words": words });
         }
         let billing = |title: &str, words: &str| json!({ "title": title, "words": words, "billingLabel": "Open Billing" });
