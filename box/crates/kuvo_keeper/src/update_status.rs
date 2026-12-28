@@ -895,7 +895,7 @@ mod tests {
         let program = dir.path().join("kuvo-box");
         let alias = dir.path().join("updater");
         // Copy the bytes, not macOS system-file metadata, before ad-hoc signing.
-        fs::write(&program, fs::read("/bin/bash").unwrap()).unwrap();
+        crate::test_program::write(&program, fs::read("/bin/bash").unwrap()).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         #[cfg(target_os = "macos")]
         assert!(

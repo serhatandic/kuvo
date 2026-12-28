@@ -9,6 +9,9 @@
 //! Every agent is removed alike; Codex, Claude Code and Grok Build stand for three cases (a program
 //! Kuvo's Install put on PATH, one installed with Homebrew, and one with none on PATH).
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
     account_rows::AccountRows,
@@ -99,7 +102,7 @@ impl Agent for Fake {
 
 fn script(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    test_program::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 

@@ -1,5 +1,8 @@
 // Real Rust controller and holder, with this test binary standing in for a line-based agent.
 // Each controller is a separate process, so killing one tests OS process ownership as well as replay.
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use kuvo_agents::{
     accounts::{Account, AgentKind},
     hold::{Controller, Directory, HoldKind, INSTRUCTIONS, Limits, Output, Record, Start, TurnNote},
@@ -60,12 +63,12 @@ fn replace_controller(root: &Path) {
     let binary = binary.canonicalize().unwrap();
     let old_holder = old_release.join(binary.file_name().unwrap());
     fs::hard_link(&binary, &old_holder)
-        .or_else(|_| fs::copy(&binary, &old_holder).map(drop))
+        .or_else(|_| test_program::copy(&binary, &old_holder))
         .unwrap();
     let driver = env::current_exe().unwrap();
     let new_driver = new_release.join(driver.file_name().unwrap());
     fs::hard_link(&driver, &new_driver)
-        .or_else(|_| fs::copy(&driver, &new_driver).map(drop))
+        .or_else(|_| test_program::copy(&driver, &new_driver))
         .unwrap();
 
     let mut original = probe(
@@ -117,7 +120,7 @@ fn answered_ask(rollback: bool) {
     fs::create_dir(&switched).unwrap();
     let driver = switched.join(original.file_name().unwrap());
     fs::hard_link(&original, &driver)
-        .or_else(|_| fs::copy(&original, &driver).map(drop))
+        .or_else(|_| test_program::copy(&original, &driver))
         .unwrap();
     let session = root.path().join("agents/sessions/ses_held");
     fs::create_dir_all(&session).unwrap();
@@ -715,7 +718,7 @@ fn keeper_switch_holds_turn(resume_rollback: bool, gap: bool) {
             binary.clone()
         };
         fs::hard_link(&program, &executable)
-            .or_else(|_| fs::copy(&program, &executable).map(drop))
+            .or_else(|_| test_program::copy(&program, &executable))
             .unwrap();
         #[cfg(windows)]
         {

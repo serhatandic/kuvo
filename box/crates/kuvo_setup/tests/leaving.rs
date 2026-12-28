@@ -8,6 +8,9 @@
 
 #![cfg(unix)]
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -55,7 +58,7 @@ impl Scratch {
                 account.join("tools.log").display()
             );
             let path = tools.join(tool);
-            fs::write(&path, script).unwrap();
+            test_program::write(&path, script).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         // (Not Kuvo's: the agents' own sign-ins and a project.)
@@ -743,7 +746,7 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
 /// `sleep`. It runs once it has said so.
 fn sleeps(program: &Path) -> std::process::Child {
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::copy(std::env::current_exe().unwrap(), program).unwrap();
+    test_program::copy(std::env::current_exe().unwrap(), program).unwrap();
     let mut child = Command::new(program).args(["--exact", "a_program_that_runs", "--ignored", "--nocapture"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
     let mut said = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
@@ -971,7 +974,7 @@ fn all_data_takes_what_is_written_again_meanwhile() {
     let tool = scratch.account.join("tools/security");
     let again = scratch.home().join("agents/claude/accounts/a1b2c3d4");
     let script = format!("#!/bin/sh\nmkdir -p \"{0}\" && echo {{}} > \"{0}/.credentials.json\"\n", again.display());
-    fs::write(&tool, fs::read_to_string(&tool).unwrap().replacen("#!/bin/sh\n", &script, 1)).unwrap();
+    test_program::write(&tool, fs::read_to_string(&tool).unwrap().replacen("#!/bin/sh\n", &script, 1)).unwrap();
     let report = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut || Ok(())).unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert_all_gone(&scratch, &project, Platform::Mac);

@@ -2,6 +2,10 @@
 //! never the second's. The test binary is the agent.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+#[path = "../../../../test/program.rs"]
+mod test_program;
+
 use kuvo_agents::{
     accounts::AgentKind,
     hold::Record,
@@ -50,7 +54,7 @@ pub fn run(
     let bin = root.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let launcher = bin.join(program);
-    fs::write(
+    test_program::write(
         &launcher,
         format!(
             "#!/bin/sh\nexec '{}' --exact {stand_in} --ignored --nocapture --quiet\n",

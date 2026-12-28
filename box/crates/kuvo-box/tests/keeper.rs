@@ -1,6 +1,9 @@
 //! Drive the real keeper and resident in scratch installs. A damaged executable
 //! stands in for a bad pack. The independent holder stands in for row 4.1.
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -105,7 +108,7 @@ impl Computer {
         .unwrap();
         let executable = bin.join(format!("kuvo-box{}", std::env::consts::EXE_SUFFIX));
         if good {
-            fs::copy(&self.binary, &executable).unwrap();
+            test_program::copy(&self.binary, &executable).unwrap();
         } else {
             fs::write(&executable, "damaged executable").unwrap();
         }
@@ -425,13 +428,13 @@ fn shell_computer(releases: &[(&str, &str)]) -> Computer {
         computer.stage(target, version, *target != BAD);
         let bin = computer.home.join(target);
         std::fs::create_dir(bin.join("opencode-plugins")).unwrap();
-        std::fs::write(
+        test_program::write(
             bin.join("kuvo-start"),
             include_str!("../../../resources/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
         )
         .unwrap();
         let launch = bin.join("kuvo-setsid");
-        std::fs::write(
+        test_program::write(
             &launch,
             include_str!("../../../resources/keeper/kuvo-setsid"),
         )
@@ -592,10 +595,10 @@ fn a_keeper_that_comes_up_late_is_waited_for() {
     let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
     let run = computer.home.join("run");
     let _off = ShellStop(shell_command(&computer, "off"));
-    // (Only what the updater starts finds this `rm`, which the keeper runs just before it's recorded.)
     let tools = computer.scratch.path().join("tools");
     fs::create_dir(&tools).unwrap();
-    fs::write(tools.join("rm"), format!("#!/bin/sh\nmkdir '{}/slow' 2>/dev/null && sleep 18\nexec /bin/rm \"$@\"\n", tools.display())).unwrap();
+    // Only the updater sees this rm. Hold its first call to simulate a late keeper registration.
+    test_program::write(tools.join("rm"), format!("#!/bin/sh\nmkdir '{}/slow' 2>/dev/null && sleep 18\nexec /bin/rm \"$@\"\n", tools.display())).unwrap();
     fs::set_permissions(tools.join("rm"), fs::Permissions::from_mode(0o700)).unwrap();
     let _updater = ChildGuard(updater(&computer, "updates").env("PATH", format!("{}:/usr/bin:/bin", tools.display())).spawn().unwrap());
     until(Duration::from_secs(20), "the updater runs", || updates_owner(&computer));
@@ -737,7 +740,7 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
     std::fs::create_dir(&tools).unwrap();
     let tool = |name: &str, script: &str| {
         let path = tools.join(name);
-        std::fs::write(&path, script).unwrap();
+        test_program::write(&path, script).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     tool(
@@ -939,7 +942,7 @@ fn a_failed_switch_says_why_on_stderr() {
     for target in [INITIAL, GOOD] {
         computer.stage(target, "0.8.0-beta.1", false);
         let launcher = computer.home.join(target).join("kuvo-start");
-        fs::write(
+        test_program::write(
             &launcher,
             include_str!("../../../resources/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
         )
@@ -1068,7 +1071,7 @@ fn a_hung_box_is_killed_with_its_workers_at_the_switch_and_its_holder_lives_on()
         json!({"kuvo":"box/1","version":"0.8.0-beta.1","launch":"rust"}).to_string(),
     )
     .unwrap();
-    fs::copy(std::env::current_exe().unwrap(), hung.join("kuvo-box")).unwrap();
+    test_program::copy(std::env::current_exe().unwrap(), hung.join("kuvo-box")).unwrap();
     computer.stage(GOOD, "0.8.0-beta.2", true);
     computer.control(&["select", INITIAL]);
     let keeper = || {
@@ -1200,7 +1203,7 @@ fn stage_stand_in(computer: &Computer) -> PathBuf {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(computer.home.join("run")).unwrap();
     fs::write(bin.join("../box.json"), json!({"kuvo":"box/1","version":"0.8.0-beta.1","launch":"rust"}).to_string()).unwrap();
-    fs::copy(std::env::current_exe().unwrap(), bin.join("kuvo-box")).unwrap();
+    test_program::copy(std::env::current_exe().unwrap(), bin.join("kuvo-box")).unwrap();
     bin.join("kuvo-box")
 }
 
@@ -1331,11 +1334,7 @@ fn a_silent_box_the_shell_keeper_runs_is_ended_for_the_next_too() {
     let start = || {
         let mut resident = Command::new(&program);
         resident.env_clear().env("KUVO_HOME", &computer.home).env("KUVO_TEST_SILENT_BOX", "").arg("serve").stdin(Stdio::null()).stdout(Stdio::null());
-        // (Another test's program, started while this one was copied, has it open for writing until it runs.)
-        ChildGuard(until(Duration::from_secs(20), "the stand-in can be run", || match resident.spawn() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => None,
-            started => Some(started.unwrap()),
-        }))
+        ChildGuard(resident.spawn().unwrap())
     };
     // (Gone also for this test, which is its parent.)
     let ends = |time: &mut MadeUpTime, resident: &mut ChildGuard, minutes: u32| (0..minutes * 2).any(|_| {

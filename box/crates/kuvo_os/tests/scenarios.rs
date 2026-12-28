@@ -1,5 +1,9 @@
 //! Public OS adapter scenarios. Children are this test executable or a system shell.
 
+#[cfg(unix)]
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use kuvo_os::{
     ipc::{Channel, Endpoint, windows_pipe_path},
     platform::{
@@ -236,7 +240,7 @@ fn login_shell_environment_filters_box_keys_and_appends_the_original_path() {
     use std::os::unix::fs::PermissionsExt;
     let temp = scratch();
     let shell = temp.path().join("profile-shell");
-    fs::write(&shell, "#!/bin/sh\ncase $1 in -ilc) exit 2;; esac\nexport PATH=/profile/tools TERM=from-profile\nprintf 'profile notice'\nexec /bin/sh -c \"$2\"\n").unwrap();
+    test_program::write(&shell, "#!/bin/sh\ncase $1 in -ilc) exit 2;; esac\nexport PATH=/profile/tools TERM=from-profile\nprintf 'profile notice'\nexec /bin/sh -c \"$2\"\n").unwrap();
     fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
     let env = Environment::from([
         ("SHELL".into(), shell.as_os_str().into()),
@@ -1135,7 +1139,7 @@ fn a_login_profile_is_stopped_if_the_process_that_reads_it_dies() {
     use std::os::unix::fs::PermissionsExt;
     let root = scratch();
     let shell = root.path().join("hanging-profile");
-    fs::write(
+    test_program::write(
         &shell,
         "#!/bin/sh\n/bin/sleep 12 &\nprintf '%s\\n' \"$$\" > profile.pid\nwait\n",
     )

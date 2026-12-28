@@ -1,6 +1,10 @@
 //! What the cards say of real repositories and real histories in a made-up home folder, at a time
 //! and in a time zone given. Only the agents and Kuvo's own conversations are said, not run.
 
+#[cfg(unix)]
+#[path = "../../../../test/program.rs"]
+mod test_program;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -536,7 +540,7 @@ async fn a_file_git_lfs_has_leaves_no_copy_in_its_repository() {
     let programs = root.join("programs");
     fs::create_dir(&programs).unwrap();
     let lfs = programs.join("git-lfs");
-    fs::write(&lfs, format!("#!/bin/sh\necho \"$1\" >>{:?}\ncopies=$(git config lfs.storage) || copies=$(git rev-parse --absolute-git-dir)/lfs\nmkdir -p \"$copies/objects\"\ntee \"$copies/objects/$$\" | cksum\n", root.join("ran"))).unwrap();
+    test_program::write(&lfs, format!("#!/bin/sh\necho \"$1\" >>{:?}\ncopies=$(git config lfs.storage) || copies=$(git rev-parse --absolute-git-dir)/lfs\nmkdir -p \"$copies/objects\"\ntee \"$copies/objects/$$\" | cksum\n", root.join("ran"))).unwrap();
     fs::set_permissions(&lfs, fs::Permissions::from_mode(0o755)).unwrap();
     let settings = root.join("gitconfig");
     fs::write(&settings, "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n").unwrap();

@@ -1,5 +1,9 @@
 //! The resident adapter and two runtimes share a real Rust holder and a recorded CLI protocol.
 
+#[cfg(unix)]
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     collections::HashMap,
     env, fs, io,
@@ -254,7 +258,7 @@ fn write_launcher(bin: &Path, verdict: &str) {
     {
         use std::os::unix::fs::PermissionsExt;
         let file = bin.join("claude");
-        fs::write(
+        test_program::write(
             &file,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{status}'; exit 0; fi\nif [ \"$1\" = --print ] && [ \"$3\" = json ]; then /bin/cat >/dev/null; echo '{verdict}'; exit 0; fi\nexec '{}' {args} -- \"$@\"\n",

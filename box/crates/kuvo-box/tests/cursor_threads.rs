@@ -1,5 +1,9 @@
 //! Cursor holder adoption, `let_go`, idle worker reuse, and handed-over sink retention.
 
+#[cfg(unix)]
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -107,7 +111,7 @@ fn write_fake_bun(dir: &Path) -> PathBuf {
                 runner.display()
             )
         };
-        fs::write(&script, body).unwrap();
+        test_program::write(&script, body).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         script
     }

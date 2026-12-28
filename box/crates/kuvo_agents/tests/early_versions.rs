@@ -3,6 +3,9 @@
 //! installed on the computer goes its own way: through a registry of this test's own that serves
 //! real archives.
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use std::{
     collections::HashMap,
     fs,
@@ -176,7 +179,7 @@ impl Here {
 fn install(path: &Path, version: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let new = path.with_extension("new");
-    fs::write(&new, says(version)).unwrap();
+    test_program::write(&new, says(version)).unwrap();
     fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
     fs::rename(new, path).unwrap();
 }

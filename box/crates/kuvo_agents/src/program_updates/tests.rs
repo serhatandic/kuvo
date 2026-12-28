@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "../../../../test/program.rs"]
+mod test_program;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -477,7 +481,7 @@ mod programs {
             version.display()
         );
         let executable = bin.join("stand");
-        std::fs::write(&executable, script).unwrap();
+        super::test_program::write(&executable, script).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         Definition {
             name: "Stand".into(),
@@ -536,7 +540,7 @@ mod programs {
                 "echo 'no network'",
                 &format!("echo x >> '{}'; echo 'TOKEN=private_fixture'; echo 'Token: private_fixture'; echo 'npm_private_fixture ghp_private_fixture github_pat_private_fixture'; echo '{error}'", count.display()),
             );
-            std::fs::write(&executable, script).unwrap();
+            super::test_program::write(&executable, script).unwrap();
             let account = Arc::new(Stand { definition: Some(definition), told: AtomicUsize::new(0) });
             let (updates, _) = updates(&home, account.clone());
             let result = updates.update(account).await;
@@ -620,7 +624,7 @@ mod programs {
             version.display()
         );
         let executable = bin.join("stand");
-        std::fs::write(&executable, script).unwrap();
+        super::test_program::write(&executable, script).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         let account = Arc::new(Stand {
             definition: Some(Definition {
@@ -1028,7 +1032,7 @@ fn a_release_is_unpacked_as_its_agent_packs_it() {
 #[cfg(unix)]
 fn program_at(path: &std::path::Path, text: &str) {
     let next = path.with_extension("next");
-    std::fs::write(&next, format!("#!/bin/sh\n{text}\n")).unwrap();
+    test_program::write(&next, format!("#!/bin/sh\n{text}\n")).unwrap();
     std::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     std::fs::rename(&next, path).unwrap();
 }

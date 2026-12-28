@@ -1,6 +1,9 @@
 //! OpenCode launch and recovery through the real supervisor, with disposable stand-ins.
 #![cfg(unix)]
 
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use kuvo_agents::opencode::{
     OpenCodeProgram,
     server::{Kind, Server},
@@ -20,7 +23,7 @@ async fn opencode_reports_an_exit_to_the_active_feed() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path();
     let launcher = root.join("opencode");
-    fs::write(&launcher, format!(
+    test_program::write(&launcher, format!(
         "#!/bin/sh\nexec '{}' --exact opencode_server_fixture --ignored --nocapture --quiet -- \"$@\"\n",
         env::current_exe().unwrap().display().to_string().replace('\'', "'\\''"),
     )).unwrap();

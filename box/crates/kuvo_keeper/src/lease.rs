@@ -527,7 +527,7 @@ mod tests {
         let release: crate::Release = "versions/0.8.0-beta.57-123456789abc/bin".parse().unwrap();
         let program = release.executable(home.root());
         fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        crate::test_program::copy(std::env::current_exe().unwrap(), &program).unwrap();
         fs::write(home.root().join(crate::SELECTOR), release.to_string()).unwrap();
         let mut command = Command::new(&program);
         command

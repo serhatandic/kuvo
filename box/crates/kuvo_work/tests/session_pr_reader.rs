@@ -2,6 +2,10 @@
 //! The owner-box route scenarios cover non-Unix process launches and multi-computer delivery.
 #![cfg(unix)]
 
+#[cfg(unix)]
+#[path = "../../../test/program.rs"]
+mod test_program;
+
 use kuvo_work::session_prs::{Branch, CheckState, PullReader, PullState, ReviewDecision};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
@@ -21,7 +25,7 @@ fn one_read_for_many_branches_then_only_as_often_as_their_prs_can_change() {
     }
     let root = tempfile::tempdir().unwrap();
     let cli = root.path().join("gh");
-    fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KUVO_TEST_PR_READER_CHILD/asked\"\nexec /bin/cat \"$KUVO_TEST_PR_READER_CHILD/answer\"\n").unwrap();
+    test_program::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KUVO_TEST_PR_READER_CHILD/asked\"\nexec /bin/cat \"$KUVO_TEST_PR_READER_CHILD/answer\"\n").unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .arg("--exact")
@@ -418,7 +422,7 @@ async fn scenario(root: &Path) {
 
     // A local account change invalidates even a not-yet-due reading.
     fs::write(root.join("hosts.yml"), "changed account").unwrap();
-    fs::write(
+    test_program::write(
         root.join("gh"),
         "#!/bin/sh\necho 'gh auth login' >&2\nexit 1\n",
     )
@@ -433,7 +437,7 @@ async fn scenario(root: &Path) {
     let got = missing.refresh(&branches, 0, "Studio").await;
     assert!(got.pulls.is_empty());
     assert!(got.reason.unwrap().contains("Install GitHub CLI"));
-    fs::write(
+    test_program::write(
         root.join("gh"),
         "#!/bin/sh\necho 'gh auth login' >&2\nexit 1\n",
     )

@@ -15,6 +15,9 @@ pub mod crontab;
 mod fetch;
 pub mod fleet;
 mod lease;
+#[cfg(all(test, unix))]
+#[path = "../../../test/program.rs"]
+mod test_program;
 pub mod own;
 pub mod pause;
 #[cfg(target_os = "macos")]
