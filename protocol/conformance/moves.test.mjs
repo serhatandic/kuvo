@@ -6228,6 +6228,106 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
+async function gitVisit(t) {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("trip-home"), there = await computer("trip-away");
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const id = "ses_gitFiles", directory = path.join(here.env.HOME, "website");
+  const git = (cwd, ...args) => {
+    const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+      { cwd, env: { ...here.env, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  write(path.join(directory, ".gitignore"), "node_modules/\nbuild/generated/\nprivate notes/\n*.local\n");
+  write(path.join(directory, "build/tracked"), "before");
+  git(directory, "init", "-q", "-b", "main");
+  git(directory, "add", ".");
+  git(directory, "commit", "-qm", "before");
+  here.agents.seed(id, { directory });
+  const from = here.start(), to = there.start();
+  const [source, target] = await Promise.all([from.ready(), to.ready()]);
+  const trip = await tripLeg(here, source, id, member);
+  const copy = atTrip(there, id);
+  write(path.join(copy, "node_modules/lib/index.js"), "installed");
+  write(path.join(copy, "build/generated/main.js"), "compiled");
+  write(path.join(copy, "private notes/draft.txt"), "only here");
+  return { id, main, there, source, target, trip, copy, directory, git, to };
+}
+
+test("a Git trip brings home untracked files even in build and dist", { timeout: 90000 }, async t => {
+  const { id, main, there, source, target, copy, directory, git, trip } = await gitVisit(t);
+  const names = ["build/draft", "dist/src/design", "src/target", "node_modules.txt"];
+  for (const file of names) write(path.join(copy, file), file);
+  write(path.join(copy, "build/tracked"), "edited");
+  const untracked = folder => git(folder, "ls-files", "--others", "--exclude-standard").split("\n").sort();
+  assert.deepEqual(untracked(copy), names.sort());
+  await tripLeg(there, target, id, main, true);
+  const landing = await openTrip(source, id, "landing");
+  assert.equal(landing.state, "landed", JSON.stringify(landing));
+  assert.equal(landing.stays, undefined);
+  assert.deepEqual(untracked(directory), names);
+  for (const file of names) assert.equal(fs.readFileSync(path.join(directory, file), "utf8"), file);
+  assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "edited");
+  assert.ok(!fs.existsSync(path.join(directory, "private notes")));
+  assert.ok(!fs.existsSync(path.join(directory, "build/generated")));
+  assert.ok(!fs.existsSync(path.join(directory, "node_modules")));
+  const trash = path.join(there.home, "trash");
+  const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
+  assert.equal(fs.readFileSync(path.join(trash, kept, "work/private notes/draft.txt"), "utf8"), "only here");
+});
+
+test("a Git trip names new ignored work in the delete warning and leaves generated files quiet", { timeout: 90000 }, async t => {
+  const { id, there, target, copy, trip, to } = await gitVisit(t);
+  write(path.join(copy, "journal.local"), "only here too");
+  const route = "kuvo/sessions/" + id, desktop = { "x-kuvo-from": "app" };
+  const actions = await request(target, "GET", route + "/actions", undefined, desktop);
+  assert.equal(actions.status, 200, actions.text);
+  const { message } = actions.json.actions.find(a => a.id === "delete").confirm;
+  assert.match(message, /journal\.local/);
+  assert.match(message, /private notes\/draft\.txt/);
+  assert.doesNotMatch(message, /node_modules|generated|\d+ more/);
+  const gone = await request(target, "DELETE", route, undefined, desktop);
+  assert.equal(gone.status, 200, gone.text);
+  await until(() => !fs.existsSync(copy), "The copy wasn't retired");
+  const trash = path.join(there.home, "trash");
+  const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
+  // Age the retired copy past the Undo week. Startup reclaims the comparison data.
+  const at = path.join(there.home, "run/trips", trip);
+  await until(() => fs.existsSync(path.join(at, "closed")), "Home didn't acknowledge retirement");
+  await to.stop();
+  const old = Math.floor(Date.now() / 1000) - 8 * 86400;
+  const aged = old * 1000 + "-trip-" + trip;
+  fs.renameSync(path.join(trash, kept), path.join(trash, aged));
+  write(at + ".json", JSON.stringify({ ...readJSON(at + ".json"), created: old }));
+  write(path.join(at, "retired"), String(old));
+  await there.start().ready();
+  await until(() => !fs.existsSync(at + ".json"), "The retired trip's comparison data stayed");
+  assert.equal(fs.readFileSync(path.join(trash, aged, "work/journal.local"), "utf8"), "only here too");
+});
+
+test("a Git trip refuses an oversized new file in build and keeps the session there", {
+  timeout: 90000, skip: process.platform === "win32" && "Needs sparse files without allocating 4 GiB"
+}, async t => {
+  const { id, main, there, target, copy } = await gitVisit(t);
+  const file = path.join(copy, "build/recording");
+  write(file, "");
+  fs.truncateSync(file, 2 ** 32 + 1);
+  await readyToMove(target, id, main);
+  const start = await request(target, "POST", "kuvo/moves", { kind: "chat", id, to: main.key, project: true, receipt: true });
+  assert.equal(start.status, 202, start.text);
+  const end = await until(async () => {
+    const r = await request(target, "GET", "kuvo/moves/receipt?id=" + start.json.move.id);
+    return ["failed", "done"].includes(r.json?.state) && r.json;
+  }, "The move never finished", 40000);
+  assert.equal(end.state, "failed", JSON.stringify(end));
+  assert.match(end.message, /build\/recording/);
+  assert.match(end.message, /4 GiB/);
+  assert.equal(atTrip(there, id), copy);
+  assert.equal(fs.statSync(file).size, 2 ** 32 + 1);
+});
+
 for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
   test("a project comes home with Undo and Put Back in a " + mode, {timeout:165000}, async t=>{
     const {computer,relay}=await agentBench(t);

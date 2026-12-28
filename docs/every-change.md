@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.

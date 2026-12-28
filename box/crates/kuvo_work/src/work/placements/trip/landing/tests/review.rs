@@ -345,6 +345,26 @@ fn combine_only_uses_named_regular_results_and_rechecks_omissions() {
 }
 
 #[test]
+fn combine_uses_untracked_work_in_dist_but_never_its_private_settings() {
+    let t = Trip::new(true, |home| {
+        fs::create_dir(home.join("dist")).unwrap();
+        put(home, "dist/code", Some(b"before"));
+        put(home, "dist/.env", Some(b"private"));
+    });
+    assert_eq!(fs::read(t.away.join("dist/code")).unwrap(), b"before");
+    assert!(!t.away.join("dist/.env").exists());
+    put(&t.away, "dist/code", Some(b"away"));
+    put(&t.home, "dist/code", Some(b"here"));
+    assert_eq!(t.land().conflicts, ["dist/code"]);
+    let attempt = t.job.attempt("msg_code").unwrap();
+    assert_eq!(attempt.names(), ["dist/code"]);
+    assert_eq!(
+        fs::read(attempt.folder.join("here/dist/code")).unwrap(),
+        b"here"
+    );
+}
+
+#[test]
 fn combine_never_offers_newly_private_settings_to_an_agent() {
     let t = Trip::new(true, |home| {
         for name in [".env", ".env.local"] {

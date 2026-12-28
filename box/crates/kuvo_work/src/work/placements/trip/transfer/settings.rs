@@ -25,7 +25,8 @@ pub(super) fn list(folder: &Path) -> io::Result<Vec<String>> {
             let kind = item.file_type()?;
             if prefix.is_empty()
                 && kind.is_dir()
-                && !skip(&name)
+                && !private(&name)
+                && !pack::skipped(&name)
                 && !name.eq_ignore_ascii_case(".git")
                 && !item.path().join(".git").try_exists()?
             {

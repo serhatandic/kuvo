@@ -726,6 +726,9 @@ impl Placements {
                             compare(&git.tree(old)?, &current.tree(now)?);
                         }
                     }
+                    // The incoming checkout carried no ignored untracked files
+                    // except settings. Count new local work only for Delete.
+                    changed.extend(Git::at(&folder).ignored(&[])?.into_iter().filter(|name| !private(name)));
                 }
                 (None, None) => compare(&before.files, &after.files),
                 _ => return Err(changed_home()),

@@ -5,7 +5,7 @@ pub mod landing;
 #[cfg(test)]
 mod tests;
 pub(super) mod transfer;
-use super::{pack, source};
+use super::{pack, pack::private, source};
 use git::Git;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -155,13 +155,6 @@ fn utf8(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes)
         .map_err(|_| io::Error::other("This project has a file name that isn’t valid UTF-8."))
 }
-fn private(path: &str) -> bool {
-    path.split('/')
-        .any(|part| source::env_like(&part.to_ascii_lowercase()))
-}
-fn skip(path: &str) -> bool {
-    private(path) || path.split('/').any(pack::skipped)
-}
 
 pub(super) fn valid(path: &str) -> bool {
     pack::safe_path(path)
@@ -280,12 +273,15 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
                 left.insert(format!("{prefix}{name}"));
                 continue;
             }
-            if pack::skipped(&name) || name.eq_ignore_ascii_case(".git") {
+            if name.eq_ignore_ascii_case(".git") {
                 continue;
             }
             let path = format!("{prefix}{name}");
             let kind = entry.file_type()?;
             if kind.is_dir() {
+                if pack::skipped(&name) {
+                    continue;
+                }
                 if entry.path().join(".git").try_exists()? {
                     left.insert(path);
                     continue;
@@ -302,7 +298,7 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
             }
             let meta = entry.metadata()?;
             bytes = bytes.checked_add(meta.len()).ok_or_else(pack::too_big)?;
-            pack::check_size(bytes)?;
+            pack::check_file_size(&path, bytes)?;
             let mode = if cfg!(windows) {
                 "unknown"
             } else if pack::executable(&entry.path()) {

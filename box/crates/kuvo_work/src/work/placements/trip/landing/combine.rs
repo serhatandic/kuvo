@@ -127,7 +127,7 @@ impl Landing {
         let mut hidden: BTreeSet<_> = p.report.conflicts.iter().cloned().collect();
         // An intent-to-add entry also has flag H. A private template needs
         // actual staged contents, just as it does when packing a trip.
-        let staged = if hidden.iter().any(|name| skip(name)) {
+        let staged = if hidden.iter().any(|name| private(name)) {
             git.tree(&git.index_tree()?)?
         } else {
             Map::new()
@@ -144,7 +144,7 @@ impl Landing {
             let (flag, name) = entry.split_once(' ').ok_or_else(damaged)?;
             if hidden.contains(name)
                 && matches!(flag, "H" | "?")
-                && (!skip(name) || flag == "H" && staged.contains_key(name))
+                && (!private(name) || flag == "H" && staged.contains_key(name))
             {
                 hidden.remove(name);
             }
