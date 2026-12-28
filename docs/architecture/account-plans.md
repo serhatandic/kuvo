@@ -83,8 +83,9 @@ purchase. Cancellation of a checkout is not cancellation of a subscription.
 A subscription has `id`, `kind: sandbox / licence`, `status` (the billing subscription status),
 `billing`, `periodEnd` (ISO date or null), and `sandbox` (object or null). The sandbox object is
 `{id,plan,billing,state,pendingPlan,pendingBilling,overCapacity,name?,computerKey?,region?,cpus?,
-memoryGb?,diskGb?,endsAt?}`. Pending plan/billing may be null. `endsAt` (ISO or null) is when one cancelled
-by itself stops, while the others of its subscription go on: it isn't renewed, and has no Cancel. `sandboxes`
+memoryGb?,diskGb?,endsAt?}`. Pending plan/billing may be null. `endsAt` (ISO or null) says when paid
+access ends for a sandbox canceled individually or still running on a canceled subscription.
+The buyer sees when it stops, with no renewal or Cancel action. `sandboxes`
 lists every one a subscription bills, and `sandbox` is the first that goes on. `changes?` says of each other
 size whether the plan can be changed to it now (`room`, `sold_out`, `sales_paused`), counting only the units it
 adds; without it (an older service) Plans goes by availability. A sandbox's `cancel.only` says to ask the sandbox's own

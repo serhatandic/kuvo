@@ -137,8 +137,10 @@ inventory. Hard links recover their contents from the same layer even if the
 original was deleted or replaced. A missing layer, duplicate version, cut tar or
 failed integrity check stops the export. A missing file in a complete layer or
 an invalid sparse map with an intact entry boundary goes in the archive's list
-of skipped files alongside pipes and links outside home. The saved status
-gives their count. There is no independent
+of skipped files alongside pipes and links outside home. Absolute links under
+`/home/kuvo` become relative to the link's parent and must still pass the
+home boundary check. The saved status counts only missing file contents.
+There is no independent
 inventory digest in the provider's response. The signed inventory is authoritative
 for deletions, which have no markers inside the individual tar files.
 

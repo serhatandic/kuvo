@@ -437,8 +437,23 @@ struct Index {
     skipped: BTreeSet<PathBuf>,
 }
 
-// Preserve relative links within the exported tree. An absolute path on the
-// guest is not an absolute path on the buyer's computer.
+// Absolute guest links must still resolve inside the home after extraction
+// anywhere. Use tar separators even when the buyer runs Windows.
+fn exported_link(path: &Path, target: PathBuf) -> Option<PathBuf> {
+    let link = if let Ok(rest) = target.strip_prefix("/home/kuvo") {
+        let mut relative = "../".repeat(path.parent()?.components().count());
+        relative.push_str(if rest.as_os_str().is_empty() {
+            "."
+        } else {
+            rest.to_str()?
+        });
+        PathBuf::from(relative)
+    } else {
+        target
+    };
+    inside(path, &link).then_some(link)
+}
+
 fn inside(path: &Path, target: &Path) -> bool {
     if target.as_os_str().is_empty() || target.to_string_lossy().contains(['\\', ':']) {
         return false;
@@ -497,8 +512,7 @@ impl Index {
             } else if kind.is_symlink()
                 && size == 0
                 && item.kind == Kind::Symlink
-                && let Some(link) = link
-                && inside(&path, &link)
+                && let Some(link) = link.and_then(|target| exported_link(&path, target))
             {
                 self.archive.append_link(&mut out, path, link)?;
             } else if (kind.is_file() && item.kind == Kind::File && item.size == Some(size))
@@ -576,11 +590,18 @@ impl Index {
             // Escape newlines so one name cannot masquerade as several.
             let count = self.skipped.len();
             eprintln!("Sandbox export skipped {count} files");
+            // The note lists every omission. Only missing file contents
+            // warrant a warning on the saved export.
+            let mut missing = 0;
             let mut report = format!(
                 "Kuvo skipped {count} {} in this export.\n",
                 if count == 1 { "file" } else { "files" }
             );
             for path in self.skipped {
+                let item = &self.wanted[&path];
+                if matches!(item.kind, Kind::File | Kind::Hardlink) && item.size != Some(0) {
+                    missing += 1;
+                }
                 report.push_str(
                     &serde_json::to_string(&path.to_string_lossy()).map_err(|_| invalid())?,
                 );
@@ -591,7 +612,7 @@ impl Index {
             out.set_size(report.len() as u64);
             self.archive
                 .append_data(&mut out, &name, report.as_bytes())?;
-            Some((count, name))
+            (missing > 0).then_some((missing, name))
         };
         let mut writer = self.archive.into_inner()?;
         writer.flush()?;

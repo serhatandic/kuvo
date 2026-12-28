@@ -278,7 +278,7 @@ const RENEWAL_SLACK_MS = HOUR;
  * checkout when the caller already matched it (a completed checkout read back). Returns what to do
  * once committed; a subscription that isn't ours is logged and left alone.
  */
-function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string | null, verifiedUntil: number | null = null, reversed = false): Effect[] {
+function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string | null, payments: ReturnType<typeof ledger> | null = null, reversed = false): Effect[] {
   const now = deps.clock.now();
   const effects: Effect[] = [];
   deps.db.transaction(() => {
@@ -305,7 +305,13 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       return;
     }
 
-    const rental = product.kind === "sandbox" ? subscriptionTerm(sub, known?.period_end ?? null, now, verifiedUntil, reversed) : null;
+    const hold = checkout.hold_id ? deps.db.get<{ state: string; quantity: number; offered_in: string | null }>(
+      "SELECT state, quantity, offered_in FROM holds WHERE id = ?", checkout.hold_id) : undefined;
+    const deferred = known?.period_end != null && hold !== undefined && hold.state !== "sold";
+    // A complete ledger with no paid period contains only reversed charges.
+    // An empty or delayed list cannot revoke the saved period.
+    const returned = deferred && payments?.complete && payments.until === null;
+    const rental = product.kind === "sandbox" ? subscriptionTerm(sub, known?.period_end ?? null, now, payments?.until, reversed || returned) : null;
     deps.db.run(
       `INSERT INTO subscriptions (id, account_id, request_id, kind, product_id, status, period_start, period_end, checked_at, created_at, paid, units)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)
@@ -343,7 +349,6 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         checkout.hold_id,
       );
       let sandboxes = holdSandboxes();
-      const hold = deps.db.get<{ state: string; quantity: number; offered_in: string | null }>("SELECT state, quantity, offered_in FROM holds WHERE id = ?", checkout.hold_id);
       const hadLicence = licenceNext(deps, sub.id);
       if (!sandboxes.length && isPaidUp && hold?.state !== "sold") {
         // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
@@ -358,6 +363,9 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
           }
           return;
         }
+        // First delivery after a pause needs a current, unreversed charge.
+        // A previous receipt alone cannot start a machine.
+        if (deferred && (payments?.until ?? 0) <= now) return;
         recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
@@ -659,11 +667,11 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
   const read = () => oneAtATime(deps, subscriptionId, async (): Promise<Effect[] | null> => {
     let sub: CreemSubscription;
     let requestId: string | null = null;
-    let until: number | null = null;
+    let payments: ReturnType<typeof ledger> | null = null;
     try {
       sub = await deps.creem.subscription(subscriptionId);
       if (sub.id !== subscriptionId) throw new Error("Subscription mismatch");
-      if (eventType !== "refund.created" && eventType !== "dispute.created") until = await transactionEnd(deps, sub);
+      if (eventType !== "refund.created" && eventType !== "dispute.created") payments = await rentalPayments(deps, sub);
       if (checkoutId) {
         const checkout = await deps.creem.checkout(checkoutId);
         const ours = deps.db.get<{ request_id: string }>("SELECT request_id FROM checkouts WHERE creem_checkout_id = ?1", checkout.id);
@@ -683,7 +691,7 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
           transaction?.subscription === sub.id && transaction.status === "refunded" &&
           typeof transaction.amount_paid === "number" && transaction.amount_paid > 0 &&
           typeof transaction.refunded_amount === "number" && transaction.refunded_amount >= transaction.amount_paid;
-      const applied = applySubscription(deps, sub, requestId, until, fullRefund || eventType === "dispute.created");
+      const applied = applySubscription(deps, sub, requestId, payments, fullRefund || eventType === "dispute.created");
       if (eventType === "dispute.created" && disputeId) applied.push(...applyDispute(deps, disputeId, sub.id));
       return applied;
     });
@@ -789,14 +797,14 @@ export async function endSubscriptionNow(deps: Deps, subscriptionId: string): Pr
   return ended!;
 }
 
-type Apply = (sub: CreemSubscription, requestId?: string, verifiedUntil?: number | null) => void;
+type Apply = (sub: CreemSubscription, requestId?: string, payments?: ReturnType<typeof ledger> | null) => void;
 
 /** `work` on a subscription, in turn. What it applied is followed up, even if it fails after. */
 async function inTurn<T>(deps: Deps, subscriptionId: string, work: (apply: Apply, last: () => boolean) => Promise<T>): Promise<T> {
   const effects: Effect[] = [];
   try {
     return await oneAtATime(deps, subscriptionId, last =>
-      work((sub, requestId, verifiedUntil) => { effects.push(...applySubscription(deps, sub, requestId ?? null, verifiedUntil)); }, last));
+      work((sub, requestId, payments) => { effects.push(...applySubscription(deps, sub, requestId ?? null, payments)); }, last));
   } finally {
     await runEffects(deps, effects);
   }
@@ -1013,6 +1021,9 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
       const erasesAt = rental && rental.ended_at !== null && rental.erase_held_at !== null && rental.is_main === 1 && !rental.erase_requested && rental.deleted_at === null
         ? new Date(rental.ended_at + EXPORT_WINDOW + MAIN_HOLD).toISOString() : null;
       const term = rentalTerm(row.status, row.period_end, deps.clock.now(), sandbox.ends_at);
+      // A canceled subscription can still have paid time. The buyer uses
+      // endsAt to show the last paid day without promising another renewal.
+      const endsAt = sandbox.ends_at ?? (row.status === "canceled" && sandbox.state === "live" ? row.period_end : null);
       const state: SandboxView["state"] = !rentals ? sandbox.state
         : neverMade ? "failed"
         : sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ? "ended"
@@ -1030,7 +1041,7 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
         ...(state === "failed" && rental?.refund === "done" ? { refunded: true } : {}),
         ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt,
           resumable: sandbox.state === "ended" && resumableNow(deps, row.account_id, sandbox.id, sandbox.plan) } : {}),
-        endsAt: sandbox.ends_at === null ? null : new Date(sandbox.ends_at).toISOString(),
+        endsAt: endsAt === null ? null : new Date(endsAt).toISOString(),
         pendingPlan: sandbox.pending_plan,
         pendingBilling: sandbox.pending_billing,
         overCapacity: sandbox.over_capacity === 1,
@@ -1310,9 +1321,14 @@ export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
 // ---------------------------------------------------------------------------------------------
 // The minute job
 
-async function transactionEnd(deps: Deps, sub: CreemSubscription) {
-  if ((sub.status === "active" && sub.periodEnd !== null) || productFor(deps.config, sub.productId)?.kind !== "sandbox") return null;
-  return ledger(await deps.creem.payments(sub.customerId), sub.id).until;
+async function rentalPayments(deps: Deps, sub: CreemSubscription) {
+  if (productFor(deps.config, sub.productId)?.kind !== "sandbox") return null;
+  // Active normally suffices. For a paid checkout still awaiting delivery
+  // the charge can have been reversed while the subscription still says active.
+  if (sub.status === "active" && sub.periodEnd !== null && !deps.db.get(
+    `SELECT 1 FROM subscriptions s JOIN holds h ON h.id=s.request_id
+     WHERE s.id=? AND s.period_end IS NOT NULL AND h.state<>'sold'`, sub.id)) return null;
+  return ledger(await deps.creem.payments(sub.customerId), sub.id);
 }
 
 // An expired reservation says nothing about the checkout. Even a very old
@@ -1331,7 +1347,7 @@ async function checkReplacements(deps: Deps, sandbox: string, original: string) 
     if (checkout.status === "completed" && id && id !== original) {
       await inTurn(deps, id, async apply => {
         const current = await deps.creem.subscription(id);
-        if (current.id === id) apply(current, row.id, await transactionEnd(deps, current));
+        if (current.id === id) apply(current, row.id, await rentalPayments(deps, current));
       });
     }
   }
@@ -1352,7 +1368,7 @@ export async function confirmRentalEnd(deps: Deps, sandbox: string, id: string, 
       if (current.id !== id || productFor(deps.config, current.productId)?.kind !== "sandbox" ||
           (current.metadata.kuvoAccountId !== undefined && current.metadata.kuvoAccountId !== plan.account_id)) return false;
       const charges = ledger(await deps.creem.payments(current.customerId), id);
-      apply(current, undefined, charges.until);
+      apply(current, undefined, charges);
       if (!charges.complete) return false;
       const term = subscriptionTerm(current, plan.period_end, deps.clock.now(), charges.until);
       // A continuing shared subscription only covers the remaining units.
@@ -1381,12 +1397,12 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
      WHERE s.grant_id IS NULL AND (s.kind='sandbox' OR s.status<>'canceled')
        AND NOT EXISTS (SELECT 1 FROM sandboxes b JOIN rental_checks c ON c.sandbox_id=b.id
          WHERE b.subscription_id=s.id AND c.task='disk' AND c.next_at>?4)
-       AND (s.status<>'canceled' OR s.period_end IS NULL OR EXISTS
+       AND (s.status<>'canceled' OR s.period_end IS NULL OR s.period_end > ?4 OR EXISTS
          (SELECT 1 FROM sandboxes b WHERE b.subscription_id=s.id AND b.state='live'))
        AND (
        (s.period_end < ?1 AND s.checked_at < ?1) OR
        (s.kind = 'sandbox' AND ((s.period_end <= ?4 AND s.checked_at < s.period_end) OR (s.period_end IS NULL AND s.checked_at < ?1))) OR
-       (s.kind = 'sandbox' AND (s.status = 'active' OR (s.status = 'scheduled_cancel' AND s.period_end > ?4)) AND (?3 = 'all' OR s.account_id = ?3)
+       (s.kind = 'sandbox' AND (s.status = 'active' OR (s.status IN ('scheduled_cancel','canceled') AND s.period_end > ?4)) AND (?3 = 'all' OR s.account_id = ?3)
         AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state <> 'sold')
         AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)) OR
        (s.kind = 'sandbox' AND (s.status = 'active' OR (s.status = 'scheduled_cancel' AND s.period_end > ?4)) AND s.checked_at < ?1
@@ -1404,7 +1420,7 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
       await inTurn(deps, id, async apply => {
         const current = await deps.creem.subscription(id);
         if (current.id !== id) throw new Error("Subscription mismatch");
-        apply(current, undefined, await transactionEnd(deps, current));
+        apply(current, undefined, await rentalPayments(deps, current));
       });
     } catch (error) {
       deps.db.run("UPDATE subscriptions SET checked_at = ?2 WHERE id = ?1", id, now);
