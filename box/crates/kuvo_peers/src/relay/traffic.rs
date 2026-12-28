@@ -96,6 +96,7 @@ fn field(mail: &Envelope) -> &'static str {
         "groupChatsPart",
         "sessionFollow",
         "move",
+        "moving",
         "letter",
         "letterPart",
         "vaultCopies",

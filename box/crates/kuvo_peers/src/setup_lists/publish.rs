@@ -108,7 +108,7 @@ impl RefreshBatch {
     }
 
     pub(super) fn repeat_moves(&self) -> bool {
-        self.peers.values().any(|ask| *ask)
+        self.all || !self.reach.is_empty() || !self.peers.is_empty()
     }
 }
 
@@ -230,11 +230,22 @@ impl Publisher {
                                 || before.roster.members.iter().map(|peer| (peer.key, peer.address))
                                     .ne(view.roster.members.iter().map(|peer| (peer.key, peer.address))));
                             let repeat = new_recipients || refresh.repeat_moves();
-                            if repeat { moves.repeat(); }
-                            let announce = repeat || refresh.moves;
-                            let before = !repeat && refresh.moves;
+                            if repeat {
+                                for peer in &view.roster.members {
+                                    let key = &peer.key;
+                                    let legacy = !view.advertises(key, crate::moves::MOVE_DELTAS);
+                                    if refresh.missing.contains_key(&(*key, "moving"))
+                                        || legacy && (refresh.disconnected || refresh.all || refresh.reach.contains(key)
+                                            || refresh.peers.get(key) == Some(&true))
+                                    {
+                                        moves.forget(key);
+                                    }
+                                }
+                            }
+                            let announce = repeat || refresh.moves || refresh.heartbeat && moves.active();
+                            let before = !repeat && announce;
                             if before {
-                                next = moves.announce(&run, &view.roster, &view.move_waiting, &relay, now).await;
+                                next = moves.announce(&run, &view, &relay, now).await;
                             }
                             let received = std::mem::take(&mut *acks.lock().unwrap());
                             let mut acknowledged = received.into_iter().filter_map(|(key, at)| {
@@ -282,6 +293,7 @@ impl Publisher {
                                 &mut announcements,
                                 (&mut word, &run.join(word::FILE)),
                                 &mut deltas,
+                                &moves,
                                 &sent_agents,
                                 &mut digests,
                                 &revisions,
@@ -291,7 +303,7 @@ impl Publisher {
                             }
                             if announce && !before {
                                 // A fresh/asked peer must hear the agent announcement first.
-                                next = moves.announce(&run, &view.roster, &view.move_waiting, &relay, now).await;
+                                next = moves.announce(&run, &view, &relay, now).await;
                             }
                         }
                         latest = Some(view);
@@ -319,7 +331,7 @@ impl Publisher {
                         None => std::future::pending().await,
                     } } => {
                         if let Some(view) = latest.as_ref() {
-                            next = moves.announce(&run, &view.roster, &view.move_waiting, &relay, clock()).await;
+                            next = moves.announce(&run, view, &relay, clock()).await;
                         } else { next = None; }
                     }
                 }
@@ -439,6 +451,7 @@ async fn publish_round(
     announcements: &mut BTreeMap<ComputerKey, ToldAnnouncement>,
     (word, word_file): (&mut word::Word, &Path),
     deltas: &mut BTreeMap<ComputerKey, delta::SendState>,
+    moves: &crate::moves::Announcer,
     sent_agents: &watch::Sender<AgentMail>,
     digests: &mut HashMap<String, String>,
     heartbeat: &Mutex<Heartbeat>,
@@ -833,6 +846,11 @@ async fn publish_round(
             }
         }
         if revisions && due {
+            if (refresh.heartbeat || forced) && known.supports(crate::moves::MOVE_DELTAS)
+                && let Some(revision) = moves.revision(&peer.key)
+            {
+                fields["movingAt"] = json!(revision);
+            }
             // (That the other copies still hold is the minute's to say, not each turn's.)
             if !refresh.heartbeat && !forced && let Some(fields) = fields.as_object_mut() {
                 for held in ["setupListsAt", "archiveAt", "noticeAt", "noticeMarksAt"] { fields.remove(held); }

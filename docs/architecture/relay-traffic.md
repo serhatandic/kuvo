@@ -825,3 +825,72 @@ reader a minute on the 30-day screen moved 171,677 bytes in both directions.
 The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
 the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
 (885 out and 56,670 back). The next minute with the screen closed cost zero.
+
+## Watching a move between two other computers
+
+The move scenario in `moves.test.mjs` uses three residents and twenty active
+moves of fifty conversations each. Ending one move used to send nineteen
+rows twice, 31,372 bytes total. It now costs 266 bytes in one frame to the
+observer. Discovering another session in the same stage also costs one frame.
+Both changes must stay below 600 bytes each. With beta 105 observing, it
+gets the nineteen rows in one 15,686-byte frame. Neither participant needs
+a report on a move in its own journal.
+
+Over the next minute the old sender repeated the two frames (31,373 bytes).
+Now it sends no separate move frames. The regular activity heartbeat checks
+a digest (43 characters for live moves) and repeated identical heartbeats
+can still use `still`. At sixty unchanged minutes that's 1,882,380 bytes
+an hour of separate snapshots avoided. The two-computer test checks four
+quiet minutes, loss of a removal, and the guard against deleting a moving
+bot even if the observer restarts before the others reconnect.
+
+## A call while Insights is open
+
+In `usage-on-demand.test.mjs`, Studio opens seven days across three computers.
+Lab has 12,000 calls in 2,000 conversations and then records one more. Spare
+has none. Counting the pulls and sealed answers, that change took 72,723 bytes
+in seven frames before and 1,401 in four after. Lab's answer fell from
+71,849 bytes to 520. At one change each 20 seconds the exchange would cost
+13,090,140 bytes an hour before and 252,180 after, excluding the first read.
+
+The test checks the chart, each ranking and the total. The first answer is
+large. A change must fit under 4,096 bytes and one exchange with each peer.
+Only a reader holding the exact answer to this query asks for changes. A
+missed answer, missing base or older reader can always use complete groups.
+
+## A long turn on the setup lists
+
+In `setup-list-traffic.test.mjs`, Lab has 2,000 sessions. During one turn
+the agent writes twelve chunks and runs twelve commands. Studio and Spare
+both see the Work Queue item go from To do to In progress and back. Both
+need the running state even with the app closed. The saved changes were the
+start (running, at work and the update time) and the end (those fields and
+unread). There were no intermediate tool updates on this path. The aggregate
+traffic counter cannot identify the fields in historical messages.
+
+Those four edits to the two peers and four receipts cost 2,357 bytes.
+With a small edit checked by the next base or heartbeat, the four edits
+cost 1,776 bytes and no separate receipts. At 100 outgoing edits per minute
+across a setup, that mix projects to 3,535,500 and 2,664,000 bytes an hour
+respectively. The test requires just four frames under 2,200 bytes together.
+A bot's name or job appears in the agent announcement and no longer repeats
+its unchanged activity. The two-computer tests drop an edit and check repair
+both at the next edit and after silence. Earlier readers still send receipts.
+
+## A reconnect with a Library edit in flight
+
+`reconnect.mjs` starts three residents with 2,000 Library rows, 180 archived
+chats and 300 Work Queue items. Studio changes one row of each. Spare saves
+the Library edit but Lab loses the packet and disconnects. Studio makes two
+more edits. On Lab's return the Library exchanges, including the lost edit
+and Spare's updates, fell from 62,372 bytes in 23 frames to 2,293 in five.
+That's also the hourly cost at one such reconnect an hour. Unchanged
+reconnects sent zero Library frames.
+
+An enqueue could displace the only base Lab actually had. Each peer keeps
+its latest base and the sender shares up to four displaced copies, at most
+6 MB together. A reader ignores an edit if it has the result already. After
+a gap it names the digest it really has. A reader starting with nothing or a
+sender missing that base can still use the whole copy. The test requires
+all rows to converge, with at most six Library frames under 6,000 bytes
+together for the edits. It checks a lost copy and a restart separately.

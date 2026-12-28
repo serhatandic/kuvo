@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -73,6 +74,57 @@ test("a restarted computer shows the held copy and answers durable move receipts
     pendingComputers: [], away: held.sessions,
     moves: [{ ...held, place: "the other computer", progress: "Moving to this computer…" }],
   });
+});
+
+test("one of twenty moves ends and only its observer needs the change", { timeout: 90000 }, async t => {
+  const { computer, relay } = await conformanceBench(t, { presenceEvents: true });
+  const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  const sender = await computer("Studio");
+  const observer = await computer("Lab", previous ? boxBinary(previous) : undefined);
+  const participant = await computer("Spare");
+  const { main, spare } = seedPeerSetup(sender.home, relay.url, 1, 3);
+  seedPeerSetup(observer.home, relay.url, 2, 3);
+  seedPeerSetup(participant.home, relay.url, 3, 3);
+  const journal = n => path.join(sender.home, "run/moves/mov_held" + n + ".json");
+  const now = Date.now();
+  for (let n = 0; n < 20; n++) {
+    const sessions = Array.from({ length: 50 }, (_, s) =>
+      "ses_" + createHash("sha256").update(n + "/" + s).digest("hex").slice(0, 24));
+    write(journal(n), JSON.stringify({ formatVersion: 1, id: "mov_held" + n, kind: "chat",
+      name: "Project " + n, thing: sessions[0], sessions, stage: "copying", started: now + n,
+      role: "to", from: spare.key, to: main.key, peer: spare.key, complete: true, setUpAt: now }));
+  }
+  const frames = [];
+  const run = sender.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+  createInterface({ input: run.child.stderr }).on("line", line => {
+    const match = line.match(/^relay-frame moving (\d+)/);
+    if (match) frames.push(Number(match[1]));
+  });
+  const [here, there, other] = await Promise.all([run.ready(), observer.start().ready(), participant.start().ready()]);
+  const moves = async resident => (await request(resident, "GET", "kuvo/moves")).json;
+  const seen = async () => (await moves(there)).elsewhere?.find(row => row.box === main.key)?.moves;
+  await until(async () => (await seen())?.length === 20 && !(await moves(other)).pendingComputers?.length
+    && !(await moves(here)).pendingComputers?.length, "waiting for all twenty moves", 30000);
+  assert.equal((await moves(other)).elsewhere, undefined);
+  frames.length = 0;
+  fs.unlinkSync(journal(12));
+  await until(async () => (await seen())?.length === 19, "Lab missed the end of the move", 30000);
+  assert.ok(!(await seen()).some(row => row.id === "mov_held12"));
+  assert.equal((await moves(other)).elsewhere, undefined);
+  t.diagnostic("One move ended, frames (bytes) " + JSON.stringify(frames));
+  if (!previous) {
+    assert.equal(frames.length, 1);
+    assert.ok(frames[0] < 600);
+    // Discovery can change the sessions while the stage stays the same.
+    frames.length = 0;
+    const held = readJSON(journal(13));
+    held.sessions[49] = "ses_discovered";
+    write(journal(13), JSON.stringify(held));
+    await until(async () => (await seen())?.some(row => row.sessions.includes("ses_discovered")),
+      "Lab missed a new session during copying", 15000);
+    assert.equal(frames.length, 1);
+    assert.ok(frames[0] < 600);
+  }
 });
 
 test("a third computer sees a move until the other computer announces it is over", { timeout: 45000 }, async t => {

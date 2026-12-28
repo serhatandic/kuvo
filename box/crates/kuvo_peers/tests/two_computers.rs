@@ -177,7 +177,9 @@ impl Two {
                 let asked = sent.iter().rposition(|sent| sent.from == side && sent.arrives && asks(sent));
                 asked.is_some_and(|at| !sent[at..].iter().any(|sent| sent.from != side && answers(sent)))
             };
-            if open(&|sent| lists(sent, &["setupLists", "setupListsDelta", "setupListsCheck"]), &|sent| lists(sent, &["setupListsAck", "setupListsHas"])) {
+            let needs_reply = |sent: &Sent| lists(sent, &["setupLists", "setupListsCheck"])
+                || sent.mail.0.get("setupListsDelta").is_some_and(|delta| delta["chain"] != true);
+            if open(&needs_reply, &|sent| lists(sent, &["setupListsAck", "setupListsHas"])) {
                 return Err(format!("{} hasn't answered {}'s lists", NAMES[1 - side], NAMES[side]));
             }
             // (What it kept, where that isn't all: the rest is to come. One asked twice says it twice
@@ -443,6 +445,7 @@ async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
     tokio::time::resume();
     let said = two.arrived(&[(0, &last)]).await;
     assert_eq!(kinds(&said, 0, "setupListsDelta").len(), 1, "{said:?}");
+    assert!(kinds(&said, 1, "setupListsAck").is_empty(), "a small edit needs no return trip: {said:?}");
     assert_eq!(kinds(&said, 0, "agentsDelta").len(), 1, "{said:?}");
     assert_eq!(kinds(&said, 0, "activity").len(), 1, "{said:?}");
     let bytes = |said: &[(usize, String, usize)], kind: &str| kinds(said, 0, kind)[0].2;
@@ -450,6 +453,28 @@ async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
     two.at(0).local(studio.clone()).await;
     let said = two.arrived(&[(0, &studio)]).await;
     assert!(bytes(&said, "agentsDelta") < 1_600, "{said:?}");
+}
+
+#[tokio::test]
+async fn the_edit_after_a_lost_list_change_repairs_the_gap_without_a_whole_list() {
+    let (two, ..) = both().await;
+    let mut dropped = false;
+    two.lose(move |side, mail| {
+        if side == 0 && !dropped && mail.0.contains_key("setupListsDelta") {
+            dropped = true;
+            return true;
+        }
+        false
+    });
+    let mut edits = vec![(3, Some("Lost title"))];
+    two.at(0).local(lists("studio", 2, &edits)).await;
+    two.says(&["setupListsDelta"]).await;
+    edits.push((4, Some("Next title")));
+    let latest = lists("studio", 3, &edits);
+    two.at(0).local(latest.clone()).await;
+    let said = two.arrived(&[(0, &latest)]).await;
+    assert!(kinds(&said, 0, "setupLists").is_empty(), "{said:?}");
+    assert_eq!(kinds(&said, 1, "setupListsAck").len(), 2, "one gap and one confirmed repair: {said:?}");
 }
 
 #[tokio::test]
@@ -488,7 +513,7 @@ async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothin
     let bytes: usize = kinds(&said, 0, "agentsDelta").iter().map(|(.., bytes)| bytes).sum();
     assert!(bytes > 0 && bytes < 4_000, "{said:?}");
 
-    for lost in [&["setupListsDelta"][..], &["agentsDelta"], &["setupListsDelta", "agentsDelta"], &["setupListsAck"]] {
+    for lost in [&["setupListsDelta"][..], &["agentsDelta"], &["setupListsDelta", "agentsDelta"]] {
         let title = format!("Lost: {lost:?}");
         two.lose(move |_, mail| lost.iter().any(|field| mail.0.contains_key(*field)));
         let studio = lists("studio", 3, &[(5, Some(&title))]);
@@ -710,4 +735,59 @@ async fn a_follow_ends_when_its_computer_stops_answering() {
     two.lose(|from, _| from == 1);
     two.minutes(2).await;
     assert_eq!(hears(&mut events).await, None);
+}
+
+#[tokio::test]
+async fn a_busy_moves_list_sends_one_edit_and_survives_silent_minutes() {
+    use kuvo_wire::keys::encode;
+    let (mut two, ..) = both().await;
+    let run = two.homes[0].path().join("run/moves");
+    let from = encode(&public(KEYS[0]));
+    let to = encode(&public([71; 32]));
+    let file = |n: usize| run.join(format!("mov_case{n}.json"));
+    let save = |n: usize, stage: &str| {
+        let value = json!({
+            "formatVersion":1, "id":format!("mov_case{n}"), "thing":format!("bot_case{n}"),
+            "kind":"bot", "name":format!("{} project {n}", "A".repeat(199)), "from":from, "to":to,
+            "peer":to, "role":"from", "stage":stage, "started":1_000_000+n,
+            "sessions": (0..10).map(|s| format!("ses_{:016x}", n * 10 + s)).collect::<Vec<_>>(),
+        });
+        kuvo_store::files::write_atomic(&file(n), &serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    let visible = |n: usize| {
+        let view = two.at(1).reader().view();
+        kuvo_peers::moves::bot_moving_elsewhere(&view, &format!("bot_case{n}"), two.clock.load(Ordering::SeqCst)) == Some(to.clone())
+    };
+    std::fs::create_dir_all(&run).unwrap();
+    for n in 0..20 { save(n, "copying"); }
+    two.until(|| (0..20).all(visible).then_some(()).ok_or("incomplete move inventory".into())).await;
+    two.settled().await;
+    save(12, "switching");
+    two.says(&["moving"]).await;
+    let change = two.settled().await;
+    let quiet = two.minutes(4).await;
+    let cost = |said: &[(usize, String, usize)]| {
+        let rows = kinds(said, 0, "moving");
+        (rows.len(), rows.iter().map(|(.., bytes)| bytes).sum::<usize>())
+    };
+    eprintln!("one of twenty moves {:?}, four quiet minutes {:?}", cost(&change), cost(&quiet));
+    assert!((0..20).all(visible), "An active move expired");
+    assert_eq!(cost(&quiet), (0, 0));
+    assert!(cost(&change).0 == 1 && cost(&change).1 < 600);
+    // Miss the clear, then let the normal revision check repair it.
+    two.lose(|side, mail| side == 0 && mail.0.contains_key("moving"));
+    std::fs::remove_file(file(12)).unwrap();
+    two.says(&["moving"]).await;
+    two.settled().await;
+    two.lose(|_, _| false);
+    two.minutes(2).await;
+    assert!(!visible(12) && visible(13), "a missed removal wasn't repaired");
+
+    two.minutes(4).await;
+    two.stops(0).await;
+    two.stops(1).await;
+    two.starts(1).await;
+    let view = two.at(1).reader().view();
+    assert_eq!(kuvo_peers::moves::bot_moving_elsewhere(&view, "bot_case13", two.clock.load(Ordering::SeqCst)),
+        Some(to), "the guard against deleting a moving bot must survive a restart before reconnect");
 }

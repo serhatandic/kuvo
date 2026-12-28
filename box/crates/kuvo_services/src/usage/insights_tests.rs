@@ -182,6 +182,57 @@ mod more_coverage {
     pub(super) fn record(at: i64, session: &str, call: &str, computer: &str, attributed: bool) -> Record {
         serde_json::from_value(json!({"key":hash(&json!([session,call])),"at":at,"session":session,"call":call,"computer":computer,"provider":"claude-code","model":"fixture-peer-price","bot":"bot_demo","botName":"Demo","attributed":attributed,"tokens":{"input":100,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}})).unwrap()
     }
+    #[tokio::test]
+    async fn a_missed_screen_delta_is_replaced_from_the_last_checked_digest() {
+        let home = tempfile::tempdir().unwrap();
+        let make = |here: &str, other: &str| {
+            let service = Service::new(home.path().join(here), here.into(), here.into(), "fixture");
+            service.peer_roster(Scope {
+                setup: Some("fixture-setup".into()), own: Some(here.into()),
+                peers: BTreeMap::from([(other.into(), other.into())]),
+                connected: BTreeSet::from([other.into()]), ..Default::default()
+            }).unwrap();
+            ready(&service);
+            service
+        };
+        let reader = make("studio", "lab");
+        let writer = make("lab", "studio");
+        let now = kuvo_store::now_ms();
+        let db = writer.open().unwrap();
+        let mut seq = 0;
+        let mut call = |n: usize| {
+            let session = hash(&json!(n % 200));
+            let row = record(now - 1, &session, &format!("msg_{n}"), "lab", true);
+            save_event(&db, &mut seq, now, serde_json::to_value(row).unwrap(), Some(0.000252),
+                Some(152), Some(652), Some(100), Some(500), Some(2), Some(50)).unwrap();
+            set(&db, "sequence", &json!(seq)).unwrap();
+            writer.changed_summary();
+        };
+        for n in 0..200 { call(n); }
+        reader.summary_reply(query()).unwrap();
+        let request = || reader.summary_pull("lab", &reader.looks.borrow()).unwrap();
+        let answer = |pull| writer.peer_summary("studio", pull, 0).unwrap().unwrap();
+        let first = answer(request());
+        assert!(first["groups"].is_string());
+        assert!(reader.take_summary("lab", first, now).unwrap());
+        let before = request();
+        assert!(answer(before.clone()).get("groups").is_none());
+        call(200);
+        let mut missed = answer(before.clone());
+        assert!(missed["delta"].is_object());
+        missed["delta"]["base"] = json!("wrong");
+        assert!(!reader.take_summary("lab", missed, now).unwrap());
+        assert_eq!(request(), before);
+        let repair = answer(request());
+        assert!(repair["groups"].is_string());
+        assert!(reader.take_summary("lab", repair, now).unwrap());
+        assert_eq!(reader.summary(query()).unwrap()["data"]["totals"]["tokens"], 201 * 652);
+        let mut older = request();
+        older.as_object_mut().unwrap().remove("delta");
+        call(201);
+        assert!(answer(older)["groups"].is_string());
+    }
+
     #[test]
     fn a_moved_conversations_new_title_survives_usage_arriving_late() {
         let temp = tempfile::tempdir().unwrap();

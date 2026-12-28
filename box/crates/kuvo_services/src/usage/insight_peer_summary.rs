@@ -3,6 +3,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use kuvo_peers::copy_delta;
 use std::io::{Read, Write};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,17 +31,31 @@ struct Part {
     through: Option<u64>,
     digest: String,
     sheet: Arc<Sheet>,
+    // Keep the exact checked bytes. Parsing and writing numbers again
+    // needn't reproduce the origin's digest.
+    base: Option<Arc<[u8]>>,
+}
+
+struct Sent {
+    revision: u64,
+    receipt: Value,
+    base: Option<Arc<[u8]>>,
 }
 
 // Like the local answer cache, bounded even when someone drills through a long list.
 #[derive(Default)]
 pub(in super::super) struct Book {
     received: BTreeMap<(String, String), Part>,
-    // One small receipt per reader. An unchanged twenty-second check
+    // One answer per reader. An unchanged twenty-second check
     // needn't group the same half million calls again.
-    sent: BTreeMap<String, (u64, Value)>,
+    sent: BTreeMap<String, Sent>,
 }
 const MAX_PLAIN: u64 = 8 << 20;
+
+// Larger answers still get receipts. Each side can forget a base independently.
+fn base(bytes: Vec<u8>) -> Option<Arc<[u8]>> {
+    (bytes.len() <= 2 << 20).then(|| bytes.into())
+}
 
 impl Book {
     pub(in super::super) fn committed(&mut self, sender: &str, cursor: u64) {
@@ -95,6 +110,9 @@ impl Service {
         let mut request = json!(want);
         if let Some(held) = book.received.get(&(peer.into(), want.key.clone())) {
             request["known"] = json!(held.digest);
+            if held.base.is_some() {
+                request["delta"] = json!(true);
+            }
         }
         Some(request)
     }
@@ -129,6 +147,7 @@ impl Service {
             return Ok(None);
         }
         let known = request.get("known").and_then(Value::as_str).map(str::to_owned);
+        let deltas = request["delta"] == true;
         let q: Want = serde_json::from_value(request)?;
         if !PERIODS.contains(&q.period)
             || q.key.len() != 64
@@ -142,15 +161,18 @@ impl Service {
             return Ok(None);
         }
         let revision = self.summary_revision.load(std::sync::atomic::Ordering::Acquire);
+        let mut previous = None;
         if let Some(known) = &known
-            && let Some((at, receipt)) = self.peer_summaries.lock().expect("peer summaries").sent.get(peer)
-            && *at == revision
-            && receipt["key"] == q.key
-            && receipt["digest"] == *known
-            && receipt["ready"] == true
-            && self.ready()
+            && let Some(sent) = self.peer_summaries.lock().expect("peer summaries").sent.get(peer)
+            && sent.receipt["key"] == q.key
+            && sent.receipt["digest"] == *known
         {
-            return Ok(Some(receipt.clone()));
+            if sent.revision == revision && sent.receipt["ready"] == true && self.ready() {
+                return Ok(Some(sent.receipt.clone()));
+            }
+            if deltas {
+                previous = sent.base.clone();
+            }
         }
         let mut db =
             kuvo_store::sqlite::open_saved(&index_path(&self.home), std::time::Duration::from_millis(100))?;
@@ -191,19 +213,27 @@ impl Service {
         if !folded {
             reply["through"] = json!(sequence);
         }
-        self.peer_summaries
-            .lock()
-            .expect("peer summaries")
-            .sent
-            .insert(peer.to_owned(), (revision, reply.clone()));
+        let receipt = reply.clone();
         if known.as_ref() != Some(&digest) {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
             encoder.write_all(&plain)?;
-            reply["groups"] = json!(STANDARD.encode(encoder.finish()?));
+            let packed = STANDARD.encode(encoder.finish()?);
+            if let Some(previous) = previous
+                && let Some(delta) = copy_delta::between(&previous, &plain)
+                && serde_json::to_vec(&delta)?.len() < packed.len()
+            {
+                reply["delta"] = delta;
+            } else {
+                reply["groups"] = json!(packed);
+            }
             if serde_json::to_vec(&reply)?.len() > kuvo_peers::parts::MOST_PEER_MAIL {
                 return Ok(None);
             }
         }
+        self.peer_summaries.lock().expect("peer summaries").sent.insert(
+            peer.to_owned(),
+            Sent { revision, receipt, base: base(plain) },
+        );
         Ok(Some(reply))
     }
 
@@ -221,12 +251,25 @@ impl Service {
         };
         let ready = reply["ready"] == true;
         let through = reply["through"].as_u64();
-        let sheet = if let Some(packed) = reply["groups"].as_str() {
+        let key = (peer.to_owned(), q.key);
+        let plain = if let Some(delta) = reply.get("delta") {
+            let previous = self.peer_summaries.lock().expect("peer summaries")
+                .received.get(&key).and_then(|part| part.base.clone());
+            let Some(bytes) = previous.and_then(|old| copy_delta::apply(&old, delta.clone())) else {
+                return Ok(false);
+            };
+            Some(bytes)
+        } else if let Some(packed) = reply["groups"].as_str() {
             let bytes = STANDARD.decode(packed)?;
             let mut plain = Vec::new();
             ZlibDecoder::new(&bytes[..])
                 .take(MAX_PLAIN + 1)
                 .read_to_end(&mut plain)?;
+            Some(plain)
+        } else {
+            None
+        };
+        let replacement = if let Some(plain) = plain {
             if plain.len() as u64 > MAX_PLAIN || hex::encode(Sha256::digest(&plain)) != digest {
                 return Ok(false);
             }
@@ -234,7 +277,7 @@ impl Service {
             if sheet.groups.trend.len() != q.period as usize {
                 return Ok(false);
             }
-            Some(Arc::new(sheet))
+            Some((Arc::new(sheet), base(plain)))
         } else {
             None
         };
@@ -243,8 +286,7 @@ impl Service {
             return Ok(false);
         }
         let mut book = self.peer_summaries.lock().expect("peer summaries");
-        let key = (peer.to_owned(), q.key);
-        let changed = if let Some(sheet) = sheet {
+        let changed = if let Some((sheet, base)) = replacement {
             if book.received.len() >= 24 && !book.received.contains_key(&key) {
                 if let Some(old) = book
                     .received
@@ -263,6 +305,7 @@ impl Service {
                     through,
                     digest: digest.into(),
                     sheet,
+                    base,
                 },
             );
             true

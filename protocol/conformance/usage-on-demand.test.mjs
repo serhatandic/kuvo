@@ -8,14 +8,15 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { until } from "./adapter.mjs";
+import { boxBinary, until } from "./adapter.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 import { bench } from "./bench.mjs";
 
 const isolated = folder => ({ CODEX_HOME: path.join(folder, "codex"), CLAUDE_CONFIG_DIR: path.join(folder, "claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1" });
 const summary = "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC";
 
 /** A call of `tokens` in OpenCode on `box`. */
-function used(box, tokens, calls = 1) {
+function used(box, tokens, calls = 1, sessions = 1) {
   const folder = path.join(box.home, "data", "opencode"), now = Date.now() - 1000;
   mkdirSync(folder, { recursive: true });
   const db = new DatabaseSync(path.join(folder, "opencode.db"));
@@ -24,9 +25,12 @@ function used(box, tokens, calls = 1) {
     db.prepare("INSERT OR IGNORE INTO session_v2 VALUES (?,?,?,?)").run("ses_used", "Work", null, "{}");
     const put = db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)");
     db.exec("BEGIN");
+    const session = n => n ? "ses_" + createHash("sha256").update(String(n)).digest("hex").slice(0, 24) : "ses_used";
+    const title = db.prepare("INSERT OR IGNORE INTO session_v2 VALUES (?,?,?,?)");
+    for (let n = 1; n < sessions; n++) title.run(session(n), "Work " + n, null, "{}");
     for (let n = 0; n < calls; n++) {
       const at = now - n;
-      put.run(`call-${at}-${tokens}`, "ses_used", "assistant", at, at,
+      put.run(`call-${at}-${tokens}`, session(n % sessions), "assistant", at, at,
         JSON.stringify({ time: { completed: at }, model: { providerID: "opencode-go", id: "claude-opus-4-6" }, tokens: { input: tokens, output: 0, cache: { read: 0, write: 0 } }, cost: 0.01 }));
     }
     db.exec("COMMIT");
@@ -341,4 +345,75 @@ test("the last record page takes over without changing the screen", { timeout: 9
   }, "the record copy did not complete", 30000, 2000);
   assert.equal(frames.filter(f => f.name === "lab").length, 3);
   assert.deepEqual(await screen(), before);
+});
+
+test("one new call updates an open Insights screen without sending every total again", { timeout: 120000 }, async t => {
+  const { computer, relay } = await bench(t, { presenceEvents: true });
+  const frames = [];
+  const boxes = await Promise.all(["Studio", "Lab", "Spare"].map(async (name, i) => {
+    const box = await computer(name, undefined, isolated);
+    seedPeerSetup(box.home, relay.url, i + 1, 3);
+    return box;
+  }));
+  const [studio, lab] = boxes;
+  const calls = 12000;
+  used(lab, 40, calls, 2000);
+  const start = async box => {
+    const run = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+    createInterface({ input: run.child.stderr }).on("line", line => {
+      const match = line.match(/^relay-frame seat(?:Part)?\.insights (\d+)/);
+      if (match) frames.push({ from: boxes.indexOf(box), bytes: Number(match[1]) });
+    });
+    return box.connect(await run.ready());
+  };
+  await start(lab);
+  const counted = n => {
+    let db;
+    try {
+      db = new DatabaseSync(path.join(lab.home, "agents/usage/insights-2.sqlite"), { readOnly: true });
+      return db.prepare("SELECT COUNT(*) AS n FROM event").get().n === n;
+    } catch { return false; } finally { db?.close(); }
+  };
+  await until(() => counted(calls), "Lab didn't count its history", 45000, 250);
+  const ask = await start(studio);
+  await start(boxes[2]);
+  await until(async () => (await ask("GET", "kuvo/computers")).json.computers
+    .filter(row => row.reach === "connected").length === 3, "not all connected", 30000);
+  const screen = async expected => {
+    let data;
+    await until(async () => {
+      data = (await ask("GET", summary)).json.data;
+      return data.totals.tokens === expected && !data.asOf && !data.updatingComputers;
+    }, () => `got ${data?.totals.tokens} of ${expected}`, 40000, 1000);
+    const sum = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
+    for (const list of data.lists) assert.equal(sum(list.rows), expected);
+    assert.equal(sum(data.trend), expected);
+    const sent = frames.splice(0);
+    const bytes = sent.reduce((sum, frame) => sum + frame.bytes, 0);
+    t.diagnostic(`${expected} tokens, ${sent.length} frames, ${bytes} bytes, Lab sent ${sent.filter(f => f.from === 1).reduce((sum, f) => sum + f.bytes, 0)}`);
+    return { bytes, sent };
+  };
+  const first = await screen(40 * calls);
+  assert.ok(first.bytes > 10000, "needs a large first answer");
+  used(lab, 7);
+  await until(() => counted(calls + 1), "new call not counted", 30000, 250);
+  const change = await screen(40 * calls + 7);
+  assert.ok(change.bytes < 4096, "sent the whole screen for one changed total");
+  assert.equal(change.sent.length, 4, "one pull and answer per peer");
+});
+
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+test("a reader on either release still counts calls from the other", { timeout: 100000, skip: !previous }, async t => {
+  const { computer, relay } = await bench(t);
+  const readers = await Promise.all(["Studio", "Lab"].map(async (name, i) => {
+    const box = await computer(name, i ? boxBinary(previous) : undefined, isolated);
+    seedPeerSetup(box.home, relay.url, i + 1, 2);
+    used(box, i ? 3 : 1, 101);
+    const ask = box.connect(await box.start().ready());
+    return async expected => until(async () => {
+      const data = (await ask("GET", summary)).json.data;
+      return data.totals.tokens === expected && !data.updatingComputers && !data.asOf;
+    }, name + " never counted both histories", 40000, 1000);
+  }));
+  await Promise.all(readers.map(read => read(404)));
 });

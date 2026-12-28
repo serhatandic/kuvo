@@ -1497,14 +1497,18 @@ impl Resident {
                 let supports = self.view.announced.get(&id).is_some_and(|entry| entry.supports(delta::FEATURE));
                 let mut list_reply = if supports { received } else { None };
                 if let Some(value) = payload.remove("setupListsDelta") {
+                    let chained = (value["chain"] == true).then(|| value["at"].as_i64()).flatten();
                     list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)?;
+                    if chained.is_some_and(|at| at > 0 && list_reply == Some(at)) {
+                        list_reply = None;
+                    }
                 }
                 if self.view.lists.get(&key).is_some_and(|copy| copy.value.accounts.is_some()) {
                     self.view.earlier_accounts.remove(&key);
                 } else if let Some(accounts) = accounts {
                     self.view.earlier_accounts.insert(key, accounts);
                 }
-                // Activity confirms only the exact acknowledged list. A restored
+                // Activity confirms only the exact list revision. A restored
                 // receiver can have an older checkpoint or no copy at all.
                 if let Some(at) = payload.get("setupListsAt").and_then(Value::as_i64) {
                     if let Some(copy) = self.view.lists.get_mut(&key).filter(|copy| copy.at == at) {
@@ -1651,19 +1655,19 @@ impl Resident {
                     )?;
                 }
                 if let Some(moving) = payload.remove("moving") {
-                    Arc::make_mut(&mut self.view.move_notices).take(
-                        &self.run,
-                        &self.view.roster,
-                        key,
-                        moving,
-                        now,
-                    )?;
+                    if !Arc::make_mut(&mut self.view.move_notices).take(&self.run, &self.view.roster, key, moving, now)? {
+                        missing.push("moving");
+                    }
+                } else if let Some(digest) = payload.get("movingAt").and_then(Value::as_str)
+                    && !self.view.move_notices.confirm(&self.run, &key, digest, now)?
+                {
+                    missing.push("moving");
                 }
                 let full_directory = (payload.get("ask").and_then(Value::as_str) == Some("agentsFull"))
                     .then(|| payload.get("agentsHas").and_then(Value::as_i64).unwrap_or(0));
                 let ask = full_directory.is_some() || payload.get("ask").and_then(Value::as_str) == Some("agents");
                 missing.retain(|field| {
-                    if !["archiveCopy", "noticeCopy", "noticeMarks"].contains(field) { return true; }
+                    if !["archiveCopy", "noticeCopy", "noticeMarks", "moving"].contains(field) { return true; }
                     let asked = self.copies_asked.entry((key, field));
                     if matches!(&asked, Entry::Occupied(at) if (0..COPY_ASKED).contains(&now.saturating_sub(*at.get()))) { return false; }
                     asked.insert_entry(now);
@@ -1705,7 +1709,7 @@ impl Resident {
                     full_directory,
                     missing: match payload.get("ask").and_then(Value::as_str) {
                         Some("archive") => vec!["archiveCopy"],
-                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks", "models"]
+                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks", "models", "moving"]
                             .into_iter().filter(|field| payload.get("missing").and_then(Value::as_array)
                                 .is_none_or(|fields| fields.iter().any(|name| name == *field))).collect(),
                         _ => Vec::new(),

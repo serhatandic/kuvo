@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -786,15 +786,25 @@ async fn sync_peer_snapshots(
                                     if base.as_ref().is_some_and(|copy| copy["at"].as_i64() >= Some(at)) {
                                         continue;
                                     }
-                                    let updated = base.and_then(|base| copy_delta::apply(&library_bytes(base), delta))
+                                    let base = base.map(library_bytes);
+                                    let held = base.as_deref().map(copy_delta::digest);
+                                    // Crossing requests can send the same change with a later
+                                    // clock. The result is already here. Never request a full
+                                    // replacement just because the original base is gone.
+                                    if held.as_ref().is_some_and(|digest| delta["result"] == *digest) {
+                                        continue;
+                                    }
+                                    let different = held.as_ref().is_some_and(|digest| delta["base"] != *digest);
+                                    let updated = base.and_then(|base| copy_delta::apply(&base, delta))
                                         .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok());
                                     let Some(mut updated) = updated else {
-                                        // No matching base. Ask for the complete copy.
+                                        // Name the exact saved copy after a gap. If even a
+                                        // matching base failed, ask for a full replacement.
                                         copies.kept.remove(key);
                                         if let Some(host) = peers.view().roster.member(key).and_then(|m| m.host()) {
-                                            let _ = relay.sender.mail(host, Envelope(Map::from_iter([
-                                                ("ask".into(), json!("library-copy")), ("libraryDeltas".into(), json!(true)),
-                                            ]))).await;
+                                            let mut ask = copies.ready_mail(key, true);
+                                            if !different { ask.0.remove("libraryDigest"); }
+                                            let _ = relay.sender.mail(host, ask).await;
                                         }
                                         continue;
                                     };
@@ -964,12 +974,39 @@ fn library_bytes(mut doc: Map<String, Value>) -> Vec<u8> {
     kuvo_wire::json::ordinary(&Value::Object(doc)).into_bytes()
 }
 
+// Enqueuing a change doesn't mean it reached the other computer. Keep
+// its latest base even through a long absence, plus a short shared history
+// for connections cut while changes were in flight.
+type Base = ([u8; 32], Arc<[u8]>);
+
+#[derive(Default)]
+struct Bases {
+    latest: HashMap<[u8; 32], Base>,
+    recent: VecDeque<Base>,
+}
+
+impl Bases {
+    fn find(&self, peer: &[u8; 32], digest: [u8; 32]) -> Option<&[u8]> {
+        self.latest.get(peer).into_iter().chain(&self.recent)
+            .find(|(hash, _)| *hash == digest).map(|(_, bytes)| bytes.as_ref())
+    }
+
+    fn remember(&mut self, peer: [u8; 32], stream: &Stream) {
+        if self.latest.get(&peer).is_some_and(|(hash, _)| *hash == stream.digest) { return; }
+        if let Some(old) = self.latest.insert(peer, (stream.digest, stream.bytes.clone())) {
+            self.recent.retain(|(hash, _)| *hash != old.0);
+            self.recent.push_front(old);
+            while self.recent.len() > 4 || self.recent.iter().map(|(_, b)| b.len()).sum::<usize>() > kuvo_peers::parts::SHORT_BYTES {
+                self.recent.pop_back();
+            }
+        }
+    }
+}
+
 struct Copies {
     run: PathBuf,
     deltas: HashSet<[u8; 32]>,
-    // Share the serialized baseline across recipients. Keep it over a
-    // disconnect, but use it only if the receiver confirms its digest.
-    bases: HashMap<[u8; 32], ([u8; 32], Arc<[u8]>)>,
+    bases: Bases,
     sent: HashMap<([u8; 32], &'static str), SentCopy>,
     /// Digests of complete saved publications.
     kept: HashMap<[u8; 32], (PathBuf, String)>,
@@ -1016,7 +1053,7 @@ impl Copies {
 
     fn new(run: &Path) -> Self {
         Self {
-            run: run.to_owned(), deltas: HashSet::new(), bases: HashMap::new(),
+            run: run.to_owned(), deltas: HashSet::new(), bases: Bases::default(),
             sent: HashMap::new(), kept: HashMap::new(), requested: HashSet::new(), ready: HashSet::new(),
             built: None, stale: false, too_large: HashSet::new(),
             source_watches: FileSet::new(WatchHub::default()),
@@ -1105,8 +1142,9 @@ async fn push_snapshot(
     let view = peers.view();
     let recipients = view.roster.members.iter().filter(|member| member.address.is_some() && !view.away(&member.key)).collect::<Vec<_>>();
     copies.kept.retain(|key, _| view.roster.member(key).is_some());
-    copies.bases.retain(|key, _| view.roster.member(key).is_some());
     copies.deltas.retain(|key| view.roster.member(key).is_some());
+    copies.bases.latest.retain(|key, _| copies.deltas.contains(key));
+    if copies.deltas.is_empty() { copies.bases.recent.clear(); }
     // The relay events invalidate sent and ready together. An older
     // projection of reach must not discard just the digest.
     copies.sent.retain(|(key, _), _| view.roster.member(key).is_some());
@@ -1169,9 +1207,9 @@ async fn push_snapshot(
                 let host = Host { address: member.address.expect("filtered"), key: member.key };
                 let mut told = false;
                 let at = peers.now();
-                let patch = bases.get(&member.key)
-                    .filter(|(hash, _)| deltas.contains(&member.key) && previous.is_some_and(|copy| copy.digest == *hash))
-                    .and_then(|(_, bytes)| copy_delta::between(bytes, &stream.bytes));
+                let patch = previous.filter(|_| deltas.contains(&member.key))
+                    .and_then(|copy| bases.find(&member.key, copy.digest))
+                    .and_then(|bytes| copy_delta::between(bytes, &stream.bytes));
                 let mails = match patch {
                     Some(delta) => vec![Envelope(Map::from_iter([(stream.field.into(), json!({"at":at,"delta":delta}))]))],
                     None => stream.mails(at).unwrap_or_default(),
@@ -1185,7 +1223,7 @@ async fn push_snapshot(
                 }
             }
             if deltas.contains(&member.key) && sent.get(&key).is_some_and(|copy| copy.digest == stream.digest) {
-                bases.insert(member.key, (stream.digest, stream.bytes.clone()));
+                bases.remember(member.key, stream);
             }
             if legacy {
                 let at = sent.get(&key).map_or(now, |copy| copy.at) + Duration::from_secs(60);
@@ -1281,6 +1319,19 @@ fn received(before: Option<i64>, seen: Option<i64>, doc: &mut Map<String, Value>
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+
+    #[test]
+    fn recent_library_bases_are_shared_bounded_and_leave_offline_readers_alone() {
+        let mut bases = Bases::default();
+        let stream = |n| Stream::prepare("libraryCopy", &json!({"items":[n]})).unwrap();
+        let (lab, spare) = ([1; 32], [2; 32]);
+        bases.remember(lab, &stream(0));
+        for n in 0..7 { bases.remember(spare, &stream(n)); }
+        assert!(bases.find(&lab, stream(0).digest).is_some());
+        assert!(bases.find(&spare, stream(1).digest).is_none());
+        assert_eq!(bases.find(&spare, stream(3).digest).unwrap(), stream(3).bytes.as_ref());
+        assert_eq!(bases.recent.len(), 4);
+    }
 
     #[tokio::test]
     async fn a_rejoined_peer_is_asked_for_its_removed_library() {

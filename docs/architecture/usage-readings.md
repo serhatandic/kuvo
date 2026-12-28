@@ -138,6 +138,10 @@ For a long history the owner runs the same grouping queries as the reader,
 restricted to its own records and rollups, the selected days and filters.
 The preceding period contributes only the sums for the comparison. A change
 of period or filter can ask at once. Unchanged groups cost a digest check.
+For a change, the reader can request a delta from those exact groups. Each
+side keeps at most 2 MiB of original bytes per cached answer for that purpose.
+The origin keeps one answer per reader. When the query or digest differs,
+or the packed groups cost less, it sends those groups whole.
 The reader excludes that computer's records while using its groups, then
 ranks the combined rows. Partial figures carry a note. An older computer
 continues with record pages and the page stays updating until they arrive.

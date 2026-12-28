@@ -243,9 +243,12 @@ establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A
 `setupListsDelta` names `base` and `at`, changed session rows in `sessions`, deleted
 IDs in `gone`, and replacement sections (projects, waiting, queues, catalog, bots) only
 where changed. The receiver applies it only to the exact base, acknowledges the result,
-or asks for a full copy with `setupListsAck: 0`. A reconnect can resume the last
-acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confirms
-that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
+or asks for repair with `setupListsAck: 0`. With `line.setup-lists-revision`, an
+activity heartbeat confirms the base with `setupListsAt`. Only an exact match renews it.
+With `line.setup-list-chain` and the inventory check below, a small edit may say
+`chain: true`. The next edit names its result as the base without waiting for a
+positive receipt. A gap at that edit, reconnect or heartbeat gets the same zero
+reply. Full copies, repairs and earlier readers keep positive receipts. Earlier delta readers
 still get an empty delta each minute, and whole-list readers still get full copies.
 With `line.setup-list-rows`, bots and projects that changed go one by one: `botRows` and
 `projectRows`, with `botsGone` and `projectsGone` for the others. Projects are then in the order of
@@ -274,6 +277,14 @@ compact JSON without its `at`. A small `setupListsDelta` or `agentsDelta` may sh
 heartbeat has its revision in `agentsAt`. A box without that revision asks for it whole with
 `ask: "agentsFull"`, naming the one it has in `agentsHas`.
 Others get the whole announcement at each change, and every ten minutes.
+
+A `moving` snapshot has up to twenty `moves` between other computers. Each participant
+follows its own journal. With `line.move-deltas` and activity revisions, a change may
+instead carry `moving.delta` in the form of `line.copy-deltas` over the compact JSON
+array of moves. The heartbeat checks it by `movingAt`, its base64url SHA-256 digest
+or the empty string for no moves. A missed edit or check asks for `moving` in
+`ask: "copies"`. Without a match, a nonempty copy expires after three minutes.
+Earlier observers still receive an active snapshot each minute.
 
 With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
@@ -2607,6 +2618,10 @@ What a client must know that the routes don't say.
   Changing the query can ask at once. Only this opt-in permits an `action: "summary"`
   answer. It echoes the key and gives a digest and readiness. Changed `groups` are
   zlib-compressed JSON in base64, bounded by the peer mail limit and 8 MiB decoded.
+  With `delta: true` beside `known`, a smaller reply may use `delta` in the form
+  of `line.copy-deltas` over the uncompressed JSON. A reader checks the base, result
+  and outer digest before replacing its groups. If the base is missing, it leaves
+  out the option. A sender without that base gives the complete groups as before.
   They contain session and model sums, record titles, daily chart points and the
   preceding period's comparison totals, computed at the origin. In that query the
   groups replace all records of that computer. A complete record copy can replace
