@@ -3795,7 +3795,7 @@ mod tests {
         assert_eq!(stands.iter().map(|row| row.end).collect::<Vec<_>>(), [None, Some(2), Some(2), Some(4), Some(4), Some(5), Some(6), Some(7), None]);
         assert_eq!(stands.iter().filter_map(|row| row.footer.map(|footer| footer.words)).collect::<Vec<_>>(), [Some(1), Some(4), None, Some(6), None]);
         assert_eq!((stands[2].next, stands[3].next, stands[5].next), (Next::Message, Next::Its, Next::Message));
-        assert_eq!(stands[7].next, Next::Other, "the line of what it's doing isn't one");
+        assert_eq!(stands[7].next, Next::Line, "the line of what it's doing isn't a message");
 
         let (rows, _) = bot_entries(conversation(json!([step("b", 2_000., json!([picture("p2")])), step("c", 61_000., json!([says("In dark.")]))]), false, None));
         let stands = bot_rows(&rows, |_| true, |_| false);
