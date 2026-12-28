@@ -772,6 +772,7 @@ impl View {
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
+        features.push(crate::moves::MOVE_DELTAS);
         features.push(crate::parts::LONG_FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(USAGE_ON_DEMAND);

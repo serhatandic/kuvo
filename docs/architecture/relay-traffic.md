@@ -825,3 +825,21 @@ reader a minute on the 30-day screen moved 171,677 bytes in both directions.
 The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
 the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
 (885 out and 56,670 back). The next minute with the screen closed cost zero.
+
+## Watching a move between two other computers
+
+The move scenario in `moves.test.mjs` uses three residents and twenty active
+moves of fifty conversations each. Ending one move used to send nineteen
+rows twice, 31,372 bytes total. It now costs 266 bytes in one frame to the
+observer. Discovering another session in the same stage also costs one frame.
+Both changes must stay below 600 bytes each. With beta 105 observing, it
+gets the nineteen rows in one 15,686-byte frame. Neither participant needs
+a report on a move in its own journal.
+
+Over the next minute the old sender repeated the two frames (31,373 bytes).
+Now it sends no separate move frames. The regular activity heartbeat checks
+a digest (43 characters for live moves) and repeated identical heartbeats
+can still use `still`. At sixty unchanged minutes that's 1,882,380 bytes
+an hour of separate snapshots avoided. The two-computer test checks four
+quiet minutes, loss of a removal, and the guard against deleting a moving
+bot even if the observer restarts before the others reconnect.

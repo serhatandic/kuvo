@@ -1,10 +1,10 @@
 //! Snapshots of moves announced by authenticated setup peers.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::Path,
 };
 
-use kuvo_store::format::{self, ObjectFormat};
+use kuvo_store::{format::{self, ObjectFormat}, peer_copies::PeerCopies};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,6 +18,9 @@ use crate::{
 };
 
 const ELSEWHERE: ObjectFormat = ObjectFormat::additive("Moves on other computers");
+// One small receipt per sender in its existing row store. A heartbeat
+// can keep the deletion guard current across restart without rewriting the moves.
+const RECEIPT: &str = "moving";
 const KEEP_NOTICES: Millis = 180_000;
 const MOST_MOVES: usize = 20;
 const MOST_SESSIONS: usize = 50;
@@ -51,7 +54,19 @@ impl Notices {
             record
                 .fields
                 .into_iter()
-                .filter_map(|(key, value)| Some((key, serde_json::from_value(value).ok()?)))
+                .filter_map(|(key, value)| {
+                    let mut said: Said = serde_json::from_value(value).ok()?;
+                    if !said.moves.is_empty()
+                        && let Some(peer) = kuvo_wire::keys::decode_exact(&key)
+                        && let Some(copies) = PeerCopies::kept(&crate::setup_lists::copy_path(run, &peer, ""))
+                        && let Ok(Some(receipt)) = copies.read(RECEIPT)
+                        && let Some(at) = receipt["at"].as_i64()
+                        && at > said.at && receipt["digest"] == revision(&serde_json::to_vec(&said.moves).ok()?)
+                    {
+                        said.at = at;
+                    }
+                    Some((key, said))
+                })
                 .collect(),
         )
     }
@@ -61,12 +76,20 @@ impl Notices {
         run: &Path,
         roster: &Roster,
         key: ComputerKey,
-        value: Value,
+        mut value: Value,
         now: Millis,
-    ) -> std::io::Result<()> {
-        let Some(moves) = value.get("moves").and_then(Value::as_array) else {
-            return Ok(());
+    ) -> std::io::Result<bool> {
+        let key = kuvo_wire::keys::encode(&key);
+        let rows: Value = if let Some(delta) = value.get_mut("delta") {
+            let Some(held) = self.0.get(&key) else { return Ok(false) };
+            let base = serde_json::to_vec(&held.moves)?;
+            let Some(bytes) = crate::copy_delta::apply(&base, delta.take()) else { return Ok(false) };
+            serde_json::from_slice(&bytes)?
+        } else {
+            let Some(moves) = value.get_mut("moves") else { return Ok(true) };
+            moves.take()
         };
+        let Some(moves) = rows.as_array() else { return Ok(true) };
         let mut next = self.0.clone();
         next.retain(|key, _| name_of(roster, key).is_some());
         // A participant already has its own journal. Keep the first answer
@@ -78,7 +101,6 @@ impl Notices {
             .filter_map(taken_move)
             .filter(|movement| movement.elsewhere(here.as_deref()))
             .collect();
-        let key = kuvo_wire::keys::encode(&key);
         // Empty answers never expire. A live move still needs its timestamp
         // refreshed, even if its stage hasn't changed.
         if moves.is_empty()
@@ -88,10 +110,29 @@ impl Notices {
             // that the saved answer from this peer is also empty.
             && Self::load(run).0.get(&key).is_some_and(|said| said.moves.is_empty())
         {
-            return Ok(());
+            return Ok(true);
         }
         next.insert(key, Said { at: now, moves });
-        self.persist(run, next)
+        self.persist(run, next)?;
+        Ok(true)
+    }
+
+    /// A minute renews only an exact copy. A missed clear or an
+    /// expired base asks for repair just like a missed addition.
+    pub(crate) fn confirm(
+        self: &mut std::sync::Arc<Self>, run: &Path, key: &ComputerKey, digest: &str, now: Millis,
+    ) -> std::io::Result<bool> {
+        let id = kuvo_wire::keys::encode(key);
+        let Some(held) = self.0.get(&id) else { return Ok(false) };
+        if held.moves.is_empty() { return Ok(digest.is_empty()); }
+        if revision(&serde_json::to_vec(&held.moves)?) != digest { return Ok(false); }
+        if held.at != now {
+            PeerCopies::open(&crate::setup_lists::copy_path(run, key, ""))
+                .and_then(|mut copies| copies.keep(RECEIPT, &json!({"at":now, "digest":digest}), None))
+                .map_err(std::io::Error::other)?;
+            std::sync::Arc::make_mut(self).0.get_mut(&id).expect("held").at = now;
+        }
+        Ok(true)
     }
 
     pub(crate) fn next_expiry(&self) -> Option<Millis> {
@@ -274,9 +315,9 @@ fn taken_move(value: &Value) -> Option<Shown> {
     let sessions = fields.get_mut("sessions")?.as_array_mut()?;
     *sessions = sessions
         .iter()
-        .filter_map(Value::as_str)
+        .filter(|session| session.is_string())
         .take(MOST_SESSIONS)
-        .map(|session| Value::String(short(session, 100)))
+        .cloned()
         .collect();
     for field in ["sent", "size"] {
         if fields.get(field).is_some_and(|value| !value.is_number()) {
@@ -286,13 +327,21 @@ fn taken_move(value: &Value) -> Option<Shown> {
     if fields.get("waiting").and_then(Value::as_bool) != Some(true) {
         fields.remove("waiting");
     }
-    let mut movement: Shown = serde_json::from_value(fields.into()).ok()?;
+    Some(bounded(serde_json::from_value(fields.into()).ok()?))
+}
+
+// Both sides use the same bytes as the next delta's base.
+fn bounded(mut movement: Shown) -> Shown {
+    movement.sessions.truncate(MOST_SESSIONS);
+    for session in &mut movement.sessions {
+        *session = short(session, 100);
+    }
     movement.id = short(&movement.id, 100);
     movement.thing = short(&movement.thing, 200);
-    movement.name = short(&plain_name(&movement.name), 200);
+    movement.name = short(&plain_name(&movement.name), 200).trim_end().to_owned();
     movement.from = short(&movement.from, 100);
     movement.to = short(&movement.to, 100);
-    Some(movement)
+    movement
 }
 
 fn short(text: &str, most: usize) -> String {
@@ -309,96 +358,110 @@ fn short(text: &str, most: usize) -> String {
         .collect()
 }
 
-/// Announce on a journal/stage change or an explicit peer request. Active copies
-/// keep their own one-minute wire deadline; an empty acknowledged list has none.
+/// A computer that checks the moves it still has in its activity heartbeat.
+pub(crate) const MOVE_DELTAS: &str = "line.move-deltas";
+
+fn revision(bytes: &[u8]) -> String {
+    if bytes == b"[]" { String::new() } else { crate::copy_delta::digest(bytes) }
+}
+
+struct Sent {
+    stages: [u8; 32],
+    bytes: Vec<u8>,
+    revision: String,
+    at: tokio::time::Instant,
+}
+
 #[derive(Default)]
 pub(crate) struct Announcer {
-    sent: Option<([u8; 32], tokio::time::Instant)>,
+    sent: BTreeMap<ComputerKey, Sent>,
+    unreadable: bool,
 }
 
 impl Announcer {
-    pub(crate) fn repeat(&mut self) {
-        self.sent = None;
+    pub(crate) fn active(&self) -> bool {
+        self.unreadable || self.sent.values().any(|sent| !sent.revision.is_empty())
+    }
+
+    pub(crate) fn forget(&mut self, key: &ComputerKey) {
+        self.sent.remove(key);
+    }
+
+    pub(crate) fn revision(&self, key: &ComputerKey) -> Option<&str> {
+        self.sent.get(key).map(|sent| sent.revision.as_str())
     }
 
     pub(crate) async fn announce(
         &mut self,
         run: &Path,
-        roster: &Roster,
-        waiting: &BTreeSet<String>,
+        view: &crate::setup_lists::View,
         relay: &crate::relay::Sender,
         now: Millis,
     ) -> Option<tokio::time::Instant> {
         use std::time::Duration;
         use tokio::time::Instant;
-        let current = announcement(run, waiting)?;
+        use sha2::{Digest, Sha256};
+
+        self.sent.retain(|key, _| view.roster.member(key).is_some());
+        let Ok(records) = journals(run) else {
+            // Never certify the previous list when the journals are unreadable.
+            self.sent.clear();
+            self.unreadable = true;
+            return None;
+        };
+        self.unreadable = false;
         let ticks = Instant::now();
-        let every = Duration::from_secs(60);
-        if let Some((_, at)) = self.sent.filter(|(digest, _)| *digest == current.digest) {
-            if !current.active { return None; }
-            let due = at + every;
-            if ticks < due { return Some(due); }
+        let mut next = None;
+        let mut wake = |at| next = Some(next.map_or(at, |old: Instant| old.min(at)));
+        for host in view.roster.members.iter().filter_map(crate::directory::Member::host) {
+            if view.away(&host.key) { continue; }
+            let modern = view.supports_activity_revisions(&host.key) && view.advertises(&host.key, MOVE_DELTAS);
+            let recipient = kuvo_wire::keys::encode(&host.key);
+            // A participant follows its own journal. Filter before taking
+            // twenty so it can still see the other moves.
+            let moves: Vec<_> = records.iter()
+                .filter(|record| record.listed())
+                .filter_map(|record| record.shown_waiting(&view.move_waiting))
+                .filter(|movement| movement.elsewhere(Some(&recipient)))
+                .take(MOST_MOVES)
+                .map(bounded)
+                .collect();
+            // Progress alone doesn't change the stage.
+            let mut changes = Sha256::new();
+            for row in &moves {
+                let state = Shown { sent: None, size: None, ..row.clone() };
+                serde_json::to_writer(&mut changes, &state).ok()?;
+            }
+            let stages: [u8; 32] = changes.finalize().into();
+            let before = self.sent.get(&host.key);
+            let refresh = !modern && !moves.is_empty();
+            if let Some(sent) = before.filter(|sent| sent.stages == stages) {
+                if !refresh { continue; }
+                let due = sent.at + Duration::from_secs(60);
+                if ticks < due {
+                    wake(due);
+                    continue;
+                }
+            }
+            let bytes = serde_json::to_vec(&moves).ok()?;
+            let change = before.filter(|_| modern).and_then(|sent| crate::copy_delta::between(&sent.bytes, &bytes));
+            let moving = match change {
+                Some(delta) => json!({"delta":delta}),
+                None => json!({"moves":moves}),
+            };
+            let message = kuvo_wire::mail::Envelope(serde_json::Map::from_iter([
+                ("at".into(), json!(now)),
+                ("moving".into(), moving),
+            ]));
+            let key = host.key;
+            if relay.mail(host, message).await.is_ok() {
+                self.sent.insert(key, Sent { stages, revision: revision(&bytes), bytes, at: ticks });
+                if refresh { wake(ticks + Duration::from_secs(60)); }
+            } else {
+                self.sent.remove(&key);
+                wake(ticks + Duration::from_secs(1));
+            }
         }
-        let mut sent = roster.members.is_empty();
-        let message = kuvo_wire::mail::Envelope(serde_json::Map::from_iter([
-            ("at".into(), json!(now)),
-            ("moving".into(), json!({"moves": current.moves})),
-        ]));
-        for host in roster
-            .members
-            .iter()
-            .filter_map(crate::directory::Member::host)
-        {
-            sent |= relay.mail(host, message.clone()).await.is_ok();
-        }
-        if sent {
-            self.sent = Some((current.digest, ticks));
-            current.active.then(|| ticks + every)
-        } else if roster.members.iter().any(|member| member.host().is_some()) {
-            // Retry only the actual snapshot that failed to get to the relay.
-            Some(ticks + Duration::from_secs(1))
-        } else {
-            None
-        }
+        next
     }
-}
-
-/// A full snapshot, including the first empty one and the empty one after the
-/// last move. A progress byte count doesn't count as a change in stage.
-struct Announcement {
-    moves: Value,
-    digest: [u8; 32],
-    active: bool,
-}
-
-fn announcement(run: &Path, waiting: &BTreeSet<String>) -> Option<Announcement> {
-    use sha2::{Digest, Sha256};
-
-    let moves: Vec<_> = journals(run)
-        .ok()?
-        .iter()
-        .filter(|record| record.listed())
-        .take(MOST_MOVES)
-        .filter_map(|record| record.shown_waiting(waiting))
-        .map(|mut movement| {
-            movement.sessions.truncate(MOST_SESSIONS);
-            movement
-        })
-        .collect();
-    let changes: Vec<_> = moves
-        .iter()
-        // Checking, copying and finishing the step all share the holding stage.
-        .map(|movement| (
-            &movement.id,
-            movement.stage,
-            movement.trip.as_ref().map(|trip| &trip.phase),
-            movement.waiting == Some(true),
-        ))
-        .collect();
-    let digest = Sha256::digest(serde_json::to_vec(&changes).ok()?).into();
-    Some(Announcement {
-        active: !moves.is_empty(),
-        moves: serde_json::to_value(moves).ok()?,
-        digest,
-    })
 }

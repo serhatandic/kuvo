@@ -39,7 +39,7 @@ use crate::{
 pub(crate) use driver::Handle;
 pub(crate) use driver::start;
 pub(crate) use listing::{is_mac, plain_name, register, register_start};
-pub(crate) use notices::{Announcer, Notices};
+pub(crate) use notices::{Announcer, MOVE_DELTAS, Notices};
 pub(crate) use session_files::owner_attachment_files;
 
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");

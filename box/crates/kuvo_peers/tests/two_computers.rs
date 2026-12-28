@@ -711,3 +711,58 @@ async fn a_follow_ends_when_its_computer_stops_answering() {
     two.minutes(2).await;
     assert_eq!(hears(&mut events).await, None);
 }
+
+#[tokio::test]
+async fn a_busy_moves_list_sends_one_edit_and_survives_silent_minutes() {
+    use kuvo_wire::keys::encode;
+    let (mut two, ..) = both().await;
+    let run = two.homes[0].path().join("run/moves");
+    let from = encode(&public(KEYS[0]));
+    let to = encode(&public([71; 32]));
+    let file = |n: usize| run.join(format!("mov_case{n}.json"));
+    let save = |n: usize, stage: &str| {
+        let value = json!({
+            "formatVersion":1, "id":format!("mov_case{n}"), "thing":format!("bot_case{n}"),
+            "kind":"bot", "name":format!("{} project {n}", "A".repeat(199)), "from":from, "to":to,
+            "peer":to, "role":"from", "stage":stage, "started":1_000_000+n,
+            "sessions": (0..10).map(|s| format!("ses_{:016x}", n * 10 + s)).collect::<Vec<_>>(),
+        });
+        kuvo_store::files::write_atomic(&file(n), &serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    let visible = |n: usize| {
+        let view = two.at(1).reader().view();
+        kuvo_peers::moves::bot_moving_elsewhere(&view, &format!("bot_case{n}"), two.clock.load(Ordering::SeqCst)) == Some(to.clone())
+    };
+    std::fs::create_dir_all(&run).unwrap();
+    for n in 0..20 { save(n, "copying"); }
+    two.until(|| (0..20).all(visible).then_some(()).ok_or("incomplete move inventory".into())).await;
+    two.settled().await;
+    save(12, "switching");
+    two.says(&["moving"]).await;
+    let change = two.settled().await;
+    let quiet = two.minutes(4).await;
+    let cost = |said: &[(usize, String, usize)]| {
+        let rows = kinds(said, 0, "moving");
+        (rows.len(), rows.iter().map(|(.., bytes)| bytes).sum::<usize>())
+    };
+    eprintln!("one of twenty moves {:?}, four quiet minutes {:?}", cost(&change), cost(&quiet));
+    assert!((0..20).all(visible), "An active move expired");
+    assert_eq!(cost(&quiet), (0, 0));
+    assert!(cost(&change).0 == 1 && cost(&change).1 < 600);
+    // Miss the clear, then let the normal revision check repair it.
+    two.lose(|side, mail| side == 0 && mail.0.contains_key("moving"));
+    std::fs::remove_file(file(12)).unwrap();
+    two.says(&["moving"]).await;
+    two.settled().await;
+    two.lose(|_, _| false);
+    two.minutes(2).await;
+    assert!(!visible(12) && visible(13), "a missed removal wasn't repaired");
+
+    two.minutes(4).await;
+    two.stops(0).await;
+    two.stops(1).await;
+    two.starts(1).await;
+    let view = two.at(1).reader().view();
+    assert_eq!(kuvo_peers::moves::bot_moving_elsewhere(&view, "bot_case13", two.clock.load(Ordering::SeqCst)),
+        Some(to), "the guard against deleting a moving bot must survive a restart before reconnect");
+}

@@ -275,6 +275,14 @@ heartbeat has its revision in `agentsAt`. A box without that revision asks for i
 `ask: "agentsFull"`, naming the one it has in `agentsHas`.
 Others get the whole announcement at each change, and every ten minutes.
 
+A `moving` snapshot has up to twenty `moves` between other computers. Each participant
+follows its own journal. With `line.move-deltas` and activity revisions, a change may
+instead carry `moving.delta` in the form of `line.copy-deltas` over the compact JSON
+array of moves. The heartbeat checks it by `movingAt`, its base64url SHA-256 digest
+or the empty string for no moves. A missed edit or check asks for `moving` in
+`ask: "copies"`. Without a match, a nonempty copy expires after three minutes.
+Earlier observers still receive an active snapshot each minute.
+
 With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can

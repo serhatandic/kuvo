@@ -2307,10 +2307,12 @@ async fn move_snapshots_refresh_on_a_minute_and_on_request() {
         .unwrap();
         assert_eq!(wire.moving().await, json!([]));
 
+        // The older computer on the wire observes a move between the other two.
+        let source = public([23; 32]);
         let path = home.path().join("run/moves/mov_report.json");
         let mut record = json!({
             "formatVersion":1, "id":"mov_report", "thing":"ses_report", "kind":"chat",
-            "name":"Notes", "from":encode(&peer), "to":encode(&here), "peer":encode(&peer),
+            "name":"Notes", "from":encode(&source), "to":encode(&here), "peer":encode(&source),
             "role":"to", "stage":"copying", "sessions":["ses_report"], "started":1_000_000,
             "size":100, "sent":10,
         });
@@ -2603,9 +2605,15 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
         let home = tempfile::tempdir().unwrap();
         // Leave Connected in the queue for the resident: a connected peer's
         // real announcement now starts from that event, not a periodic scan.
-        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        // Keep observing notices on PEER_ADDRESS while the participant
+        // on a different connection falls silent and comes back.
+        let source = [23; 32];
+        let address = [37; 16];
+        let (relay, mut wire, _) = TestRelay::welcome(|config| {
+            config.peers.push(Host { key: public(source), address });
+        }).await;
         let here = public(RUST_KEY);
-        let peer = public(PEER_KEY);
+        let peer = public(source);
         let clock = Arc::new(AtomicI64::new(1_000_000));
         let folder = home.path().join("run/moves");
         let hash = encode(&[9; 32]);
@@ -2627,8 +2635,14 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
                 name: "Receiver".into(),
                 members: vec![Member {
                     id: None,
-                    key: peer,
+                    key: public(PEER_KEY),
                     address: Some(PEER_ADDRESS),
+                    name: "Observer".into(),
+                    kind: ComputerKind::Machine,
+                }, Member {
+                    id: None,
+                    key: peer,
+                    address: Some(address),
                     name: "Sender".into(),
                     kind: ComputerKind::Machine,
                 }],
@@ -2686,8 +2700,8 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
             "id":"mov_partial", "op":"working", "generation":1, "hash":hash,
         }});
         let bytes = Envelope(heard.as_object().unwrap().clone())
-            .seal(&PEER_KEY, &here).unwrap();
-        wire.send(frames::relay_send(&PEER_ADDRESS, &bytes)).await;
+            .seal(&source, &here).unwrap();
+        wire.send(frames::relay_send(&address, &bytes)).await;
         let heard_again = loop {
             let seen = wire.moving().await;
             if !waiting(&seen, "mov_partial") {
