@@ -97,10 +97,14 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   await says(studio, "new-sessions", "branch-prefix", "lab/", "Lab changed this just now. It was “sam/”.", "What Lab had never came to Studio, or not who chose it.");
   assert.equal((await rowOf(lab.ask, "new-sessions", "branch-prefix")).value, "lab/");
 
-  // Changed twice in a row, the last one counts, on both.
+  // "sam/" occurs twice. Wait for Lab to have no earlier edit in flight and to agree
+  // with the setup before checking the value on both computers.
   for (const value of ["first/", "sam/", "last/", "sam/"]) await choose(lab.ask, "new-sessions", "branch-prefix", value);
-  await new Promise(done => setTimeout(done, 3000));
-  await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "An earlier change came back over the last one.");
+  await until(async () => {
+    const { agreed, sent } = chosen(b.home, "setup-choices");
+    return !sent?.branchPrefix && agreed?.branchPrefix === "sam/"
+      && (await rowOf(lab.ask, "new-sessions", "branch-prefix"))?.value === "sam/";
+  }, "An earlier change came back over the last one.", slow, 200);
   await has(studio, "new-sessions", "branch-prefix", "sam/", "Studio has an earlier change.");
 
   // From Lab: Studio has it, says who changed it, and Undo there puts it back on both.
@@ -299,6 +303,7 @@ test("two settings saved before the first receipt travel as changes and both arr
   const bytes = () => relay.carried(from).bytes;
   const settled = () => until(async () => {
     const before = bytes();
+    // Count late packets too. Use a whole quiet half-second between byte samples.
     await delay(500);
     return before === bytes() && before;
   }, "Studio kept publishing.", slow);
