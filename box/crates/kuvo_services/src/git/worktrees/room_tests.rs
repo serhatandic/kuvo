@@ -1680,3 +1680,42 @@ async fn saved_files_from_a_returned_beta_wait_for_the_project_before_expiring()
     assert!(!here.refs().contains(&name));
     assert!(here.records().returned.is_empty());
 }
+
+#[tokio::test]
+async fn saved_files_include_commits_deep_in_the_worktrees_history() {
+    let here = Here::new().await;
+    git_in(&here.root, &["checkout", "-q", "--detach"]);
+    git_in(&here.root, &["commit", "-qm", "only in the log", "--allow-empty"]);
+    let undone = git_in(&here.root, &["rev-parse", "HEAD"]);
+    git_in(&here.root, &["reset", "--hard", "-q", "HEAD^"]);
+    // Import a long, linear history cheaply. Switching through its commits leaves
+    // more than 200 different names after the one that only this reflog knows.
+    use std::io::Write;
+    let mut import = git_command(&here.root).arg("fast-import").arg("--quiet")
+        .stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut input = import.stdin.take().unwrap();
+    for n in 1..=205 {
+        writeln!(input, "commit refs/heads/long\ncommitter T <t@localhost> {n} +0000\ndata 1\nx\n").unwrap();
+    }
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    let log = PathBuf::from(git_in(&here.root, &["rev-parse", "--absolute-git-dir"]).trim()).join("logs/HEAD");
+    let mut file = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+    let head = git_in(&here.root, &["rev-parse", "HEAD"]);
+    let mut old = head.trim();
+    let history = git_in(&here.root, &["rev-list", "--reverse", "long"]);
+    for next in history.lines().chain([head.trim()]) {
+        writeln!(file, "{old} {next} T <t@localhost> 1700000000 +0000\tcheckout").unwrap();
+        old = next;
+    }
+    drop(file);
+    let other = here.root.with_file_name("other");
+    let other = other.to_str().unwrap();
+    git_in(&here.project, &["worktree", "add", "-q", "--detach", other, undone.trim()]);
+    here.away().await.unwrap();
+    git_in(&here.project, &["worktree", "remove", other]);
+    git_in(&here.project, &["reflog", "expire", "--expire=now", "--all"]);
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.go_on(&here.root).await.unwrap();
+    git_in(&here.root, &["cat-file", "-e", undone.trim()]);
+}

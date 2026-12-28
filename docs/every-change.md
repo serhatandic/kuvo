@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Older undone commits come back even after a long worktree history and Git cleanup.
 - If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, edits in the prepared folder come back with it.
 - Kuvo keeps worktrees it puts away in its own folder, separate from the project’s Git repository.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.

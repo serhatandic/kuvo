@@ -178,10 +178,13 @@ impl Only {
         });
         let only = ["rev-list", "--max-count=1", head, "--not", "--branches", "--remotes", "--tags"];
         let loose = git.saved(&engine.home, project, &only).await;
+        // After HEAD and the index come the commits only its own history knew.
+        let history = git.saved(&engine.home, project, &["rev-parse", &format!("{snapshot}^@")]).await;
         let beside = git.kept_beside(&engine.home, project, id, snapshot).await;
-        let as_is = (files.is_some() && loose.is_some() && beside.is_some()).then(|| id.clone());
+        let as_is = (files.is_some() && loose.is_some() && history.is_some() && beside.is_some()).then(|| id.clone());
         let beside = beside.into_iter().flatten().collect();
-        Self { uncommitted: !same, loose: loose.is_some_and(|commit| !commit.is_empty()), beside, as_is }
+        let loose = loose.is_some_and(|commit| !commit.is_empty()) || history.is_some_and(|parents| parents.lines().count() > 2);
+        Self { uncommitted: !same, loose, beside, as_is }
     }
 
     /// Of every worktree `sessions` are in, several at a time: there can be a hundred.

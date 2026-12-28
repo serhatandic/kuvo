@@ -249,6 +249,7 @@ async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> 
     let from = back.kept.map(|(home, id)| folder(home, id));
     came.without_ignored = from.as_deref().is_some_and(gone);
     if let Some(from) = from.filter(|_| !came.without_ignored) {
+        let gitdir = gitdir.clone();
         let aside = back.aside.to_owned();
         came.left_out = on_own_thread(git.low, move || put_back(&from, &aside, &gitdir))
             .await
@@ -265,7 +266,11 @@ async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> 
     let _ = git.files(back.aside, &["update-index", "-q", "--refresh"], &[]).await;
     // (On the disk before what was kept goes.)
     let made = back.aside.to_owned();
-    on_own_thread(git.low, move || kuvo_store::files::sync_large_tree(&made, kuvo_os::files::parent(&made)?))
+    on_own_thread(git.low, move || {
+        // The index, HEAD and reflog can be on another volume entirely.
+        kuvo_store::files::sync_tree(&gitdir, kuvo_os::files::parent(&gitdir)?)?;
+        kuvo_store::files::sync_large_tree(&made, kuvo_os::files::parent(&made)?)
+    })
         .await
         .and_then(|done| done)
         .map_err(|error| failed(error.to_string()))?;

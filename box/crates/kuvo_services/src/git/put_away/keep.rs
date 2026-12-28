@@ -191,7 +191,20 @@ async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&st
         .await
         .map_err(failed)?;
     let mut parents = vec![state.head.clone(), staged];
-    parents.extend(unnamed(git, root, state).await?);
+    let history = unnamed(git, root, state).await?;
+    // Keep HEAD and the index as the first two parents. Link longer sets of
+    // otherwise unnamed commits in groups that also fit Windows' command line.
+    let mut chain = None;
+    let history_tree = format!("{}^{{tree}}", state.head);
+    for group in history.rchunks(BATCH) {
+        let mut args = vec!["commit-tree", &history_tree];
+        for parent in group.iter().chain(chain.iter()) {
+            args.extend(["-p", parent.as_str()]);
+        }
+        args.extend(["-m", "Worktree history"]);
+        chain = Some(git.write(root, &args, env).await.map_err(failed)?);
+    }
+    parents.extend(chain);
     let mut args = vec!["commit-tree", &all];
     for parent in &parents {
         args.extend(["-p", parent]);
@@ -201,30 +214,38 @@ async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&st
     Ok(Kept { commit })
 }
 
-/// The commits only the worktree's own history (its reflog) still names, at most the last 200.
+const BATCH: usize = 200;
+
+/// Both ends of every entry count. A non-UTF-8 author or message is immaterial.
 pub(crate) async fn unnamed(git: Git, root: &Path, state: &State) -> Result<Vec<String>, Stays> {
-    let log = match fs::read_to_string(state.gitdir.join("logs/HEAD")) {
+    // Older Git echoes an unknown option. Newer Git may keep reflogs in
+    // reftable instead of a file we can copy back verbatim.
+    match git.text(root, &["rev-parse", "--show-ref-format"]).await.as_deref() {
+        Ok("files" | "--show-ref-format") => {}
+        _ => return Err(Stays::until_changed("Git can’t keep this worktree’s history as a file.")),
+    }
+    let log = match fs::read(state.gitdir.join("logs/HEAD")) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(Stays::failed(Path::new("logs/HEAD"), &error)),
     };
     let mut named = BTreeSet::new();
-    let last: Vec<&str> = log
-        .lines()
-        .rev()
-        .flat_map(|line| line.split(' ').take(2))
-        .filter(|id| id.len() >= 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.bytes().all(|byte| byte == b'0'))
+    let ids: Vec<_> = log.split(|byte| *byte == b'\n')
+        .flat_map(|line| line.split(|byte| *byte == b' ').take(2))
+        .filter_map(|id| std::str::from_utf8(id).ok())
+        .filter(|id| id.len() == state.head.len() && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.bytes().all(|byte| byte == b'0'))
         .filter(|id| **id != state.head && named.insert(*id))
-        .take(200)
         .collect();
-    if last.is_empty() {
-        return Ok(Vec::new());
+    let mut history = Vec::new();
+    for group in ids.chunks(BATCH) {
+        let mut args = vec!["rev-list", "--no-walk", "--ignore-missing"];
+        args.extend_from_slice(group);
+        // --all includes other detached checkouts. They can go away too.
+        args.extend(["--not", "--branches", "--tags", "--remotes", &state.head]);
+        let only = git.text(root, &args).await.map_err(|error| not_kept(&error))?;
+        history.extend(only.lines().map(str::to_owned));
     }
-    let mut args = vec!["rev-list", "--no-walk", "--ignore-missing"];
-    args.extend(&last);
-    args.extend(["--not", "--all", &state.head]);
-    let only = git.text(root, &args).await.map_err(|error| not_kept(&error))?;
-    Ok(only.lines().map(str::to_owned).collect())
+    Ok(history)
 }
 
 /// Checks out what was committed and compares it with the worktree: whatever isn't there, or isn't
