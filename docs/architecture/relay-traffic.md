@@ -120,6 +120,11 @@ running this once with `renew` and once with `pass`.
   keep saying that its session is at work, and `waiting` what it asks since when: a turn's start or end
   costs about 460 bytes to each computer, for the lists and everything drawn from them. Before, each
   start and end was also two writes of every item the session was on, 5,900 bytes for a small one.
+- **Why a bot works by itself goes with its turn's start.** It takes the last message's place in the bot's
+  row (`lastReply`), which a start and an end send anyway, so
+  only the difference in length counts: such a turn took two messages of 1,084 bytes together without it and
+  1,080 with it. Its steps send nothing, and each computer waits two seconds by itself
+  before showing it (`bots/still.rs`). `bots-why.test.mjs` holds this.
 - **Mail about the Work Queue is packed** where that's shorter (`line.mail-packed`, `kuvo_wire::mail`).
 - **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go

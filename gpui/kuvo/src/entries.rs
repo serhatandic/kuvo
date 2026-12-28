@@ -270,6 +270,8 @@ pub struct Live {
     pub steps: Option<usize>,
     /// Whether its computer says what it's doing (an older one doesn't).
     pub told: bool,
+    /// Why a bot works by itself, nobody here waiting for its answer: its line is a quiet one.
+    pub why: Option<gpui::SharedString>,
     pub did: TurnSteps,
 }
 
@@ -604,11 +606,11 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 (steps, said) => steps.or(said),
             };
             let (words, look, nods) = said_line(activity, steps);
-            Live { words, look, nods, turn: id, steps, told: true, did }
+            Live { words, look, nods, turn: id, steps, told: true, why: None, did }
         }
         None => {
             let title = summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into());
-            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, did }
+            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, why: None, did }
         }
     };
     rows.push(Entry::Working(live));
@@ -3586,43 +3588,73 @@ fn quiet_line(words: String, cx: &App) -> AnyElement {
     div().debug_selector(|| "quiet-line".into()).w_full().min_w_0().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
 }
 
-/// The space a working line leaves behind, from the first frame without it.
+/// The space a working line leaves behind, from the first frame without it, and the space one that
+/// comes with nothing of yours has made for it first: what's above slides, and never jumps.
 #[derive(Default)]
 pub(crate) enum WorkingRoom {
     #[default]
     None,
-    JustLeft,
-    Closing(Instant),
+    Opening(Instant),
+    /// It closes from this much of it on.
+    JustLeft(f32),
+    Closing(Instant, f32),
 }
 
 impl WorkingRoom {
+    pub(crate) const SETTLE: Duration = Duration::from_millis(240);
+
+    /// A line comes once this has opened.
+    pub(crate) fn open(&mut self, now: Instant) {
+        if !matches!(self, Self::Opening(_)) {
+            *self = Self::Opening(now);
+        }
+    }
+
+    /// The line it opened for doesn't come.
+    pub(crate) fn stays_empty(&mut self, now: Instant) {
+        if let Self::Opening(since) = *self {
+            *self = Self::JustLeft(1. - Self::to_go(since, now).powi(3));
+        }
+    }
+
+    fn to_go(since: Instant, now: Instant) -> f32 {
+        1. - (now.saturating_duration_since(since).as_secs_f32() / Self::SETTLE.as_secs_f32()).min(1.)
+    }
+
     /// Only losing the line starts a slide. Further readings keep the same clock.
     pub(crate) fn update(&mut self, was_working: bool, occupied: bool) {
         if occupied {
             *self = Self::None;
         } else if was_working {
-            *self = Self::JustLeft;
+            *self = Self::JustLeft(1.);
         }
     }
 
     pub(crate) fn left(&mut self, window: &mut Window, cx: &App) -> gpui::Pixels {
-        const SETTLE: Duration = Duration::from_millis(240);
-        if matches!(self, Self::None) {
-            return px(0.);
-        }
         let now = cx.background_executor().now();
-        let since = match *self {
-            Self::Closing(since) => since,
-            _ => now,
+        let whole = working_line_height() + space::S5;
+        let (since, from) = match *self {
+            Self::None => return px(0.),
+            // (With reduced motion, it all changes as the line comes.)
+            Self::Opening(_) if cx.reduce_motion() => return px(0.),
+            Self::Opening(since) => {
+                let to_go = Self::to_go(since, now);
+                if to_go > 0. {
+                    window.request_animation_frame();
+                }
+                return whole * (1. - to_go.powi(3));
+            }
+            Self::JustLeft(from) => (now, from),
+            Self::Closing(since, from) => (since, from),
         };
-        let through = now.saturating_duration_since(since).as_secs_f32() / SETTLE.as_secs_f32();
-        if through >= 1. || cx.reduce_motion() {
+        let to_go = Self::to_go(since, now);
+        if to_go <= 0. || cx.reduce_motion() {
             *self = Self::None;
             return px(0.);
         }
-        *self = Self::Closing(since);
+        *self = Self::Closing(since, from);
         window.request_animation_frame();
-        (working_line_height() + space::S5) * (1. - through).powi(3)
+        whole * from * to_go.powi(3)
     }
 }
 
@@ -3633,11 +3665,14 @@ fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 
         let fold = Fold::Turn(turn);
         StepCount::new("steps-now", live.steps, open.contains(&fold)).on_click(move |_, _, cx| toggle(fold.clone(), cx))
     });
-    let (look, words) = match &around.instead {
-        Some((look, title)) => (*look, LineWords::plain(title.clone())),
-        None => (live.look, live.words.clone()),
+    let (look, words, why) = match (&around.instead, &live.why) {
+        // (What it asks is said after why it works; that its computer isn't heard, instead.)
+        (Some((look, title)), why) if why.is_none() || *look == Look::You => (*look, LineWords::plain(title.clone()), why.clone()),
+        (Some((look, title)), _) => (*look, LineWords::default(), Some(title.clone())),
+        (None, Some(why)) if !live.told => (live.look, LineWords::default(), Some(why.clone())),
+        (None, why) => (live.look, live.words.clone(), why.clone()),
     };
-    WorkingLine::new("working-row", around.worker.clone(), look, words).nods(live.nods).steps(steps).into_any_element()
+    WorkingLine::new("working-row", around.worker.clone(), look, words).quiet(why).nods(live.nods).steps(steps).into_any_element()
 }
 
 #[cfg(test)]

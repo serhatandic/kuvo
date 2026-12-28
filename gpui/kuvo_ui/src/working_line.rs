@@ -213,8 +213,8 @@ impl Living {
         }
     }
 
-    fn moves(&self, body: bool) -> bool {
-        let leads = if body { self.face.moves() } else { self.dip.moves() };
+    fn moves(&self, body: bool, quiet: bool) -> bool {
+        let leads = if quiet { false } else if body { self.face.moves() } else { self.dip.moves() };
         leads || !matches!(self.came, Came::Set) || self.follows && self.followed < TURN
     }
 }
@@ -335,6 +335,7 @@ pub struct WorkingLine {
     id: ElementId,
     worker: Worker,
     name: Option<SharedString>,
+    why: Option<SharedString>,
     look: Look,
     words: LineWords,
     nods: u32,
@@ -344,7 +345,7 @@ pub struct WorkingLine {
 
 impl WorkingLine {
     pub fn new(id: impl Into<ElementId>, worker: Worker, look: Look, words: LineWords) -> Self {
-        Self { id: id.into(), worker, name: None, look, words, nods: 0, steps: None, face: None }
+        Self { id: id.into(), worker, name: None, why: None, look, words, nods: 0, steps: None, face: None }
     }
 
     /// Its face or logo is `size`, and its words a [`space::S2`] after it: as the rows it's among
@@ -357,6 +358,14 @@ impl WorkingLine {
     /// Who it is, before the words: where several may speak. It stays as they change.
     pub fn named(mut self, name: Option<SharedString>) -> Self {
         self.name = name;
+        self
+    }
+
+    /// It works for somebody else, so no answer comes here: a quiet line, without the face, that
+    /// says why it works ("Working for Neon") and then its step. Its room is the same, so either
+    /// can take the other's place.
+    pub fn quiet(mut self, why: Option<SharedString>) -> Self {
+        self.why = why;
         self
     }
 
@@ -379,14 +388,19 @@ impl RenderOnce for WorkingLine {
         let reduced = cx.reduce_motion();
         let body = self.worker.body().is_some();
         let worker = self.worker.clone();
-        let (look, words, nods) = (self.look, self.words, self.nods);
+        let (look, mut words, nods) = (self.look, self.words, self.nods);
+        let quiet = self.why.is_some();
+        if quiet {
+            // (A time that counts draws the eye to what nobody waits for.)
+            words.timed = None;
+        }
         let (after, wait) = words.after(now);
         let first = words.clone();
         let line = window.use_keyed_state(self.id.clone(), cx, move |_, _| Living::new(look, first, nods, now));
         let (face, dip, came, changed, followed, moves) = line.update(cx, |line, cx| {
             line.step(now);
             line.say(look, words.clone(), nods, after.is_some(), reduced, cx);
-            (line.face.clone(), line.dip.depth(), line.came.clone(), line.changed, line.followed, line.moves(body))
+            (line.face.clone(), line.dip.depth(), line.came.clone(), line.changed, line.followed, line.moves(body, quiet))
         });
 
         let c = &cx.theme().colors;
@@ -395,6 +409,10 @@ impl RenderOnce for WorkingLine {
         if let Some(note) = &words.note {
             said.push_str(", ");
             said.push_str(note);
+        }
+        // (Said once, not again at each step.)
+        if let Some(why) = &self.why {
+            said = why.to_string();
         }
         let (square, drawn, gap) = match self.face {
             Some(size) => (size, size, space::S2),
@@ -421,7 +439,7 @@ impl RenderOnce for WorkingLine {
                     if !window.content_mask().bounds.intersects(&bounds) {
                         return;
                     }
-                    if let Some(wears) = worker.body() {
+                    if let Some(wears) = worker.body().filter(|_| !quiet) {
                         face.paint(bounds, wears, window, cx);
                     }
                     again(&painted, moves, wait, window, cx);
@@ -433,7 +451,7 @@ impl RenderOnce for WorkingLine {
 
         let part = |from: f32, takes: f32| ((changed - from) / takes).clamp(0., 1.);
         let going = 1. - part(0., OUT);
-        let color = |words: &LineWords| if words.running || you { c.text } else { c.text_muted };
+        let color = |words: &LineWords| if quiet { c.text_faint } else if words.running || you { c.text } else { c.text_muted };
         // (Words that leave lie under the new ones, and take no room.)
         let left = |words: SharedString, color| {
             div().absolute().inset_0().flex().items_center().opacity(going).text_color(color).child(div().min_w_0().truncate().child(words))
@@ -446,6 +464,7 @@ impl RenderOnce for WorkingLine {
                 (part(0., TURN), 1., *further * to_go, Some(left(was.verb.clone(), color(was))))
             }
         };
+        let text = if quiet { TypeSize::Caption } else { TypeSize::Small };
         let both = !words.verb.is_empty() && !words.object.is_empty();
         let shown = div()
             .debug_selector(|| "working-word".into())
@@ -453,10 +472,10 @@ impl RenderOnce for WorkingLine {
             .flex()
             .items_center()
             .text_color(color(&words))
-            .when(you, |d| d.medium())
+            .when(you && !quiet, |d| d.medium())
             .when(!words.verb.is_empty(), |d| {
                 // (A space, less what its box is rounded up by.)
-                d.child(div().when(both, |d| d.flex_none().pr(text_width(" ", TypeSize::Small.size(), cx) - px(0.5))).when(!both, |d| d.min_w_0().truncate()).when(words.strong, |d| d.text_color(c.text)).opacity(verb_in).child(words.verb.clone()))
+                d.child(div().when(both, |d| d.flex_none().pr(text_width(" ", text.size(), cx) - px(0.5))).when(!both, |d| d.min_w_0().truncate()).when(words.strong && !quiet, |d| d.text_color(c.text)).opacity(verb_in).child(words.verb.clone()))
             })
             .when(!words.object.is_empty(), |d| d.child(div().min_w_0().truncate().relative().left(further).opacity(object_in).child(words.object.clone())));
         let after = after.map(|after| {
@@ -465,9 +484,11 @@ impl RenderOnce for WorkingLine {
                 .flex_none()
                 .tabular()
                 .opacity((followed / TURN).clamp(0., 1.))
-                .text_color(if words.note.is_some() && look != Look::Shut { c.text_muted } else { c.text_faint })
+                .text_color(if words.note.is_some() && look != Look::Shut && !quiet { c.text_muted } else { c.text_faint })
                 .child(SharedString::from(format!("· {after}")))
         });
+        let says = !words.verb.is_empty() || !words.object.is_empty();
+        let step = div().relative().flex_1().min_w_0().h_full().flex().items_center().gap(space::S1_5).child(shown).children(after).children(was);
         let selector = self.id.to_string();
         div()
             .id((self.id, "line"))
@@ -481,7 +502,7 @@ impl RenderOnce for WorkingLine {
             .flex()
             .items_center()
             .gap(gap)
-            .text_ui(TypeSize::Small)
+            .text_ui(text)
             .text_color(c.text_muted)
             .child(leads)
             .children(self.name.map(|name| {
@@ -495,7 +516,24 @@ impl RenderOnce for WorkingLine {
                     .child(div().min_w_0().truncate().text_color(c.text).child(name))
                     .child(div().flex_none().text_color(c.text_faint).child("·"))
             }))
-            .child(div().relative().flex_1().min_w_0().h_full().flex().items_center().gap(space::S1_5).child(shown).children(after).children(was))
+            .child(match self.why {
+                None => step,
+                // (The step gives way first, its dot with it.)
+                Some(why) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .child(div().debug_selector(|| "working-why".into()).flex_none().max_w_full().truncate().child(why))
+                    .when(says, |d| d.child(
+                        div().flex_1().min_w_0().h_full().overflow_hidden().flex().items_center().gap(space::S1_5)
+                            .child(div().flex_none().text_color(c.text_faint).child("·"))
+                            .child(step),
+                    )),
+            })
             .children(self.steps)
     }
 }
@@ -514,6 +552,7 @@ mod tests {
         words: LineWords,
         nods: u32,
         steps: Option<usize>,
+        why: Option<SharedString>,
         drawn: Rc<Cell<usize>>,
     }
 
@@ -522,6 +561,7 @@ mod tests {
             self.drawn.set(self.drawn.get() + 1);
             div().w(px(500.)).child(
                 WorkingLine::new("working", self.worker.clone(), self.look, self.words.clone())
+                    .quiet(self.why.clone())
                     .nods(self.nods)
                     .steps(self.steps.map(|steps| StepCount::new("steps", Some(steps), false))),
             )
@@ -536,7 +576,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Theme::new(Appearance::Light)));
         let drawn = Rc::new(Cell::new(0));
         let words = says("a", "Running", "the tests", true);
-        let (page, cx) = cx.add_window_view(|_, _| Page { worker, look: Look::Work, words, nods: 0, steps: None, drawn: drawn.clone() });
+        let (page, cx) = cx.add_window_view(|_, _| Page { worker, look: Look::Work, words, nods: 0, steps: None, why: None, drawn: drawn.clone() });
         cx.simulate_resize(size(px(600.), px(200.)));
         cx.run_until_parked();
         (page, cx, drawn)
@@ -639,6 +679,36 @@ mod tests {
         assert!(word.right() < steps.left() && (steps.right() - line.right()).abs() < px(1.), "the count sits at the line's end");
     }
 
+    /// A quiet line and the usual one take each other's place: one height, their words from one edge.
+    /// The step is cut before why it works is, and a step that finishes costs a quiet one no frame,
+    /// but those its words turn in.
+    #[gpui::test]
+    fn a_quiet_line_takes_the_usual_ones_place_and_says_why_first(cx: &mut TestAppContext) {
+        let (page, cx, drawn) = page(bot(), cx);
+        let (line, word) = (cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap());
+        change(&page, cx, |page| page.why = Some("Working for Neon".into()));
+        let why = cx.debug_bounds("working-why").unwrap();
+        assert_eq!((cx.debug_bounds("working").unwrap(), why.left()), (line, word.left()));
+        assert!(cx.debug_bounds("working-word").unwrap().left() > why.right(), "its step after it");
+        pass(1., &drawn, cx);
+        change(&page, cx, |page| page.nods = 1);
+        assert_eq!(pass(2., &drawn, cx), 0, "it has no face to nod");
+
+        let long = "Update the relay so a computer that was away for a week gets every message it missed, in order, once";
+        change(&page, cx, |page| page.words = says("b", "Running", long, true));
+        pass(1., &drawn, cx);
+        assert_eq!(cx.debug_bounds("working-why"), Some(why), "why is whole");
+        assert!(cx.debug_bounds("working-word").unwrap().right() <= line.right());
+        change(&page, cx, |page| page.why = Some(long.into()));
+        assert!(cx.debug_bounds("working-why").unwrap().right() <= line.right());
+        assert_eq!(cx.debug_bounds("working").unwrap(), line);
+        change(&page, cx, |page| page.words = LineWords::default());
+        assert_eq!(cx.debug_bounds("working").unwrap(), line);
+
+        change(&page, cx, |page| (page.why, page.words) = (None, says("c", "Running", "the tests", true)));
+        assert_eq!((cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap().left()), (line, word.left()));
+    }
+
     #[gpui::test]
     fn a_step_that_finishes_nods_once_and_then_nothing_is_drawn(cx: &mut TestAppContext) {
         for worker in [bot(), Worker::Agent("claude-code".into())] {
@@ -676,8 +746,9 @@ mod tests {
     #[gpui::test]
     fn reduce_motion_only_changes_the_words(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        for worker in [bot(), Worker::Agent("codex-cli".into())] {
+        for (worker, why) in [(bot(), None), (Worker::Agent("codex-cli".into()), None), (bot(), Some("Working for Neon"))] {
             let (page, cx, drawn) = page(worker, cx);
+            change(&page, cx, |page| page.why = why.map(Into::into));
             assert_eq!(pass(3., &drawn, cx), 0);
             let before = drawn.get();
             change(&page, cx, |page| (page.look, page.words, page.nods) = (Look::Think, says("a", "Ran", "the tests", false), 1));

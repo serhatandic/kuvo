@@ -4,6 +4,8 @@ use serde_json::{Map, Value, json};
 
 /// Wake occurrence prefix shared by the command runner and the conversation inbox.
 pub const BACKGROUND_COMMAND: &str = "background-command:";
+/// The note's line where Kuvo stopped a command that hung, and the agent goes on.
+pub const STUCK_COMMAND: &str = "Stopped a stuck command";
 
 const AUTOMATED: &[&str] = &[
     "[Message from ",

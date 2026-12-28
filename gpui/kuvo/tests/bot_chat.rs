@@ -228,71 +228,154 @@ fn doing(conversation: &mut Conversation, order: u64, unasked: bool, look: &str)
     hear(conversation, "session.activity.updated", json!({ "activity": activity }));
 }
 
-/// Its chat, open, and the turn it starts by itself, as its box tells it: whether you wait for it is
-/// known before the first frame of it.
+/// Its chat, open, and the turn it starts by itself, as its box tells it: whether you wait for it,
+/// and why it works, is known before the first frame of it.
 fn by_itself(cx: &mut TestAppContext) -> (Conversation, Entity<ConversationView>, &mut VisualTestContext) {
     let (view, cx) = open(BOT, &two_turns()[..3], false, cx);
     let mut talk = conversation(BOT, &two_turns()[..3], false);
-    hear(&mut talk, "session.execution.started", json!({ "turn": "t1", "unasked": true }));
+    hear(&mut talk, "session.execution.started", json!({ "turn": "t1", "unasked": true, "why": WHY }));
     (talk, view, cx)
 }
 
-/// At work by itself, it has no line in its chat, and nothing moves as it starts, works, waits on you
-/// or is done.
+const WHY: &str = "Working for Neon";
+
+/// Whether its line is a quiet one, which says why it works; none where there's no line.
+fn quiet(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Option<Option<String>> {
+    let said = view.read_with(cx, |view, _| match view.entries().last() {
+        Some(Entry::Working(live)) => Some(live.why.as_ref().map(|why| why.to_string())),
+        _ => None,
+    });
+    assert_eq!(shown(cx, "entry-working"), said.is_some());
+    assert_eq!(shown(cx, "working-why"), said.as_ref().is_some_and(Option::is_some));
+    said
+}
+
+fn after(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+fn quietly() -> Option<Option<String>> {
+    Some(Some(WHY.to_owned()))
+}
+
+/// At work by itself, its line says why. What's above slides up to make room for it and back when
+/// it's gone, and nothing else moves: neither as it works or waits on you, nor the title.
 #[gpui::test]
-fn at_work_by_itself_its_chat_stays_as_it_was(cx: &mut TestAppContext) {
+fn at_work_by_itself_its_line_says_why_and_the_chat_stays_as_it_was(cx: &mut TestAppContext) {
     let (mut talk, view, cx) = by_itself(cx);
     let places = |cx: &mut VisualTestContext| (at(cx, "entry-answer#1"), at(cx, "window-title"), at(cx, "window-context"));
     let still = places(cx);
     take(&view, talk.clone(), cx);
+    assert_eq!(quiet(&view, cx), None, "it only just began");
+    let slides = |view: &Entity<ConversationView>, cx: &mut VisualTestContext, frames: usize| {
+        let mut top = at(cx, "entry-answer#1").top();
+        for frame in 0..frames {
+            next_frame(cx);
+            let now = at(cx, "entry-answer#1").top();
+            assert!((now - top).abs() < px(10.), "frame {frame} jumps from {top:?} to {now:?}, {:?}", quiet(view, cx));
+            top = now;
+        }
+    };
+    slides(&view, cx, 130);
+    let (made, line) = (places(cx), at(cx, "entry-working"));
+    assert_eq!((made.1, made.2), (still.1, still.2));
+    assert!(made.0.bottom() <= line.top());
     for order in 1..4 {
-        assert!(!shown(cx, "entry-working"), "{order}");
-        assert_eq!(places(cx), still, "{order}");
+        assert_eq!(quiet(&view, cx), quietly(), "{order}");
+        assert_eq!((places(cx), at(cx, "entry-working")), (made, line), "{order}");
         doing(&mut talk, order, true, "work");
         take(&view, talk.clone(), cx);
     }
-    // A card of its waits on you: the card says so.
+    // A card of its waits on you: the card says so, and the line why it works still.
     let mut permission = kuvo::stand_in::redis_permission();
     permission["session"] = json!(BOT);
     view.update(cx, |view, cx| view.take_asks(serde_json::from_value(json!({ "asks": [permission] })).unwrap(), cx));
     cx.run_until_parked();
-    assert!(shown(cx, "ask-card") && !shown(cx, "entry-working"));
+    assert!(shown(cx, "ask-card"));
+    assert_eq!(quiet(&view, cx), quietly());
     view.update(cx, |view, cx| view.take_asks(Default::default(), cx));
     cx.run_until_parked();
 
-    // Its card is on its way here still.
-    doing(&mut talk, 5, true, "you");
-    take(&view, talk.clone(), cx);
-    assert!(!shown(cx, "entry-working"));
-    doing(&mut talk, 6, true, "work");
-    take(&view, talk.clone(), cx);
-
-    // Its computer goes offline: the message box says so, and there's still no line.
+    // Its computer goes offline, and comes back.
     let mut away = talk.clone();
     away.away = Some(serde_json::from_value(json!({ "computer": { "id": "cmp_mini", "name": "studio-mini" } })).unwrap());
     take(&view, away, cx);
-    assert!(!shown(cx, "entry-working"));
+    assert_eq!(view.read_with(cx, |view, cx| view.working_instead(cx).map(|(_, words)| words.to_string())), Some("studio-mini is offline".into()));
     take(&view, talk.clone(), cx);
+    assert_eq!(quiet(&view, cx), quietly());
 
     hear(&mut talk, "session.execution.succeeded", json!({}));
     take(&view, talk, cx);
-    assert!(!shown(cx, "entry-working"));
+    // (It came just before that, so it stays its second first.)
+    slides(&view, cx, 90);
+    assert_eq!(quiet(&view, cx), None);
     assert_eq!(places(cx), still);
 }
 
-/// Its chat opened while it's at work by itself has no line from the start; a box
-/// from before says nothing of whose the turn is, and its line stays.
+/// A turn of a second or so is never seen. One that ends just after its line came keeps it for long
+/// enough to be read, and one that follows it goes on in it.
+#[gpui::test]
+fn its_line_never_flashes(cx: &mut TestAppContext) {
+    let (mut talk, view, cx) = by_itself(cx);
+    let turn = |talk: &mut Conversation, id: &str| hear(talk, "session.execution.started", json!({ "turn": id, "unasked": true, "why": WHY }));
+    let ends = |talk: &mut Conversation| hear(talk, "session.execution.succeeded", json!({}));
+    take(&view, talk.clone(), cx);
+    after(cx, 1_900);
+    assert_eq!(quiet(&view, cx), None);
+    ends(&mut talk);
+    take(&view, talk.clone(), cx);
+    after(cx, 5_000);
+    assert_eq!(quiet(&view, cx), None, "a short turn");
+
+    turn(&mut talk, "t2");
+    take(&view, talk.clone(), cx);
+    after(cx, 1_990);
+    assert_eq!(quiet(&view, cx), None, "each waits anew");
+    after(cx, 10);
+    let line = (quiet(&view, cx), at(cx, "entry-working"));
+    assert_eq!(line.0, quietly());
+    after(cx, 100);
+    ends(&mut talk);
+    take(&view, talk.clone(), cx);
+    after(cx, 890);
+    assert_eq!((quiet(&view, cx), at(cx, "entry-working")), line, "still there to be read");
+    after(cx, 10);
+    assert_eq!(quiet(&view, cx), None, "and then gone");
+
+    turn(&mut talk, "t3");
+    take(&view, talk.clone(), cx);
+    after(cx, 5_000);
+    ends(&mut talk);
+    take(&view, talk.clone(), cx);
+    after(cx, 300);
+    assert_eq!((quiet(&view, cx), at(cx, "entry-working")), line);
+    turn(&mut talk, "t4");
+    take(&view, talk.clone(), cx);
+    after(cx, 300);
+    assert_eq!((quiet(&view, cx), at(cx, "entry-working")), line, "the next goes on in it");
+    ends(&mut talk);
+    take(&view, talk, cx);
+    after(cx, 390);
+    assert_eq!(quiet(&view, cx), quietly());
+    after(cx, 10);
+    assert_eq!(quiet(&view, cx), None);
+}
+
+/// Its chat opened while it's at work by itself says so from the start, why where its computer
+/// knows; a box from before says nothing of whose the turn is, and its line is the usual one.
 #[gpui::test]
 fn opened_while_at_work_by_itself(cx: &mut TestAppContext) {
-    let (view, cx) = open(BOT, &two_turns()[..3], false, cx);
-    for (unasked, line) in [(true, false), (false, true)] {
+    for (unasked, why, says) in [(true, Some(WHY), quietly()), (true, None, Some(Some("Working on its own".to_owned()))), (false, None, Some(None))] {
+        let (view, cx) = open(BOT, &two_turns()[..3], true, cx);
         let mut read = Conversation::new(BOT, Where::Agents);
         let mut activity = json!({ "phase": "running", "mark": "make", "title": "Reading", "order": 5, "line": { "verb": "Reading", "running": true } });
         if unasked { activity["unasked"] = json!(true); }
+        if let Some(why) = why { activity["why"] = json!(why); }
         let run: kuvo_box::messages::Run = serde_json::from_value(json!({ "running": true, "turn": "t1", "activity": activity })).unwrap();
         read.catch_up(two_turns()[..3].iter().rev().map(|row| serde_json::from_value(row.clone()).unwrap()).collect(), None, &[], Some(run));
         take(&view, read, cx);
-        assert_eq!(shown(cx, "entry-working"), line);
+        assert_eq!(quiet(&view, cx), says);
     }
 }
 
@@ -508,48 +591,68 @@ fn pointing_at_a_sessions_messages_keeps_the_chat_still(cx: &mut TestAppContext)
     pointing(SESSION, cx);
 }
 
-/// You write while it's at work by itself: from the frame your message is in, its line is right under
-/// it and stays there, through what was said just before and still comes, up to its answer.
+/// You write while it's at work by itself, before its line has come or after: from the frame your
+/// message is in, the usual line is right under it and stays there, through what was said just before
+/// and still comes, up to its answer.
 #[gpui::test]
 fn every_frame_as_its_own_turn_becomes_yours(cx: &mut TestAppContext) {
-    let (mut talk, view, cx) = by_itself(cx);
-    doing(&mut talk, 1, true, "work");
-    take(&view, talk.clone(), cx);
-    assert!(!shown(cx, "entry-working"));
-
-    hear(&mut talk, "session.inbox.delivered", json!({ "inboxID": "again", "unasked": false, "message": you("again", 500.) }));
-    take(&view, talk.clone(), cx);
-    let places = |cx: &mut VisualTestContext| (at(cx, "entry-again"), at(cx, "working-row"));
-    let still = places(cx);
-    assert!(still.0.bottom() <= still.1.top());
-    for frame in 0..30 {
-        // (Said before your message came, and heard after it.)
-        if frame == 3 { doing(&mut talk, 2, true, "work"); }
-        if frame == 9 { doing(&mut talk, 3, false, "work"); }
+    for waited in [500, 2_500] {
+        let (mut talk, view, cx) = by_itself(cx);
+        doing(&mut talk, 1, true, "work");
         take(&view, talk.clone(), cx);
-        next_frame(cx);
-        assert_eq!(places(cx), still, "frame {frame}");
+        after(cx, waited);
+        assert_eq!(quiet(&view, cx), (waited > 2_000).then(quietly).flatten());
+
+        hear(&mut talk, "session.inbox.delivered", json!({ "inboxID": "again", "unasked": false, "message": you("again", 500.) }));
+        take(&view, talk.clone(), cx);
+        let places = |cx: &mut VisualTestContext| (at(cx, "entry-again"), at(cx, "working-row"));
+        let still = places(cx);
+        assert!(still.0.bottom() <= still.1.top());
+        for frame in 0..200 {
+            // (Said before your message came, and heard after it.)
+            if frame == 3 { doing(&mut talk, 2, true, "work"); }
+            if frame == 9 { doing(&mut talk, 3, false, "work"); }
+            if frame < 30 { take(&view, talk.clone(), cx); }
+            next_frame(cx);
+            assert_eq!((places(cx), quiet(&view, cx)), (still, Some(None)), "frame {frame}");
+        }
+        // Its next turn, by itself again, is quiet again.
+        hear(&mut talk, "session.execution.succeeded", json!({}));
+        take(&view, talk.clone(), cx);
+        assert_eq!(quiet(&view, cx), None, "yours is over at once");
+        hear(&mut talk, "session.execution.started", json!({ "turn": "t2", "unasked": true, "why": WHY }));
+        take(&view, talk, cx);
+        assert_eq!(quiet(&view, cx), None);
+        after(cx, 2_000);
+        assert_eq!(quiet(&view, cx), quietly());
     }
-    // Its next turn, by itself again, is quiet again.
-    hear(&mut talk, "session.execution.succeeded", json!({}));
-    hear(&mut talk, "session.execution.started", json!({ "turn": "t2", "unasked": true }));
-    take(&view, talk, cx);
-    assert!(!shown(cx, "entry-working"));
 }
 
-/// Sent from here, your message has the line under it at once, before the bot has read it.
+/// Sent from here, your message has the usual line under it at once, before the bot has read it, and
+/// in no frame is there none, two, or one that moves.
 #[gpui::test]
 fn what_you_send_brings_its_line_at_once(cx: &mut TestAppContext) {
-    let (mut talk, view, cx) = by_itself(cx);
-    doing(&mut talk, 1, true, "work");
-    take(&view, talk, cx);
-    let composer = view.read_with(cx, |view, _| view.composer().clone());
-    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx));
-    cx.simulate_input("How far is it?");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let sent = view.read_with(cx, |view, _| view.entries().iter().any(|entry| matches!(entry, Entry::Outgoing { failed: None, .. })));
-    assert!(sent && shown(cx, "entry-working"));
+    for waited in [500, 2_500] {
+        let (mut talk, view, cx) = by_itself(cx);
+        doing(&mut talk, 1, true, "work");
+        take(&view, talk.clone(), cx);
+        after(cx, waited);
+        let composer = view.read_with(cx, |view, _| view.composer().clone());
+        cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx));
+        cx.simulate_input("How far is it?");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = view.read_with(cx, |view, _| view.entries().iter().any(|entry| matches!(entry, Entry::Outgoing { failed: None, .. })));
+        assert!(sent);
+        // (Your words fly up from the message box first.)
+        after(cx, 1_000);
+        let still = at(cx, "working-row");
+        for frame in 0..150 {
+            if frame == 20 { doing(&mut talk, 2, true, "work"); take(&view, talk.clone(), cx); }
+            next_frame(cx);
+            assert_eq!((quiet(&view, cx), at(cx, "working-row")), (Some(None), still), "frame {frame}");
+        }
+    }
 }
 
 #[gpui::test]

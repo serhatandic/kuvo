@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) mod command_output;
+mod alone;
 mod edit_sent;
 mod find;
 mod queue_removal;
@@ -391,10 +392,9 @@ pub struct ConversationView {
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
-    /// The run is one the bot is at by itself: nobody waits for what it says. Its line stands aside
-    /// then, and is there again once something of yours is on its way.
-    unasked: bool,
-    aside: Option<(Entry, u64)>,
+    /// The run is one the bot is at by itself: nobody waits for what it says. Its line is
+    /// a quiet one then, that says why it works, until something of yours is on its way.
+    alone: alone::Alone,
     /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
     /// provider), and its computer's name: what its working line is drawn as and names.
     bot: Option<Whose>,
@@ -625,8 +625,7 @@ impl ConversationView {
             unheard: None,
             checking: false,
             working_room: Default::default(),
-            unasked: false,
-            aside: None,
+            alone: Default::default(),
             failed_integrations: HashMap::new(),
             edit_sent: None,
             edit_sent_keys: None,
@@ -1081,14 +1080,6 @@ impl ConversationView {
             self.list.changed(self.entries.len() - 1);
             cx.notify();
         }
-    }
-
-    /// The line taken from the end of `rows` while the bot is at work by itself and nothing of
-    /// yours is on its way to it.
-    fn set_aside(&mut self, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
-        let alone = self.bot.is_some() && self.unasked && matches!(rows.last(), Some(Entry::Working(_)))
-            && !rows.iter().any(|row| matches!(row, Entry::Outgoing { failed: None, .. }));
-        self.aside = if alone { rows.pop().zip(revisions.pop()) } else { None };
     }
 
     /// Its computer not heard while its turn runs: said once it has lasted, as a moment of it (it's
@@ -1895,10 +1886,9 @@ impl ConversationView {
             cx.notify();
             return;
         }
-        let kept = self.entries.iter().zip(&self.revisions).filter(|(entry, _)| !matches!(entry, Entry::Outgoing { .. })).map(|(entry, revision)| (entry.clone(), *revision));
-        let (rows, revisions): (Vec<Entry>, Vec<u64>) = kept.chain(self.aside.clone()).unzip();
+        let (rows, revisions) = self.rows_read();
         let (mut rows, mut revisions) = self.with_outgoing(rows, revisions, cx);
-        self.set_aside(&mut rows, &mut revisions);
+        self.quiet_line(&mut rows, &mut revisions, cx);
         self.show(rows, revisions, cx);
         self.tell_has_queue(cx);
         // (Yours on their way show the pictures they carry.)
@@ -2452,7 +2442,9 @@ impl ConversationView {
                     self.tell_has_queue(cx);
                 }
                 self.running = running;
-                self.unasked = conversation.unasked();
+                self.alone.unasked = conversation.unasked();
+                self.alone.why = conversation.why().map(|why| why.to_owned().into());
+                self.alone.rested |= current && !running;
                 self.note_unheard(cx);
                 self.show_conversation(conversation, cx);
                 self.composer.update(cx, |composer, cx| {
@@ -2521,8 +2513,9 @@ impl ConversationView {
         self.message_ids = conversation.messages.iter().map(|message| message.id().to_owned()).collect();
         self.settled = find::settled(&conversation);
         let (rows, revisions) = if self.bot.is_some() { entries::bot_entries(conversation) } else { entries::entries(conversation) };
+        self.note_line(&rows, &revisions);
         let (mut rows, mut revisions) = self.with_outgoing(rows, revisions, cx);
-        self.set_aside(&mut rows, &mut revisions);
+        self.quiet_line(&mut rows, &mut revisions, cx);
         self.show(rows, revisions, cx);
         self.failed_integrations.clear();
         for entry in &self.entries {

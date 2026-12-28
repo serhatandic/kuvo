@@ -20,7 +20,7 @@ use std::{
 
 use kuvo_os::timer_fires::{self, Timer};
 use serde_json::{Value, json};
-use tokio::{sync::broadcast, time::Instant};
+use tokio::{sync::{broadcast, watch}, time::Instant};
 
 use crate::{AgentAsk, AgentSessionSource, NotHeard};
 use evidence::Evidence;
@@ -41,8 +41,9 @@ struct Said {
     agent: Option<&'static str>,
     /// The steps the turn has finished; none where its start wasn't heard.
     steps: Option<u32>,
-    /// A bot is at it by itself: the person waits for nothing it says.
+    /// A bot is at it by itself: the person waits for nothing it says. And why it is.
     unasked: bool,
+    why: Option<Arc<str>>,
     order: u64,
 }
 
@@ -111,13 +112,14 @@ struct Turn {
     /// A bot's, and one it's at by itself.
     bot: bool,
     unasked: bool,
+    why: Option<Arc<str>>,
     said: Option<Said>,
 }
 
 impl Turn {
     /// `whole`: heard from its start, so its steps can be counted.
     fn new(whole: bool, now: Instant) -> Self {
-        Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), bot: false, unasked: false, said: None }
+        Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), bot: false, unasked: false, why: None, said: None }
     }
 
     /// The agent read a message partway: what it does from here on is a turn of its own in the
@@ -133,7 +135,7 @@ impl Turn {
         self.pace.step(&mut self.evidence, now);
         let line = self.pace.line(&self.evidence, now);
         let steps = self.evidence.whole.then_some(line.steps);
-        let mut next = Said { prompt: self.prompt.clone(), line, agent: self.evidence.agent, steps, unasked: self.unasked, order: self.said.as_ref().map_or(0, |said| said.order) };
+        let mut next = Said { prompt: self.prompt.clone(), line, agent: self.evidence.agent, steps, unasked: self.unasked, why: self.why.clone(), order: self.said.as_ref().map_or(0, |said| said.order) };
         if self.said.as_ref() == Some(&next) {
             return None;
         }
@@ -234,11 +236,14 @@ fn stands_still(asks: &[crate::AgentWaiting], session: &str) -> bool {
 pub(crate) struct Activities {
     now: Arc<Mutex<HashMap<String, Said>>>,
     changes: broadcast::Sender<(String, Value)>,
+    /// Counts each time why a bot works by itself became known or stopped being so, in a turn that
+    /// goes on. (A turn's end changes the session list anyway.)
+    whys: watch::Sender<u64>,
 }
 
 impl Default for Activities {
     fn default() -> Self {
-        Self { now: Default::default(), changes: broadcast::channel(256).0 }
+        Self { now: Default::default(), changes: broadcast::channel(256).0, whys: watch::Sender::new(0) }
     }
 }
 
@@ -272,7 +277,7 @@ impl Said {
         if let Some(time) = &mut line.timed {
             time.from = pace::LONG;
         }
-        let public = Said { prompt: None, line, steps: None, agent: None, unasked: false, order: self.order };
+        let public = Said { prompt: None, line, steps: None, agent: None, unasked: false, why: None, order: self.order };
         GroupActivity::Answers(public.json(Instant::now()))
     }
 }
@@ -288,7 +293,7 @@ impl GroupActivity {
         if !asks {
             line = Line { group: ("Working", ""), look: pace::Look::Work, timed: None, ..line };
         }
-        Said { prompt: None, line, steps: None, agent: None, unasked: false, order: 0 }.public()
+        Said { prompt: None, line, steps: None, agent: None, unasked: false, why: None, order: 0 }.public()
     }
 }
 
@@ -302,6 +307,7 @@ impl Activities {
             }
             running
         });
+        let mut other = false;
         for (id, turn) in &mut turns.0 {
             // (Only asked for as its silence is to be said.)
             if turn.evidence.quiet(now).is_some() && let Some(ago) = streamed(id) {
@@ -309,10 +315,15 @@ impl Activities {
             }
             if let Some(said) = turn.step(now) {
                 if let Some(line) = &turn.said {
-                    kept.insert(id.clone(), line.clone());
+                    let was = kept.insert(id.clone(), line.clone()).and_then(|was| was.why);
+                    other |= was != line.why;
                 }
                 let _ = self.changes.send((id.clone(), said));
             }
+        }
+        drop(kept);
+        if other {
+            self.whys.send_modify(|count| *count += 1);
         }
     }
 
@@ -404,6 +415,7 @@ async fn whose(turns: &mut Turns, session: &str, source: &std::sync::Weak<dyn Ag
         && let Ok(live) = super::bot_turns::live_turn(&*source, session).await
     {
         turn.unasked = !live.theirs;
+        turn.why = live.why;
     }
 }
 
@@ -450,7 +462,25 @@ impl crate::Engine {
     /// What `session`'s running turn is doing, as its line says it now (`activity`).
     pub fn activity(&self, session: &str) -> Option<Value> {
         let now = self.activities.now.lock().unwrap_or_else(PoisonError::into_inner);
-        now.get(session).map(|said| said.json(Instant::now()))
+        now.get(session).map(|said| {
+            let mut json = said.json(Instant::now());
+            // (Its turn's start says it, so the line's changes don't say it again.)
+            if let Some(why) = &said.why {
+                json["why"] = json!(why);
+            }
+            json
+        })
+    }
+
+    /// Why a bot is at `session`'s running turn, which nobody asked it for in its chat
+    /// (`turn_why`); none for any other turn, or while nothing runs.
+    pub fn why_at_work(&self, session: &str) -> Option<Arc<str>> {
+        self.activities.now.lock().unwrap_or_else(PoisonError::into_inner).get(session)?.why.clone()
+    }
+
+    /// Each time `why_at_work` changes for a turn that goes on.
+    pub fn why_changes(&self) -> watch::Receiver<u64> {
+        self.activities.whys.subscribe()
     }
 
     /// The lines' changes from now on, each as the event its conversation's feed says ([`EVENT`]).

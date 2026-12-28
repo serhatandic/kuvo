@@ -313,11 +313,21 @@ fn working() -> impl IntoElement {
             WorkingLine::new((who, n), worker.clone(), look, words).steps(counts.then(|| StepCount::new(("steps-of", n), Some(n + 1), false)))
         }))
     };
+    // (A bot that works for somebody else: no answer comes, so no face.)
+    let quiet = [
+        ("Working for Kuvo Foreman", says("Looking up", "keyword prices", true)),
+        ("Working for Kuvo Foreman", noted(says("Ran", "the tests", false), "failed")),
+        ("Woken by “Morning numbers”", LineWords::default()),
+        ("Reading the report from “Move every settings page onto the new theme”", says("Reading", "4 files", true)),
+    ];
+    let quiet = div().w(px(320.)).flex().flex_col().gap(space::S1).children(quiet.into_iter().enumerate().map(|(n, (why, words))| {
+        WorkingLine::new(("bot-by-itself", n), bot(), Look::Work, words).quiet(Some(why.into()))
+    }));
     div()
         .flex()
         .gap(space::S8)
         .items_start()
-        .child(lines("bot-at-work", bot(), false))
+        .child(div().flex().flex_col().gap(space::S4).child(lines("bot-at-work", bot(), false)).child(quiet))
         .child(lines("agent-at-work", Worker::Agent("anthropic".into()), true))
         .child(div().flex().flex_col().gap(space::S1).child(StepCount::new("steps-folded", Some(8), false)).child(StepCount::new("steps-open", Some(8), true)).child(StepCount::new("steps-thought", Some(0), false).saying("Thought")))
 }

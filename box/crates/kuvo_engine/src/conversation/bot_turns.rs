@@ -2,12 +2,13 @@
 //! only that is on it. A page that starts in the middle of a group chat's turn names
 //! the group (`metadata.kuvo.groupTurn`), as the message that began the turn does.
 
-use std::{collections::BTreeMap, hash::{DefaultHasher, Hash, Hasher}};
+use std::{collections::BTreeMap, hash::{DefaultHasher, Hash, Hasher}, sync::Arc};
 
 use kuvo_store::{
     bot_note,
     bot_turns::{Judged, Says, Shows, group_at, judged, start_of, waits, went_on_at, yours},
     message_origin::goes_on,
+    turn_why::{BY_ITSELF, why},
 };
 use serde_json::{Value, json};
 
@@ -195,7 +196,7 @@ pub(super) async fn live_turn(source: &dyn AgentSessionSource, session: &str) ->
     let from = turns(&rows.iter().collect::<Vec<_>>()).last().map_or(0, |(from, _)| *from);
     rows.drain(..from.saturating_sub(1));
     if rows.is_empty() {
-        return Ok(LiveTurn { theirs: false, shown: 0 });
+        return Ok(LiveTurn { theirs: false, shown: 0, why: Some(BY_ITSELF.into()) });
     }
     let (mut all, whole) = before(source, session, &rows).await;
     all.append(&mut rows);
@@ -211,16 +212,19 @@ pub(super) async fn live_turn(source: &dyn AgentSessionSource, session: &str) ->
         }
         shown = hasher.finish();
     }
-    Ok(LiveTurn { theirs: asked.is_some() || says == Says::Private, shown })
+    let theirs = asked.is_some() || says == Says::Private;
+    Ok(LiveTurn { theirs, shown, why: (!theirs).then(|| why(turn).into()) })
 }
 
 /// A bot's latest turn as clients that follow it are told of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LiveTurn {
     /// The person's, or a group chat's: all of it goes to them as it comes.
     pub theirs: bool,
     /// What of it is for them so far, as a number that's another once that is: 0 for nothing.
     pub shown: u64,
+    /// Why it's at one it began by itself (`turn_why`); none where it's theirs.
+    pub why: Option<Arc<str>>,
 }
 
 /// The rows before a page that its first turn goes back to, oldest first, as far as they matter,
