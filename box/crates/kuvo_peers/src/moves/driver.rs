@@ -429,9 +429,22 @@ impl Driver {
             return Err(unavailable());
         }
         if let (Some(port), Some(peer)) = (self.agents.get(), destination) {
-            let sessions: Vec<_> = family().map(str::to_owned).collect();
-            port.sessions.check_waits(&sessions, view.advertises(&peer.key, "sign-in.waits"))
-                .await.map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+            use kuvo_engine::MoveEngineError::UnreadableQueue;
+            let sessions = family().map(str::to_owned).collect();
+            let accepts = view.advertises(&peer.key, "sign-in.waits");
+            if let Err((id, error)) = port.sessions.preflight_waits(sessions, accepts).await {
+                let side = sides.iter().find(|side| Some(&side.id) == id.as_ref());
+                let message = match (error, side) {
+                    (UnreadableQueue(_), Some(side)) => format!(
+                        "{} has a waiting message Kuvo couldn’t read. Check its queue before moving {name}.", side.name
+                    ),
+                    (UnreadableQueue(_), None) => format!(
+                        "A message waiting for {name} couldn’t be read. Check the queue before trying again."
+                    ),
+                    (other, _) => other.to_string(),
+                };
+                return Err(Refusal::new(StatusCode::CONFLICT, message));
+            }
         }
         let scope = self.ownership.scope(&root, None).map_err(|error| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())

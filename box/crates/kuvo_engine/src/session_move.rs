@@ -947,7 +947,22 @@ impl AgentMove {
         .map_err(|_| MoveEngineError::Unavailable)?;
         Ok(())
     }
-    /// Checked before proposing a move and again with the family fenced.
+
+    /// An admitted save can still be in progress. Let the move put up its
+    /// fence before waiting for that save and checking the queues again.
+    /// Include the affected session when the failure belongs to one queue.
+    pub async fn preflight_waits(
+        &self, sessions: Vec<String>, accepts: bool,
+    ) -> Result<(), (Option<String>, MoveEngineError)> {
+        if let Some(id) = sessions.iter().find(|id| self.engine.queues.choosing(id)) {
+            return Err((Some(id.clone()), MoveEngineError::SigningIn));
+        }
+        let home = self.engine.home.clone();
+        tokio::task::spawn_blocking(move || queue::QueueStore::check_saved_waits(&home, &sessions, accepts))
+            .await.map_err(|error| (None, MoveEngineError::Storage(io::Error::other(error))))?
+    }
+
+    /// Once the family is fenced, read through the writer before packing.
     pub async fn check_waits(&self, sessions: &[String], accepts_waits: bool) -> Result<(), MoveEngineError> {
         for session in sessions {
             if self.engine.queues.choosing(session) { return Err(MoveEngineError::SigningIn); }

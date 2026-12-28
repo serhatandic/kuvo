@@ -46,6 +46,7 @@ pub(super) fn for_home(root: &Path, relay: kuvo_agents::tool_relay::ToolRelay) -
         recovered: Arc::new(tokio::sync::Mutex::new(None)),
         parked: Arc::default(),
         provider: String::new(),
+        signed_in: false,
         relay,
     }))
 }
@@ -57,12 +58,17 @@ struct Fixture {
     recovered: Arc<tokio::sync::Mutex<Option<Controller>>>,
     parked: held::Parked,
     provider: String,
+    signed_in: bool,
     relay: kuvo_agents::tool_relay::ToolRelay,
 }
 
 impl Factory for Fixture {
     fn create(&self, account: &Account, _: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
-        if account.id == "default" {
+        let mut agent = self.clone();
+        agent.provider = account.provider().to_string();
+        // The fixture supplies the agent's own login. An added account starts empty.
+        agent.signed_in = account.id == "default";
+        if agent.signed_in {
             let fixture = self.clone();
             tokio::spawn(async move {
                 if let Err(error) = fixture.wait_and_start().await {
@@ -70,8 +76,6 @@ impl Factory for Fixture {
                 }
             });
         }
-        let mut agent = self.clone();
-        agent.provider = account.provider().to_string();
         Ok(Arc::new(agent))
     }
 }
@@ -82,7 +86,18 @@ impl Agent for Fixture {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<AccountStatus, CheckFailure>> + Send + '_>,
     > {
-        Box::pin(async { Err(CheckFailure::TimedOut) })
+        Box::pin(async {
+            Ok(AccountStatus {
+                installed: true,
+                signed_in: self.signed_in,
+                label: self.signed_in.then(|| "Fixture".into()),
+                identity: self.signed_in.then(|| self.provider.clone()),
+                label_describes_method: false,
+                message: None,
+                ended: false,
+                unchecked: false,
+            })
+        })
     }
 
     fn models(&self, _: bool) -> AdapterCall<'_, Models> {
