@@ -15,7 +15,8 @@ use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
 const SESSION: &str = "ses_findingIt";
 
 /// Coding agents too busy to say whether a conversation is theirs.
-struct NeverAnswering;
+#[derive(Default)]
+struct NeverAnswering(tokio::sync::Notify);
 
 impl AgentSessionSource for NeverAnswering {
     fn inventory(&self) -> AgentSessionRead<'_> {
@@ -23,6 +24,7 @@ impl AgentSessionSource for NeverAnswering {
     }
 
     fn session<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        self.0.notify_one();
         Box::pin(std::future::pending())
     }
 }
@@ -51,20 +53,6 @@ async fn call(dispatcher: &Dispatcher, method: Method, path: &str, body: Value) 
 }
 
 /// Each queue button, as the app presses it.
-/// A paused clock runs to its next deadline by itself wherever nothing else is to be done, also
-/// while the queue is read from the disk. Here it goes on step by step instead.
-async fn moved_by_hand<T>(work: impl Future<Output = T>) -> T {
-    let mut work = std::pin::pin!(work);
-    loop {
-        // (It stands still while a blocking task runs.)
-        let still = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1)));
-        tokio::select! {
-            done = &mut work => return done,
-            _ = still => tokio::time::advance(Duration::from_millis(20)).await,
-        }
-    }
-}
-
 fn buttons() -> [(Method, String, Value); 8] {
     let queue = format!("kuvo/sessions/{SESSION}/queue");
     [
@@ -79,15 +67,25 @@ fn buttons() -> [(Method, String, Value); 8] {
     ]
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_queue_button_pressed_while_the_coding_agents_are_too_busy_to_answer_says_so() {
     let home = tempfile::tempdir().unwrap();
-    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(NeverAnswering));
+    let agents = Arc::new(NeverAnswering::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let dispatcher = routes(&engine);
     let busy = json!({ "message": "This computer is busy: its coding agents didn't answer in time. Try again in a moment.", "busy": true });
     for (method, path, body) in buttons() {
-        let answer = moved_by_hand(call(&dispatcher, method, &path, body)).await;
-        assert_eq!(answer, (StatusCode::GATEWAY_TIMEOUT, busy.clone()), "{path}");
+        // Let disk reads finish on real time. Only move the clock once the
+        // route has started its bounded lookup and the agent is holding it.
+        let mut answer = std::pin::pin!(call(&dispatcher, method, &path, body));
+        tokio::select! {
+            early = &mut answer => panic!("{path} answered before the lookup: {early:?}"),
+            () = agents.0.notified() => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(super::FINDING).await;
+        tokio::time::resume();
+        assert_eq!(answer.await, (StatusCode::GATEWAY_TIMEOUT, busy.clone()), "{path}");
     }
 }
 
