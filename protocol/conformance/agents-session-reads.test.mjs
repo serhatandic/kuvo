@@ -34,14 +34,37 @@ test("which conversations have a run under way: one while its turn runs, not onc
   }, async (codex, ask) => {
     const turn = "msg_active_turn";
     await codex.prompt("ses_active", "keep working", { id: turn });
-    const busy = await until(async () => {
+    // The running set and the activity listener see the start independently.
+    // Check the turn on first sight, then wait for its line while Codex is held.
+    const checkBusy = (reply, extra = {}) => {
+      const { activity, ...run } = reply.data.ses_active;
+      assert.deepEqual({ ...reply, data: { ...reply.data, ses_active: run } },
+        { data: { ses_active: { type: "busy", turn } }, ...extra });
+      return activity;
+    };
+    const checkActivity = activity => {
+      assert.equal(activity.phase, "thinking");
+      assert.equal(activity.mark, "think");
+      assert.ok(typeof activity.title === "string" && activity.title.length > 0);
+      assert.ok(Number.isSafeInteger(activity.order) && activity.order > 0);
+      assert.equal(activity.steps, 0);
+      const { line } = activity;
+      assert.equal(line.step, "thinking");
+      assert.equal(line.running, false);
+      assert.equal(line.nods, 0);
+      assert.ok(["start", "think"].includes(line.look));
+      assert.ok(Number.isSafeInteger(line.elapsed) && line.elapsed >= 0);
+      assert.equal(activity.elapsed, line.elapsed);
+    };
+    const activity = await until(async () => {
       const answer = await ask("GET", "kuvo/agents/api/session/active");
       assert.equal(answer.status, 200, answer.text);
-      return answer.json.data.ses_active && answer.json;
-    }, "Its run was never said to be under way.");
-    assert.deepEqual(busy, { data: { ses_active: { type: "busy", turn } } });
+      return answer.json.data.ses_active && checkBusy(answer.json);
+    }, "Its active turn never showed what it was doing.");
+    checkActivity(activity);
     const switching = await ask("GET", "kuvo/agents/api/session/active?release-switch=1");
-    assert.deepEqual(switching.json, { data: { ses_active: { type: "busy", turn } }, engineTurns: [] });
+    assert.equal(switching.status, 200, switching.text);
+    checkActivity(checkBusy(switching.json, { engineTurns: [] }));
     codex.go("turn-go");
     await codex.idles("ses_active");
     await until(async () => {
