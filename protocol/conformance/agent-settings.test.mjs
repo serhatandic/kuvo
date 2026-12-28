@@ -18,16 +18,19 @@ const row = (page, id) => page.groups.flatMap(group => group.rows).flatMap(each 
 test("a requested suggestion model takes effect with Undo", { timeout: 120000 }, async t => {
   const d = await desk(t);
   assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
-  await d.call("GET", "kuvo/models/offered?refresh=1", undefined, app, 30000);
+  // Starting the agent can change the available models. Use the row
+  // revision it actually reads once it is running.
+  const [read] = await d.agent([["settings_read", { page: "models", row: "suggestion-model", refresh: true }]]);
+  assert.equal(read.isError, false, read.text);
+  const was = read.text.match(/was=(\S+)/)?.[1];
+  assert.ok(was, read.text);
   const setting = async () => row((await d.call("GET", "kuvo/settings/models", undefined, app)).json, "suggestion-model");
-  const before = await until(async () => {
-    const pick = await setting();
-    return pick?.choices?.some(c => c.model && c.id !== pick.value) && pick;
-  }, "No suggestion model offered.", 30000);
+  const before = await setting();
   const next = before.choices.find(c => c.model && c.id !== before.value);
+  assert.ok(next && read.text.includes(next.id), read.text);
   const user_request = `Use ${next.title} for suggestions.`;
   const [answer] = await d.agent([["settings_change", {
-    page: "models", row: before.id, was: before.revision, value: next.id, user_request,
+    page: "models", row: before.id, was, value: next.id, user_request,
   }]], SESSION, user_request);
   assert.match(answer.text, /Undo/);
   assert.deepEqual(await d.cards(), []);
