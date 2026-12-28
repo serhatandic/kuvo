@@ -1297,19 +1297,23 @@ fn a_conversation_on_b_open_in_the_app_on_a_says_b_is_away_as_the_list_does_and_
 
     // B switched off: the open conversation says so, as A's list of computers does.
     two.stop_box("B");
-    let listed_away = || app.computers().ok()?.into_iter().find(|row| row.key == two.b.key).filter(|row| row.reach == "away").map(|_| ());
+    let listed_away = || app.computers().ok()?.into_iter().find(|row| row.key == two.b.key && row.reach == "away");
     let (mut listed, mut said) = (None, None);
     until("A's list and the open conversation to say B isn't answering", AWAY_WITHIN, || {
         take(&mut shown);
         let now = std::time::Instant::now();
-        listed = listed.or_else(|| listed_away().map(|_| now));
+        if listed.is_none() {
+            listed = listed_away().map(|row| (now, row.name));
+        }
         said = said.or_else(|| shown.as_ref().and_then(|conversation| conversation.away.as_ref()).map(|_| now));
-        listed.zip(said)
+        listed.as_ref().zip(said).map(|_| ())
     });
-    let (listed, said) = (listed.unwrap(), said.unwrap());
+    let ((listed, name), said) = (listed.unwrap(), said.unwrap());
     assert!(said <= listed + AS_THE_LIST, "the conversation said B is away {:?} after the list did", said - listed);
     let away = shown.as_ref().and_then(|conversation| conversation.away.clone()).unwrap();
-    assert_eq!(away.computer.name, "B", "{away:?}");
+    // The mixed-version setup names B "Lab". The chat must match the list.
+    assert_eq!(away.computer.id, two.b.key, "{away:?}");
+    assert_eq!(away.computer.name, name, "{away:?}");
 
     // Sent meanwhile: it waits on A, said not sent yet (#5281).
     let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone()));
@@ -1413,6 +1417,19 @@ fn a_stop_from_a_reaching_b_after_the_next_turn_began_leaves_that_turn_running()
         delivery.send(session, &draft, None).expect("sent from A");
     }
     until("both to wait on B", Duration::from_secs(30), || b.queue(session).ok()?.items.filter(|items| items.len() == 2));
+    until("A's outbox to clear", Duration::from_secs(30), || delivery.queue(session).ok()?.items.filter(Vec::is_empty));
+    // Reopening while B's reply is still in flight must not say the queue is empty.
+    two.pause_b_to_a(true);
+    let queue = delivery.follow_queue(session);
+    let outbox = until("A's first local reading", Duration::from_secs(30), || queue.updates().try_recv().ok());
+    two.pause_b_to_a(false);
+    let kuvo_box::follow::Followed::Now(local) = outbox else { panic!("{outbox:?}") };
+    assert!(local.items.is_none(), "A doesn't know what waits at B yet: {local:?}");
+    until("both messages in the resumed queue", Duration::from_secs(30), || {
+        let kuvo_box::follow::Followed::Now(read) = queue.updates().try_recv().ok()? else { return None };
+        read.items.filter(|items| items.len() == 2)
+    });
+    drop(queue);
     two.agents("B", "agents.go", json!(["end-first"]));
     until("the second turn in the app on A", Duration::from_secs(30), || {
         take(&mut shown);

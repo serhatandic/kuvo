@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::display_words::{self, CountPiece};
 use crate::section_lines::{self, SectionLine};
 use crate::error::Result;
-use crate::follow::{Followed, follow_lines};
+use crate::follow::{Followed, follow_lines_saying_unready};
 use crate::paths;
 use crate::background::{Before, before};
 use crate::{BoxClient, Follow};
@@ -159,7 +159,7 @@ impl BoxClient {
     /// `session`'s subagents, now and as they change.
     pub fn follow_subagents(&self, session: &str) -> Follow<Followed<Subagents>> {
         let once = route(session);
-        follow_lines(self, format!("{once}/events?changes=fields"))
+        follow_lines_saying_unready(self, format!("{once}/events?changes=fields"))
     }
 }
 

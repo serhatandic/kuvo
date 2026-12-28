@@ -36,6 +36,7 @@ pub mod settings_pages;
 pub mod sign_in_return;
 pub mod usage_limit;
 pub mod version;
+pub mod waiting;
 pub mod welcome;
 
 pub use check::{

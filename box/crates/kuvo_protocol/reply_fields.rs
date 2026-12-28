@@ -165,6 +165,12 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
+        if matches!(route.route.as_str(), "GET kuvo/sessions/:id/delivery" | "GET kuvo/sessions/:id/delivery/events") {
+            add(answer, &[], "complete", r#""bool""#)?;
+        }
+        if route.route == "GET kuvo/sessions/:id/delivery/events" {
+            add(answer, &[], "unavailable", r#""bool""#)?;
+        }
         // Every answer that's a conversation's queue says what's offered on it (#5616).
         if is_queue(answer) {
             queue_actions(answer)?;

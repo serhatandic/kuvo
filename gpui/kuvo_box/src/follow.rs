@@ -97,6 +97,21 @@ impl Follow<ConversationUpdate> {
         }
     }
 
+    /// Resume without asking for anything extra. If the reader never parked
+    /// (it was busy when the window returned), it missed nothing and won't
+    /// do a catch-up read. Otherwise its usual first read joins the feeds.
+    pub fn resume(&self, failure: async_channel::Sender<()>) -> bool {
+        let mut still_live = false;
+        if let Some(wants) = &self.wants {
+            wants.change(|wanted| {
+                still_live = wanted.following;
+                wanted.failure = Some(failure);
+                wanted.hidden = false;
+            });
+        }
+        still_live
+    }
+
     /// Reads the messages before those shown (as you scroll up), and puts them ahead of them: the
     /// conversation that follows has them, and `earlier` says whether there are more.
     pub fn load_earlier(&self) {
@@ -215,6 +230,8 @@ struct Wants {
 #[derive(Default)]
 struct Wanted {
     hidden: bool,
+    following: bool,
+    failure: Option<async_channel::Sender<()>>,
     /// A stretch to go on from, the first message to keep those near of, and to say it all again.
     join: Option<Box<Conversation>>,
     keep: Option<String>,
@@ -243,6 +260,13 @@ impl Wants {
 
     fn again(&self) {
         self.change(|wanted| wanted.again = true);
+    }
+
+    fn failed(&self) {
+        let mut wanted = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(release) = wanted.failure.take() {
+            let _ = release.try_send(());
+        }
     }
 
     fn earlier(&self) {
@@ -275,6 +299,7 @@ impl Wants {
         let mut wanted = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if wanted.closed || wanted.hidden {
+                wanted.following = false;
                 return None;
             }
             let due = wanted.due.is_some_and(|due| Instant::now() >= due);
@@ -673,9 +698,9 @@ fn earlier_page(client: &BoxClient, location: &messages::Location, place: Where,
     Ok((page.data, earlier))
 }
 
-/// Fill in older history only after publishing the newest page. A broken
-/// cursor leaves that page usable, with the ordinary earlier-page retry.
-fn read_gap(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, known: ReconnectAnchor, before: Vec<Message>, earlier: Option<String>) {
+/// Join the loaded history before the resumed page can move the viewport.
+/// A broken cursor still leaves the newest page and an earlier-page retry.
+fn read_gap(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, known: ReconnectAnchor, before: Vec<Message>, earlier: Option<String>) -> crate::Result<()> {
     let (session, place, mut previous, mut created) = {
         let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let chat = &now.conversation;
@@ -684,13 +709,7 @@ fn read_gap(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sho
     let mut gap = Vec::new();
     let mut seen = HashSet::new();
     while created >= known.oldest && let Some(cursor) = previous.take().filter(|cursor| seen.insert(cursor.clone())) {
-        let (older, next) = match earlier_page(client, location, place, &session, &cursor) {
-            Ok(page) => page,
-            Err(error) => {
-                latest.put(ConversationUpdate::EarlierFailed(error));
-                return;
-            }
-        };
+        let (older, next) = earlier_page(client, location, place, &session, &cursor)?;
         let reaches = older.iter().any(|message| known.ids.contains(message.id()));
         created = older.last().map_or(f64::NEG_INFINITY, Message::created);
         gap.extend(older);
@@ -705,11 +724,12 @@ fn read_gap(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sho
             };
             let cursor = if prefix > 0 { earlier } else { next };
             gap.extend(before.into_iter().take(prefix).rev());
-            show_earlier(client, location, shown, latest, gap, cursor);
-            return;
+            add_earlier(client, location, shown, gap, cursor);
+            return Ok(());
         }
         previous = next;
     }
+    Ok(())
 }
 
 /// A combined open can fail on the runtime lookup even though the peer
@@ -784,7 +804,7 @@ enum Read {
 /// copy is ever handed on after a newer one. The parts of messages from before are read first, so
 /// the page shows as written.
 fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates) -> Read {
-    read_with(client, location, shown, latest, None)
+    read_with(client, location, shown, latest, None, crate::queue::Reading::start())
 }
 
 enum Opening {
@@ -793,7 +813,7 @@ enum Opening {
 }
 
 /// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
-fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>) -> Read {
+fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>, started: crate::queue::Reading) -> Read {
     let (session, place, known, moved, had, words) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
@@ -890,7 +910,8 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             let gap = known.filter(|anchor| earlier.is_some() && !messages.iter().any(|row| anchor.ids.contains(row.id())))
                 .map(|anchor| (anchor, std::mem::take(&mut now.conversation.messages), now.conversation.earlier.take()));
             now.conversation.catch_up(messages, earlier, &during, running);
-            now.conversation.cached = false;
+            // A live event during the join is still on a partial page.
+            now.conversation.cached = gap.is_some();
             if working.is_some() {
                 now.conversation.working_title = working;
             }
@@ -901,11 +922,18 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             now.live = true;
             let Shown { conversation, parts, .. } = &mut *now;
             conversation.take_parts(parts);
+            let mut failed = None;
+            if let Some((anchor, before, earlier)) = gap {
+                drop(now);
+                failed = read_gap(client, location, shown, anchor, before, earlier).err();
+                now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                now.conversation.cached = false;
+            }
+            now.conversation.page_read = Some(started);
             client.shown.keep(&now.conversation);
             latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
-            drop(now);
-            if let Some((anchor, before, earlier)) = gap {
-                read_gap(client, location, shown, latest, anchor, before, earlier);
+            if let Some(error) = failed {
+                latest.put(ConversationUpdate::EarlierFailed(error));
             }
             Read::Shown
         }
@@ -960,20 +988,23 @@ fn read_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex
         (now.conversation.session.clone(), now.conversation.place, cursor)
     };
     match earlier_page(client, location, place, &session, &cursor) {
-        Ok((older, earlier)) => show_earlier(client, location, shown, latest, older, earlier),
+        Ok((older, earlier)) => {
+            add_earlier(client, location, shown, older, earlier);
+            let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            client.shown.keep(&now.conversation);
+            latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
+        }
         Err(error) => latest.put(ConversationUpdate::EarlierFailed(error)),
     }
 }
 
-fn show_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, older: Vec<Message>, earlier: Option<String>) {
+fn add_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, older: Vec<Message>, earlier: Option<String>) {
     let parts = client.conversation_owner(location).map_or_else(Vec::new, |owner| read_parts(&owner, shown, &older));
     let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     now.parts.take(parts);
     now.conversation.take_earlier(older, earlier);
     let Shown { conversation, parts, .. } = &mut *now;
     conversation.take_parts(parts);
-    client.shown.keep(&now.conversation);
-    latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
 }
 
 /// The parts of those of `messages` from before, as their box reads them; none where it couldn't
@@ -1054,6 +1085,7 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
                 return;
             }
             Read::Failed(error) => {
+                wants.failed();
                 // An unconfirmed 404 can be the local list catching up to a new session.
                 let checking = error.status() == Some(404);
                 let error = if checking { checking_location() } else { error };
@@ -1097,8 +1129,9 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
     // The next read of a saved page leaves out the parts of unchanged messages too.
     let mut had: Option<(kuvo_wire::page::Page, ReadParts)> = None;
-    let (location, place, opened) = loop {
+    let (location, place, opened, started) = loop {
         if !wants.visible() { return; }
+        let started = crate::queue::Reading::start();
         let found = if opens {
             match client.open_conversation_on(&session, READ, computer, had.as_ref().map(|(page, _)| page)) {
                 Ok(mut opened) => match opened.found() {
@@ -1143,8 +1176,9 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
             }
         };
         match found {
-            Ok(found) => break found,
+            Ok((location, place, opened)) => break (location, place, opened, started),
             Err(error) => {
+                wants.failed();
                 if kept.is_some() || patience.says(&error) {
                     latest.put(ConversationUpdate::Failed(error.clone()));
                 }
@@ -1152,7 +1186,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
                     if page.away.is_some() {
                         latest.put(ConversationUpdate::Conversation(away_copy(&session, page)));
                     } else if let Ok(runtime) = client.conversation_runtime(&session, &location) {
-                        break (location, runtime.place, Some(Opening::Separate(page, runtime.run)));
+                        break (location, runtime.place, Some(Opening::Separate(page, runtime.run)), started);
                     }
                 }
                 if backoff.wait(stop) {
@@ -1163,7 +1197,8 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     };
     // (Going on from what was shown, where it was: its rows keep their revisions, the pages read
     // back stay while the newest reaches them, and what streams meanwhile goes on top of it.)
-    let conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
+    let mut conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
+    conversation.cached = true;
     let mut parts = had.map(|(_, parts)| parts).unwrap_or_default();
     match &opened {
         Some(Opening::Together(opened)) => parts.retain_for(&opened.page.data),
@@ -1185,7 +1220,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     // Opened with its page: shown now. (Read again at once, below, once its events are watched:
     // what came between its page and then, and whether it still runs, are in that read.)
     if let Some(opened) = opened {
-        read_with(&client, &location, &shown, latest, Some(opened));
+        read_with(&client, &location, &shown, latest, Some(opened), started);
     }
 
     let streaming = client.streams();
@@ -1196,7 +1231,10 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         if streaming {
             stop.keep(watch_conversation(&client, &location, &session, place, &shown, latest, wants));
         }
-        wants.again();
+        wants.change(|wanted| {
+            wanted.following = true;
+            wanted.again = true;
+        });
         reader(&client, &location, &shown, latest, stop, wants, timing);
         // A hidden reader parks here with no topics or timer reads. Catch up on
         // return exactly as after a gap, including history loaded by scrolling.
@@ -1243,6 +1281,7 @@ fn watch_conversation(client: &BoxClient, location: &messages::Location, session
             // computer's not coming, it isn't answering: read again, and its nearest box answers
             // its last copy, saying so, until it's back.)
             Said::Refused(refusal) if refusal.status >= 500 => {
+                wants_events.failed();
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 now.unheard |= elsewhere;
                 now.conversation.cached |= elsewhere;

@@ -1145,6 +1145,31 @@ impl Followed {
     }
 }
 
+/// Read the actual delivery stream with the peer's queue held back until we say otherwise.
+#[tokio::test]
+async fn an_outbox_alone_never_confirms_an_empty_queue() {
+    let home = tempfile::tempdir().unwrap();
+    let other = Arc::new(OtherComputer { key: [9; 32], features: Vec::new(), asked: AtomicUsize::new(0) });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()))
+        .with_session_ownership(other.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let owner = owner_says(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let key = kuvo_wire::keys::encode(&other.key);
+    let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events?computer={key}&stops=1")).await;
+    let first = feed.until("the outbox", |_| true).await;
+    assert_eq!(first["complete"], false, "{first}");
+    assert!(first["items"].is_null(), "older readers must keep their rows");
+    owner.send(json!({"paused":true, "held":[], "items":null})).unwrap();
+    let unknown = feed.until("the unreadable queue", |line| line["paused"] == true).await;
+    assert_eq!(unknown["complete"], false);
+    owner.send(json!({"paused":true, "held":[], "items":[]})).unwrap();
+    let empty = feed.until("a confirmed empty queue", |line| line["complete"] == true).await;
+    assert_eq!(empty["items"], json!([]));
+}
+
 /// A conversation on another computer whose agents can't be read there for a moment (its queue
 /// says `items: null`): what waits there stays in the queue a client here follows, rather than
 /// blinking out until they can be read again (#5228).
@@ -1304,7 +1329,9 @@ async fn an_away_computers_message_keeps_one_steady_line_and_goes_once_when_it_i
     let seen = Mutex::new(Vec::new());
     feed.until("its message delivered", |line| {
         seen.lock().unwrap().push(line["deliveryLine"].clone());
-        line["items"].as_array().is_some_and(Vec::is_empty)
+        // The stand-in answers the delivery but has no queue feed.
+        line["deliveryLine"].is_null() && line["items"].is_null()
+            && seen.lock().unwrap().iter().any(|line| line.as_str().is_some())
     }).await;
     let seen = seen.into_inner().unwrap();
     assert!(seen.iter().all(|line| line.is_null() || line == "Not sent yet · waiting to reach mini-local"), "the line flipped: {seen:?}");

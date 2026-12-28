@@ -2,7 +2,7 @@
 use serde::Deserialize;
 
 use crate::error::{Error, Refusal, Result};
-use crate::follow::{Followed, follow_lines};
+use crate::follow::{Followed, follow_lines_saying_unready};
 use crate::paths::segment;
 use crate::transport::Request;
 use crate::{BoxClient, Follow};
@@ -112,7 +112,7 @@ impl BoxClient {
 
     pub fn follow_session_outputs(&self, session: &str) -> Follow<Followed<Outputs>> {
         let id = segment(session);
-        follow_lines(&self.setup_reader(), format!("kuvo/setup/outputs/events?session={id}"))
+        follow_lines_saying_unready(&self.setup_reader(), format!("kuvo/setup/outputs/events?session={id}"))
     }
 
     /// Recent pictures are independent of the mixed outputs page, where supported.
@@ -130,7 +130,7 @@ impl BoxClient {
     pub fn follow_session_output_pictures(&self, session: &str) -> Option<Follow<Followed<Outputs>>> {
         let client = self.setup_reader();
         client.has_feature("outputs.kind").unwrap_or(false).then(|| {
-            follow_lines(&client, format!("kuvo/setup/outputs/events?session={}&kind=picture", segment(session)))
+            follow_lines_saying_unready(&client, format!("kuvo/setup/outputs/events?session={}&kind=picture", segment(session)))
         })
     }
 

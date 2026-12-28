@@ -155,3 +155,46 @@ fn a_held_queue_with_only_other_agents_messages_says_so_with_resume(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(there.seen_at("POST", &format!("kuvo/sessions/{SESSION}/queue/resume")).len(), 1);
 }
+
+/// The outbox (including a beta 105 empty first reading), owner's queue and newest
+/// transcript can reach the window in different orders. Paint between every pair.
+#[gpui::test]
+fn a_waiting_message_never_looks_sent_between_readings(cx: &mut TestAppContext) {
+    use kuvo_box::queue::Queue;
+    let (here, there, cx, view, _) = working_there(cx);
+    for order in [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] {
+        for words in ["alpha", "bravo", "charlie"] {
+            cx.simulate_input(words);
+            cx.simulate_keystrokes("secondary-enter");
+            cx.run_until_parked();
+        }
+        here.delivery_round();
+        follow(&here, &there, &view, cx);
+        let ids: Vec<_> = view.read_with(cx, |v, cx| v.queue_shown(cx).into_iter().map(|i| i.id).collect());
+        assert_eq!(ids.len(), 3);
+        there.deliver_waiting(SESSION, &ids[0]);
+        let queue: Queue = BoxClient::new(here.clone()).get(&format!("kuvo/sessions/{SESSION}/delivery?computer={THERE}")).unwrap();
+        let chat = read_now(&BoxClient::new(there.clone()), SESSION).unwrap();
+        let mut delivered = false;
+        for event in order {
+            delivered |= event == 2;
+            view.update(cx, |v, cx| match event {
+                0 => v.take_queue(Queue { items: Some(vec![]), ..Default::default() }, cx),
+                1 => v.take_queue(queue.clone(), cx),
+                _ => v.take(ConversationUpdate::Conversation(chat.clone()), cx),
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |v, cx| {
+                let waiting = v.queue_shown(cx);
+                for (index, id) in ids.iter().enumerate() {
+                    let sent = v.entries().iter().filter(|e| e.key() == id).count();
+                    let queued = waiting.iter().filter(|i| &i.id == id).count();
+                    assert_eq!(sent + queued, 1, "{order:?} after {event}: {id}");
+                    assert_eq!(sent, usize::from(delivered && index == 0), "{order:?} after {event}: {id}");
+                }
+            });
+        }
+        for id in &ids[1..] { there.deliver_waiting(SESSION, id); }
+        follow(&here, &there, &view, cx);
+    }
+}

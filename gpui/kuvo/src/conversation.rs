@@ -21,7 +21,7 @@ use gpui::{
 };
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
-use kuvo_box::queue::{Item, ItemDelivery, Queue};
+use kuvo_box::queue::{Item, ItemDelivery, Queue, Reading, Waiting};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
@@ -36,14 +36,14 @@ use kuvo_ui::{
 };
 
 use crate::ask_card::AskCard;
-use crate::composer::{AtBox, Composer, ComposerEvent};
+use crate::composer::{Composer, ComposerEvent};
 use crate::pictures::{self, Looks, Read};
 use kuvo_box::messages::{Content, Message};
 use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
 use crate::entries::{self, BotRow, Entry, Fold};
 use crate::first_jobs::FirstJobs;
-use crate::work_bars::WorkBars;
+use crate::work_bars::{ActivityRead, WorkBars};
 
 pub(crate) const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -221,6 +221,16 @@ struct PictureRead {
     _task: Task<()>,
 }
 
+/// Only the newest answer from each resumed subscription is needed.
+/// Activity holds its answer in WorkBars, shared with the title bar.
+struct CatchUp {
+    after: Reading,
+    still_live: bool,
+    transcript: Option<kuvo_box::Conversation>,
+    queue: Option<(Queue, Reading)>,
+    _unavailable: Task<()>,
+}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -310,6 +320,8 @@ pub struct ConversationView {
     _asks_task: Option<Task<()>>,
     /// What waits its turn, as the box orders it, over the composer.
     queue: Queue,
+    waiting: Waiting,
+    catch_up: Option<CatchUp>,
     queue_failed: Option<String>,
     queue_removals: HashSet<String>,
     queue_removal_folder: Option<PathBuf>,
@@ -478,6 +490,10 @@ impl ConversationView {
                 this.resume_queue(cx);
             }
         });
+        // A newly opened view can reuse a composer with drafts still waiting.
+        let known: Vec<_> = composer.read(cx).outgoing().iter()
+            .filter(|out| !out.arrived)
+            .filter_map(|out| out.at_box.as_deref().cloned()).collect();
         let mut view = ConversationView {
             session: session.clone(),
             read: false,
@@ -528,7 +544,9 @@ impl ConversationView {
             _follow_task: None,
             _asks_follow: None,
             _asks_task: None,
-            queue: Queue::default(),
+            queue: Queue { items: (!known.is_empty()).then_some(known), ..Queue::default() },
+            waiting: Waiting::default(),
+            catch_up: None,
             queue_failed: None,
             queue_removals: HashSet::new(),
             queue_removal_folder: None,
@@ -620,7 +638,10 @@ impl ConversationView {
         ];
         let previews = view.composer.read(cx).previews().clone();
         view._tiles = Some(cx.observe(&previews, |this: &mut ConversationView, _, cx| this.sent_tiles_changed(cx)));
-        view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
+        view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| {
+            this.finish_catch_up(false, cx);
+            this.keep_asks_open(cx);
+        }));
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
@@ -637,8 +658,29 @@ impl ConversationView {
         if visible {
             self.hide = None;
             if std::mem::take(&mut self.paused) {
-                if let Some(follow) = &self.follow { follow.set_visible(true); }
-                self.bars.update(cx, |bars, cx| bars.follow_background(cx));
+                let (send, failed) = async_channel::bounded(1);
+                let local = self.nearest.line();
+                let owner = self.client.line();
+                if !std::sync::Arc::ptr_eq(&local, &owner) {
+                    owner.on_opening_failure(send.clone());
+                }
+                local.on_opening_failure(send.clone());
+                let after = Reading::start();
+                let still_live = self.follow.as_ref().is_some_and(|follow| {
+                    if follow.updates().is_closed() {
+                        let _ = send.try_send(());
+                    }
+                    follow.resume(send)
+                });
+                self.catch_up = Some(CatchUp {
+                    after, still_live, transcript: None, queue: None,
+                    _unavailable: cx.spawn(async move |this, cx| {
+                        if failed.recv().await.is_ok() {
+                            let _ = this.update(cx, |this, cx| this.finish_catch_up(true, cx));
+                        }
+                    }),
+                });
+                self.bars.update(cx, |bars, cx| bars.resume_background(cx));
                 self.follow_details(cx);
             } else {
                 self.follow_outputs(cx);
@@ -650,6 +692,7 @@ impl ConversationView {
                 wait.await;
                 this.update(cx, |this, cx| {
                     this.paused = true;
+                    this.catch_up = None;
                     if let Some(follow) = &this.follow { follow.set_visible(false); }
                     this.stop_details();
                     this.composer.update(cx, |composer, cx| composer.set_shown(false, cx));
@@ -684,8 +727,9 @@ impl ConversationView {
                     Followed::Now(queue) => this.update(cx, |this, cx| this.take_queue(queue, cx)),
                     // What it said last stays, saying it couldn't be read now.
                     // (Not for the coding agents' state: the line over the composer says it.)
-                    Followed::Failed(error) if about_agents(&error) => Ok(()),
                     Followed::Failed(error) => this.update(cx, |this, cx| {
+                        this.finish_catch_up(true, cx);
+                        if about_agents(&error) { return; }
                         this.queue_failed = Some(format!("The queue couldn’t be read: {error}"));
                         cx.notify();
                     }),
@@ -694,6 +738,7 @@ impl ConversationView {
                     break;
                 }
             }
+            let _ = this.update(cx, |this, cx| this.finish_catch_up(true, cx));
         }));
         self._asks_task = Some(cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
@@ -1516,14 +1561,67 @@ impl ConversationView {
         true
     }
 
-    /// What waits its turn, as the box says it. An unreadable inbox leaves the last known items
-    /// in place. A message the box has queued takes the place of its local sending bubble.
-    pub fn take_queue(&mut self, mut queue: Queue, cx: &mut Context<Self>) {
-        if queue.items.is_none() {
-            queue.items = self.queue.items.take();
-            queue.bar.running = std::mem::take(&mut self.queue.bar.running);
+    /// Returning to a covered conversation reopens three independent feeds.
+    /// Apply all three in one GPUI update, without blocking the composer or list.
+    fn finish_catch_up(&mut self, failed: bool, cx: &mut Context<Self>) {
+        let Some(pending) = &self.catch_up else { return };
+        let activity = self.bars.read(cx).activity_read();
+        let queue_ready = pending.queue.as_ref().is_some_and(|(queue, _)| queue.complete != Some(false));
+        if !failed && !matches!(activity, ActivityRead::Failed)
+            && (matches!(activity, ActivityRead::Waiting) || !queue_ready
+                || (!pending.still_live && pending.transcript.is_none()))
+        {
+            return;
+        }
+        let Some(pending) = self.catch_up.take() else { return };
+        if let Some((queue, read)) = pending.queue {
+            self.show_queue(queue, read, pending.transcript.is_none(), cx);
+        }
+        if let Some(chat) = pending.transcript {
+            self.take(ConversationUpdate::Conversation(chat), cx);
+        }
+        self.bars.update(cx, |bars, cx| bars.show_background(cx));
+    }
+
+    pub fn take_queue(&mut self, queue: Queue, cx: &mut Context<Self>) {
+        let read = Reading::start();
+        if let Some(pending) = &mut self.catch_up {
+            let failed = queue.unavailable || (queue.complete.is_none() && queue.items.is_none());
+            if queue.complete == Some(true) || !pending.queue.as_ref().is_some_and(|(last, _)| last.complete == Some(true)) {
+                pending.queue = Some((queue, read));
+            }
+            self.finish_catch_up(failed, cx);
+        } else {
+            self.show_queue(queue, read, true, cx);
+        }
+    }
+
+    fn show_queue(&mut self, mut queue: Queue, read: Reading, redraw: bool, cx: &mut Context<Self>) {
+        let complete = (queue.complete == Some(true) && queue.items.is_some()).then_some(read);
+        if queue.complete == Some(false) {
+            if queue.items.as_ref().is_none_or(Vec::is_empty) { return; }
+            // The outbox may add drafts. It can't replace the owner's rows
+            // or its instructions about a pause, a limit or an account.
+            let mut previous = self.queue.clone();
+            if let Some(items) = queue.items.take() {
+                let rows = previous.items.get_or_insert_default();
+                for item in items {
+                    if let Some(before) = rows.iter_mut().find(|row| row.id == item.id) {
+                        if before.delivery_line.is_some() { *before = item; }
+                    } else {
+                        rows.push(item);
+                    }
+                }
+            }
+            if queue.delivery_line.is_some() { previous.delivery_line = queue.delivery_line; }
+            queue = previous;
+        } else if queue.items.is_none() {
+            queue.items = self.queue.items.clone();
+            queue.bar.running = self.queue.bar.running.clone();
         }
         Self::omit_arrived(&mut queue, |id| self.received.contains(id));
+        self.waiting.reconcile(self.queue.items.as_deref().unwrap_or_default(),
+            queue.items.get_or_insert_default(), |item| &item.id, complete);
         // Held at a usage limit: what's said over what waits, in its own view.
         let go = queue.bar.idle.go.clone().filter(|go| go.id == "resume");
         let said = queue.limit_said().cloned();
@@ -1543,25 +1641,26 @@ impl ConversationView {
         }
         self.queue = queue;
         self.queue_failed = None;
-        let waiting: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
-        // Yours from here it lists are drawn as its rows say; one it listed and no longer does was
-        // handed to the agent, and stays drawn until the conversation has it.
+        let waiting: HashMap<&str, &Item> = self.queued().iter().map(|item| (item.id.as_str(), item)).collect();
+        // Its rows take the place of the local sending offers.
         let line = self.queue.delivery_line.clone();
         let only_queues = self.queue.bar.only_queues();
         let needs = self.queue.needs.clone();
         let resumes = go.filter(|_| needs.is_some());
         self.composer.update(cx, |composer, cx| {
             composer.set_queue_needs(needs, resumes, cx);
-            composer.queue_has(|id| waiting.contains(id), cx);
+            composer.queue_has(&waiting, cx);
             composer.take_delivery_line(line, cx);
             composer.set_only_queues(only_queues, cx);
         });
-        self.show_outgoing(cx);
+        if redraw { self.show_outgoing(cx); } else { self.tell_has_queue(cx); }
     }
 
     /// Include messages still on their way when checking whether a new message would wait.
     fn tell_has_queue(&self, cx: &mut App) {
-        let has = !self.queue_items().is_empty() || self.composer.read(cx).outgoing().iter().any(|outgoing| outgoing.is_queued());
+        let has = !self.queue_items().is_empty() || self.composer.read(cx).outgoing().iter().any(|outgoing| {
+            outgoing.is_queued() && !outgoing.arrived && outgoing.at_box.is_none()
+        });
         self.composer.update(cx, |composer, cx| composer.set_has_queue(has, cx));
     }
 
@@ -1669,7 +1768,7 @@ impl ConversationView {
                 // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
                 None if outgoing.is_queued() && outgoing.failed.is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
-                None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
+                None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box.is_none() && !outgoing.is_queued(), None)),
             })
             .collect();
         let elsewhere = |item: &&Item| item.shown_in.as_deref() == Some("conversation") && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
@@ -1874,6 +1973,13 @@ impl ConversationView {
                         composer.restore_queue_removal(removed, cx);
                     }
                 }));
+                let _ = this.update(cx, |this, cx| {
+                    this.waiting.removed(&item);
+                    if Self::omit_arrived(&mut this.queue, |id| id == item) {
+                        this.composer.update(cx, |composer, cx| composer.take_delivery_line(this.queue.delivery_line.clone(), cx));
+                        this.show_outgoing(cx);
+                    }
+                });
                 if let Some(receipt) = removed.as_ref().and_then(|removed| removed.receipt.clone()) {
                     loop {
                         let (ack, session, item_id, token) = (client.clone(), session.clone(), item.clone(), receipt.clone());
@@ -2180,7 +2286,7 @@ impl ConversationView {
             while let Ok(update) = updates.recv().await {
                 let Ok(printing) = this.update(cx, |this, cx| {
                     this.take(update, cx);
-                    this.printing
+                    this.printing && this.catch_up.is_none()
                 }) else {
                     break;
                 };
@@ -2190,6 +2296,7 @@ impl ConversationView {
                     cx.background_executor().timer(PRINTING_EVERY).await;
                 }
             }
+            let _ = this.update(cx, |this, cx| this.finish_catch_up(true, cx));
         }));
     }
 
@@ -2213,6 +2320,20 @@ impl ConversationView {
 
     /// What the box's follow says, shown.
     pub fn take(&mut self, update: ConversationUpdate, cx: &mut Context<Self>) {
+        if let Some(pending) = &mut self.catch_up {
+            match update {
+                ConversationUpdate::Conversation(chat) if chat.away.is_none() => {
+                    // A cached page or a delta on the old page isn't the
+                    // answer to the read started when the window returned.
+                    if !chat.cached && (pending.still_live || chat.page_read.is_none_or(|read| read > pending.after)) {
+                        pending.transcript = Some(chat);
+                        self.finish_catch_up(false, cx);
+                    }
+                    return;
+                }
+                _ => self.finish_catch_up(true, cx),
+            }
+        }
         match update {
             ConversationUpdate::Conversation(conversation) => {
                 let current = !conversation.cached && conversation.away.is_none();
@@ -2273,8 +2394,11 @@ impl ConversationView {
                         (message.id(), carries)
                     })
                     .collect();
-                let handed = Self::omit_arrived(&mut self.queue, |id| has.contains_key(id));
+                let read = current.then(|| conversation.page_read.unwrap_or_else(Reading::start));
+                let gone = self.waiting.transcript(read, &self.received);
+                let handed = Self::omit_arrived(&mut self.queue, |id| has.contains_key(id) || gone.iter().any(|key| key == id));
                 self.composer.update(cx, |composer, cx| {
+                    for id in gone { composer.let_go(&id, cx); }
                     composer.arrived(|id| has.get(id).copied(), cx);
                     if handed {
                         composer.take_delivery_line(self.queue.delivery_line.clone(), cx);
@@ -4082,3 +4206,6 @@ mod sent_file_trouble_tests {
         assert!(matches!(sent_file_trouble(&OpenShownError::Io(std::io::Error::other("no app"))), Trouble::Failed { again: false, .. }));
     }
 }
+
+#[cfg(test)]
+mod returning;

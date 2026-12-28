@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::bots::{WorkSession, WorkState};
 use crate::section_lines::{self, SectionLine};
 use crate::error::{Error, Refusal, Result};
-use crate::follow::{Followed, follow_lines};
+use crate::follow::Followed;
 use crate::paths;
 use crate::transport::Request;
 use crate::{BoxClient, Follow};
@@ -245,7 +245,7 @@ impl BoxClient {
     /// the counts' limit included).
     pub fn follow_session_background(&self, session: &str) -> Follow<Followed<Background>> {
         let route = format!("kuvo/work/background/{}", paths::segment(session));
-        follow_lines(self, format!("{route}/events?changes=fields"))
+        crate::follow::follow_lines_saying_unready(self, format!("{route}/events?changes=fields"))
     }
 
     /// The next of `session`'s bot's ended sessions after `last`, only those with `find` in their

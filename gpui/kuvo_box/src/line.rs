@@ -73,6 +73,8 @@ struct Topic {
 struct State {
     recent: activity::Recent,
     topics: BTreeMap<String, Topic>,
+    // One-shot waiters for a failed opening. These never start or keep a line.
+    unavailable: Vec<async_channel::Sender<()>>,
     next: u64,
     /// Changed each time the topics do, and the change the box has.
     version: u64,
@@ -196,6 +198,14 @@ impl Line {
     pub fn heard_within(&self, recent: Duration) -> bool {
         let state = self.state();
         state.running && state.heard.is_some_and(|heard| heard.elapsed() < recent)
+    }
+
+    /// A window waiting on several feeds can release the other answers
+    /// if this line cannot be opened. A resumable drop alone doesn't count.
+    pub fn on_opening_failure(&self, send: async_channel::Sender<()>) {
+        let mut state = self.state();
+        state.unavailable.retain(|sender| !sender.is_closed());
+        state.unavailable.push(send);
     }
 
     /// Answers once the box next says it's there: the line's `hello` as it opens (again, after the
@@ -543,6 +553,11 @@ impl Line {
                 let mut state = self.state();
                 state.ready = false;
                 state.closer = None;
+                if !heard_any {
+                    for waiter in state.unavailable.drain(..) {
+                        let _ = waiter.try_send(());
+                    }
+                }
             }
             if !streams {
                 self.state().line = None;

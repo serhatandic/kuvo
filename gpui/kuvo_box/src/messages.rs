@@ -879,6 +879,9 @@ pub struct Conversation {
     pub earlier: Option<String>,
     /// The way on to messages after these, where they aren't the newest (a stretch further back).
     pub later: Option<String>,
+    /// Local order of the newest page request. Streamed and earlier rows
+    /// retain it so neither can confirm a later queue change.
+    pub page_read: Option<kuvo_protocol::waiting::Reading>,
     /// The last page shown here, still awaiting a complete newest read.
     pub cached: bool,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
@@ -987,6 +990,7 @@ impl Conversation {
             project: None,
             landing: None,
             cached: false,
+            page_read: None,
             paged: false,
             models_changed: 0,
             revisions: HashMap::new(),

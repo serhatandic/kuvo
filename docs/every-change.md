@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When you bring Kuvo back to the front, the chat and Activity catch up together. Waiting messages stay in place until they’re delivered or removed.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
 - When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
 - While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.

@@ -224,7 +224,7 @@ fn send_takes_stops_place_and_the_field_reaches_it(cx: &mut TestAppContext) {
 fn a_queued_message_is_steered_in_or_sent_now_through_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    open_session(&workspace, "ses_signup", cx);
+    let (view, _) = open_session(&workspace, "ses_signup", cx);
     // Yours, queued in the engine: Steer, while the run goes on.
     assert!(bounds(cx, "go-msg_q1").is_some());
     click(cx, "go-msg_q1");
@@ -239,7 +239,12 @@ fn a_queued_message_is_steered_in_or_sent_now_through_the_box(cx: &mut TestAppCo
     // Another agent's letter, held on the box: Send Now.
     click(cx, "go-msg_q2");
     assert_eq!(stand_in.queue_asked().last().map(String::as_str), Some("now msg_q2"));
+    // Send Now can be accepted before the transcript arrives.
+    assert!(bounds(cx, "queued-msg_q2").is_some());
+    view.update(cx, |view, cx| view.read_again_now(&BoxClient::new(stand_in.clone()), cx));
+    cx.run_until_parked();
     assert!(bounds(cx, "queue").is_none(), "nothing left waiting");
+    assert!(bounds(cx, "at-next-step").is_none());
 }
 
 #[gpui::test]
@@ -423,7 +428,12 @@ fn the_boxs_queue_stays_visible_when_its_inbox_cannot_be_read(cx: &mut TestAppCo
     queue.items = Some(Vec::new());
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "queue").is_none(), "a complete empty snapshot clears the queue");
+    assert_eq!(in_conversation(&view, cx), 1, "the empty queue alone can't confirm a removal");
+    assert!(bounds(cx, "queue").is_some());
+    view.update(cx, |view, cx| view.read_again_now(&client, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "queue").is_none(), "the later page confirms the removal");
+    assert_eq!(in_conversation(&view, cx), 0);
 }
 
 #[gpui::test]
