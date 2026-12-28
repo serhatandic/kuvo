@@ -1052,6 +1052,11 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   write(path.join(folder, "session"), id);
   write(path.join(folder, "directory"), workspace);
   write(path.join(workspace, "note.txt"), "A bot's workspace.");
+  // Extending the file without writing allocates a hole on supporting filesystems.
+  const sparse = path.join(workspace, "recording.bin");
+  write(sparse, "start");
+  fs.truncateSync(sparse, 256 * 1024);
+  const recording = fs.readFileSync(sparse);
   if (process.platform !== "win32") fs.symlinkSync("note.txt", path.join(workspace,"alias.txt"));
   write(path.join(folder, "memory", "MEMORY.md"), "What it knows.");
   write(path.join(folder, "wakes", "4102444800-Port01-1d"), "Look at the plants.");
@@ -1136,6 +1141,7 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   assert.deepEqual(await wakes(dest),[false,["4102444800-Port01-1d","Look at the plants."]]);
   assert.ok(!fs.existsSync(path.join(placed,"wakes.json")));
   assert.equal(fs.readFileSync(path.join(destination,"note.txt"),"utf8"),"A bot's workspace.");
+  assert.deepEqual(fs.readFileSync(path.join(destination, "recording.bin")), recording);
   if(process.platform!=="win32") assert.equal(fs.readlinkSync(path.join(destination,"alias.txt")),"note.txt");
   const departed=await request(src,"GET","kuvo/moves");
   assert.deepEqual((departed.json.moved??[]).map(row=>row.session).sort(),[id,child].sort());
@@ -1167,6 +1173,7 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   const back=await move(dest,main);
   await moveRetired(target,back,()=>srcProcess.log()+"\n"+targetProcess.log());
   assert.equal(fs.readFileSync(path.join(folder,"memory","there.md"),"utf8"),"Learned there.");
+  assert.deepEqual(fs.readFileSync(sparse), recording);
   assert.ok(!fs.existsSync(placed));
   assert.equal(there.length,2);
   assert.deepEqual(await wakes(src),there);

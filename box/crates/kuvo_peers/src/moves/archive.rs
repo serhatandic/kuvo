@@ -118,6 +118,9 @@ pub(super) fn write_chat(
     }
     files::write_generated(path, |file| {
         let mut archive = Builder::new(GzEncoder::new(file, Compression::default()));
+        // Wake folders can contain holes. Even older receivers expect
+        // regular entries, and the bundle limit counts their full length.
+        archive.sparse(false);
         let mut header = Header::new_gnu();
         header.set_size(bytes.len() as u64);
         header.set_mode(0o600);
