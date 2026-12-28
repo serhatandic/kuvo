@@ -259,15 +259,22 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/moves/*/` | by others | — | The move is over |
 | `run/moves/mov_*.cancel` | one each | 1 KB | The move is over |
 | `run/trips/mov_*.json` | one each | 32 KB | A day unfinished, otherwise while away and one week for Undo |
-| `run/trips/*/{first,base}.json` | one each | 256 MB | While away and one week for Undo |
-| `run/trips/*/{sending,sent,pending}.json` | one each | 4 KB | A day after copying |
+| `run/trips/session-*` | one each | 1 KB | While the session is here and during Undo |
+| `run/trips/*/{digests,closed}` | one each | 1 KB | Until the comparison base expires |
+| `run/trips/*/quiet` | one each | 1 KB | Until Undo expires |
+| `run/trips/latest-*` | one each | 1 KB | Through the latest landing’s Undo week |
+| `run/trips/*/outcome.json` | one each | 16 KB | Until deleted or a week after landing |
+| `run/trips/*/retired` | one each | 1 KB | A week in the trash |
+| `run/trips/*/{first,base,original}.json` | one each | 256 MB | While away and one week for Undo |
+| `run/trips/*/{sending,sent,pending,choice}.json` | one each | 4 KB | Through the transfer decision |
+| `run/trips/*/first-*.json` | one each | 256 MB | At most six snapshots until the handoff |
+| `run/trips/*/pass-*.json` | one each | 32 KB | At most six receipts until handoff |
+| `run/trips/*/{admitted,aborted}` | one each | 1 KB | Until the trip is retired |
+| `run/trips/*/settings/*` | one each | 1 MB | At most twenty files until the transfer decision |
+| `run/trips/parts/` | by others | — | One day since receiving bytes |
 | `run/trips/*/` | by others | — | Unfinished for a day, while away, or the Undo week |
-| `run/trips/*/landing/attempt-*.json` | one each | 256 MB | Preflight and recovery proof through Undo and late-save checks |
-| `run/trips/*/landing/saves.json` | one each | 256 MB | Late editor saves named through Undo |
-| `run/trips/*/landing/*/attempt.json` | one each | 256 MB | Until another attempt or Undo expires |
-| `run/trips/*/landing/*/{rollback,done,restored}` | one each | 4 KB | Preallocated until completion or recovery |
 | `run/trips/*/landing/state.json` | one each | 4 KB | A week after landing or the next landing here |
-| `run/trips/*/landing/*/{plan,resolved}.json` | one each | 256 MB | A week after landing or the next landing here |
+| `run/trips/*/landing/{land,undo,put-back}.json` | one each | 256 MB | Saved trees and conflicts through Undo |
 | `run/trips/*/landing/` | by others | — | A week after landing or the next landing here |
 | `run/notices/told.json` | whole | 512 KB | 300 notices, a day |
 | `run/notices/failures.json` | whole | 256 KB | 500 lines |

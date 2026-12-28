@@ -153,20 +153,16 @@ pub struct ProjectTrip {
 }
 
 pub trait ProjectTrips: Send + Sync {
-    fn returning(&self, _folder: &std::path::Path, _peer: &str) -> bool { false }
-    fn arrived<'a>(&'a self, _id: &'a str, _session: &'a str) -> futures_util::future::BoxFuture<'a, io::Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn retired<'a>(&'a self, _session: &'a str) -> futures_util::future::BoxFuture<'a, io::Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn freeze(&self, _trip: &ProjectTrip, _names: Option<&[String]>) -> io::Result<()> { Ok(()) }
-    fn check_source(&self, _trip: &ProjectTrip) -> io::Result<()> { Ok(()) }
-    fn bundle(&self, _trip: &ProjectTrip, _carry: &std::path::Path) -> io::Result<()> { Ok(()) }
-    /// Idempotent, after the decision has been saved. Only an admitted receiver has a carry.
-    fn settle(&self, _peer: &str, _trip: &str, admitted: bool, _carry: Option<&std::path::Path>) -> io::Result<()> {
-        if admitted { Ok(()) } else { Err(io::ErrorKind::Unsupported.into()) }
-    }
+    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()>;
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>) -> io::Result<()>;
+    fn bundle(&self, trip:&ProjectTrip, carry:&std::path::Path) -> io::Result<()>;
+    fn settle(&self,peer:&str,trip:&str,admitted:bool,carry:Option<&std::path::Path>)->io::Result<()>;
+    fn returning(&self,folder:&std::path::Path,peer:&str)->bool;
+    fn arrived<'a>(&'a self,id:&'a str,session:&'a str)->futures_util::future::BoxFuture<'a,io::Result<()>>;
+    fn quiet(&self,session:&str);
+    fn home(&self,folder:&std::path::Path)->Option<(String,Value)>;
+    fn deleting<'a>(&'a self,folder:&'a std::path::Path)->futures_util::future::BoxFuture<'a,io::Result<Option<String>>>;
+    fn retired<'a>(&'a self,session:&'a str)->futures_util::future::BoxFuture<'a,io::Result<()>>;
     fn inspect<'a>(
         &'a self,
         folder: &'a std::path::Path,
@@ -185,7 +181,7 @@ pub struct TripPreview {
     pub name: String,
     pub env: Vec<String>,
     pub home: Option<String>,
-    pub refusals: std::collections::BTreeMap<String, String>,
+    pub copying_settings: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

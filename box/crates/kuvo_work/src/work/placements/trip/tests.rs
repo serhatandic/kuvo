@@ -147,8 +147,27 @@ fn a_second_pack_contains_only_the_difference() {
         .pack(&home, &cache, Some(&second), &diff)
         .unwrap()
         .size;
+    let onward = changed
+        .pack_from(
+            &home,
+            &cache,
+            Some(&second),
+            &root.path().join("onward"),
+            Some(&first),
+            false,
+        )
+        .unwrap();
+    eprintln!(
+        "2500 files and 1001 commits: onward with original changes {} B",
+        onward.size
+    );
+    assert!(onward.size < 2048);
     let returned = super::landing::import(&home, &cache, &second, &diff).unwrap();
-    assert!(returned.left.contains("file-2499"));
+    let saved = super::Git::scratch(&home, &cache).unwrap();
+    assert_eq!(
+        saved.tree(&returned.git.unwrap().work).unwrap()["file-2499"],
+        saved.tree(&second.git.unwrap().work).unwrap()["file-2499"]
+    );
     eprintln!("2500 files and 1001 commits: new ignore and one exclusion {size}");
     assert!(size < 2048);
 }
@@ -355,10 +374,21 @@ fn names_and_features_are_checked_before_packing() {
 }
 
 #[test]
-fn a_plain_folder_needs_no_git_and_sends_no_build_or_private_files() {
+fn a_plain_folder_sends_no_build_or_private_files_and_checks_git() {
     let root = tempdir().unwrap();
     let home = root.path().join("plain");
     fs::create_dir_all(home.join("target")).unwrap();
+    assert!(
+        capture(
+            &home,
+            &root.path().join("no-git"),
+            &Disk {
+                git: false,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
     fs::write(home.join("target/output"), "compiled").unwrap();
     fs::write(home.join(".env"), "secret").unwrap();
     fs::write(home.join("page"), "working").unwrap();
@@ -578,4 +608,10 @@ fn sparse_names_are_protected_locally_but_only_present_edits_are_named() {
         .len();
     eprintln!("2500 protected names, 30 edits: {n} B");
     assert!(n < 700);
+}
+
+#[test]
+fn a_computer_with_git_reports_it_in_the_disk_probe() {
+    let scratch = tempdir().unwrap();
+    assert!(Disk::here(scratch.path()).unwrap().git);
 }

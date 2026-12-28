@@ -160,6 +160,21 @@ pub(crate) async fn open(
             answer
         }
     };
+    let takes=query_value(query,"takes").as_deref()==Some("1");
+    if let Some(project)=answer.get_mut("project").and_then(Value::as_object_mut) {
+        let landing=project.remove("landing");
+        if takes {
+            project.remove("bringBack");
+            if project.get("home").is_some(){
+                project.retain(|k,_|matches!(k.as_str(),"home"|"computer"|"directory"));
+            }
+            if let Some(landing)=landing {answer["landing"]=landing;}
+        }else if project.get("placement").is_some() {
+            project.remove("home");
+        }else if project.get("home").is_some() || landing.is_some(){
+            answer.as_object_mut().unwrap().remove("project");
+        }
+    }
     if !answer["data"].is_array() {
         answer["data"] = json!([]);
     }

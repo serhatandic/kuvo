@@ -77,15 +77,26 @@ fn bring_back() -> Value {
 
 /// A session's project on the computer it runs on, as its page tells it: the placement's
 /// standing there, and the last bring-back of it to this computer.
+fn landing()->Value{
+    json!({"object":{
+        "id":"string","state":"string","files":"number","commits":"number",
+        "left":{"list":"string"},"beside":{"list":"string"},"combined":{"list":"string"},
+        "title":"string","words?":"string","why?":"string","quiet?":"bool",
+        "from?":"string","stays?":{"object":{"files":{"list":"string"},"count":"number"}},
+        "actions":{"list":{"object":{"id":"string","label":"string"}}}
+    }})
+}
+
 fn session_project() -> Value {
-    let mut fields = standing();
-    fields.insert("computer".into(), json!("string"));
-    // The computer it came from (its key): where it's brought back to.
-    fields.insert("from".into(), json!("string"));
-    fields.insert("directory".into(), maybe(json!("string")));
-    fields.insert("placement".into(), json!("string"));
-    fields.insert("bringBack".into(), maybe(bring_back()));
-    maybe(json!({"object": fields}))
+    let mut fields:serde_json::Map<String,Value>=standing().into_iter().map(|(k,v)|(format!("{k}?"),v)).collect();
+    fields.insert("computer".into(),json!("string"));
+    fields.insert("from?".into(),json!("string"));
+    fields.insert("directory".into(),maybe(json!("string")));
+    fields.insert("placement?".into(),json!("string"));
+    fields.insert("bringBack?".into(),maybe(bring_back()));
+    fields.insert("home?".into(),json!({"object":{"computer":"string","name":"string","trip":"string"}}));
+    fields.insert("landing?".into(),landing());
+    maybe(json!({"object":fields}))
 }
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
@@ -94,6 +105,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let all = json!({"object": {"placements": {"list": placement()}}});
     let back = json!({"object": {"bringBack": bring_back()}});
     for route in [
+        json!({"route":"POST kuvo/landings/:id/action","feature":"moves",
+            "body":{"object":{"action":"string"}},"answers":{"200":{"object":{"landing":landing()}},"409":message}}),
         json!({"route": "POST kuvo/projects/place", "feature": "projects.place",
             "body": {"object": {"from": "string", "source": "string", "remote?": "string"}},
             "answers": {"202": one, "400": message, "404": message, "409": message, "503": message}}),
@@ -132,6 +145,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             .and_then(Value::as_object_mut)
             .ok_or("Missing the session page's shape")?
             .insert("project?".into(), session_project());
+        if name=="GET kuvo/sessions/:session/open" {
+            shape["object"]["landing?"]=landing();
+        }
         route.answers.insert(200, serde_json::from_value(shape)?);
     }
     Ok(())

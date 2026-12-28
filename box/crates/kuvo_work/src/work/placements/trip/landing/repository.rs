@@ -9,6 +9,16 @@ pub fn import(
     base: &Snapshot,
     archive: &Path,
 ) -> io::Result<Snapshot> {
+    import_from(folder, cache, base, archive, None)
+}
+
+pub(in crate::work::placements::trip) fn import_from(
+    folder: &Path,
+    cache: &Path,
+    base: &Snapshot,
+    archive: &Path,
+    original: Option<&Path>,
+) -> io::Result<Snapshot> {
     let scratch = tempfile::Builder::new().prefix("trip-").tempdir_in(cache)?;
     let unpacked = scratch.path().join("incoming");
     pack::unpacking(
@@ -23,10 +33,6 @@ pub fn import(
         return Err(damaged());
     }
     let mut incoming = base.clone();
-    if !manifest.omitted.iter().all(|s| valid(s)) {
-        return Err(damaged());
-    }
-    incoming.left.extend(manifest.omitted);
     if let Some(prior) = base.git.as_ref() {
         let changes = manifest.trip.ok_or_else(damaged)?;
         let git = Git::scratch(folder, cache)?;
@@ -62,6 +68,14 @@ pub fn import(
             );
         }
     }
+    if let Some(path) = original {
+        let files = if let Some(git) = &incoming.git {
+            Git::scratch(folder, cache)?.tree(&git.work)?
+        } else {
+            incoming.files.clone()
+        };
+        manifest.original.ok_or_else(damaged)?.save(path, files)?;
+    }
     Ok(incoming)
 }
 
@@ -69,133 +83,94 @@ impl Landing {
     pub(super) fn repository(
         &self,
         git: &Git<'_>,
+        p: &mut Plan,
         base: &Trees,
-        home: &Trees,
         away: &Trees,
-        protected: &BTreeSet<String>,
-        report: &mut Report,
-    ) -> io::Result<Repository> {
-        let mut to = home.head.clone();
-        let unchanged = home.head == base.head && home.branch == base.branch;
-        if away.head != base.head && away.head != home.head {
-            if unchanged
-                && home.index == base.index
-                && base.branch.is_some()
-                && away.branch == base.branch
-                && let (Some(old), Some(new)) = (&base.head, &away.head)
-                && git.ancestor(old, new)?
+        local: &Map,
+        left: &BTreeSet<String>,
+    ) -> io::Result<()> {
+        let home = &p.before;
+        let mut take = home.head == base.head
+            && home.branch == base.branch
+            && home.index == base.index
+            && git.protected()?.is_empty();
+        let commits = away.head != base.head && away.head != home.head;
+        if commits {
+            take &= match (&base.head, &away.head) {
+                (Some(a), Some(b)) if base.branch.is_some() && base.branch == away.branch => {
+                    git.ancestor(a, b)?
+                }
+                _ => false,
+            };
+        }
+        if away.index != base.index {
+            // A reduced base can lose staged-only blobs. When home
+            // keeps its own index, preserve every distinct incoming stage.
+            let old = if !take
+                && self
+                    .cache
+                    .parent()
+                    .is_some_and(|d| d.join("digests").is_file())
+                && git.run(&["cat-file", "-e", &base.index]).is_err()
             {
-                report.commits = git
-                    .text(&["rev-list", "--count", &format!("{old}..{new}")])?
+                Map::new()
+            } else {
+                git.tree(&base.index)?
+            };
+            let incoming = git.tree(&away.index)?;
+            let changed = old
+                .keys()
+                .chain(incoming.keys())
+                .filter(|n| old.get(*n) != incoming.get(*n))
+                .collect::<BTreeSet<_>>();
+            for name in &changed {
+                if compare::unsupported(old.get(*name), incoming.get(*name))
+                    || self.blocked(name, local, left)?
+                {
+                    take = false;
+                }
+            }
+            if !take {
+                p.report.kept_index = true;
+                // A staged-only file might exist in neither working tree.
+                let work = git.tree(&away.work)?;
+                for name in changed {
+                    if let Some(file) = incoming.get(name)
+                        && work.get(name) != Some(file)
+                    {
+                        self.copy_side(git, "staged", name, file)?;
+                    }
+                }
+            }
+        }
+        if take {
+            p.after.index = away.index.clone();
+            if commits && let (Some(a), Some(b)) = (&base.head, &away.head) {
+                p.after.head = Some(b.clone());
+                p.report.commits = git
+                    .text(&["rev-list", "--count", &format!("{a}..{b}")])?
                     .parse()
                     .map_err(|_| damaged())?;
-                to = Some(new.clone());
-            } else {
-                report.uncommitted = true;
             }
+        } else {
+            p.report.uncommitted = commits;
         }
-        let mut repo = Repository {
-            branch: home.branch.clone(),
-            from: home.head.clone(),
-            to,
-            index: home.index.clone(),
-            next: home.index.clone(),
-        };
-        if unchanged
-            && home.index == base.index
-            && !report.uncommitted
-            && self.safe_index(git, &base.index, &away.index, protected)?
-        {
-            repo.next = away.index.clone();
-        } else if away.index != base.index {
-            report.kept_index = true;
-            // Moving HEAD alone would turn unchanged local entries into
-            // staged reversions of the incoming commit.
-            if repo.from != repo.to {
-                repo.to = repo.from.clone();
-                report.uncommitted = true;
-                report.commits = 0;
-            }
-        }
-        Ok(repo)
+        Ok(())
     }
 
-    fn safe_index(
-        &self,
-        git: &Git<'_>,
-        old: &str,
-        new: &str,
-        protected: &BTreeSet<String>,
-    ) -> io::Result<bool> {
-        if old == new {
-            return Ok(true);
+    pub(super) fn available(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
+        if p.project != identity(&self.folder)? {
+            return Err(changed("The folder"));
         }
-        if !git.protected()?.is_empty() {
-            return Ok(false);
-        }
-        let old = git.tree(old)?;
-        let new = git.tree(new)?;
-        for name in old.keys().chain(new.keys()) {
-            if old.get(name) == new.get(name) {
-                continue;
-            }
-            if old
-                .get(name)
-                .zip(new.get(name))
-                .is_some_and(|(a, b)| a.mode != b.mode)
-                || excluded(protected, name)
-                || [old.get(name), new.get(name)]
-                    .into_iter()
-                    .flatten()
-                    .any(|f| f.mode == "120000")
-                || !self.eligible(name)?
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    pub(super) fn reverse_repo(&self, old: &Repository) -> io::Result<Repository> {
-        let git = Git::scratch(&self.folder, &self.cache)?;
-        let branch = git.optional(&["symbolic-ref", "-q", "HEAD"])?;
-        if branch != old.branch {
-            return Err(io::Error::other("This folder is on another branch now."));
-        }
-        let from = git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        if from != old.to {
-            return Err(io::Error::other(
-                "You’ve committed since the changes came home.",
-            ));
-        }
-        let index = git.index_tree()?;
-        let mut next = index.clone();
-        if index == old.next && self.safe_index(&git, &old.next, &old.index, &BTreeSet::new())? {
-            next = old.index.clone();
-        } else if old.from != old.to {
-            return Err(changed("The staged files"));
-        }
-        Ok(Repository {
-            branch,
-            from,
-            to: old.from.clone(),
-            index,
-            next,
-        })
-    }
-    pub(super) fn check_repository(&self, repo: &Repository) -> io::Result<()> {
-        let git = Git::scratch(&self.folder, &self.cache)?;
-        let head = git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        let branch = git.optional(&["symbolic-ref", "--quiet", "HEAD"])?;
-        if branch != repo.branch || head != repo.from {
-            return Err(changed("The branch"));
-        }
-        if git.index_tree()? != repo.index
-            || !self.safe_index(&git, &repo.index, &repo.next, &BTreeSet::new())?
-        {
-            return Err(changed("The staged files"));
+        if p.plain {
+            return Ok(());
         }
         let dir = PathBuf::from(git.text(&["rev-parse", "--absolute-git-dir"])?);
+        if dir.join("index.lock").try_exists()? {
+            return Err(io::Error::other(
+                "Git has locked the staging area. Try again when it’s finished.",
+            ));
+        }
         for marker in [
             "MERGE_HEAD",
             "rebase-apply",
@@ -204,210 +179,109 @@ impl Landing {
             "REVERT_HEAD",
         ] {
             if dir.join(marker).try_exists()? {
-                return Err(changed("The branch"));
+                return Err(io::Error::other(
+                    "Finish the merge or rebase in this folder, then try again.",
+                ));
             }
         }
         Ok(())
     }
-    pub(super) fn stage_index(
-        &self,
-        attempt: &mut Attempt,
-        repo: &Repository,
-        step: &mut Step<'_>,
-    ) -> io::Result<()> {
-        self.check_repository(repo)?;
-        if repo.index == repo.next && repo.from == repo.to {
-            return Ok(());
-        }
-        let git = Git::scratch(&self.folder, &self.cache)?;
-        let real = Git::at(&self.folder);
-        let dir = attempt.git_dir()?;
-        if dir.join("index.lock").try_exists()? {
-            return Err(changed("The staged files"));
-        }
-        let target = Trees {
-            branch: repo.branch.clone(),
-            head: repo.to.clone(),
-            index: repo.next.clone(),
-            work: repo.next.clone(),
-        };
-        let have = repo.from.as_ref().map(|id| Trees {
-            branch: None,
-            head: None,
-            index: id.clone(),
-            work: id.clone(),
-        });
-        let pack = git.index_path()?.with_file_name("import");
-        git.send(&target, have.as_ref(), &pack)?;
-        real.import(&pack)?;
-        step()?;
-        if repo.index == repo.next {
-            return Ok(());
-        }
-        let path = dir.join("index");
-        let before = if path.try_exists()? {
-            let original = attempt.index().join("previous-index");
-            files::link_synced(&path, &original)?;
-            step()?;
-            Some(FileProof::read(&original)?)
-        } else {
-            None
-        };
-        // Build the complete index from the intended tree and validate
-        // its actual stage entries, not a tree derived from a partial patch.
-        git.run(&["read-tree", &repo.next])?;
-        let want = git.tree(&repo.next)?;
-        let rows = git.run(&["ls-files", "--stage", "-z"])?;
-        let mut seen = BTreeMap::new();
-        for line in utf8(&rows)?.split_terminator('\0') {
-            let (meta, name) = line.split_once('\t').ok_or_else(damaged)?;
-            let mut parts = meta.split_whitespace();
-            let mode = parts.next().ok_or_else(damaged)?.to_owned();
-            let digest = parts.next().ok_or_else(damaged)?.to_owned();
-            if parts.next() != Some("0")
-                || seen
-                    .insert(name.to_owned(), File { mode, digest })
-                    .is_some()
-            {
-                return Err(damaged());
-            }
-        }
-        if seen != want || git.text(&["write-tree"])? != repo.next {
-            return Err(damaged());
-        }
-        let ready = attempt.index().join("pending-index");
-        files::write_new(&ready, &fs::read(git.index_path()?)?)?;
-        step()?;
-        attempt.stage = Some(Change {
-            before,
-            after: Some(FileProof::read(&ready)?),
-        });
-        Ok(())
-    }
-}
 
-impl Attempt {
-    fn git_dir(&self) -> io::Result<&Path> {
-        Ok(&self.project.git.as_ref().ok_or_else(damaged)?.0)
+    /// A restarted checkout may have installed the index but not advanced
+    /// the branch yet. Any other Git state belongs to the person.
+    pub(super) fn matches_repo(&self, p: &Plan, git: &Git<'_>) -> io::Result<bool> {
+        let head = git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        let index = git.index_tree()?;
+        Ok(
+            git.optional(&["symbolic-ref", "-q", "HEAD"])? == p.before.branch
+                && (head == p.before.head || head == p.after.head)
+                && (index == p.before.index || index == p.after.index)
+                && git.protected()?.is_empty(),
+        )
     }
-    fn reference(&self) -> String {
-        format!("refs/kuvo/landings/{}", self.id)
-    }
-    pub fn committed(&self, job: &Landing, repo: &Repository) -> io::Result<bool> {
-        if repo.from == repo.to {
+
+    pub(super) fn publish_repo(&self, p: &mut Plan, git: &Git<'_>) -> io::Result<bool> {
+        if p.plain {
             return Ok(false);
         }
-        let git = Git::at(&job.folder);
-        Ok(git.optional(&["rev-parse", "--verify", "--quiet", &self.reference()])? == repo.to)
+        self.available(p, git)?;
+        let staged = p.before.index != p.after.index;
+        let commits = p.before.head != p.after.head;
+        if !staged && !commits {
+            return Ok(false);
+        }
+        let old = git.tree(&p.before.index)?;
+        let new = git.tree(&p.after.index)?;
+        let work = git.tree(&p.after.work)?;
+        // A staged-only addition can collide with an ignored file even
+        // though it didn't participate in checkout at all.
+        let changed = old
+            .keys()
+            .chain(new.keys())
+            .filter(|n| old.get(*n) != new.get(*n))
+            .collect::<BTreeSet<_>>();
+        for n in &changed {
+            if self.blocked(n, &work, &BTreeSet::new())? && !p.report.left.contains(n) {
+                p.report.left.push((*n).clone());
+            }
+        }
+        if p.report.left.is_empty() && self.matches_repo(p, git)? {
+            match self.install_repo(p, git) {
+                Ok(()) => return Ok(true),
+                Err(e) => {
+                    self.available(p, git)?;
+                    if self.matches_repo(p, git)? {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        p.report.kept_index |= staged;
+        p.report.uncommitted |= commits;
+        p.report.commits = 0;
+        for n in changed {
+            if let Some(file) = new.get(n)
+                && (work.get(n) != Some(file) || p.report.left.contains(n))
+            {
+                self.copy_side(git, "staged", n, file)?;
+            }
+        }
+        Ok(false)
     }
-    pub fn release_git(&self, job: &Landing, repo: &Repository) -> io::Result<()> {
-        self.unlock()?;
-        if self.committed(job, repo)? {
-            Git::at(&job.folder).run(&[
-                "update-ref",
-                "-d",
-                &self.reference(),
-                repo.to.as_deref().ok_or_else(damaged)?,
-            ])?;
-        }
-        Ok(())
-    }
-    pub fn lock(&self, step: &mut Step<'_>) -> io::Result<()> {
-        let Some(stage) = &self.stage else {
-            return Ok(());
+
+    fn install_repo(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
+        let real = Git::at(&self.folder);
+        let pack = git.index_path()?.with_file_name("publish");
+        let target = Trees {
+            work: p.before.index.clone(),
+            ..p.after.clone()
         };
-        let dir = self.git_dir()?;
-        let lock = dir.join("index.lock");
-        let index = dir.join("index");
-        let made = stage.after.as_ref().ok_or_else(damaged)?;
-        if made.matches(&index)? {
-            return Ok(());
-        }
-        if !lock.try_exists()? {
-            files::link_synced(&self.index().join("pending-index"), &lock)?;
-            step()?;
-        }
-        let old = match &stage.before {
-            Some(before) => before.matches(&index)?,
-            None => !index.try_exists()?,
-        };
-        if !old || !made.matches(&lock)? {
+        let have = p.before.head.as_ref().map(|h| Trees {
+            head: None,
+            index: h.clone(),
+            work: h.clone(),
+            branch: None,
+        });
+        git.send(&target, have.as_ref(), &pack)?;
+        real.import(&pack)?;
+        if !self.matches_repo(p, git)? {
             return Err(changed("The staged files"));
         }
-        Ok(())
-    }
-    pub fn unlock(&self) -> io::Result<()> {
-        if let Some(stage) = &self.stage {
-            let lock = self.git_dir()?.join("index.lock");
-            if stage.after.as_ref().is_some_and(|p| p.identity.same(&lock)) {
-                files::remove_file_synced(&lock)?;
-            }
-        }
-        Ok(())
-    }
-    pub fn revert_index(&self) -> io::Result<()> {
-        self.unlock()?;
-        if let Some(stage) = &self.stage {
-            let dir = self.git_dir()?;
-            let index = dir.join("index");
-            let lock = dir.join("index.lock");
-            let made = stage.after.as_ref().ok_or_else(damaged)?;
-            if !made.matches(&index)? {
-                return Ok(());
-            }
-            if let Some(before) = &stage.before {
-                let backup = self.index().join("previous-index");
-                if !before.matches(&backup)? {
-                    return Err(changed("The old index"));
-                }
-                if !before.identity.same(&lock) {
-                    files::link_synced(&backup, &lock)?;
-                }
-                if made.matches(&index)? {
-                    files::replace_synced(&lock, &index)?
-                } else {
-                    files::remove_file_synced(&lock)?;
-                }
-            } else {
-                files::remove_file_synced(&index)?;
-            }
-        }
-        Ok(())
-    }
-    pub fn publish_git(
-        &self,
-        job: &Landing,
-        repo: &Repository,
-        step: &mut Step<'_>,
-    ) -> io::Result<()> {
-        self.ensure(job)?;
-        let dir = self.git_dir()?;
-        let index = dir.join("index");
-        if let Some(stage) = &self.stage {
-            let made = stage.after.as_ref().ok_or_else(damaged)?;
-            if !made.matches(&index)? {
-                self.lock(step)?;
-                job.check_repository(repo)?;
-                files::replace_synced(&dir.join("index.lock"), &index)?;
-                step()?;
-            }
-            if !made.matches(&index)? {
+        if git.index_tree()? != p.after.index {
+            // Two-tree merge under Git's lock refuses an overlapping restage.
+            real.run(&["read-tree", "-i", "-m", &p.before.index, &p.after.index])?;
+            if git.index_tree()? != p.after.index {
                 return Err(changed("The staged files"));
             }
-        } else {
-            job.check_repository(repo)?;
         }
-        if repo.from != repo.to {
-            self.ensure(job)?;
-            let branch = repo
-                .branch
-                .as_deref()
-                .filter(|s| s.starts_with("refs/heads/"))
-                .ok_or_else(damaged)?;
-            let from = repo.from.as_deref().ok_or_else(damaged)?;
-            let to = repo.to.as_deref().ok_or_else(damaged)?;
-            Git::at(&job.folder).advance(branch, from, to, &self.reference())?;
-            step()?;
+        if p.before.head != p.after.head
+            && real.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])? != p.after.head
+        {
+            real.advance(
+                p.before.branch.as_deref().ok_or_else(damaged)?,
+                p.before.head.as_deref().ok_or_else(damaged)?,
+                p.after.head.as_deref().ok_or_else(damaged)?,
+            )?;
         }
         Ok(())
     }

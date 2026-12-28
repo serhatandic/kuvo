@@ -640,7 +640,7 @@ impl Driver {
         }
         let reserved = self.reserve(&row);
         if !matches!(reserved, Ok(true)) && row.extra.contains_key("trip") {
-            self.give_up_trip(&row.peer, &row.id, true).map_err(|_| unavailable())?;
+            self.trips().and_then(|trips| trips.settle(&row.peer, &row.id, false, None)).map_err(|_| unavailable())?;
         }
         let kept = reserved.map_err(|error| {
             eprintln!("Saving a new move: {error}");
@@ -655,15 +655,6 @@ impl Driver {
 
     fn trips(&self) -> io::Result<&dyn kuvo_engine::ProjectTrips> {
         Ok(self.engine.project_places().ok_or(io::ErrorKind::WouldBlock)?.trips())
-    }
-
-    fn give_up_trip(&self, peer: &str, id: &str, source: bool) -> io::Result<()> {
-        match self.trips()?.settle(peer, id, false, None) {
-            // Only the original, gated folder transfer lacks settlement.
-            Err(error) if error.kind() == io::ErrorKind::Unsupported && cfg!(debug_assertions) =>
-                handoff::discard_trip(self.run_dir(), peer, id, source),
-            result => result,
-        }
     }
 
     /// Keeps a new move, unless another that covers its conversations goes on.
@@ -1225,7 +1216,7 @@ impl Driver {
                 }, &[]).map_err(io::Error::other)?;
             }
             if receipts.for_peer(id, &peer).map_err(io::Error::other)?.is_some_and(|d| d.decided == Decided::Dropped) {
-                self.give_up_trip(&peer, id, false)?;
+                self.trips()?.settle(&peer, id, false, None)?;
                 self.wire(view, key, id, &bundle, "dropped", json!({"neverSwitched":true})).await;
                 return Ok(());
             }
@@ -1921,7 +1912,7 @@ impl Driver {
         }
         wake_folder::release(self.run_dir(), row)?;
         if row.extra.contains_key("trip") && !row.extra.contains_key("released") {
-            self.give_up_trip(&row.peer, &row.id, true)?;
+            self.trips()?.settle(&row.peer, &row.id, false, None)?;
             let mut released = true;
             for session in &row.sessions {
                 released &= self.engine.release(session).await?;
@@ -3034,7 +3025,7 @@ impl Driver {
             self.answer_decision(view, key, row).await?;
         }
         if row.extra.contains_key("trip") {
-            self.give_up_trip(&row.peer, &row.id, false)?;
+            self.trips()?.settle(&row.peer, &row.id, false, None)?;
         }
         self.clear_copy(row).await?;
         handoff::remove_completed(self.run_dir(), row)?;

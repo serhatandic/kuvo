@@ -1,7 +1,11 @@
 //! A trip uses the placement link for both passes. The remote end chooses
 //! its own directory. Only its final receipt admits a conversation there.
+mod home;
+mod sending;
+mod settings;
 use super::super::{Placements, Pull};
 use super::*;
+use home::Origin;
 use kuvo_engine::{LeftBehind, ProjectTrip, ProjectTrips, TripPreview};
 use kuvo_peers::{
     directory::ComputerKey,
@@ -14,6 +18,14 @@ use std::time::Duration;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    origin: Option<Origin>,
+    #[serde(default)]
+    identity: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    stays: Option<LeftBehind>,
     version: u8,
     peer: String,
     sessions: Vec<String>,
@@ -66,11 +78,15 @@ fn refused(reason: Unanswered) -> io::Error {
         _ => unavailable(),
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Offer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stays: Option<LeftBehind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     seed: Option<Seed>,
-    private: bool,
+    pass: u32,
     id: String,
     sessions: Vec<String>,
     pack: pack::Built,
@@ -78,6 +94,7 @@ struct Offer {
 }
 #[derive(Serialize, Deserialize)]
 struct Pass {
+    space: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed: Option<Seed>,
     pack: pack::Built,
@@ -115,44 +132,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(io::Error::other)?
 }
 
-fn settings(folder: &Path) -> io::Result<Vec<String>> {
-    if !folder.join(".git").try_exists()? {
-        return Ok(source::plain_env(folder));
-    }
-    let git = Git::at(folder);
-    let mut paths = git.protected()?;
-    for args in [
-        &["ls-files", "--others", "--exclude-standard", "-z"][..],
-        &[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "--no-empty-directory",
-            "-z",
-        ][..],
-    ] {
-        let list = git.run(args)?;
-        paths.extend(
-            utf8(&list)?
-                .split_terminator('\0')
-                .filter(|p| private(p))
-                .map(str::to_owned),
-        );
-    }
-    Ok(paths
-        .into_iter()
-        .filter(|name| {
-            valid(name)
-                && source::env_like(&name.to_ascii_lowercase())
-                && !super::super::live::behind_link(folder, name)
-                && fs::symlink_metadata(folder.join(name)).is_ok_and(|m| m.is_file())
-        })
-        .collect())
-}
-
-fn preview(home: &Path, folder: &Path, disks: Vec<(String, Disk, u64)>) -> io::Result<TripPreview> {
+fn preview(home: &Path, folder: &Path) -> io::Result<TripPreview> {
     let known = folder
         .to_str()
         .and_then(|dir| source::listed(home, dir))
@@ -168,58 +148,10 @@ fn preview(home: &Path, folder: &Path, disks: Vec<(String, Disk, u64)>) -> io::R
         name,
         ..Default::default()
     };
-    if known
-        .as_ref()
-        .and_then(|row| row.get("copyEnv"))
-        .and_then(Value::as_bool)
-        .is_none()
-    {
-        let names = settings(folder)?;
-        if names.len() <= 20 && serde_json::to_vec(&names)?.len() <= 512 {
-            result.env = names;
-        }
-    }
-    let run=home.join("run/trips");
-    files::create_private_dirs(&run)?;
-    let temp = tempfile::Builder::new()
-        .prefix("trip-")
-        .tempdir_in(&run)?;
-    let shot = capture(folder, temp.path(), &Disk::default())?;
-    let mut names = BTreeSet::new();
-    let mut bytes = 0u64;
-    if let Some(trees) = &shot.git {
-        let git = Git::scratch(folder, temp.path())?;
-        for id in trees.ids() {
-            names.extend(git.tree(id)?.into_keys());
-        }
-    } else {
-        names.extend(shot.files.into_keys());
-    }
-    for name in &names {
-        if !super::super::live::behind_link(folder, name)
-            && let Ok(info) = fs::symlink_metadata(folder.join(name))
-        {
-            bytes = bytes.saturating_add(info.len());
-        }
-    }
-    for (peer, disk, room) in disks {
-        let why = if !disk.git && shot.git.is_some() {
-            Some("The other computer doesn’t have Git yet. Install it there, then take the session along.".to_owned())
-        } else if bytes > room {
-            Some(format!(
-                "The other computer has {} MB free. {} needs {} MB.",
-                room >> 20,
-                result.name,
-                bytes.div_ceil(1 << 20)
-            ))
-        } else {
-            disk.check(names.iter().map(String::as_str))
-                .err()
-                .map(|e| e.to_string())
-        };
-        if let Some(why) = why {
-            result.refusals.insert(peer, why);
-        }
+    let names = settings::list(folder)?;
+    match settings::remembered(home, folder, &names)? {
+        Some(approved) => result.copying_settings = approved,
+        None => result.env = names,
     }
     Ok(result)
 }
@@ -230,41 +162,100 @@ async fn disk(
     link: &Link,
     key: ComputerKey,
     folder: Option<&Path>,
-) -> io::Result<(Disk, u64, Option<Seed>)> {
+    origin: Option<&str>,
+) -> io::Result<(Disk, u64, Option<Seed>, bool)> {
+    let mut query = json!({"tripDisk":folder});
+    if let Some(trip) = origin {
+        query["returnTo"] = trip.into();
+    }
     let answer = link
-        .ask(key, json!({"tripDisk":folder}), Duration::from_secs(5))
+        .ask(key, query, Duration::from_secs(5))
         .await
         .map_err(refused)?;
     Ok((
         serde_json::from_value(answer["disk"].clone())?,
         answer["room"].as_u64().ok_or_else(damaged)?,
         serde_json::from_value(answer["seed"].clone())?,
+        answer["digests"] == true,
     ))
 }
 
 impl ProjectTrips for Placements {
+    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()> {
+        let at = root(&self.home, &trip.id)?;
+        let row = record(&at)?;
+        if !row.ready
+            || !row.source
+            || trip.peer != row.peer
+            || trip.folder != row.folder
+            || row.identity != home::identity(&row.folder)?
+        {
+            return Err(io::Error::other(
+                "The project folder changed. Check it and try again.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>) -> io::Result<()> {
+        settings::freeze(&self.home, trip, names)
+    }
+    fn bundle(&self, trip: &ProjectTrip, carry: &Path) -> io::Result<()> {
+        settings::bundle(&self.home, trip, carry)
+    }
+    fn settle(
+        &self,
+        peer: &str,
+        trip: &str,
+        admitted: bool,
+        carry: Option<&Path>,
+    ) -> io::Result<()> {
+        settings::settle(&self.home, peer, trip, admitted, carry)
+    }
+
+    fn returning(&self, folder: &Path, peer: &str) -> bool {
+        self.origin_at(folder).is_some_and(|o| o.computer == peer)
+    }
+    fn arrived<'a>(&'a self, id: &'a str, session: &'a str) -> Answering<'a, io::Result<()>> {
+        Box::pin(async move {
+            let row = record(&root(&self.home, id)?)?;
+            if row.home {
+                self.home_action(id, "arrive").await?;
+            }
+            self.show_trip(id, session, &row)?;
+            Ok(())
+        })
+    }
+    fn quiet(&self, session: &str) {
+        self.quiet_landing(session);
+    }
+    fn home(&self, folder: &Path) -> Option<(String, Value)> {
+        let o = self.origin_at(folder)?;
+        Some((o.directory.clone(), o.public()))
+    }
+    fn deleting<'a>(&'a self, folder: &'a Path) -> Answering<'a, io::Result<Option<String>>> {
+        Box::pin(self.leaving_files(folder))
+    }
+    fn retired<'a>(&'a self, session: &'a str) -> Answering<'a, io::Result<()>> {
+        Box::pin(self.trip_retired(session))
+    }
+
     fn inspect<'a>(
         &'a self,
         folder: &'a Path,
-        peers: Vec<String>,
+        _peers: Vec<String>,
     ) -> Answering<'a, io::Result<TripPreview>> {
         Box::pin(async move {
-            let link = link(self)?;
-            let probes = peers.into_iter().map(|peer| async move {
-                let key = decode_exact(&peer)?;
-                if !link.reachable(&key) {
-                    return None;
-                }
-                let (disk, room, _) = disk(link, key, None).await.ok()?;
-                Some((peer, disk, room))
-            });
-            let disks = futures_util::future::join_all(probes)
-                .await
-                .into_iter()
-                .flatten()
-                .collect();
             let (home, folder) = (self.home.clone(), folder.to_owned());
-            blocking(move || preview(&home, &folder, disks)).await
+            let origin = self.origin_at(&folder);
+            let mut report = blocking(move || preview(&home, &folder)).await?;
+            if let Some(o) = origin {
+                report.name = o.project;
+                report.home = Some(o.computer);
+                report.env.clear();
+                report.copying_settings = false;
+            }
+            Ok(report)
         })
     }
     fn send<'a>(
@@ -272,70 +263,7 @@ impl ProjectTrips for Placements {
         trip: &'a ProjectTrip,
         last: bool,
     ) -> Answering<'a, io::Result<LeftBehind>> {
-        Box::pin(async move {
-            let link = link(self)?;
-            let key = decode_exact(&trip.peer).ok_or_else(damaged)?;
-            let (disk, room, seed) = disk(
-                link,
-                key,
-                (!last && !trip.home).then_some(trip.folder.as_path()),
-            )
-            .await?;
-            let (places, t) = (self.clone(), trip.clone());
-            let pass = blocking(move || places.build_pass(&t, last, &disk, seed)).await?;
-            if pass.pack.size > room {
-                return Err(io::Error::other(
-                    "There isn’t enough room on the other computer.",
-                ));
-            }
-            let permit = self.permit(trip, key, last)?;
-            let offer = Offer {
-                private: permit.is_some(),
-                seed: pass.seed,
-                id: trip.id.clone(),
-                sessions: trip.sessions.clone(),
-                pack: pass.pack,
-                last,
-            };
-            let answer = link
-                .ask(key, json!({"tripPack":offer}), Duration::from_secs(10 * 60))
-                .await
-                .map_err(refused)?;
-            if answer["received"] != offer.pack.id {
-                return Err(damaged());
-            }
-            if last {
-                let at = root(&self.home, &trip.id)?;
-                if let Some(answer) = trip.env
-                    && !trip.home
-                    && let Some(dir) = trip.folder.to_str()
-                {
-                    self.set_copy_env(dir, answer, false);
-                }
-                let mut kept = record(&at)?;
-                kept.ready = true;
-                write(&at.with_extension("json"), &kept)?;
-            }
-            let mut left = pass.left;
-            if last {
-                let mut shot: Snapshot = read(&root(&self.home, &trip.id)?.join("base.json"))?;
-                let names = settings(&trip.folder)?;
-                if permit.is_some() {
-                    for name in names {
-                        shot.left.remove(&name);
-                    }
-                } else {
-                    shot.left.extend(names);
-                }
-                let (names, count) =
-                    shot.left_behind(&trip.folder, &root(&self.home, &trip.id)?.join("base"))?;
-                left = LeftBehind {
-                    left: names,
-                    left_count: count,
-                };
-            }
-            Ok(left)
-        })
+        Box::pin(sending::awake(self.send_folder(trip, last)))
     }
     fn receive(&self, peer: &str, trip: &str, session: &str) -> io::Result<PathBuf> {
         let at = root(&self.home, trip)?;
@@ -344,91 +272,40 @@ impl ProjectTrips for Placements {
             || kept.source
             || kept.peer != peer
             || !kept.sessions.iter().any(|s| s == session)
-            || kept.folder != at.join("work")
+            || !kept.home && kept.folder != at.join("work")
             || !fs::symlink_metadata(&kept.folder)?.is_dir()
+            || !kept.home && home::identity(&kept.folder)? != kept.identity
         {
             return Err(damaged());
+        }
+        if kept.home {
+            let (_, original) = home::original(
+                &self.home,
+                kept.origin.as_ref().ok_or_else(damaged)?,
+                &kept.sessions,
+            )?;
+            if original.folder != kept.folder || home::identity(&kept.folder)? != original.identity
+            {
+                return Err(damaged());
+            }
         }
         Ok(kept.folder)
     }
 }
 
 impl Placements {
-    fn build_pass(
-        &self,
-        t: &ProjectTrip,
-        last: bool,
-        disk: &Disk,
-        mut seed: Option<Seed>,
-    ) -> io::Result<Pass> {
-        let at = root(&self.home, &t.id)?;
-        files::create_private_dirs(&at)?;
-        let _guard = try_file_lock(&at.join(".transfer"))?;
-        let path = at.with_extension("json");
-        if path.try_exists()? {
-            let row = record(&at)?;
-            if !row.source
-                || row.peer != t.peer
-                || row.sessions != t.sessions
-                || row.folder != t.folder
-            {
-                return Err(damaged());
-            }
-        } else {
-            let row = Record {
-                version: 1,
-                peer: t.peer.clone(),
-                sessions: t.sessions.clone(),
-                folder: t.folder.clone(),
-                created: now(),
-                source: true,
-                ready: false,
-                home: t.home,
-            };
-            files::write_new(&path, &serde_json::to_vec(&row)?)?;
+    /// Every pass uses the same arrival, independent of the bandwidth
+    /// seed or a previous pass. Never treat a damaged visitor as a local
+    /// project. Its omissions would become deletions at the next hop.
+    fn sendable(&self, folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
+        let mut shot = capture(folder, cache, disk)?;
+        if folder.starts_with(self.home.join("run/trips")) {
+            let (id, _) = self.trip_at(folder).ok_or_else(damaged)?;
+            let at = root(&self.home, &id)?;
+            let arrival = read(&at.join("base.json"))?;
+            shot.carry(folder, cache, &arrival, &at.join("base"))?;
         }
-        let receipt = at.join(if last { "sent.json" } else { "sending.json" });
-        if receipt.try_exists()? {
-            let pass: Pass = read(&receipt)?;
-            if pack::valid_id(&pass.pack.id)
-                && pack::verified(&pack::pack_path(&self.home, &pass.pack.id), &pass.pack.id)
-                    .unwrap_or(false)
-            {
-                return Ok(pass);
-            }
-        }
-        let cache = at.join("base");
-        let shot = capture(&t.folder, &cache, disk)?;
-        let prior = if last {
-            Some(read::<Snapshot>(&at.join("first.json"))?)
-        } else if let Some(candidate) = &seed
-            && shot.git.is_some()
-        {
-            committed(&t.folder, &candidate.head).ok()
-        } else {
-            None
-        };
-        if prior.is_none() {
-            seed = None;
-        }
-        let making = at.join("packing");
-        let built = shot.pack(&t.folder, &cache, prior.as_ref(), &making)?;
-        let dest = pack::pack_path(&self.home, &built.id);
-        files::create_private_dirs(dest.parent().ok_or_else(damaged)?)?;
-        files::replace_synced(&making, &dest)?;
-        files::write_atomic(&pack::owner_path(&self.home, &built.id), t.peer.as_bytes())?;
-        let (left, left_count) = shot.left_behind(&t.folder, &cache)?;
-        let pass = Pass {
-            seed,
-            pack: built,
-            left: LeftBehind { left, left_count },
-        };
-        write(
-            &at.join(if last { "base.json" } else { "first.json" }),
-            &shot,
-        )?;
-        write(&receipt, &pass)?;
-        Ok(pass)
+        Ok(shot)
     }
 
     pub(in crate::work::placements) async fn trip_answer(
@@ -436,16 +313,19 @@ impl Placements {
         from: ComputerKey,
         ask: &Value,
     ) -> io::Result<Value> {
+        sending::awake(self.answer_pass(from, ask)).await
+    }
+    async fn answer_pass(&self, from: ComputerKey, ask: &Value) -> io::Result<Value> {
         if !kuvo_peers::moves::project_moves() {
             return Err(damaged());
-        }
-        if let Some(env) = ask.get("tripEnv") {
-            return self.private_chunk(from, env);
         }
         if ask.get("tripDisk").is_some() {
             let run = self.home.join("run/trips");
             files::create_private_dirs(&run)?;
-            let disk = Disk::here(&run)?;
+            let mut disk = Disk::here(&run)?;
+            if let Some(n) = &mut disk.path_limit {
+                *n = n.saturating_sub(55);
+            }
             let room = kuvo_os::platform::available_space(&run)?.saturating_sub(64 << 20);
             let seed = ask["tripDisk"].as_str().and_then(|dir| {
                 let p = self.all().into_iter().find(|p| {
@@ -456,12 +336,40 @@ impl Placements {
                     placement: p.id,
                 })
             });
-            return Ok(json!({"disk":disk,"room":room,"seed":seed}));
+            let mut answer = json!({"disk":disk,"room":room,"seed":seed});
+            if let Some(id) = ask["returnTo"].as_str()
+                && root(&self.home, id)?.join("digests").try_exists()?
+            {
+                answer["digests"] = true.into();
+            }
+            return Ok(answer);
         }
         let offer: Offer = serde_json::from_value(ask["tripPack"].clone())?;
         let at = root(&self.home, &offer.id)?;
         let peer = encode(&from);
-        if offer.sessions.is_empty()
+        let origin = offer.origin.clone().ok_or_else(damaged)?;
+        let view = link(self)?.reader().view();
+        let returning = view.roster.here.map(|k| encode(&k)).as_ref() == Some(&origin.computer);
+        let name = view
+            .roster
+            .member(&from)
+            .map(|p| p.name.clone())
+            .ok_or_else(damaged)?;
+        drop(view);
+        let original = if returning {
+            if offer.seed.is_some() {
+                return Err(damaged());
+            }
+            home::placement::admit(&self.home, &offer, &peer)?;
+            let (_, local) = home::original(&self.home, &origin, &offer.sessions)?;
+            Some(local)
+        } else {
+            None
+        };
+        if offer.pass > sending::LAST
+            || offer.pass == 0 && offer.last
+            || offer.pass != 0 && offer.seed.is_some()
+            || offer.sessions.is_empty()
             || offer.sessions.len() > 21
             || offer
                 .sessions
@@ -471,7 +379,11 @@ impl Placements {
             return Err(damaged());
         }
         files::create_private_dirs(&at)?;
-        let _guard = try_file_lock(&at.join(".transfer"))?;
+        let lock = at.join(".transfer");
+        let _guard = blocking(move || kuvo_store::locks::file_lock(&lock)).await?;
+        if at.join("aborted").try_exists()? {
+            return Err(damaged());
+        }
         let path = at.with_extension("json");
         let mut row = if path.try_exists()? {
             record(&at)?
@@ -483,254 +395,201 @@ impl Placements {
                 version: 1,
                 peer: peer.clone(),
                 sessions: offer.sessions.clone(),
-                folder: at.join("work"),
+                folder: original
+                    .as_ref()
+                    .map_or_else(|| at.join("work"), |r| r.folder.clone()),
+                origin: Some(origin.clone()),
+                identity: String::new(),
+                from: name,
+                stays: None,
                 created: now(),
                 source: false,
                 ready: false,
-                home: false,
+                home: returning,
             };
             files::write_new(&path, &serde_json::to_vec(&row)?)?;
             row
         };
-        if row.source || row.peer != peer || row.sessions != offer.sessions {
+        if row.source
+            || row.peer != peer
+            || row.sessions != offer.sessions
+            || row.home != returning
+            || row.origin.as_ref() != Some(&origin)
+        {
             return Err(damaged());
         }
         let built = &offer.pack;
-        let receipt = at.join(if offer.last {
-            "sent.json"
-        } else {
-            "sending.json"
-        });
+        let receipt = at.join(format!("pass-{}.json", offer.pass));
         if receipt.try_exists()? {
             let previous: pack::Built = read(&receipt)?;
             if previous != *built {
                 return Err(damaged());
             }
         } else {
-            if row.ready {
+            if row.ready
+                || offer.pass > 0
+                    && !at
+                        .join(format!("pass-{}.json", offer.pass - 1))
+                        .try_exists()?
+            {
                 return Err(damaged());
             }
-            let mut sleep = kuvo_os::power::IdleSleepHold::default();
-            sleep.update(true);
             let _awake = kuvo_os::rental::enter().map_err(|_| unavailable())?;
             pack::Budget::returning(&at)?.check(built.size)?;
-            let archive = self
-                .pull_into(link(self)?, from, &at, built, pack::Budget::Copy, |_, _| {})
-                .await
-                .map_err(|why| match why {
-                    Pull::Failed(s) => io::Error::other(s),
-                    _ => unavailable(),
-                })?;
-            let (folder, last) = (at.clone(), offer.last);
-            let reuse = offer
-                .seed
-                .as_ref()
-                .map(|seed| {
-                    let old = self
-                        .get(&seed.placement)
-                        .filter(|p| p.from == peer && !offer.last)
-                        .ok_or_else(damaged)?;
-                    Ok::<_, io::Error>((
-                        PathBuf::from(old.directory.ok_or_else(damaged)?),
-                        seed.head.clone(),
-                    ))
-                })
-                .transpose()?;
-            let (staging, work) = blocking(move || {
-                let first = reuse
-                    .as_ref()
-                    .map(|(path, _)| path.clone())
-                    .unwrap_or_else(|| folder.join("first"));
-                let work = folder.join(if last { "work" } else { "first" });
-                let prior = if last {
-                    Some(read::<Snapshot>(&folder.join("first.json"))?)
-                } else if let Some((path, head)) = reuse {
-                    Some(committed(&path, &head)?)
-                } else {
-                    None
-                };
-                let staging = tempfile::Builder::new().prefix("trip-").tempdir_in(&folder)?;
-                let new = staging.path().join("project");
-                let snapshot =
-                    receive(&archive, &new, prior.as_ref().map(|p| (first.as_path(), p)))?;
-                write(
-                    &folder.join(if last { "base.json" } else { "first.json" }),
-                    &snapshot,
-                )?;
-                Ok((staging, work))
-            })
-            .await?;
-            let new = staging.path().join("project");
-            if offer.private && offer.last {
-                self.put_private(from, &offer.id, &new).await?;
+            built.check(pack::Budget::Copy)?;
+            if !pack::valid_id(&built.id) {
+                return Err(damaged());
             }
-            // The staged directory is never used by an agent before the
-            // ready receipt. Recover a rename interrupted before that save.
-            let pending = at.join("pending.json");
-            if work.try_exists()? {
-                let previous: pack::Built = read(&pending)?;
-                if previous != *built {
-                    return Err(damaged());
+            let staging = self.home.join("run/trips/parts").join(&built.id);
+            files::create_private_dirs(&staging)?;
+            let lock = staging.join(".pull");
+            let _pull = blocking(move || kuvo_store::locks::file_lock(&lock)).await?;
+            let mut progress = tokio::time::Instant::now();
+            let mut done = 0;
+            let mut damaged_once = false;
+            let archive = loop {
+                let offset = std::sync::atomic::AtomicU64::new(done);
+                let result = self
+                    .pull_into(
+                        link(self)?,
+                        from,
+                        &staging,
+                        built,
+                        pack::Budget::Copy,
+                        |n, _| {
+                            offset.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+                        },
+                    )
+                    .await;
+                if offset.into_inner() > done {
+                    progress = tokio::time::Instant::now();
+                    done = fs::metadata(staging.join(format!("{}.part", built.id)))
+                        .map_or(0, |m| m.len());
                 }
+                match result {
+                    Ok(path) => break path,
+                    Err(Pull::Failed(s)) => return Err(io::Error::other(s)),
+                    Err(Pull::Gone) if !damaged_once => damaged_once = true,
+                    Err(Pull::Away) if progress.elapsed() < Duration::from_secs(600) => {
+                        tokio::time::sleep(Duration::from_secs(2)).await
+                    }
+                    Err(_) => return Err(unavailable()),
+                }
+            };
+            if returning {
+                let engine = self.engine.get().ok_or_else(unavailable)?;
+                let _folder = engine.folders().enter(&row.folder).await?;
+                let (home, send, peer) = (self.home.clone(), offer.clone(), row.from.clone());
+                blocking(move || home::receive_return(&home, &send, &peer, &archive)).await?;
             } else {
-                write(&pending, built)?;
-                files::replace_synced(&new, &work)?;
+                let folder = at.clone();
+                let reuse = offer
+                    .seed
+                    .as_ref()
+                    .map(|seed| {
+                        let old = self
+                            .get(&seed.placement)
+                            .filter(|p| p.from == peer && !offer.last)
+                            .ok_or_else(damaged)?;
+                        Ok::<_, io::Error>((
+                            PathBuf::from(old.directory.ok_or_else(damaged)?),
+                            seed.head.clone(),
+                        ))
+                    })
+                    .transpose()?;
+                let send = offer.clone();
+                row.identity =
+                    blocking(move || receive_copy(&folder, &send, &archive, reuse)).await?;
+                write(&path, &row)?;
             }
             write(&receipt, built)?;
         }
         if offer.last && !row.ready {
+            row.stays = offer.stays;
             row.ready = true;
             write(&path, &row)?;
         }
         Ok(json!({"received":built.id}))
     }
 }
-/// An overlay is served only during the final, locally authorised call.
-/// The peer can select neither another directory nor an additional name.
-#[derive(Clone, Default)]
-pub(in crate::work::placements) struct Overlays(
-    std::sync::Arc<std::sync::Mutex<BTreeMap<String, Grant>>>,
-);
-#[derive(Clone)]
-struct Grant {
-    folder: PathBuf,
-    peer: ComputerKey,
-    names: Vec<String>,
-}
-struct Permit(Overlays, String);
-impl Drop for Permit {
-    fn drop(&mut self) {
-        if let Ok(mut available) = self.0.0.lock() {
-            available.remove(&self.1);
+
+fn receive_copy(
+    at: &Path,
+    offer: &Offer,
+    archive: &Path,
+    reuse: Option<(PathBuf, String)>,
+) -> io::Result<String> {
+    let work = at.join("work");
+    let cache = at.join("base");
+    let record = record(at)?;
+    let original = at.join("original.json");
+    let path = if offer.last {
+        at.join("base.json")
+    } else {
+        at.join(format!("first-{}.json", offer.pass))
+    };
+    if offer.pass == 0 {
+        let pending = at.join("pending.json");
+        if work.try_exists()? {
+            let (previous, stamp): (pack::Built, String) = read(&pending)?;
+            if previous != offer.pack || home::identity(&work)? != stamp {
+                return Err(damaged());
+            }
+            return Ok(stamp);
         }
-    }
-}
-const ENV_CHUNK: usize = 24 * 1024;
-impl Placements {
-    fn permit(
-        &self,
-        trip: &ProjectTrip,
-        peer: ComputerKey,
-        last: bool,
-    ) -> io::Result<Option<Permit>> {
-        if !last || trip.home || trip.env == Some(false) {
-            return Ok(None);
-        }
-        let directory = trip.folder.to_str().ok_or_else(damaged)?;
-        let approved = trip.env.or_else(|| {
-            source::listed(&self.home, directory)
-                .and_then(|(_, row)| row.get("copyEnv").and_then(Value::as_bool))
-        });
-        if approved != Some(true) {
-            return Ok(None);
-        }
-        let names = settings(&trip.folder)?;
-        if names.len() > 20 || serde_json::to_vec(&names)?.len() > 512 {
-            return Err(io::Error::other(
-                "The list of local settings files is too long. Leave them here to continue.",
-            ));
-        }
-        self.overlays.0.lock().map_err(|_| damaged())?.insert(
-            trip.id.clone(),
-            Grant {
-                folder: trip.folder.clone(),
-                peer,
-                names,
-            },
-        );
-        Ok(Some(Permit(self.overlays.clone(), trip.id.clone())))
-    }
-    fn private_chunk(&self, from: ComputerKey, ask: &Value) -> io::Result<Value> {
-        let id = ask["id"].as_str().ok_or_else(damaged)?;
-        let grant = self
-            .overlays
-            .0
-            .lock()
-            .map_err(|_| damaged())?
-            .get(id)
-            .cloned()
-            .filter(|g| g.peer == from)
-            .ok_or_else(damaged)?;
-        let Some(name) = ask["name"].as_str() else {
-            return Ok(json!({"names":grant.names}));
-        };
-        if !grant.names.iter().any(|n| n == name) {
-            return Err(damaged());
-        }
-        let offset = ask["at"].as_u64().ok_or_else(damaged)?;
-        use base64::Engine as _;
-        use io::{Read, Seek};
-        let mut file = overlay(&grant.folder, name, true)?.ok_or_else(damaged)?;
-        let len = file.metadata()?.len();
-        if len > 1 << 20 || offset > len {
-            return Err(io::Error::other(
-                "A local settings file is too large to take along.",
-            ));
-        }
-        file.seek(io::SeekFrom::Start(offset))?;
-        let mut buffer = vec![0; ENV_CHUNK.min((len - offset) as usize)];
-        file.read_exact(&mut buffer)?;
-        Ok(json!({"chunk":base64::engine::general_purpose::STANDARD.encode(buffer),"length":len}))
-    }
-    async fn put_private(&self, peer: ComputerKey, id: &str, folder: &Path) -> io::Result<()> {
-        use base64::Engine as _;
-        let link = link(self)?;
-        let answer = link
-            .ask(peer, json!({"tripEnv":{"id":id}}), Duration::from_secs(30))
-            .await
-            .map_err(refused)?;
-        let names: Vec<String> = serde_json::from_value(answer["names"].clone())?;
-        if names.len() > 20 {
-            return Err(damaged());
-        }
-        for name in names {
-            if !valid(&name)
-                || !source::env_like(&name.to_ascii_lowercase())
-                || super::super::live::behind_link(folder, &name)
+        let prior = reuse
+            .as_ref()
+            .map(|(folder, head)| committed(folder, head))
+            .transpose()?;
+        let staging = tempfile::Builder::new().prefix("trip-").tempdir_in(at)?;
+        let new = staging.path().join("project");
+        let first = super::receive_with_base(
+            archive,
+            &new,
+            reuse
+                .as_ref()
+                .zip(prior.as_ref())
+                .map(|((path, _), p)| (path.as_path(), p)),
+            Some(&original),
+        )?;
+        if let Some(trees) = &first.git {
+            Git::scratch(&new, &cache)?.retain(trees)?;
+        } else {
+            let copy = capture(&new, &cache, &Disk::default())?;
+            if !copy
+                .files
+                .iter()
+                .all(|(n, f)| first.files.get(n).is_some_and(|e| e.digest == f.digest))
+                || first.files.len() != copy.files.len()
             {
                 return Err(damaged());
             }
-            let mut bytes = Vec::new();
-            loop {
-                let reply = link
-                    .ask(
-                        peer,
-                        json!({"tripEnv":{"id":id,"name":name,"at":bytes.len()}}),
-                        Duration::from_secs(30),
-                    )
-                    .await
-                    .map_err(refused)?;
-                let len = reply["length"]
-                    .as_u64()
-                    .filter(|n| *n <= 1 << 20)
-                    .ok_or_else(damaged)?;
-                let chunk = base64::engine::general_purpose::STANDARD
-                    .decode(reply["chunk"].as_str().ok_or_else(damaged)?)
-                    .map_err(|_| damaged())?;
-                if chunk.len() > ENV_CHUNK {
-                    return Err(damaged());
-                }
-                bytes.extend_from_slice(&chunk);
-                if bytes.len() as u64 == len {
-                    break;
-                }
-                if chunk.is_empty() || bytes.len() as u64 > len {
-                    return Err(damaged());
-                }
-            }
-            let path = folder.join(&name);
-            if path.try_exists()? {
-                if !fs::symlink_metadata(&path)?.is_file() || !folder.join(".git").try_exists()? {
-                    return Err(damaged());
-                }
-                Git::at(folder).run(&["update-index", "--skip-worktree", "--", &name])?;
-            }
-            files::write_secret(&path, &bytes)?;
         }
-        Ok(())
+        write(&path, &first)?;
+        let stamp = home::identity(&new)?;
+        write(&pending, &(&offer.pack, &stamp))?;
+        files::replace_synced(&new, &work)?;
+        return Ok(stamp);
     }
+    if record.identity != home::identity(&work)? {
+        return Err(damaged());
+    }
+    let prior = read(&at.join(format!("first-{}.json", offer.pass - 1)))?;
+    let onward = offer.origin.as_ref().is_some_and(|o| o.trip != offer.id);
+    let next = landing::import_from(
+        &work,
+        &cache,
+        &prior,
+        archive,
+        (onward && offer.last).then_some(original.as_path()),
+    )?;
+    landing::Landing::new(&work, &cache, &at.join("landing")).update_copy(&prior, &next)?;
+    if record.identity != home::identity(&work)? {
+        return Err(damaged());
+    }
+    write(&path, &next)?;
+    Ok(record.identity)
 }
-
 /// Sweep only data we can prove was not made live. A final copy can be
 /// the sole working folder after the switch, including after a downgrade.
 impl Placements {
@@ -741,6 +600,41 @@ impl Placements {
         let now = now();
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.ends_with("parts") {
+                if let Ok(parts) = fs::read_dir(&path) {
+                    for entry in parts.flatten() {
+                        let id = entry.file_name();
+                        let Some(id) = id.to_str().filter(|id| pack::valid_id(id)) else {
+                            continue;
+                        };
+                        let dir = entry.path();
+                        let part = dir.join(format!("{id}.part"));
+                        if let Ok(_lock) = try_file_lock(&dir.join(".pull"))
+                            && (old(&part) || !part.exists() && old(&dir))
+                        {
+                            let _ = files::remove_file_synced(&part);
+                            drop(_lock);
+                            let _ = files::remove_tree_synced(&dir);
+                        }
+                    }
+                }
+                continue;
+            }
+            if entry.file_type().is_ok_and(|k| k.is_dir())
+                && path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| root(&self.home, s).is_ok())
+            {
+                if old(&path.join("aborted"))
+                    && !path.with_extension("json").exists()
+                    && let Ok(lock) = try_file_lock(&path.join(".transfer"))
+                {
+                    drop(lock);
+                    let _ = files::remove_tree_synced(&path);
+                }
+                continue;
+            }
             if path.extension().is_none_or(|s| s != "json") {
                 continue;
             }
@@ -764,48 +658,39 @@ impl Placements {
                 continue;
             };
             let Ok(kept) = record(&at) else { continue };
-            if !kept.ready {
-                // No session can have been admitted into an unfinished copy.
-                let _ = files::remove_tree_synced(&at.join("first"));
-                let _ = files::remove_tree_synced(&at.join("work"));
-                drop(_transfer);
-                if files::remove_tree_synced(&at).is_ok() {
-                    let _ = files::remove_file_synced(&path);
-                }
+            if !at.join("admitted").is_file() {
                 continue;
             }
-            if !at.join("first.json").exists() && !at.join("sending.json").exists() {
-                continue;
-            }
-            for name in [
-                "first.json",
-                "first",
-                "sending.json",
-                "sent.json",
-                "pending.json",
-            ] {
-                let p = at.join(name);
-                if name == "first" {
-                    let _ = files::remove_tree_synced(&p);
-                } else {
-                    let _ = files::remove_file_synced(&p);
-                }
-            }
-            if let Ok(parts) = fs::read_dir(&at) {
-                for part in parts.flatten() {
-                    let path = part.path();
-                    if path.extension().is_some_and(|ext| ext == "part")
-                        && path
-                            .file_stem()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(pack::valid_id)
-                    {
+            match self.expire_trip(id, &kept, now) {
+                Ok(true) => {
+                    drop(_transfer);
+                    if files::remove_tree_synced(&at).is_ok() {
                         let _ = files::remove_file_synced(&path);
                     }
+                    continue;
                 }
+                Err(_) => continue,
+                Ok(false) => {}
+            }
+            for pass in 0..=sending::LAST {
+                for prefix in ["first", "pass"] {
+                    let _ = files::remove_file_synced(&at.join(format!("{prefix}-{pass}.json")));
+                }
+            }
+            for name in ["sending.json", "pending.json"] {
+                let _ = files::remove_file_synced(&at.join(name));
             }
         }
     }
+}
+
+fn old(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|time| {
+            time.elapsed()
+                .is_ok_and(|age| age >= Duration::from_secs(86400))
+        })
 }
 
 #[cfg(test)]
@@ -839,12 +724,250 @@ mod tests {
     }
 
     #[test]
+    fn what_stayed_includes_deep_and_uppercase_private_files() {
+        for tracked in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = if tracked {
+                repo(tmp.path())
+            } else {
+                let p = tmp.path().join("plain");
+                fs::create_dir(&p).unwrap();
+                p
+            };
+            fs::create_dir_all(project.join("services/api")).unwrap();
+            if tracked {
+                fs::write(project.join(".gitignore"), "services/\n").unwrap();
+            }
+            for name in [".ENV", "services/api/.env.local"] {
+                fs::write(project.join(name), "local only").unwrap();
+            }
+            let cache = tmp.path().join("cache");
+            let shot = capture(&project, &cache, &Disk::default()).unwrap();
+            assert_eq!(
+                shot.left_behind(&project, &cache).unwrap(),
+                (vec![".ENV".into(), "services/api/.env.local".into()], 2)
+            );
+        }
+    }
+
+    #[test]
+    fn chooser_does_not_capture_or_probe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let project = repo(tmp.path());
+        fs::write(project.join(".git/MERGE_HEAD"), "in progress").unwrap();
+        fs::write(project.join(".env"), "local only").unwrap();
+        let choice = preview(&home, &project).unwrap();
+        assert_eq!(choice.env, [".env"]);
+        assert!(!home.join("run/trips").exists());
+    }
+
+    #[test]
+    fn one_hash_can_serve_two_destinations_without_sharing_with_a_third() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let path = home.join("pack");
+        fs::write(&path, "test").unwrap();
+        let id = pack::digest_of(&path).unwrap();
+        let targets = [encode(&[11; 32]), encode(&[12; 32])];
+        files::create_private_dirs(pack::pack_path(home, &id).parent().unwrap()).unwrap();
+        files::replace_synced(&path, &pack::pack_path(home, &id)).unwrap();
+        for peer in &targets {
+            files::write_atomic(&pack::recipient(home, &id, peer), peer.as_bytes()).unwrap();
+        }
+        for peer in &targets {
+            assert_eq!(pack::chunk(home, peer, &id, 0, 4).unwrap(), b"test");
+        }
+        assert!(pack::chunk(home, &encode(&[13; 32]), &id, 0, 4).is_err());
+    }
+
+    fn sample_trip(folder: &Path) -> ProjectTrip {
+        ProjectTrip {
+            id: "mov_example".into(),
+            folder: folder.to_owned(),
+            peer: encode(&[3; 32]),
+            sessions: vec!["ses_copy".into()],
+            env: Some(true),
+            home: false,
+        }
+    }
+    fn sample_record(t: &ProjectTrip, folder: &Path, source: bool) -> Record {
+        Record {
+            version: 1,
+            peer: t.peer.clone(),
+            created: now(),
+            sessions: t.sessions.clone(),
+            folder: folder.to_owned(),
+            source,
+            identity: if folder.exists() {
+                home::identity(folder).unwrap()
+            } else {
+                String::new()
+            },
+            origin: Some(Origin::example()),
+            home: false,
+            from: "Studio".into(),
+            stays: None,
+            ready: true,
+        }
+    }
+
+    #[test]
+    fn a_yes_is_for_these_names_and_these_bytes_and_admission_happens_once() {
+        for tracked in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("home");
+            let folder = if tracked {
+                repo(tmp.path())
+            } else {
+                let p = tmp.path().join("plain");
+                fs::create_dir(&p).unwrap();
+                p
+            };
+            if tracked {
+                fs::write(folder.join(".env"), "template").unwrap();
+                git(&folder, &["add", ".env"]);
+                git(&folder, &["commit", "-qm", "template"]);
+                git(&folder, &["update-index", "--skip-worktree", ".env"]);
+            }
+            fs::write(folder.join(".env"), "approved").unwrap();
+            let trip = sample_trip(&folder);
+            let at = root(&home, &trip.id).unwrap();
+            let names = vec![".env".to_owned()];
+            let yes = || settings::freeze(&home, &trip, Some(&names));
+            assert!(settings::freeze(&home, &trip, None).is_err());
+            fs::write(folder.join(".env.new"), "local only").unwrap();
+            assert!(yes().is_err());
+            fs::remove_file(folder.join(".env.new")).unwrap();
+            fs::write(folder.join(".env"), vec![0; 1_048_577]).unwrap();
+            assert!(yes().is_err());
+            fs::write(folder.join(".env"), "approved").unwrap();
+            yes().unwrap();
+            write(
+                &at.with_extension("json"),
+                &sample_record(&trip, &folder, true),
+            )
+            .unwrap();
+            fs::write(folder.join(".env"), "edited later").unwrap();
+            fs::write(folder.join(".env.new"), "new").unwrap();
+            let base = at.join("base");
+            let shot = capture(&folder, &base, &Disk::default()).unwrap();
+            let choice = settings::Choice::check(&at, &folder).unwrap();
+            let stays = choice.left(&at, &folder, &shot).unwrap();
+            assert_eq!(stays.left_count, 2);
+            let archive = at.join("out");
+            shot.pack(&folder, &base, None, &archive).unwrap();
+            let dest = tmp.path().join("dest");
+            let other = root(&dest, &trip.id).unwrap();
+            files::create_private_dirs(&other).unwrap();
+            let work = other.join("work");
+            let first = receive(&archive, &work, None).unwrap();
+            write(&other.join("base.json"), &first).unwrap();
+            write(
+                &other.with_extension("json"),
+                &sample_record(&trip, &work, false),
+            )
+            .unwrap();
+            let carry = at.join("carry");
+            settings::bundle(&home, &trip, &carry).unwrap();
+            assert!(!carry.join("trip-settings/.env.new").exists());
+            let settle = || settings::settle(&dest, &trip.peer, &trip.id, true, Some(&carry));
+            settle().unwrap();
+            assert!(fs::read(work.join(".env")).unwrap() == b"approved");
+            fs::write(work.join(".env"), "edited away").unwrap();
+            settle().unwrap();
+            assert!(fs::read(work.join(".env")).unwrap() == b"edited away");
+            assert!(settings::settle(&dest, &trip.peer, &trip.id, false, None).is_err());
+            assert!(work.exists());
+            if tracked {
+                assert!(git(&work, &["ls-files", "-v", ".env"]).starts_with("S "));
+            }
+            fs::rename(&folder, tmp.path().join("old")).unwrap();
+            fs::create_dir(&folder).unwrap();
+            assert!(settings::bundle(&home, &trip, &carry).is_err());
+            settings::settle(&home, &trip.peer, &trip.id, true, None).unwrap();
+            assert!(!at.join("settings").exists());
+        }
+    }
+
+    #[test]
+    fn interrupted_final_copy_updates_in_place_then_checks_identity() {
+        for tracked in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let local = if tracked {
+                repo(tmp.path())
+            } else {
+                let p = tmp.path().join("plain");
+                fs::create_dir(&p).unwrap();
+                p
+            };
+            let t = sample_trip(&local);
+            let at = root(tmp.path(), &t.id).unwrap();
+            let work = at.join("work");
+            files::create_private_dirs(&at).unwrap();
+            let mut row = sample_record(&t, &work, false);
+            row.ready = false;
+            let mut prior = None;
+            let cache = tmp.path().join("cache");
+            fs::write(local.join("unchanged"), "original").unwrap();
+            let mut stamp = None;
+            for pass in 0..3 {
+                fs::write(local.join("new"), format!("edit-{pass}")).unwrap();
+                if tracked {
+                    git(&local, &["add", "new"]);
+                    git(&local, &["commit", "-qm", "update"]);
+                }
+                fs::write(local.join("new"), format!("draft-{pass}")).unwrap();
+                let shot = capture(&local, &cache, &Disk::default()).unwrap();
+                let archive = tmp.path().join(format!("out{pass}"));
+                let pack = shot
+                    .pack_from(&local, &cache, prior.as_ref(), &archive, None, false)
+                    .unwrap();
+                let offer = Offer {
+                    pass,
+                    origin: None,
+                    seed: None,
+                    stays: None,
+                    id: t.id.clone(),
+                    pack,
+                    last: pass == 2,
+                    sessions: t.sessions.clone(),
+                };
+                write(&at.with_extension("json"), &row).unwrap();
+                let receive = || receive_copy(&at, &offer, &archive, None);
+                row.identity = receive().unwrap();
+                assert_eq!(receive().unwrap(), row.identity);
+                let file = kuvo_os::files::file_stamp(&work.join("unchanged"))
+                    .unwrap()
+                    .file;
+                assert_eq!(*stamp.get_or_insert(file), file);
+                assert_eq!(
+                    fs::read_to_string(work.join("new")).unwrap(),
+                    format!("draft-{pass}")
+                );
+                if tracked {
+                    assert_eq!(git(&work, &["show", ":new"]), format!("edit-{pass}"));
+                }
+                prior = Some(shot);
+                if pass == 2 {
+                    fs::rename(&work, at.join("old")).unwrap();
+                    fs::create_dir(&work).unwrap();
+                    assert!(receive().is_err());
+                    assert!(settings::settle(tmp.path(), &t.peer, &t.id, false, None).is_err());
+                    assert!(work.exists());
+                }
+            }
+        }
+    }
+    #[test]
     fn trip_questions_only_name_the_pack_and_the_sessions() {
         let offer = Offer {
             id: format!("mov_{}", "x".repeat(22)),
             seed: None,
             sessions: vec![format!("ses_{}", "x".repeat(32))],
-            private: false,
+            pass: 1,
+            origin: Some(Origin::example()),
+            stays: None,
             pack: pack::Built {
                 id: "f".repeat(64),
                 size: 4_000_000_000,
@@ -853,14 +976,30 @@ mod tests {
         };
         let size = |value: Value| serde_json::to_vec(&value).unwrap().len();
         let query = size(json!({"tripDisk":null}));
+        let selected = size(json!({"tripDisk":"/work/website"}));
+        let seeded = size(json!({"disk":Disk::default(),"room":1234567890123u64,
+            "seed":Seed { placement: format!("plc_{}", "x".repeat(22)), head: "a".repeat(40) }}));
+        eprintln!("selected probe {selected}, seeded reply {seeded}");
+        assert!(selected + seeded < 280);
         let probe = size(json!({"disk":Disk::default(),"room":1234567890123u64,"seed":null}));
         let request = size(json!({"tripPack":offer}));
+        let home = size(offer.origin.as_ref().unwrap().public());
+        let back = size(json!({"tripDisk":null,"returnTo":offer.id}));
+        let mut with_files = offer.clone();
+        with_files.stays = Some(LeftBehind {
+            left: (0..20)
+                .map(|n| format!("website/links/symlink-{n:04}"))
+                .collect(),
+            left_count: 2500,
+        });
+        let with_files = size(json!({"tripPack":with_files}));
+        eprintln!("Home row {home}, return probe {back}, offer with 2500 skipped {with_files}");
+        assert!(home < 180 && back < 100 && with_files < 1150);
         let ack = size(json!({"received":offer.pack.id}));
-        let private = size(json!({"tripEnv":{"id":offer.id,"name":"web/.env.local","at":1048576}}));
-        let chunk = size(json!({"chunk":"x".repeat(ENV_CHUNK*4/3),"length":1048576}));
-        eprintln!(
-            "trip bytes: disk {query}/{probe}, offer {request}/{ack}, settings {private}/{chunk}"
-        );
-        assert!(query + probe < 256 && request + ack < 512 && private < 128 && chunk < 33000);
+        eprintln!("trip bytes: disk {query}/{probe}, offer {request}/{ack}");
+        assert!(query + probe < 256 && request + ack < 600);
     }
 }
+
+#[cfg(test)]
+mod onward_tests;

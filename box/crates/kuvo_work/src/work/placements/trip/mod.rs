@@ -44,11 +44,81 @@ pub struct Trees {
 /// on a one-line edit. Rebuild each tree from the changes and verify its ID.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Changes {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_head: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     setup: Option<git::Setup>,
     pub trees: Trees,
     pub index: BTreeMap<String, Option<File>>,
     pub work: BTreeMap<String, Option<File>>,
+}
+
+/// For an onward trip only. A third computer can reconstruct the
+/// original comparison point from the differences, without a list of
+/// everything in the first computer's folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Earlier {
+    git: Option<Trees>,
+    files: BTreeMap<String, Option<File>>,
+}
+
+impl Earlier {
+    fn between(
+        original: &Snapshot,
+        now: &Snapshot,
+        folder: &Path,
+        cache: &Path,
+    ) -> io::Result<Self> {
+        let mut files = BTreeMap::new();
+        let (old, current) = match (&original.git, &now.git) {
+            (Some(a), Some(b)) => {
+                let git = Git::scratch(folder, cache)?;
+                (
+                    if original.files.is_empty() {
+                        git.tree(&a.work)?
+                    } else {
+                        original.files.clone()
+                    },
+                    git.tree(&b.work)?,
+                )
+            }
+            (None, None) => (original.files.clone(), now.files.clone()),
+            _ => return Err(damaged()),
+        };
+        for name in old.keys().chain(current.keys()) {
+            if old.get(name) != current.get(name) {
+                files.insert(name.clone(), old.get(name).cloned());
+            }
+        }
+        Ok(Self {
+            git: original.git.clone(),
+            files,
+        })
+    }
+
+    fn save(self, path: &Path, mut files: BTreeMap<String, File>) -> io::Result<()> {
+        for (name, digest) in self.files {
+            if !valid(&name) || self.git.is_none() && private(&name) {
+                return Err(damaged());
+            }
+            if let Some(file) = digest {
+                if self.git.is_some() {
+                    git::check_oid(&file.digest)?;
+                } else if !pack::valid_id(&file.digest) {
+                    return Err(damaged());
+                }
+                files.insert(name, file);
+            } else {
+                files.remove(&name);
+            }
+        }
+        let original = Snapshot {
+            git: self.git,
+            files,
+            left: Default::default(),
+        };
+        kuvo_store::files::write_atomic(path, &serde_json::to_vec(&original)?)
+    }
 }
 
 impl Trees {
@@ -131,7 +201,7 @@ impl Disk {
         kuvo_store::files::write_new(&probe.path().join("Case"), &[])?;
         let case_sensitive = !probe.path().join("case").try_exists()?;
         let git = !kuvo_services::git::safe::asks_to_install()
-            && Git::at(staging).run(&["--version"]).is_ok();
+            && Git::at(staging).run(&["version"]).is_ok();
         Ok(Self {
             case_sensitive,
             git,
@@ -181,6 +251,11 @@ impl Disk {
 }
 
 pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
+    if !disk.git {
+        return Err(io::Error::other(
+            "The other computer needs Git to take this project.",
+        ));
+    }
     if !fs::symlink_metadata(folder)?.is_dir() {
         return Err(damaged());
     }
@@ -201,7 +276,11 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
         for entry in fs::read_dir(folder.join(&prefix))? {
             let entry = entry?;
             let name = entry.file_name().into_string().map_err(|_| damaged())?;
-            if skip(&name) || name.eq_ignore_ascii_case(".git") {
+            if private(&name) {
+                left.insert(format!("{prefix}{name}"));
+                continue;
+            }
+            if pack::skipped(&name) || name.eq_ignore_ascii_case(".git") {
                 continue;
             }
             let path = format!("{prefix}{name}");
@@ -259,7 +338,124 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
     })
 }
 
+fn protected(left: &BTreeSet<String>, name: &str) -> bool {
+    Path::new(name)
+        .ancestors()
+        .filter_map(Path::to_str)
+        .any(|s| left.contains(s))
+}
+fn unavailable(folder: &Path, name: &str) -> io::Result<bool> {
+    if !valid(name) {
+        return Err(damaged());
+    }
+    if super::live::behind_link(folder, name) {
+        return Ok(true);
+    }
+    match fs::symlink_metadata(folder.join(name)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// An excluded path carries its arrival value in both trees. A seed for
+/// saving bandwidth is not necessarily that arrival (e.g. a third hop).
 impl Snapshot {
+    pub(super) fn carry(
+        &mut self,
+        folder: &Path,
+        cache: &Path,
+        arrival: &Self,
+        saved: &Path,
+    ) -> io::Result<()> {
+        let mut excluded = self.left.clone();
+        let preserve = |old: &BTreeMap<String, File>,
+                        current: &BTreeMap<String, File>,
+                        excluded: &BTreeSet<String>|
+         -> io::Result<BTreeMap<String, Option<File>>> {
+            let mut delta = BTreeMap::new();
+            for name in old.keys().chain(current.keys()) {
+                if !valid(name) {
+                    return Err(damaged());
+                }
+                if protected(excluded, name) {
+                    delta.insert(name.clone(), old.get(name).cloned());
+                }
+            }
+            Ok(delta)
+        };
+        match (&mut self.git, &arrival.git) {
+            (Some(now), Some(before)) => {
+                let git = Git::scratch(folder, cache)?;
+                if cache != saved
+                    && [&before.work, &before.index]
+                        .iter()
+                        .any(|id| git.run(&["cat-file", "-e", id]).is_err())
+                {
+                    let pack = git.index_path()?.with_file_name("arrival");
+                    let original = Git::scratch(folder, saved)?;
+                    original.send(
+                        &Trees {
+                            head: None,
+                            ..before.clone()
+                        },
+                        None,
+                        &pack,
+                    )?;
+                    git.import(&pack)?;
+                }
+                let old = git.tree(&before.work)?;
+                let current = git.tree(&now.work)?;
+                for name in old.keys() {
+                    if !current.contains_key(name) && unavailable(folder, name)? {
+                        excluded.insert(name.clone());
+                    }
+                }
+                if excluded.is_empty() {
+                    return Ok(());
+                }
+                for (tree, prior) in [
+                    (&mut now.work, &before.work),
+                    (&mut now.index, &before.index),
+                ] {
+                    let delta = preserve(&git.tree(prior)?, &git.tree(tree)?, &excluded)?;
+                    if !delta.is_empty() {
+                        *tree = git.patch_tree(Some(tree), &delta, tree.len())?;
+                    }
+                }
+                git.retain(now)?;
+            }
+            (None, None) => {
+                for name in arrival.files.keys() {
+                    if !self.files.contains_key(name) && unavailable(folder, name)? {
+                        excluded.insert(name.clone());
+                    }
+                }
+                for (name, file) in preserve(&arrival.files, &self.files, &excluded)? {
+                    if let Some(file) = file {
+                        if !pack::valid_id(&file.digest) {
+                            return Err(damaged());
+                        }
+                        let here = cache.join(&file.digest);
+                        let original = saved.join(&file.digest);
+                        if !here.try_exists()? && original.try_exists()? {
+                            if !pack::verified(&original, &file.digest)? {
+                                return Err(damaged());
+                            }
+                            kuvo_store::files::link_synced(&original, &here)?;
+                        }
+                        self.files.insert(name, file);
+                    } else {
+                        self.files.remove(&name);
+                    }
+                }
+            }
+            _ => return Err(damaged()),
+        }
+        self.left = excluded;
+        Ok(())
+    }
+
     pub fn pack(
         &self,
         folder: &Path,
@@ -267,48 +463,63 @@ impl Snapshot {
         prior: Option<&Self>,
         into: &Path,
     ) -> io::Result<pack::Built> {
+        let mut shot = self.clone();
+        if let Some(arrival) = prior {
+            shot.carry(folder, cache, arrival, cache)?;
+        }
+        shot.encode(folder, cache, prior, into)
+    }
+
+    fn encode(
+        &self,
+        folder: &Path,
+        cache: &Path,
+        prior: Option<&Self>,
+        into: &Path,
+    ) -> io::Result<pack::Built> {
+        self.pack_from(folder, cache, prior, into, None, false)
+    }
+    pub fn pack_from(
+        &self,
+        folder: &Path,
+        cache: &Path,
+        prior: Option<&Self>,
+        into: &Path,
+        original: Option<&Self>,
+        digests: bool,
+    ) -> io::Result<pack::Built> {
         let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(cache)?;
         let bundle = stage.path().join("objects");
         let payloads = stage.path().join("files");
         let mut manifest = pack::Manifest {
             format_version: 2,
+            original: original
+                .map(|old| Earlier::between(old, self, folder, cache))
+                .transpose()?,
             git: self.git.is_some(),
             deletions: true,
             ..Default::default()
         };
-        if let Some(prior) = prior {
-            let omitted = |name: &str| {
-                Path::new(name)
-                    .ancestors()
-                    .filter_map(Path::to_str)
-                    .any(|p| self.left.contains(p))
-            };
-            let (old, now) = if let (Some(a), Some(b)) = (&prior.git, &self.git) {
-                let git = Git::scratch(folder, cache)?;
-                (git.tree(&a.work)?, git.tree(&b.work)?)
-            } else {
-                (prior.files.clone(), self.files.clone())
-            };
-            for name in old.keys() {
-                if now.get(name) == old.get(name) {
-                    continue;
-                }
-                // Only an observed absence is a deletion. A parent link
-                // or a new repository boundary is never followed here.
-                if omitted(name)
-                    || !now.contains_key(name)
-                        && (super::live::behind_link(folder, name)
-                            || !matches!(fs::symlink_metadata(folder.join(name)),Err(e) if e.kind()==io::ErrorKind::NotFound))
-                {
-                    manifest.omitted.insert(name.clone());
-                }
-            }
-        }
         if let Some(trees) = &self.git {
             let have = prior.and_then(|p| p.git.as_ref());
             let git = Git::scratch(folder, cache)?;
-            let changes = git.delta(trees, have)?;
-            manifest.bundle = git.send_changes(&changes, have, &bundle)?;
+            let mut changes = git.delta(trees, if digests { None } else { have })?;
+            changes.from_head |= digests;
+            let committed = if digests {
+                have.and_then(|s| s.head.as_ref()).map(|id| Trees {
+                    head: Some(id.clone()),
+                    index: id.clone(),
+                    work: id.clone(),
+                    branch: None,
+                })
+            } else {
+                None
+            };
+            manifest.bundle = git.send_changes(
+                &changes,
+                if digests { committed.as_ref() } else { have },
+                &bundle,
+            )?;
             manifest.remote = changes
                 .setup
                 .as_ref()
@@ -369,6 +580,15 @@ pub fn receive(
     folder: &Path,
     prior: Option<(&Path, &Snapshot)>,
 ) -> io::Result<Snapshot> {
+    receive_with_base(archive, folder, prior, None)
+}
+
+fn receive_with_base(
+    archive: &Path,
+    folder: &Path,
+    prior: Option<(&Path, &Snapshot)>,
+    origin: Option<&Path>,
+) -> io::Result<Snapshot> {
     let parent = folder.parent().ok_or_else(damaged)?;
     let scratch = tempfile::Builder::new()
         .prefix("trip-")
@@ -408,6 +628,9 @@ pub fn receive(
             _ => return Err(damaged()),
         };
         setup.install(&git, &trees)?;
+        if let Some(prior) = manifest.original {
+            prior.save(origin.ok_or_else(damaged)?, git.tree(&trees.work)?)?;
+        }
         return Ok(Snapshot {
             git: Some(trees),
             files: BTreeMap::new(),
@@ -437,6 +660,9 @@ pub fn receive(
         );
     }
     Disk::here(folder)?.check(files.keys().map(String::as_str))?;
+    if let Some(prior) = manifest.original {
+        prior.save(origin.ok_or_else(damaged)?, files.clone())?;
+    }
     for (path, file) in &files {
         let from = if sent.contains(path) {
             unpacked.join("files")
@@ -467,12 +693,19 @@ pub fn receive(
 /// The only way to read a private overlay. The caller obtains consent from
 /// the local project, never from a peer. No values enter the placement archive.
 pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs::File>> {
-    if !consent
-        || !valid(name)
+    if !consent || !overlay_name(folder, name)? {
+        return Ok(None);
+    }
+    kuvo_os::files::open_plain(&folder.join(name)).map(Some)
+}
+
+// Listing local settings must not open them before the person consents.
+fn overlay_name(folder: &Path, name: &str) -> io::Result<bool> {
+    if !valid(name)
         || !source::env_like(&name.to_ascii_lowercase())
         || super::live::behind_link(folder, name)
     {
-        return Ok(None);
+        return Ok(false);
     }
     if folder.join(".git").try_exists()? {
         let git = Git::at(folder);
@@ -480,10 +713,10 @@ pub fn overlay(folder: &Path, name: &str, consent: bool) -> io::Result<Option<fs
         if let Some(flag) = status.first()
             && !git::hidden(*flag)
         {
-            return Ok(None);
+            return Ok(false);
         }
     }
-    kuvo_os::files::open_plain(&folder.join(name)).map(Some)
+    Ok(true)
 }
 
 /// A sparse checkout can have hundreds of thousands of protected names.

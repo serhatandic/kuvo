@@ -686,6 +686,7 @@ impl LocalSessions {
                             engine_facts::read(&reader.home, previous)
                         );
                         let rows = rows?;
+                        facts.places=reader.project_places().cloned();
                         let checked = facts.add_linked(rows.rows().map(|row| row.session.as_ref()), checked).await;
                         Some((at, rows, facts, checked))
                     });
@@ -2610,6 +2611,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .and_then(|notes| notes.get(key))
             .unwrap_or(&Value::Null)
     };
+    let away=filing.engine.places.as_ref().and_then(|p|p.trips().home(Path::new(directory)));
     let own_bot = session.own_bot(filing.bot_sessions);
     let mut held = None;
     let kind = if session.parent.as_ref().is_some_and(|id| !id.is_empty()) {
@@ -2629,7 +2631,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         Kind::Chat
     } else {
         // (A folder no project holds is a chat's: it never makes a project of its own.)
-        held = filing.holder(directory, note("filed"));
+        held = away.as_ref().map(|(dir,_)|dir.as_str()).or_else(||filing.holder(directory, note("filed")));
         if held.is_some() {
             Kind::Project
         } else {
@@ -2674,6 +2676,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     };
     if let Some(project) = held {
         set("project", json!(project));
+        if let Some((_,home))=away{set("home",home);}
     }
     // (One made to take part in a group chat; one invited later was a session of its own before.)
     if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() && note("groupChatGone") != true {

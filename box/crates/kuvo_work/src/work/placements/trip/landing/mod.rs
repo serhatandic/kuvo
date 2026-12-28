@@ -1,29 +1,13 @@
-//! Plan the whole landing before changing home. A plan refers to immutable
-//! contents by digest. Its small state record advances separately, so recovery
-//! never depends on how far a loop through the files got.
-//! The caller serializes by project, recovers before starting a new
-//! attempt and invalidates superseded Undo. Keep unlanded work until it
-//! lands or is deleted, base contents up to 90 days while away, separate
-//! commits for 30 days and Undo for seven. Call retire before discarding
-//! any journal, including a superseded one. A failure means keep it.
+//! Save home in the private object store. Git owns the only checkout,
+//! including for plain folders, interrupted moves, Undo and Put Back.
 mod compare;
-mod proof;
-mod retire;
-use proof::{Attempt, Change, FileProof, Project};
-
-fn excluded(paths: &BTreeSet<String>, name: &str) -> bool {
-    Path::new(name)
-        .ancestors()
-        .any(|p| p.to_str().is_some_and(|s| paths.contains(s)))
-}
-
 mod repository;
+mod write;
 pub use repository::import;
+pub(super) use repository::import_from;
 #[cfg(test)]
 mod tests;
-mod write;
 
-use super::super::live;
 use super::*;
 use kuvo_store::files;
 use sha2::{Digest, Sha256};
@@ -59,63 +43,12 @@ pub struct Report {
     pub left: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Edit {
-    before: Option<File>,
-    after: Option<File>,
-    bits: u16,
-}
-#[derive(Debug, Serialize, Deserialize)]
-struct Conflict {
-    base: Option<File>,
-    home: Option<File>,
-    away: Option<File>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Repository {
-    branch: Option<String>,
-    from: Option<String>,
-    to: Option<String>,
-    index: String,
-    next: String,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Plan {
-    project: Project,
-    #[serde(skip)]
-    reserved: BTreeSet<String>,
-    version: u8,
-    action: Action,
-    edits: BTreeMap<String, Edit>,
-    conflicts: BTreeMap<String, Conflict>,
-    repo: Option<Repository>,
-    report: Report,
-}
-
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
-enum Phase {
-    Prepared,
-    Writing,
-    RollingBack,
-    Done,
-}
-
-#[derive(Serialize, Deserialize)]
-struct State {
-    version: u8,
-    action: Action,
-    phase: Phase,
-}
-
 pub struct Landing {
     folder: PathBuf,
     cache: PathBuf,
     journal: PathBuf,
 }
 
-type Step<'a> = dyn FnMut() -> io::Result<()> + 'a;
 fn changed(name: &str) -> io::Error {
     io::Error::other(format!(
         "{name} changed while Kuvo was getting the files ready. Try again."
@@ -130,256 +63,208 @@ impl Landing {
             journal: journal.to_owned(),
         }
     }
+}
 
-    fn dir(&self, action: Action) -> PathBuf {
-        self.journal.join(action.name())
+type Map = BTreeMap<String, File>;
+
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    project: String,
+    action: Action,
+    plain: bool,
+    before: Trees,
+    after: Trees,
+    // Once present, the result is durable. A restart between the plan and
+    // Done must not attempt to publish the observed trees as a new target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reverse: Option<Trees>,
+    report: Report,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+enum Phase {
+    Prepared,
+    Writing,
+    Done,
+}
+
+#[derive(Serialize, Deserialize)]
+struct State {
+    version: u8,
+    action: Action,
+    phase: Phase,
+}
+
+/// File numbers and creation time survive remounts. A mount number does not.
+pub(super) fn identity(folder: &Path) -> io::Result<String> {
+    let mut key = Sha256::new();
+    for path in [folder.to_owned(), folder.join(".git")] {
+        if path != folder && !path.try_exists()? {
+            break;
+        }
+        let m = fs::symlink_metadata(&path)?;
+        if m.is_symlink() || (path == folder && !m.is_dir()) {
+            return Err(changed("The folder"));
+        }
+        let id = kuvo_os::files::file_stamp(&path)?;
+        key.update(id.file.to_le_bytes());
+        key.update(id.created_ns.unwrap_or(id.device.into()).to_le_bytes());
+        if m.is_file() {
+            key.update(pack::digest_of(&path)?);
+        }
+    }
+    Ok(hex::encode(key.finalize()))
+}
+
+impl Landing {
+    fn git(&self, plain: bool) -> io::Result<Git<'_>> {
+        if plain {
+            Git::plain(&self.folder, &self.cache)
+        } else {
+            Git::scratch(&self.folder, &self.cache)
+        }
     }
     fn state(&self) -> io::Result<Option<State>> {
-        let Some(bytes) = files::read(&self.journal.join("state.json"))? else {
-            return Ok(None);
-        };
-        let state: State = serde_json::from_slice(&bytes)?;
-        if state.version != 1 {
+        let state: Option<State> = files::read_json(&self.journal.join("state.json"))?;
+        if state.as_ref().is_some_and(|s| s.version != 2) {
             return Err(damaged());
         }
-        Ok(Some(state))
+        Ok(state)
     }
     fn record(&self, action: Action, phase: Phase) -> io::Result<()> {
         files::write_atomic(
             &self.journal.join("state.json"),
             &serde_json::to_vec(&State {
-                version: 1,
+                version: 2,
                 action,
                 phase,
             })?,
         )
     }
+    fn save(&self, p: &Plan) -> io::Result<()> {
+        files::write_atomic(
+            &self.journal.join(format!("{}.json", p.action.name())),
+            &serde_json::to_vec(p)?,
+        )
+    }
     fn plan(&self, action: Action) -> io::Result<Plan> {
-        let dir = self.dir(action);
-        let mut plan: Plan = serde_json::from_reader(fs::File::open(dir.join("plan.json"))?)?;
-        if plan.version != 2
-            || action != plan.action
-            || !plan
-                .edits
-                .keys()
-                .chain(plan.conflicts.keys())
-                .all(|name| valid(name))
+        let p: Plan = serde_json::from_reader(fs::File::open(
+            self.journal.join(format!("{}.json", action.name())),
+        )?)?;
+        if p.action != action || p.project != identity(&self.folder)? {
+            return Err(changed("The folder"));
+        }
+        for id in p
+            .before
+            .ids()
+            .chain(p.after.ids())
+            .chain(p.reverse.iter().flat_map(Trees::ids))
         {
-            return Err(damaged());
+            git::check_oid(id)?;
         }
-        if let Some(bytes) = files::read(&dir.join("resolved.json"))? {
-            let answers: BTreeMap<String, File> = serde_json::from_slice(&bytes)?;
-            if answers.len() != plan.conflicts.len() {
-                return Err(damaged());
-            }
-            for (name, file) in answers {
-                let old = plan.conflicts.remove(&name).ok_or_else(damaged)?;
-                plan.edits.insert(
-                    name.clone(),
-                    Edit {
-                        bits: self.permissions(&name, &file)?,
-                        before: old.home,
-                        after: Some(file),
-                    },
-                );
-                plan.report.combined.push(name);
-            }
-            plan.report.conflicts.clear();
-            plan.report.files = plan.edits.len();
-        }
-        Ok(plan)
+        Ok(p)
     }
-
-    fn save(&self, plan: &Plan, step: &mut Step<'_>) -> io::Result<()> {
-        let dir = self.dir(plan.action);
-        files::create_private_dirs(&dir)?;
-        files::write_atomic(&dir.join("plan.json"), &serde_json::to_vec(plan)?)?;
-        step()?;
-        self.record(plan.action, Phase::Prepared)?;
-        step()
-    }
-    fn permissions(&self, name: &str, default: &File) -> io::Result<u16> {
-        match fs::symlink_metadata(self.folder.join(name)) {
-            Ok(info) if info.is_file() => Ok(kuvo_os::files::permission_bits(&info)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(if default.mode == "100755" {
-                0o755
-            } else {
-                0o644
-            }),
-            _ => Err(changed(name)),
-        }
-    }
-
-    fn content(&self, file: &File) -> io::Result<PathBuf> {
-        if !pack::valid_id(&file.digest) {
-            return Err(damaged());
-        }
-        Ok(self.journal.join("contents").join(&file.digest))
-    }
-    fn keep(&self, bytes: &[u8], mode: &str) -> io::Result<File> {
-        let file = File {
-            digest: hex::encode(Sha256::digest(bytes)),
-            mode: mode.into(),
+    pub fn report(&self) -> io::Result<Option<(Action, Report, bool)>> {
+        let Some(state) = self.state()? else {
+            return Ok(None);
         };
-        let path = self.content(&file)?;
-        if !path.try_exists()? {
-            files::write_atomic(&path, bytes)?;
-        }
-        Ok(file)
+        Ok(Some((
+            state.action,
+            self.plan(state.action)?.report,
+            state.phase == Phase::Done,
+        )))
     }
-    fn bytes(&self, file: &File) -> io::Result<Vec<u8>> {
-        let bytes = fs::read(self.content(file)?)?;
-        if hex::encode(Sha256::digest(&bytes)) != file.digest {
-            return Err(damaged());
+    fn current(&self, git: &Git<'_>, snapshot: &Snapshot) -> io::Result<Trees> {
+        if let Some(t) = &snapshot.git {
+            // Keep even previously committed blobs independent of the user's GC.
+            let pack = git.index_path()?.with_file_name("before");
+            git.send(
+                &Trees {
+                    head: None,
+                    ..t.clone()
+                },
+                None,
+                &pack,
+            )?;
+            git.import(&pack)?;
+            return Ok(t.clone());
         }
-        Ok(bytes)
+        let map = git.plain_map(&snapshot.files, false)?;
+        let work = git.patch_tree(
+            None,
+            &map.into_iter().map(|(n, f)| (n, Some(f))).collect(),
+            40,
+        )?;
+        Ok(Trees {
+            head: None,
+            branch: None,
+            index: work.clone(),
+            work,
+        })
     }
-
     pub fn prepare(
         &self,
         base: &Snapshot,
         here: &Snapshot,
         away: &Snapshot,
         action: Action,
-        place: &str,
+        _from: &str,
     ) -> io::Result<Report> {
-        self.plan_landing(base, here, away, action, place, &mut || Ok(()))
-    }
-
-    fn plan_landing(
-        &self,
-        base: &Snapshot,
-        here: &Snapshot,
-        away: &Snapshot,
-        action: Action,
-        place: &str,
-        step: &mut Step<'_>,
-    ) -> io::Result<Report> {
-        if action != Action::Land {
+        if action != Action::Land || self.state()?.is_some_and(|s| s.phase != Phase::Prepared) {
             return Err(damaged());
         }
-        if let Some(state) = self.state()? {
-            if state.phase == Phase::Done {
-                return Ok(self.plan(state.action)?.report);
+        files::create_private_dirs(&self.journal)?;
+        let plain = here.git.is_none();
+        let git = self.git(plain)?;
+        let before = self.current(&git, here)?;
+        let mut left = here.left.clone();
+        left.extend(base.left.iter().cloned());
+        let reduced = self
+            .cache
+            .parent()
+            .is_some_and(|d| d.join("digests").is_file());
+        let (old, incoming) = match (&base.git, &away.git) {
+            (None, None) if plain => (
+                git.plain_map(&base.files, true)?,
+                git.plain_map(&away.files, reduced)?,
+            ),
+            (Some(a), Some(c)) if !plain => {
+                let original = if reduced {
+                    base.files.clone()
+                } else {
+                    git.tree(&a.work)?
+                };
+                (original, git.tree(&c.work)?)
             }
-            if state.phase != Phase::Prepared || state.action != Action::Land {
-                return Err(changed("The project"));
-            }
-            let previous = self.plan(state.action)?;
-            previous.project.check(&self.folder)?;
-            files::remove_file_synced(&self.dir(action).join("resolved.json"))?;
-        }
-        files::create_private_dirs(&self.journal.join("contents"))?;
-        let mut plan = Plan {
-            version: 2,
-            project: Project::read(&self.folder)?,
+            _ => return Err(damaged()),
+        };
+        let mut p = Plan {
+            project: identity(&self.folder)?,
+            plain,
             action,
-            ..Default::default()
+            after: before.clone(),
+            before,
+            reverse: None,
+            report: Report::default(),
         };
-        let mut protected = here.left.clone();
-        protected.extend(base.left.iter().cloned());
-        protected.extend(away.left.iter().cloned());
-        let (before, local, incoming) = match (&base.git, &here.git, &away.git) {
-            (Some(a), Some(b), Some(c)) => {
-                let git = Git::scratch(&self.folder, &self.cache)?;
-                let tracked = git.tree(&b.index)?;
-                // A new tracked template must never cause an existing private,
-                // untracked file to be read, overwritten or staged.
-                for name in git.tree(&c.index)?.keys().chain(git.tree(&c.work)?.keys()) {
-                    if private(name)
-                        && !tracked.contains_key(name)
-                        && !matches!(fs::symlink_metadata(self.folder.join(name)), Err(e) if e.kind()==io::ErrorKind::NotFound)
-                    {
-                        protected.insert(name.clone());
-                    }
-                }
-                let incoming = git.tree(&c.work)?;
-                let local = git.tree(&b.work)?;
-                let original = git.tree(&a.work)?;
-                for name in original.keys().chain(incoming.keys()) {
-                    if original.get(name) != incoming.get(name)
-                        && ([original.get(name), local.get(name), incoming.get(name)]
-                            .into_iter()
-                            .flatten()
-                            .any(|f| f.mode == "120000")
-                            || !self.eligible(name)?)
-                    {
-                        protected.insert(name.clone());
-                    }
-                }
-                plan.repo = Some(self.repository(&git, a, b, c, &protected, &mut plan.report)?);
-                (original, local, incoming)
-            }
-            (None, None, None) => (base.files.clone(), here.files.clone(), away.files.clone()),
-            _ => return Err(changed("The project")),
-        };
-        let names = before
-            .keys()
-            .chain(incoming.keys())
-            .collect::<BTreeSet<_>>();
-        for name in local
-            .keys()
-            .chain(incoming.keys())
-            .chain(before.keys())
-            .chain(protected.iter())
-        {
-            for part in Path::new(name).ancestors() {
-                if let Some(part) = part.to_str() {
-                    plan.reserved
-                        .insert(part.nfc().collect::<String>().to_lowercase());
-                }
-            }
+        let local = git.tree(&p.before.work)?;
+        if let (Some(a), Some(c)) = (&base.git, &away.git) {
+            self.repository(&git, &mut p, a, c, &local, &left)?;
         }
-        for name in names {
-            let (a, b, c) = (before.get(name), local.get(name), incoming.get(name));
-            if a == c || b == c {
-                continue;
-            }
-            if a.zip(c)
-                .is_some_and(|(a, c)| a.mode != c.mode && a.digest == c.digest)
-                || excluded(&protected, name)
-                || !self.eligible(name)?
-                || [a, b, c].into_iter().flatten().any(|f| f.mode == "120000")
-            {
-                plan.report.left.push(name.clone());
-                continue;
-            }
-            self.compare(&mut plan, name, [a, b, c], place, here.git.is_some())?;
-        }
-        plan.report.files = plan.edits.len();
-        plan.report.conflicts = plan.conflicts.keys().cloned().collect();
-        self.save(&plan, step)?;
-        Ok(plan.report)
+        self.compare(&git, &mut p, old, local, incoming, &left)?;
+        self.save(&p)?;
+        self.record(action, Phase::Prepared)?;
+        Ok(p.report)
     }
-
-    pub fn report(&self) -> io::Result<Option<(Action, Report, bool)>> {
-        let Some(state) = self.state()? else {
-            return Ok(None);
-        };
-        let mut report = self.plan(state.action)?.report;
-        if let Some(late) = files::read_json::<BTreeSet<String>>(&self.journal.join("saves.json"))?
-        {
-            report.left.extend(late);
-            report.left.sort();
-            report.left.dedup();
-        }
-        Ok(Some((state.action, report, state.phase == Phase::Done)))
-    }
-
     pub fn action(&self, action: Action) -> io::Result<Report> {
-        self.action_with(action, &mut || Ok(()))
-    }
-    fn action_with(&self, action: Action, step: &mut Step<'_>) -> io::Result<Report> {
         self.recover()?;
         let state = self.state()?.ok_or_else(damaged)?;
-        if state.phase == Phase::Prepared && state.action == action {
-            return self.finish();
-        }
+        let last = self.plan(state.action)?;
         if state.phase != Phase::Done {
             return Err(changed("The project"));
         }
-        if state.action == action {
-            return Ok(self.plan(action)?.report);
+        if action == state.action {
+            return Ok(last.report);
         }
         if !matches!(
             (state.action, action),
@@ -387,179 +272,83 @@ impl Landing {
         ) {
             return Err(damaged());
         }
-        // Reverse only the edits the last press actually made. A skipped
-        // overlap must not be reintroduced by a later Put Back.
-        let last = self.plan(state.action)?;
-        last.project.check(&self.folder)?;
-        let reverse = last
-            .repo
-            .as_ref()
-            .map(|r| self.reverse_repo(r))
-            .transpose()?;
-        let proof = self.attempt(&last)?;
-        let late = self.saves()?;
-        files::remove_tree_synced(&self.dir(action))?;
-        let mut plan = Plan {
-            version: 2,
-            project: Project::read(&self.folder)?,
+        let now = capture(&self.folder, &self.cache, &Disk::default())?;
+        let git = self.git(last.plain)?;
+        let before = self.observed(&git, &now, &last.after.work)?;
+        if before.branch != last.after.branch {
+            return Err(io::Error::other("This folder is on another branch now."));
+        }
+        if before.head != last.after.head {
+            return Err(io::Error::other(
+                "You’ve committed since the changes came home.",
+            ));
+        }
+        let reverse = last.reverse.as_ref().unwrap_or(&last.before);
+        let mut after = before.clone();
+        if !last.plain {
+            if before.index == last.after.index && git.protected()?.is_empty() {
+                after.index = reverse.index.clone();
+                after.head = reverse.head.clone();
+            } else if reverse.head != last.after.head {
+                return Err(changed("The staged files"));
+            }
+        }
+        let mut p = Plan {
+            project: last.project,
             action,
-            ..Default::default()
+            plain: last.plain,
+            before,
+            after,
+            reverse: None,
+            report: Report::default(),
         };
-        plan.report.left.extend(late);
-        plan.repo = reverse;
-        let protected = if last.repo.is_some() {
-            Git::at(&self.folder).protected()?
-        } else {
-            BTreeSet::new()
-        };
-        for (name, edit) in &last.edits {
-            if protected.contains(name)
-                || !self.eligible(name)?
-                || fs::symlink_metadata(self.folder.join(name)).is_ok_and(|meta| !meta.is_file())
-                || live::behind_link(&self.folder, name)
-            {
-                plan.report.left.push(name.clone());
-                continue;
-            }
-            let current = self.current(name)?;
-            let change = &proof.edits[name];
-            if current == edit.after {
-                if let Some(file) = &change.after
-                    && !file.identity.same(&self.folder.join(name))
-                {
-                    plan.report.left.push(name.clone());
-                    continue;
-                }
-                let mut inverse = Edit {
-                    before: edit.after.clone(),
-                    after: edit.before.clone(),
-                    bits: change.before.as_ref().map_or(edit.bits, |p| p.bits),
-                };
-                if let Some(old) = &change.after
-                    && let Ok(info) = fs::symlink_metadata(self.folder.join(name))
-                {
-                    let bits = kuvo_os::files::permission_bits(&info);
-                    if bits != old.bits {
-                        inverse.bits = bits;
-                    }
-                }
-                plan.edits.insert(name.clone(), inverse);
-                continue;
-            }
-            if let Some(file) = &current {
-                self.remember(name, file)?;
-            }
-            self.compare(
-                &mut plan,
-                name,
-                [edit.after.as_ref(), current.as_ref(), edit.before.as_ref()],
-                "",
-                false,
-            )?;
-            if current.is_none()
-                && let Some(restored) = plan.edits.get_mut(name)
-            {
-                restored.bits = edit.bits;
-            }
-        }
-
-        plan.report.files = plan.edits.len();
-        self.save(&plan, step)?;
-        self.start_writing(step)
+        let local = git.tree(&p.before.work)?;
+        self.compare(
+            &git,
+            &mut p,
+            git.tree(&last.after.work)?,
+            local,
+            git.tree(&reverse.work)?,
+            &now.left,
+        )?;
+        self.check(&p, &git)?;
+        self.save(&p)?;
+        // Only switch away from the last success after all refusal checks.
+        self.record(action, Phase::Writing)?;
+        self.publish(p, &git, false)
     }
 
-    pub fn export_conflicts(&self, into: &Path) -> io::Result<()> {
-        let plan = self.plan(Action::Land)?;
-        for part in ["before", "home", "away", "combined"] {
-            files::create_private_dirs(&into.join(part))?;
-        }
-        for (name, row) in plan.conflicts {
-            for (part, file) in [("before", row.base), ("home", row.home), ("away", row.away)] {
-                if let Some(file) = file {
-                    let at = into.join(part).join(&name);
-                    if live::behind_link(into, &format!("{part}/{name}")) {
-                        return Err(damaged());
-                    }
-                    files::write_atomic(&at, &self.bytes(&file)?)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn combined(&self, into: &Path) -> io::Result<()> {
-        if !self
-            .state()?
-            .is_some_and(|s| s.action == Action::Land && s.phase == Phase::Prepared)
-        {
+    /// The agent edits the live files. Only its named conflicts extend
+    /// the result used by Undo. There is no file of answers to replay.
+    pub fn combined(&self) -> io::Result<Report> {
+        let state = self.state()?.ok_or_else(damaged)?;
+        if state.action != Action::Land || state.phase != Phase::Done {
             return Err(damaged());
         }
-        let plan = self.plan(Action::Land)?;
-        let mut answers = BTreeMap::new();
-        for (name, row) in plan.conflicts {
-            plan.project.check(&self.folder)?;
-            if !self.eligible(&name)? || self.current(&name)? != row.home {
-                return Err(changed(&name));
-            }
-            let path = format!("combined/{name}");
-            if live::behind_link(into, &path) {
-                return Err(damaged());
-            }
-            let mut file = kuvo_os::files::open_plain(&into.join(path))?;
-            let mut text = String::new();
-            use io::Read;
-            file.read_to_string(&mut text)?;
-            let marker = |s: &str| {
-                s.lines()
-                    .any(|line| line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> "))
-            };
-            if marker(&text) {
-                let mut already = false;
-                for file in [&row.base, &row.home, &row.away].into_iter().flatten() {
-                    if marker(utf8(&self.bytes(file)?)?) {
-                        already = true;
-                        break;
-                    }
-                }
-                if !already {
-                    return Err(io::Error::other(format!(
-                        "{name} still has conflict marks."
-                    )));
-                }
-            }
-            let mode = row
-                .home
-                .as_ref()
-                .or(row.away.as_ref())
-                .map(|file| file.mode.as_str())
-                .unwrap_or("100644");
-            let data = if plan.repo.is_some() {
-                Git::scratch(&self.folder, &self.cache)?.filtered(&name, text.as_bytes())?
-            } else {
-                text.into_bytes()
-            };
-            answers.insert(name, self.keep(&data, mode)?);
+        let mut p = self.plan(Action::Land)?;
+        if p.report.conflicts.is_empty() {
+            return Ok(p.report);
         }
-        if answers.is_empty() {
-            return Err(damaged());
+        let git = self.git(p.plain)?;
+        let snapshot = capture(&self.folder, &self.cache, &Disk::default())?;
+        let now = self.current(&git, &snapshot)?;
+        let files = git.tree(&now.work)?;
+        let mut updates = BTreeMap::new();
+        for name in &p.report.conflicts {
+            if protected(&snapshot.left, name)
+                || !files.contains_key(name) && unavailable(&self.folder, name)?
+            {
+                return Err(changed(name));
+            }
+            updates.insert(name.clone(), files.get(name).cloned());
         }
-        files::write_atomic(
-            &self.dir(Action::Land).join("resolved.json"),
-            &serde_json::to_vec(&answers)?,
-        )
+        p.after.work = git.patch_tree(Some(&p.after.work), &updates, p.after.work.len())?;
+        p.report.combined.append(&mut p.report.conflicts);
+        p.report.files += updates.len();
+        self.save(&p)?;
+        Ok(p.report)
     }
-
-    #[cfg(test)]
-    fn apply_with(
-        &self,
-        base: &Snapshot,
-        here: &Snapshot,
-        away: &Snapshot,
-        action: Action,
-        place: &str,
-        step: &mut Step<'_>,
-    ) -> io::Result<()> {
-        self.plan_landing(base, here, away, action, place, step)?;
-        self.start_writing(step).map(|_| ())
+    pub fn retire(&self) -> io::Result<()> {
+        self.recover()
     }
 }

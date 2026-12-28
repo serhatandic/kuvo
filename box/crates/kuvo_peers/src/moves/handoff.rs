@@ -129,22 +129,6 @@ pub(super) async fn prepare(
     row.save(run)
 }
 
-/// Private staging only. The project's own folder is never a removal target.
-pub(super) fn discard_trip(run: &Path, peer: &str, id: &str, source: bool) -> io::Result<()> {
-    let at = run.join("trips").join(id);
-    let path = at.with_extension("json");
-    let Some(record) = files::read(&path)? else { return Ok(()) };
-    let record: Value = serde_json::from_slice(&record)?;
-    if record["peer"] != peer || record["source"] != source || record["version"] != 1 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    if at.try_exists()? {
-        let _transfer = try_file_lock(&at.join(".transfer"))?;
-        files::remove_tree_synced(&at)?;
-    }
-    files::remove_file_synced(&path)
-}
-
 /// Hold at a durable boundary in the two-computer crash scenario.
 pub(super) fn testing(phase: &str) -> bool {
     cfg!(debug_assertions) && std::env::var("KUVO_TEST_HOLD_TRIP").as_deref() == Ok(phase)

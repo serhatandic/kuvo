@@ -35,303 +35,168 @@ fn endings(bytes: &[u8], local: Option<&[u8]>) -> Vec<u8> {
 }
 
 impl Landing {
-    /// Check the live index and ignore rules before opening a working
-    /// file. A private replacement can appear even after preparation.
-    pub(super) fn eligible(&self, name: &str) -> io::Result<bool> {
-        if !valid(name) || live::behind_link(&self.folder, name) {
-            return Ok(false);
-        }
-        let here = self.folder.join(name);
-        let missing = match fs::symlink_metadata(&here) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-            Err(e) => return Err(e),
-            Ok(m) if !m.is_file() => return Ok(false),
-            _ => false,
-        };
-        for p in Path::new(name)
-            .ancestors()
-            .skip(1)
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            if self.folder.join(p).join(".git").try_exists()? {
-                return Ok(false);
-            }
-        }
-        if !self.folder.join(".git").try_exists()? {
-            return Ok(!skip(name));
-        }
-        let git = Git::at(&self.folder);
-        let flags = git.run(&["--literal-pathspecs", "ls-files", "-v", "-z", "--", name])?;
-        if let Some(flag) = flags.first() {
-            return Ok(!git::hidden(*flag));
-        }
-        if missing {
-            return Ok(true);
-        }
-        if skip(name) {
-            return Ok(false);
-        }
-        Ok(git
-            .optional(&["check-ignore", "--quiet", "--", name])?
-            .is_none())
-    }
-    pub(super) fn remember(&self, name: &str, file: &File) -> io::Result<Vec<u8>> {
-        if !self.eligible(name)? {
-            return Err(changed(name));
-        }
-        let mut bytes = Vec::new();
-        use io::Read;
-        kuvo_os::files::open_plain(&self.folder.join(name))?.read_to_end(&mut bytes)?;
-        if hex::encode(Sha256::digest(&bytes)) != file.digest {
-            return Err(changed(name));
-        }
-        self.keep(&bytes, &file.mode)?;
-        Ok(bytes)
-    }
-    pub(super) fn current(&self, name: &str) -> io::Result<Option<File>> {
-        if !valid(name) || live::behind_link(&self.folder, name) {
+    // Git can silently replace an ignored file. Check *every* addition,
+    // including its parents, regardless of ignore rules or sparsity.
+    fn occupied(&self, name: &str, local: &Map) -> io::Result<bool> {
+        if !valid(name) {
             return Err(damaged());
         }
-        let path = self.folder.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-            Ok(meta) if meta.is_file() => {
-                if !self.eligible(name)? {
-                    return Err(changed(name));
-                }
-                let mode = if pack::executable(&path) {
-                    "100755"
-                } else {
-                    "100644"
-                };
-                Ok(Some(File {
-                    digest: pack::digest_of(&path)?,
-                    mode: mode.into(),
-                }))
+        let mut dir = self.folder.clone();
+        for component in name.split('/').take(name.matches('/').count()) {
+            dir.push(component);
+            match fs::symlink_metadata(&dir) {
+                Ok(m) if !m.is_dir() || dir.join(".git").try_exists()? => return Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+                _ => {}
             }
-            Ok(_) => Err(changed(name)),
+        }
+        match fs::symlink_metadata(self.folder.join(name)) {
+            Ok(m) => Ok(!local.contains_key(name) || !m.is_file()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(local.contains_key(name)),
+            Err(e) => Err(e),
         }
     }
 
-    fn stored(&self, file: &File, git: bool, action: Action) -> io::Result<Vec<u8>> {
-        if git {
-            git::check_oid(&file.digest)?;
-            Git::scratch(&self.folder, &self.cache)?.run(&["cat-file", "blob", &file.digest])
-        } else if action != Action::Land {
-            self.bytes(file)
-        } else {
-            if !pack::valid_id(&file.digest) {
-                return Err(damaged());
-            }
-            let path = self.cache.join(&file.digest);
-            let bytes = fs::read(path)?;
-            if hex::encode(Sha256::digest(&bytes)) != file.digest {
-                return Err(damaged());
-            }
-            Ok(bytes)
+    pub(super) fn blocked(
+        &self,
+        name: &str,
+        local: &Map,
+        left: &BTreeSet<String>,
+    ) -> io::Result<bool> {
+        Ok(protected(left, name) || self.occupied(name, local)?)
+    }
+
+    pub(super) fn copy_side(
+        &self,
+        git: &Git<'_>,
+        side: &str,
+        name: &str,
+        file: &File,
+    ) -> io::Result<()> {
+        if !valid(name) {
+            return Err(damaged());
         }
+        let path = self.journal.join(side).join(name);
+        files::create_private_dirs(path.parent().ok_or_else(damaged)?)?;
+        files::write_atomic(&path, &git.run(&["cat-file", "blob", &file.digest])?)
     }
 
     pub(super) fn compare(
         &self,
-        plan: &mut Plan,
-        name: &str,
-        sides: [Option<&File>; 3],
-        place: &str,
-        git: bool,
+        git: &Git<'_>,
+        p: &mut Plan,
+        old: Map,
+        local: Map,
+        incoming: Map,
+        left: &BTreeSet<String>,
     ) -> io::Result<()> {
-        let [a, b, c] = sides;
-        let mut actual = self.current(name)?;
-        if a == c || b == c {
-            return Ok(());
-        }
-        let load = |side: Option<&File>| {
-            side.map(|file| self.stored(file, git, plan.action))
-                .transpose()
-        };
-        let local = load(b)?;
-        let incoming = load(c)?;
-        let base = if a == b {
-            local.clone()
-        } else {
-            match load(a) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                other => other?,
+        let mut edits = BTreeMap::new();
+        for name in old.keys().chain(incoming.keys()).collect::<BTreeSet<_>>() {
+            let (a, b, c) = (old.get(name), local.get(name), incoming.get(name));
+            if a == c || b == c {
+                continue;
             }
-        };
-        let normalize = |bytes: &[u8]| {
-            if git {
-                bytes.to_vec()
-            } else {
-                canonical(bytes)
+            if self.blocked(name, &local, left)? || unsupported(a, c) || unsupported(b, c) {
+                p.report.left.push(name.clone());
+                continue;
             }
-        };
-        let normalized = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(normalize);
-        if normalized(&incoming) == normalized(&local)
-            || a.is_some() == c.is_some() && normalized(&base) == normalized(&incoming)
-        {
-            return Ok(());
-        }
-        let mut path = name.to_owned();
-        if actual.is_some() != b.is_some() {
-            return Err(changed(name));
-        }
-        let raw = actual
-            .as_ref()
-            .map(|file| self.remember(name, file))
-            .transpose()?;
-        if git {
-            if let (Some(data), Some(expected)) = (&raw, b) {
-                if expected.mode == "120000" || actual.as_ref().is_some_and(|f| f.mode == "120000")
+            if a == b {
+                if p.plain
+                    && p.action == Action::Land
+                    && let (Some(home), Some(away)) = (b, c)
                 {
-                    if plan.action != Action::Land || a.is_some() && a != c {
-                        plan.report.left.push(name.into());
-                        return Ok(());
+                    let content = |f: &File| git.run(&["cat-file", "blob", &f.digest]);
+                    let bytes = endings(&content(away)?, Some(&content(home)?));
+                    let result = blob(git, &bytes, home)?;
+                    if &result != home {
+                        edits.insert(name.clone(), Some(result));
                     }
                 } else {
-                    let git = Git::scratch(&self.folder, &self.cache)?;
-                    let oid = git
-                        .pipe(
-                            &["hash-object", "--stdin", &format!("--path={name}")],
-                            data,
-                            None,
-                        )?
-                        .stdout;
-                    if utf8(&oid)?.trim() != expected.digest && local.as_ref() != Some(data) {
-                        return Err(changed(name));
-                    }
+                    edits.insert(name.clone(), c.cloned());
+                }
+                continue;
+            }
+            if let (Some(base), Some(home), Some(away)) = (a, b, c)
+                && git.run(&["cat-file", "-e", &base.digest]).is_ok()
+                && let Some(file) = self.merge(git, [base, home, away], p.plain)?
+            {
+                if &file != home {
+                    edits.insert(name.clone(), Some(file));
+                }
+                continue;
+            }
+            p.report.conflicts.push(name.clone());
+            if p.action == Action::Land {
+                if let Some(base) = a
+                    && git.run(&["cat-file", "-e", &base.digest]).is_ok()
+                {
+                    self.copy_side(git, "before", name, base)?;
+                }
+                if let Some(away) = c {
+                    self.copy_side(git, "away", name, away)?;
                 }
             }
-        } else if raw != local {
-            return Err(changed(name));
         }
-        let unchanged =
-            a == b || (a.is_some() == b.is_some() && normalized(&base) == normalized(&local));
-        let mut output = incoming.clone();
-        if !unchanged {
-            let is_binary = [&base, &local, &incoming]
-                .into_iter()
-                .flatten()
-                .any(|data| binary(data));
-            let merged = if let (Some(old), Some(here), Some(away)) = (&base, &local, &incoming)
-                && !is_binary
-            {
-                self.merge(&normalize(old), &normalize(here), &normalize(away))?
-            } else {
-                None
-            };
-            if let Some(bytes) = merged {
-                output = Some(bytes)
-            } else if plan.action != Action::Land {
-                plan.report.left.push(name.into());
-                return Ok(());
-            } else if is_binary && incoming.is_none() {
-                plan.report.left.push(name.into());
-                return Ok(());
-            } else if is_binary && incoming.is_some() {
-                path = self.beside(name, place, plan)?;
-                actual = None;
-                plan.report.beside.push(path.clone());
-            } else {
-                let keep = |data: Option<&Vec<u8>>, side: Option<&File>| {
-                    data.zip(side)
-                        .map(|(data, file)| self.keep(data, &file.mode))
-                        .transpose()
-                };
-                plan.conflicts.insert(
-                    name.into(),
-                    Conflict {
-                        base: keep(base.as_ref(), a)?,
-                        home: actual,
-                        away: keep(incoming.as_ref(), c)?,
-                    },
-                );
-                return Ok(());
-            }
+        if p.action != Action::Land && (!p.report.conflicts.is_empty() || !p.report.left.is_empty())
+        {
+            return Err(io::Error::other(format!(
+                "These files changed since then: {}",
+                p.report
+                    .conflicts
+                    .iter()
+                    .chain(&p.report.left)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
         }
-        let after = if let Some(bytes) = output {
-            let mode = actual
-                .as_ref()
-                .or(c)
-                .map(|f| f.mode.as_str())
-                .unwrap_or("100644");
-            let bytes = if mode == "120000" || binary(&bytes) {
-                bytes
-            } else if git {
-                Git::scratch(&self.folder, &self.cache)?.filtered(name, &bytes)?
-            } else {
-                endings(&bytes, raw.as_deref())
-            };
-            Some(self.keep(&bytes, mode)?)
-        } else {
-            None
-        };
-        if actual != after {
-            plan.edits.insert(
-                path.clone(),
-                Edit {
-                    bits: self.permissions(
-                        &path,
-                        actual.as_ref().or(after.as_ref()).ok_or_else(damaged)?,
-                    )?,
-                    before: actual,
-                    after,
-                },
-            );
-        }
+        p.report.files = edits.len();
+        p.after.work = git.patch_tree(Some(&p.before.work), &edits, p.before.work.len())?;
         Ok(())
     }
 
-    fn merge(&self, old: &[u8], here: &[u8], away: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    fn merge(&self, git: &Git<'_>, versions: [&File; 3], plain: bool) -> io::Result<Option<File>> {
         let dir = tempfile::Builder::new()
             .prefix("trip-")
             .tempdir_in(&self.journal)?;
-        for (name, data) in [("before", old), ("home", here), ("away", away)] {
-            files::write_new(&dir.path().join(name), data)?;
-        }
-        if kuvo_services::git::safe::asks_to_install() {
-            return Ok(None);
-        }
-        let result = Git::at(dir.path()).run(&["merge-file", "-p", "home", "before", "away"]);
-        // A missing Git, a conflict and an unsuccessful merge all need help.
-        Ok(result.ok())
-    }
-
-    fn beside(&self, name: &str, place: &str, plan: &Plan) -> io::Result<String> {
-        let path = Path::new(name);
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(damaged)?;
-        let ext = path
-            .extension()
-            .map(|s| format!(".{}", s.to_string_lossy()))
-            .unwrap_or_default();
-        let place = place
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == ' ')
-            .take(48)
-            .collect::<String>();
-        for n in 1..=1000 {
-            let suffix = if n == 1 {
-                String::new()
+        let mut home = None;
+        for (name, file) in ["before", "home", "away"].into_iter().zip(versions) {
+            let data = git.run(&["cat-file", "blob", &file.digest])?;
+            if binary(&data) {
+                return Ok(None);
+            }
+            let text = if plain {
+                canonical(&data)
             } else {
-                format!(" {n}")
+                data.clone()
             };
-            let new = path
-                .with_file_name(format!("{stem} (from {place}){suffix}{ext}"))
-                .to_string_lossy()
-                .replace('\\', "/");
-            if !plan
-                .reserved
-                .contains(&new.nfc().collect::<String>().to_lowercase())
-                && !plan.edits.keys().any(|p| p.eq_ignore_ascii_case(&new))
-                && matches!(fs::symlink_metadata(self.folder.join(&new)),Err(e) if e.kind()==io::ErrorKind::NotFound)
-            {
-                return Ok(new);
+            files::write_new(&dir.path().join(name), &text)?;
+            if name == "home" && plain {
+                home = Some(data);
             }
         }
-        Err(changed(name))
+        let Ok(data) = Git::at(dir.path()).run(&["merge-file", "-p", "home", "before", "away"])
+        else {
+            return Ok(None);
+        };
+        Ok(Some(blob(
+            git,
+            &endings(&data, home.as_deref()),
+            versions[1],
+        )?))
     }
+}
+
+pub(super) fn unsupported(a: Option<&File>, b: Option<&File>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a.mode != b.mode)
+        || [a, b].into_iter().flatten().any(|f| f.mode == "120000")
+}
+
+fn blob(git: &Git<'_>, data: &[u8], like: &File) -> io::Result<File> {
+    let out = git.pipe(&["hash-object", "-w", "--stdin"], data, None)?;
+    Ok(File {
+        digest: utf8(&out.stdout)?.trim().to_owned(),
+        mode: like.mode.clone(),
+    })
 }

@@ -1,7 +1,6 @@
 //! Regressions from the independent landing review. These use the public
 //! capture, pack, import and landing operations with real work directories.
 use super::*;
-use std::io::Write;
 
 struct Trip {
     root: tempfile::TempDir,
@@ -98,7 +97,7 @@ fn a_private_replacement_is_never_saved_on_check_or_undo() {
         if removal {
             let _ = trip.job.action(Action::Undo);
         } else {
-            assert!(trip.job.finish().is_err());
+            assert_eq!(trip.job.finish().unwrap().left, [".env"]);
         }
         let digest = hex::encode(Sha256::digest(b"private replacement"));
         assert!(!trip.job.journal.join("contents").join(digest).exists());
@@ -131,9 +130,8 @@ fn omitted_is_never_a_deletion() {
                 std::os::unix::fs::symlink("another", trip.away.join("page")).unwrap();
             }
         }
-        let report = trip.land();
+        trip.land();
         assert_eq!(fs::read(trip.home.join(name)).unwrap(), b"draft");
-        assert!(report.left.iter().any(|s| s == name));
     }
 }
 
@@ -155,134 +153,23 @@ fn stage_only_file_cannot_evict_a_home_directory() {
 fn replacement_root_is_never_written() {
     let trip = Trip::changed();
     let moved = trip.root.path().join("old");
-    let mut changed = false;
-    let result = trip.job.start_writing(&mut || {
-        if !changed && !trip.home.join("page").exists() {
-            fs::rename(&trip.home, &moved)?;
-            fs::create_dir(&trip.home)?;
-            changed = true;
-        }
-        Ok(())
-    });
-    assert!(changed && result.is_err());
-    assert!(trip.job.recover().is_err());
+    fs::rename(&trip.home, &moved).unwrap();
+    fs::create_dir(&trip.home).unwrap();
+    assert!(trip.job.finish().is_err());
     assert!(!trip.home.join("page").exists());
     fs::remove_dir(&trip.home).unwrap();
     fs::rename(moved, &trip.home).unwrap();
-    trip.job.recover().unwrap();
-    assert!(trip.home.join("page").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn an_open_descriptor_can_save_after_its_name_was_moved() {
-    let trip = Trip::changed();
-    let mut f = fs::OpenOptions::new()
-        .append(true)
-        .open(trip.home.join("page"))
-        .unwrap();
     trip.job.finish().unwrap();
-    f.write_all(b"-autosave").unwrap();
-    f.sync_all().unwrap();
-    let undo = trip.job.action(Action::Undo).unwrap();
-    assert!(
-        undo.left
-            .iter()
-            .any(|p| fs::read(trip.home.join(p)).is_ok_and(|b| b == b"old-autosave"))
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn replacement_does_not_open_a_private_directory_or_file() {
-    use std::os::unix::fs::PermissionsExt;
-    let trip = Trip::new(false, |dir| {
-        fs::create_dir(dir.join("private")).unwrap();
-        put(dir, "private/file", Some(b"old"));
-        fs::set_permissions(dir.join("private"), fs::Permissions::from_mode(0o700)).unwrap();
-    });
-    put(&trip.away, "private/file", Some(b"new"));
-    trip.plan();
-    fs::set_permissions(
-        trip.home.join("private/file"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    trip.job.finish().unwrap();
-    for (name, mode) in [("private", 0o700), ("private/file", 0o600)] {
-        assert_eq!(
-            fs::metadata(trip.home.join(name))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            mode
-        );
-    }
+    assert_eq!(fs::read(trip.home.join("page")).unwrap(), b"new");
 }
 
 #[test]
-fn binary_copy_reserves_later_incoming_names_too() {
-    let t = Trip::new(false, |_| {});
-    put(&t.home, "page", Some(b"here\0"));
-    put(&t.away, "page", Some(b"there\0"));
-    put(&t.away, "page (from Mini)", Some(b"other"));
-    let report = t.land();
-    assert_eq!(
-        fs::read(t.home.join(&report.beside[0])).unwrap(),
-        b"there\0"
-    );
-    assert_eq!(fs::read(t.home.join("page (from Mini)")).unwrap(), b"other");
-}
-
-#[test]
-fn identical_bytes_do_not_prove_publication() {
-    let t = Trip::new(false, |_| {});
-    put(&t.away, "mine", Some(b"same"));
-    t.plan();
-    let _ = t.job.start_writing(&mut || {
-        if t.job.state()?.is_some_and(|s| s.phase == Phase::Writing) {
-            put(&t.home, "mine", Some(b"same"));
-            return Err(io::Error::other("stop"));
-        }
-        Ok(())
-    });
-    let _ = t.job.recover();
-    let _ = t.job.action(Action::Undo);
-    assert_eq!(fs::read(t.home.join("mine")).unwrap(), b"same");
-}
-
-#[test]
-fn scratch_locks_do_not_block_recovery_or_strand_the_real_one() {
-    let t = Trip::new(true, |_| {});
-    put(&t.away, "page", Some(b"changed"));
-    git(&t.away, &["add", "page"]);
-    t.plan();
-    let lock = t.home.join(".git/index.lock");
-    assert!(
-        t.job
-            .start_writing(&mut || {
-                if lock.exists() {
-                    put(&t.home, "page", Some(b"edit"));
-                    put(&t.cache, "index.lock", Some(b"stale"));
-                    return Err(io::Error::other("stop"));
-                }
-                Ok(())
-            })
-            .is_err()
-    );
-    let _ = t.job.recover();
-    t.job.recover().unwrap();
-    assert!(!lock.exists());
-    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"edit");
-}
-
-#[test]
-fn retry_compares_again_from_departure() {
+fn a_late_edit_stays_on_the_initial_run_too() {
     let t = Trip::changed();
     put(&t.home, "page", Some(b"newer"));
-    assert!(t.job.finish().is_err());
-    assert_eq!(t.plan().conflicts, ["page"]);
+    assert_eq!(t.job.finish().unwrap().left, ["page"]);
+    t.job.action(Action::Undo).unwrap();
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"newer");
 }
 
 #[test]
@@ -338,26 +225,6 @@ fn git_cleaning_cannot_prune_undo() {
     git(&t.home, &["gc", "--prune=now"]);
     t.job.action(Action::Undo).unwrap();
     assert_eq!(git(&t.home, &["show", ":page"]), "unique staged");
-}
-
-#[test]
-fn all_replacement_data_is_prepared_before_moving_an_original() {
-    let t = Trip::changed();
-    let plan = t.job.plan(Action::Land).unwrap();
-    let content = t
-        .job
-        .content(plan.edits["page"].after.as_ref().unwrap())
-        .unwrap();
-    let mut cut = false;
-    let outcome = t.job.start_writing(&mut || {
-        if !cut && !t.home.join("page").exists() {
-            cut = true;
-            fs::remove_file(&content)?;
-        }
-        Ok(())
-    });
-    assert!(cut && outcome.is_ok());
-    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"new");
 }
 
 #[test]
@@ -420,37 +287,8 @@ fn a_binary_against_a_deletion_is_kept_and_named() {
     put(&t.home, "page", Some(b"local\0"));
     put(&t.away, "page", None);
     let report = t.land();
-    assert_eq!(report.left, ["page"]);
+    assert_eq!(report.conflicts, ["page"]);
     assert_eq!(fs::read(t.home.join("page")).unwrap(), b"local\0");
-}
-
-#[test]
-fn the_attempt_that_lost_a_race_cannot_supply_proof_on_retry() {
-    let t = Trip::new(false, |home| put(home, "z", Some(b"old")));
-    for path in ["page", "z"] {
-        put(&t.away, path, Some(b"new"));
-    }
-    t.plan();
-    let _ = t.job.start_writing(&mut || {
-        if fs::read(t.home.join("page")).is_ok_and(|b| b == b"new") {
-            put(&t.home, "z", Some(b"later"))
-        }
-        Ok(())
-    });
-    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"old");
-    put(&t.home, "z", Some(b"old"));
-    t.plan();
-    assert!(
-        t.job
-            .start_writing(&mut || {
-                if t.job.state()?.is_some_and(|s| s.phase == Phase::Writing) {
-                    put(&t.home, "page", None);
-                }
-                Ok(())
-            })
-            .is_err()
-    );
-    assert!(!t.home.join("page").exists());
 }
 
 #[test]
@@ -470,4 +308,220 @@ fn a_foreign_lock_ends_preflight_before_a_work_file_moves() {
     t.job.preflight().unwrap();
     t.job.finish().unwrap();
     assert_eq!(git(&t.home, &["show", ":page"]), "updated");
+}
+
+#[test]
+fn checkout_lands_clean_at_once_and_undo_refuses_overlap() {
+    let t = Trip::new(false, |_| {});
+    put(&t.home, "page", Some(b"home"));
+    put(&t.away, "page", Some(b"there"));
+    put(&t.away, "other", Some(b"added\n"));
+    assert_eq!(t.land().conflicts, ["page"]);
+    assert_eq!(fs::read(t.home.join("other")).unwrap(), b"added\n");
+    put(&t.home, "other", Some(b"added\r\n"));
+    assert!(
+        t.job
+            .action(Action::Undo)
+            .unwrap_err()
+            .to_string()
+            .contains("other")
+    );
+    assert_eq!(fs::read(t.home.join("other")).unwrap(), b"added\r\n");
+}
+
+#[test]
+fn checkout_can_add_a_tracked_template() {
+    let t = Trip::new(true, |_| {});
+    put(&t.away, ".env", Some(b"public"));
+    git(&t.away, &["add", ".env"]);
+    t.land();
+    assert_eq!(git(&t.home, &["show", ":.env"]), "public");
+    t.job.action(Action::Undo).unwrap();
+    assert!(!t.home.join(".env").exists());
+}
+
+#[test]
+fn checkout_preserves_hidden_stage_and_work_on_a_third_computer() {
+    let t = Trip::new(true, |home| put(home, "page", Some(b"draft")));
+    put(&t.away, "page", Some(b"hidden stage"));
+    git(&t.away, &["add", "page"]);
+    git(&t.away, &["update-index", "--assume-unchanged", "page"]);
+    put(&t.away, "page", Some(b"hidden work"));
+    let cache = t.root.path().join("other");
+    let shot = capture(&t.away, &cache, &Disk::default()).unwrap();
+    let file = t.root.path().join("onward");
+    shot.pack(&t.away, &cache, Some(&t.base), &file).unwrap();
+    let third = t.root.path().join("third");
+    let seed = t.root.path().join("seed");
+    receive(&t.root.path().join("pack"), &seed, None).unwrap();
+    receive(&file, &third, Some((&seed, &t.base))).unwrap();
+    assert_eq!(fs::read(third.join("page")).unwrap(), b"draft");
+    assert_eq!(git(&third, &["show", ":page"]), "one\ntwo\nthree");
+}
+
+#[test]
+fn checkout_excludes_nested_projects_even_over_tracked_names() {
+    let t = Trip::new(true, |home| {
+        fs::create_dir(home.join("vendor")).unwrap();
+        put(home, "vendor/text", Some(b"original"));
+        git(home, &["add", "vendor"]);
+        git(home, &["commit", "-qm", "outer"]);
+        git(&home.join("vendor"), &["init", "-q"]);
+        put(home, "vendor/text", Some(b"inner"));
+    });
+    assert_eq!(fs::read(t.away.join("vendor/text")).unwrap(), b"original");
+    assert!(t.base.left.contains("vendor"));
+}
+
+#[test]
+fn a_late_deletion_and_ignored_addition_leave_clean_files_free_to_land() {
+    for deleted in [false, true] {
+        let t = Trip::new(true, |home| put(home, ".gitignore", Some(b"build\n")));
+        put(&t.away, "page", Some(b"new"));
+        put(&t.away, "build", Some(b"built"));
+        git(&t.away, &["add", "-f", "build"]);
+        put(&t.away, "clean", Some(b"clean"));
+        t.plan();
+        if deleted {
+            put(&t.home, "page", None);
+        } else {
+            put(&t.home, "build", Some(b"ignored"));
+        }
+        assert_eq!(
+            t.job.finish().unwrap().left,
+            [if deleted { "page" } else { "build" }]
+        );
+        assert_eq!(fs::read(t.home.join("clean")).unwrap(), b"clean");
+        assert_eq!(git(&t.home, &["ls-files", "build"]), "");
+        if deleted {
+            assert_eq!(fs::read(t.home.join("build")).unwrap(), b"built");
+            t.job.action(Action::Undo).unwrap();
+            assert!(!t.home.join("build").exists());
+            assert!(!t.home.join("page").exists());
+        } else {
+            assert_eq!(fs::read(t.home.join("build")).unwrap(), b"ignored");
+        }
+    }
+}
+
+#[test]
+fn recovery_names_a_later_save_and_never_claims_it_for_undo() {
+    let t = Trip::new(false, |_| {});
+    for n in ["a", "page", "z"] {
+        put(&t.away, n, Some(b"new"));
+    }
+    t.plan();
+    t.job.record(Action::Land, Phase::Writing).unwrap();
+    put(&t.home, "a", Some(b"new"));
+    put(&t.home, "page", Some(b"editor"));
+    t.job.recover().unwrap();
+    assert_eq!(t.job.report().unwrap().unwrap().1.left, ["page"]);
+    assert_eq!(fs::read(t.home.join("z")).unwrap(), b"new");
+    t.job.action(Action::Undo).unwrap();
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"editor");
+    assert!(!t.home.join("z").exists());
+    assert!(!t.home.join("a").exists());
+}
+
+#[test]
+fn resumed_checkout_never_turns_ignored_settings_into_a_tracked_file() {
+    for staged_only in [false, true] {
+        let t = Trip::new(true, |home| put(home, ".gitignore", Some(b".env\n")));
+        put(&t.away, ".env", Some(b"template"));
+        git(&t.away, &["add", "-f", ".env"]);
+        git(&t.away, &["commit", "-qm", "add template"]);
+        if staged_only {
+            put(&t.away, ".env", None);
+        }
+        put(&t.away, "clean", Some(b"clean"));
+        let head = git(&t.home, &["rev-parse", "HEAD"]);
+        t.plan();
+        t.job.record(Action::Land, Phase::Writing).unwrap();
+        put(&t.home, ".env", Some(b"local settings"));
+        t.job.recover().unwrap();
+        t.job.recover().unwrap();
+        let report = t.job.finish().unwrap();
+        assert_eq!(git(&t.home, &["ls-files", ".env"]), "");
+        assert_eq!(git(&t.home, &["rev-parse", "HEAD"]), head);
+        assert!(report.kept_index && report.uncommitted);
+        assert!(report.left.contains(&".env".into()));
+        assert_eq!(fs::read(t.home.join("clean")).unwrap(), b"clean");
+        let send = t.root.path().join("send");
+        let pack = t.root.path().join("again");
+        capture(&t.home, &send, &Disk::default())
+            .unwrap()
+            .pack(&t.home, &send, None, &pack)
+            .unwrap();
+        let other = t.root.path().join("third");
+        receive(&pack, &other, None).unwrap();
+        assert!(!other.join(".env").exists());
+        t.job.action(Action::Undo).unwrap();
+        assert_eq!(fs::read(t.home.join(".env")).unwrap(), b"local settings");
+        assert!(!t.home.join("clean").exists());
+    }
+}
+
+#[test]
+fn resumed_checkout_keeps_a_later_index_commit_or_branch_through_undo() {
+    for change in ["stage", "commit", "switch"] {
+        for stage_away in [false, true] {
+            let t = Trip::new(true, |_| {});
+            if stage_away {
+                put(&t.away, "only", Some(b"staged away"));
+                git(&t.away, &["add", "only"]);
+                put(&t.away, "only", None);
+            }
+            put(&t.away, "page", Some(b"new"));
+            t.plan();
+            t.job.record(Action::Land, Phase::Writing).unwrap();
+            put(&t.home, "page", Some(b"new"));
+            put(&t.home, "extra", Some(b"later"));
+            if change == "switch" {
+                git(&t.home, &["switch", "-qc", "other"]);
+            } else {
+                git(&t.home, &["add", "extra"]);
+                if change == "commit" {
+                    git(&t.home, &["commit", "-qm", "later"]);
+                }
+            }
+            let status = || {
+                (
+                    git(&t.home, &["symbolic-ref", "HEAD"]),
+                    git(&t.home, &["rev-parse", "HEAD"]),
+                    git(&t.home, &["write-tree"]),
+                )
+            };
+            let saved = status();
+            t.job.recover().unwrap();
+            t.job.recover().unwrap();
+            assert_eq!(saved, status());
+            if stage_away {
+                assert!(t.job.finish().unwrap().kept_index);
+                assert_eq!(
+                    fs::read(t.job.journal.join("staged/only")).unwrap(),
+                    b"staged away"
+                );
+            }
+            t.job.action(Action::Undo).unwrap();
+            assert_eq!(saved, status());
+            assert_eq!(fs::read(t.home.join("extra")).unwrap(), b"later");
+            assert_eq!(fs::read(t.home.join("page")).unwrap(), b"one\ntwo\nthree\n");
+            t.job.action(Action::PutBack).unwrap();
+            assert_eq!(saved, status());
+            assert_eq!(fs::read(t.home.join("page")).unwrap(), b"new");
+        }
+    }
+}
+
+#[test]
+fn a_stop_after_saving_the_observed_result_never_replays_the_checkout() {
+    let trip = Trip::changed();
+    trip.job.finish().unwrap();
+    // Reopen as if the process had exited after saving the plan but
+    // just before recording Done. An editor has restored the old text.
+    trip.job.record(Action::Land, Phase::Writing).unwrap();
+    put(&trip.home, "page", Some(b"old"));
+    trip.job.recover().unwrap();
+    assert_eq!(fs::read(trip.home.join("page")).unwrap(), b"old");
+    assert!(trip.job.report().unwrap().unwrap().2);
 }

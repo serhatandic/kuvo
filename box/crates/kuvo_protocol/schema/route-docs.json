@@ -1471,6 +1471,11 @@
       "area": "moves",
       "description": "Move it to another computer: answers once it ends, or at once (202) with `receipt: true`."
     },
+    "POST kuvo/landings/:id/action": {
+      "relayBytes": 2048,
+      "area": "moves",
+      "description": "Undo, put back or retry a project landing."
+    },
     "POST kuvo/moves/:id/cancel": {
       "relayBytes": 1024,
       "area": "moves",

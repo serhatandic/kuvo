@@ -724,28 +724,49 @@ sessions and local folder. Its directory holds immutable first and final
 snapshots, pack receipts and staged data. The move can resume from these
 records after a restart. Older versions ignore the directory. A new version
 stops when the record is newer. A move cancellation is an empty marker.
-A partial copy expires after one day.
+A transfer has at most six numbered passes. Its first-N.json snapshots
+and pass-N.json receipts stay until the admission decision. sending.json
+records the next pass. pending.json pins the identity of the first private
+checkout across a rename. Partial packs in parts/ are kept by digest for
+one day. Each recipient has a separate grant beside the shared pack.
+An admitted marker protects a working copy from late cancellation. On an
+explicit give-up, only the aborted marker remains for one day.
 
-Home prepares a landing in `run/trips/<trip>/landing/`. A v1 `state.json`
-points at a v2 plan for Land, Undo or Put Back. The plan describes only the
-paths to change, any unresolved paths and the Git ref and index tree before
-and after the change. The optional `resolved.json` belongs to that plan.
-Contents are keyed by SHA-256. A plan binds the operation to the
-project and Git directories by volume and native file identity. Each
-attempt records its own staging directories, file identities, digests,
-modes and index proof in `attempt-*.json`. The action's `attempt.json`
-selects the current evidence. The prepared `done`, `rollback` and
-`restored` records use the state format and can replace it by rename.
-Only a writing or rolling back state permits automatic recovery.
+choice.json names the approved files and the source folder identity. The
+private settings/ directory holds at most 20 plain files of at most 1 MB
+each through admission or cancellation. Their bytes travel only as private
+trip-settings/ members of the conversation carry. An optional tripSettings
+on a local project remembers the folder identity and approved names only.
+Older readers ignore it. A legacy copyEnv yes alone grants no trip access.
 
-The scratch files and displaced originals stay on the project's volume.
-The Git index is prepared on its own volume. A branch update writes an
-attempt-specific temporary Git ref with the new tip in the same transaction.
-Settlement removes that ref. Late saves to displaced originals are kept
-beside the project files. `saves.json` lists those relative names and
-retirement checks them again before removing the originals.
+The same record can have an origin, with a random return token, the computer,
+the project name and the original trip. Only the local departure supplies the
+real folder and its file identity. For a third computer, original.json is the
+base reconstructed from the differences carried by that pack. outcome.json
+v1 carries the result and its time. A newer or unreadable record cannot
+authorize a landing. The latest- marker for the folder holds the ID for Undo,
+session- points a switched conversation to its trip, quiet acknowledges the
+landing on the next message and retired is the time in seconds when the last session left a copy.
+
+The digests marker records that the original bytes expired. Closed marks
+a retired departure once no sessions need it. A pack may have an inverse
+delta for the original comparison or `from_head` to reconstruct both
+trees from the commit when the destination no longer has the base.
+
+Home prepares a landing in `run/trips/<trip>/landing/`. A v2 `state.json`
+selects `land.json`, `undo.json` or `put-back.json`. Each plan records the
+folder identity, before and after Git trees, branch tips and report. The
+private object store holds home before checkout. Plain folders use a private
+Git directory here too. Only Writing resumes automatically. Git applies the
+paths still at their old values and the report names any other edits.
+Before Done the same plan records the observed result and a reverse tree
+that changes only what this checkout installed. Their atomic publication
+ends replay even if the state still says Writing. Earlier completed plans
+without a reverse tree use the original before tree for Undo.
+For conflicts, `before/` and `away/` keep the other versions for the agent.
+Where home keeps its own index, `staged/` holds distinct staged contents.
 The undo window closes after seven days or at the next landing here.
-Older computers ignore this directory. Unknown state or plan versions stop
+Older computers ignore this directory. An unknown state version stops
 recovery without touching the project.
 
 A session's project pack is a placement archive with `formatVersion: 2`.
@@ -753,9 +774,9 @@ Older placement readers accept only v1. Git projects carry one branch tip
 (possibly detached or unborn), Git objects and the index and working-tree
 changes against the previous trees or the commit. The receiver rebuilds both
 trees and checks their IDs before checkout. Plain folders carry only new
-contents and changed or deleted entries. An optional `omitted` list
-names previously present paths excluded on this pass. A receiver protects
-these from deletion or replacement. Git history and tracked settings
+contents and changed or deleted entries. For an excluded path both trees retain
+its arrival entry. Only an observed removal is a deletion. Names on the
+receipt are for display. Git history and tracked settings
 travel with the branch. Untracked private settings and edits hidden from Git
 stay outside the pack. An optional setup carries a clean origin, the branch
 upstream and fallback author settings. Ordinary placement packs stay v1.

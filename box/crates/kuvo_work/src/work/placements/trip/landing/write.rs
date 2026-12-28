@@ -1,304 +1,262 @@
-//! Before touching any original the whole attempt is recoverable. The
-//! new files, original locations, index, phase records and identity proof
-//! are ready. Rollback uses renames, never a new copy of the contents.
+//! read-tree is the one writer. A restart compares the working files to
+//! both saved trees, then checks out just the paths still at the old value.
 use super::*;
 
-fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    kuvo_os::files::publish_new_alone(from, to)?;
-    files::sync_parent(to)?;
-    files::remove_file_synced(from)?;
-    files::sync_parent(from)
+fn differences(git: &Git<'_>, tree: &str) -> io::Result<BTreeSet<String>> {
+    git.run(&["read-tree", "--empty"])?;
+    git.run(&["read-tree", "--no-sparse-checkout", tree])?;
+    git.run(&["update-index", "-q", "--refresh"])?;
+    Ok(
+        utf8(&git.run(&["diff-files", "--no-renames", "--name-only", "-z"])?)?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect(),
+    )
 }
-fn present(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+
+impl Landing {
+    fn checkout(
+        &self,
+        p: &Plan,
+        git: &Git<'_>,
+        dry: bool,
+        resume: bool,
+    ) -> io::Result<Vec<String>> {
+        let a = &p.before.work;
+        let b = &p.after.work;
+        if a == b {
+            return Ok(vec![]);
+        }
+        let old = git.tree(a)?;
+        let new = git.tree(b)?;
+        let names = old
+            .keys()
+            .chain(new.keys())
+            .filter(|n| old.get(*n) != new.get(*n))
+            .collect::<BTreeSet<_>>();
+        let hidden = if p.plain {
+            BTreeSet::new()
+        } else {
+            git.protected()?
+        };
+        let after = if resume {
+            differences(git, b)?
+        } else {
+            BTreeSet::new()
+        };
+        let before = differences(git, a)?;
+        let mut pending = BTreeMap::new();
+        let mut skipped = vec![];
+        for n in &names {
+            let matches = |tree: &Map, diff: &BTreeSet<String>| -> io::Result<bool> {
+                Ok(!diff.contains(*n) && !self.blocked(n, tree, &hidden)?)
+            };
+            if matches(&old, &before)? {
+                pending.insert((*n).clone(), new.get(*n).cloned());
+            } else if !resume || !matches(&new, &after)? {
+                skipped.push((*n).clone());
+            }
+        }
+        if pending.is_empty() {
+            return Ok(skipped);
+        }
+        let partial;
+        let target = if pending.len() == names.len() {
+            b
+        } else {
+            partial = git.patch_tree(Some(a), &pending, a.len())?;
+            differences(git, a)?;
+            &partial
+        };
+        let mut args = vec!["read-tree", "--no-sparse-checkout", "-m", "-u", a, target];
+        if dry {
+            args.insert(1, "-n");
+        }
+        git.run(&args)?;
+        if !dry {
+            // A checkout can report success despite an individual I/O failure.
+            let diff = differences(git, target)?;
+            for name in pending.keys() {
+                if diff.contains(name) || self.blocked(name, &new, &hidden)? {
+                    return Err(changed(name));
+                }
+            }
+        }
+        Ok(skipped)
+    }
+
+    pub(super) fn check(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
+        self.available(p, git)?;
+        let skipped = self.checkout(p, git, true, false)?;
+        if p.action != Action::Land
+            && let Some(name) = skipped.first()
+        {
+            return Err(changed(name));
+        }
+        Ok(())
+    }
+    pub fn preflight(&self) -> io::Result<()> {
+        let p = self.plan(Action::Land)?;
+        self.check(&p, &self.git(p.plain)?)
+    }
+    pub fn finish(&self) -> io::Result<Report> {
+        let state = self.state()?.ok_or_else(damaged)?;
+        let p = self.plan(state.action)?;
+        if state.phase == Phase::Done {
+            return Ok(p.report);
+        }
+        let git = self.git(p.plain)?;
+        if state.phase == Phase::Prepared {
+            self.check(&p, &git)?;
+            self.record(p.action, Phase::Writing)?;
+        }
+        self.publish(p, &git, state.phase == Phase::Writing)
+    }
+    pub(super) fn publish(&self, mut p: Plan, git: &Git<'_>, resume: bool) -> io::Result<Report> {
+        if p.reverse.is_none() {
+            self.available(&p, git)?;
+            let skipped = self.checkout(&p, git, false, resume)?;
+            p.report.left.extend(skipped);
+            let published = self.publish_repo(&mut p, git)?;
+            self.observe(&mut p, git, published)?;
+            self.save(&p)?;
+        }
+        self.record(p.action, Phase::Done)?;
+        Ok(p.report)
+    }
+
+    // A clean addition can still be ignored here when we keep home's
+    // index. Retain only the known blob Git sees unchanged on disk.
+    // Never add ignored files to the inventory used for sending.
+    pub(super) fn observed(
+        &self,
+        git: &Git<'_>,
+        snapshot: &Snapshot,
+        expected: &str,
+    ) -> io::Result<Trees> {
+        let mut actual = self.current(git, snapshot)?;
+        if snapshot.git.is_none() || actual.work == expected {
+            return Ok(actual);
+        }
+        let work = git.tree(&actual.work)?;
+        let planned = git.tree(expected)?;
+        let mut extra = BTreeMap::new();
+        for (name, file) in &planned {
+            if !work.contains_key(name)
+                && !private(name)
+                && !self.blocked(name, &planned, &snapshot.left)?
+            {
+                extra.insert(name.clone(), Some(file.clone()));
+            }
+        }
+        if !extra.is_empty() {
+            let diff = differences(git, expected)?;
+            extra.retain(|name, _| !diff.contains(name));
+            actual.work = git.patch_tree(Some(&actual.work), &extra, actual.work.len())?;
+        }
+        Ok(actual)
+    }
+
+    // Undo starts from the result we actually saw. Its target reverses
+    // owned edits only, never a concurrent commit, restage or extra file.
+    fn observe(&self, p: &mut Plan, git: &Git<'_>, published: bool) -> io::Result<()> {
+        let snapshot = capture(&self.folder, &self.cache, &Disk::default())?;
+        let actual = self.observed(git, &snapshot, &p.after.work)?;
+        let mut reverse = actual.clone();
+        if published
+            && actual.branch == p.after.branch
+            && actual.head == p.after.head
+            && actual.index == p.after.index
+        {
+            reverse.head = p.before.head.clone();
+            reverse.index = p.before.index.clone();
+        }
+        let before = git.tree(&p.before.work)?;
+        let planned = git.tree(&p.after.work)?;
+        let observed = git.tree(&actual.work)?;
+        let mut undo = BTreeMap::new();
+        let left = p.report.left.iter().cloned().collect::<BTreeSet<_>>();
+        for n in before.keys().chain(planned.keys()).collect::<BTreeSet<_>>() {
+            if before.get(n) == planned.get(n) || left.contains(n) {
+                continue;
+            }
+            if observed.get(n) == planned.get(n) && !protected(&snapshot.left, n) {
+                undo.insert(n.clone(), before.get(n).cloned());
+            } else {
+                p.report.left.push(n.clone());
+            }
+        }
+        reverse.work = git.patch_tree(Some(&actual.work), &undo, actual.work.len())?;
+        p.report.files = undo.len();
+        p.reverse = Some(reverse);
+        p.after = actual;
+        Ok(())
+    }
+
+    pub fn recover(&self) -> io::Result<()> {
+        if self.state()?.is_some_and(|s| s.phase == Phase::Writing) {
+            self.finish()?;
+        }
+        Ok(())
     }
 }
 
 impl Landing {
-    pub fn finish(&self) -> io::Result<Report> {
-        self.start_writing(&mut || Ok(()))
-    }
-
-    fn reserve_phases(&self, action: Action, step: &mut Step<'_>) -> io::Result<()> {
-        for (name, phase) in [
-            ("rollback", Phase::RollingBack),
-            ("done", Phase::Done),
-            ("restored", Phase::Prepared),
-        ] {
-            let bytes = serde_json::to_vec(&State {
-                version: 1,
-                action,
-                phase,
-            })?;
-            files::write_atomic(&self.dir(action).join(name), &bytes)?;
-            step()?;
-        }
-        Ok(())
-    }
-    fn advance(&self, action: Action, name: &str) -> io::Result<()> {
-        files::replace_synced(
-            &self.dir(action).join(name),
-            &self.journal.join("state.json"),
-        )
-    }
-
-    /// Called before admitting a returning conversation. Repeat the
-    /// checks after a long handoff or when combining changed the plan.
-    pub fn preflight(&self) -> io::Result<()> {
-        let state = self.state()?.ok_or_else(damaged)?;
-        if state.phase != Phase::Prepared {
-            return Err(damaged());
-        }
-        let plan = self.plan(state.action)?;
-        self.stage(&plan, &mut || Ok(()))?;
-        Ok(())
-    }
-
-    fn stage(&self, plan: &Plan, step: &mut Step<'_>) -> io::Result<Attempt> {
-        let mut area = self.workspace(plan)?;
-        let mut disk = Disk::here(area.work())?;
-        if cfg!(windows) {
-            disk.path_limit = Some(259usize.saturating_sub(self.folder.as_os_str().len()));
-        }
-        disk.check(
-            plan.edits
-                .keys()
-                .chain(plan.conflicts.keys())
-                .map(String::as_str),
-        )?;
-        for (name, edit) in &plan.edits {
-            area.ensure(self)?;
-            if !self.eligible(name)? || self.current(name)? != edit.before {
-                return Err(changed(name));
-            }
-            let path = self.folder.join(name);
-            let parent = path.parent().ok_or_else(damaged)?;
-            for ancestor in parent.ancestors() {
-                if present(ancestor)? {
-                    if !fs::symlink_metadata(ancestor)?.is_dir() || !area.local(ancestor)? {
-                        return Err(changed(name));
-                    }
-                    break;
-                }
-            }
-            let before = if let Some(old) = &edit.before {
-                kuvo_os::files::movable(&path).map_err(|_| changed(name))?;
-                let proof = FileProof::read(&path)?;
-                if proof.digest != old.digest || !area.local(&path)? {
-                    return Err(changed(name));
-                }
-                self.bytes(old)?;
-                Some(proof)
-            } else {
-                None
-            };
-            let after = if let Some(file) = &edit.after {
-                let prepared = area.name(name, "new");
-                let data = self.bytes(file)?;
-                files::write_generated_new(&prepared, |target| {
-                    use std::io::Write;
-                    target.write_all(&data)?;
-                    #[cfg(target_os = "macos")]
-                    if before.is_some() {
-                        kuvo_os::files::copy_access_and_attributes(&path, target)?;
-                    }
-                    Ok(())
-                })?;
-                step()?;
-                let mode = before.as_ref().map_or(edit.bits, |f| f.bits);
-                kuvo_os::files::set_permission_bits(&prepared, mode)?;
-                fs::File::open(&prepared)?.sync_all()?;
-                step()?;
-                let proof = FileProof::read(&prepared)?;
-                if proof.digest != file.digest {
-                    return Err(damaged());
-                }
-                Some(proof)
-            } else {
-                None
-            };
-            area.edits.insert(name.clone(), Change { before, after });
-        }
-        if let Some(repo) = &plan.repo {
-            self.stage_index(&mut area, repo, step)?;
-        }
-        let proof = serde_json::to_vec(&area)?;
-        files::write_new(
-            &self.journal.join(format!("attempt-{}.json", area.id)),
-            &proof,
-        )?;
-        step()?;
-        files::write_atomic(&self.dir(plan.action).join("attempt.json"), &proof)?;
-        step()?;
-        self.reserve_phases(plan.action, step)?;
-        Ok(area)
-    }
-
-    pub(super) fn start_writing(&self, step: &mut Step<'_>) -> io::Result<Report> {
-        let state = self.state()?.ok_or_else(damaged)?;
-        let mut plan = self.plan(state.action)?;
-        if state.phase == Phase::Done {
-            self.settle(&mut plan)?;
-            return Ok(plan.report);
-        }
-        if !plan.conflicts.is_empty() {
-            return Err(io::Error::other("Some files still need combining."));
-        }
-        if state.phase == Phase::RollingBack {
-            self.rollback(&plan, step)?;
-            return Err(changed("The project"));
-        }
-        let area = if state.phase == Phase::Prepared {
-            let a = self.stage(&plan, step)?;
-            self.record(plan.action, Phase::Writing)?;
-            step()?;
-            a
-        } else {
-            self.attempt(&plan)?
+    /// A private destination has no live sessions before admission. Each
+    /// pass starts at the last acknowledged tree. It may already be part
+    /// way through checkout after a restart. Refuse any unrelated edits.
+    pub(in crate::work::placements::trip) fn update_copy(
+        &self,
+        prior: &Snapshot,
+        next: &Snapshot,
+    ) -> io::Result<()> {
+        let plain = prior.git.is_none();
+        let git = self.git(plain)?;
+        let tree = |s: &Snapshot| match &s.git {
+            Some(t) => Ok(t.clone()),
+            None => self.current(&git, s),
         };
-        let mut stopped = false;
-        let result = area.publish(self, &plan, &mut || {
-            let next = step();
-            stopped = next.is_err();
-            next
-        });
-        if let Err(err) = result {
-            if !stopped {
-                area.ensure(self)?;
-                if let Some(repo) = &plan.repo
-                    && area.committed(self, repo)?
-                {
-                    return Err(err);
-                }
-                // Even if recording the decision fails, restore the
-                // originals. No journal allocation is needed to do so.
-                let recorded = self.advance(plan.action, "rollback");
-                self.rollback(&plan, step)?;
-                recorded?;
-            }
-            return Err(err);
+        let before = tree(prior)?;
+        let after = tree(next)?;
+        if before.branch != after.branch {
+            return Err(changed("The branch"));
         }
-        self.advance(plan.action, "done")?;
-        step()?;
-        self.settle(&mut plan)?;
-        Ok(plan.report)
-    }
-    pub fn recover(&self) -> io::Result<()> {
-        let Some(state) = self.state()? else {
-            return Ok(());
+        let p = Plan {
+            project: identity(&self.folder)?,
+            action: Action::Land,
+            plain,
+            before,
+            after,
+            reverse: None,
+            report: Report::default(),
         };
-        match state.phase {
-            Phase::Prepared => Ok(()),
-            Phase::Done => self.settle(&mut self.plan(state.action)?),
-            Phase::Writing => self.finish().map(|_| ()),
-            Phase::RollingBack => self.rollback(&self.plan(state.action)?, &mut || Ok(())),
+        self.available(&p, &git)?;
+        if !plain && !self.matches_repo(&p, &git)? {
+            return Err(changed("The staged files"));
         }
-    }
-    fn rollback(&self, plan: &Plan, step: &mut Step<'_>) -> io::Result<()> {
-        let area = self.attempt(plan)?;
-        area.revert_index()?;
-        step()?;
-        for (name, change) in area.edits.iter().rev() {
-            area.ensure(self)?;
-            if live::behind_link(&self.folder, name) {
-                return Err(changed(name));
+        if let Some(name) = self.checkout(&p, &git, false, true)?.first() {
+            return Err(changed(name));
+        }
+        if !plain {
+            let real = Git::at(&self.folder);
+            let stored = git.index_path()?.with_file_name("pass");
+            git.send(&p.after, Some(&p.before), &stored)?;
+            real.import(&stored)?;
+            if git.index_tree()? != p.after.index {
+                real.run(&["read-tree", "-i", "-m", &p.before.index, &p.after.index])?;
             }
-            let path = self.folder.join(name);
-            let old = area.name(name, "old");
-            if let Some(own) = &change.after
-                && own.matches(&path)?
-                && self.eligible(name)?
+            if p.before.head != p.after.head
+                && real.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])? != p.after.head
             {
-                let out = area.name(name, "back");
-                if !present(&out)? {
-                    move_new(&path, &out)?;
-                    step()?;
-                }
+                let target = p.after.head.as_deref().ok_or_else(damaged)?;
+                let empty = "0".repeat(target.len());
+                real.run(&[
+                    "update-ref",
+                    "HEAD",
+                    target,
+                    p.before.head.as_deref().unwrap_or(&empty),
+                ])?;
             }
-            if let Some(original) = &change.before
-                && original.identity.same(&old)
-            {
-                // A concurrent save always wins, even if it has the
-                // planned contents. Keep the displaced original as well.
-                if !present(&path)? {
-                    area.ensure(self)?;
-                    move_new(&old, &path)?;
-                    step()?;
-                }
-            }
-        }
-        self.advance(plan.action, "restored")?;
-        step()
-    }
-}
-
-impl Attempt {
-    fn publish(&self, job: &Landing, plan: &Plan, step: &mut Step<'_>) -> io::Result<()> {
-        self.ensure(job)?;
-        if let Some(repo) = &plan.repo
-            && self.committed(job, repo)?
-        {
-            return Ok(());
-        }
-        self.lock(step)?;
-        for (name, change) in &self.edits {
-            self.ensure(job)?;
-            let path = job.folder.join(name);
-            let old = self.name(name, "old");
-            let new = self.name(name, "new");
-            if !job.eligible(name)? {
-                return Err(changed(name));
-            }
-            if let Some(made) = &change.after
-                && made.matches(&path)?
-            {
-                continue;
-            }
-            if let Some(before) = &change.before {
-                if !present(&old)? {
-                    if !before.matches(&path)?
-                        || before.bits
-                            != kuvo_os::files::permission_bits(&fs::symlink_metadata(&path)?)
-                    {
-                        return Err(changed(name));
-                    }
-                    self.ensure(job)?;
-                    move_new(&path, &old)?;
-                    step()?;
-                    if !before.identity.same(&old) {
-                        return Err(changed(name));
-                    }
-                } else if !before.identity.same(&old) {
-                    return Err(changed(name));
-                }
-            }
-            self.ensure(job)?;
-            if present(&path)? || live::behind_link(&job.folder, name) {
-                return Err(changed(name));
-            }
-            if let Some(after) = &change.after {
-                if !after.matches(&new)? {
-                    return Err(damaged());
-                }
-                if let Some(parent) = path.parent()
-                    && !parent.try_exists()?
-                {
-                    files::create_private_dirs(parent)?;
-                    step()?;
-                }
-                self.ensure(job)?;
-                if live::behind_link(&job.folder, name) {
-                    return Err(changed(name));
-                }
-                move_new(&new, &path).map_err(|_| changed(name))?;
-                step()?;
-            }
-        }
-        if let Some(repo) = &plan.repo {
-            self.publish_git(job, repo, step)?
         }
         Ok(())
     }

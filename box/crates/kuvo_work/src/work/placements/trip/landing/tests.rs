@@ -58,7 +58,7 @@ fn all_pairs_of_single_line_edits_additions_and_deletions() {
 }
 
 #[test]
-fn binary_edits_go_beside_the_original_and_never_over_an_existing_copy() {
+fn binary_edits_keep_both_in_the_trip_without_overwriting_home() {
     let root = tempdir().unwrap();
     let folder = root.path().join("home");
     let cache = root.path().join("cache");
@@ -81,7 +81,10 @@ fn binary_edits_go_beside_the_original_and_never_over_an_existing_copy() {
         fs::read(folder.join("logo (from Mini).png")).unwrap(),
         b"another"
     );
-    assert_eq!(fs::read(folder.join(&plan.beside[0])).unwrap(), b"b\0");
+    assert_eq!(
+        fs::read(job.journal.join("away").join(&plan.conflicts[0])).unwrap(),
+        b"b\0"
+    );
 }
 
 #[test]
@@ -112,8 +115,17 @@ fn undo_and_put_back_keep_later_changes_and_name_overlaps() {
             "A\nb\nlater\nd\nE\n"
         };
         snap(later);
-        let undone = job.action(Action::Undo).unwrap();
-        assert_eq!(!undone.left.is_empty(), same_line);
+        if same_line {
+            assert!(
+                job.action(Action::Undo)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("page")
+            );
+            assert_eq!(fs::read_to_string(folder.join("page")).unwrap(), later);
+            continue;
+        }
+        job.action(Action::Undo).unwrap();
         assert_eq!(
             fs::read_to_string(folder.join("page")).unwrap(),
             if same_line {
@@ -126,56 +138,6 @@ fn undo_and_put_back_keep_later_changes_and_name_overlaps() {
         job.action(Action::PutBack).unwrap();
         assert_eq!(fs::read_to_string(folder.join("page")).unwrap(), later);
     }
-}
-
-#[test]
-fn a_crash_at_each_write_recovers_all_files_or_no_files() {
-    for crash in 1..70 {
-        let root = tempdir().unwrap();
-        let folder = root.path().join("home");
-        let cache = root.path().join("cache");
-        let journal = root.path().join("journal");
-        fs::create_dir(&folder).unwrap();
-        let snap = |away: bool| {
-            put(&folder, "old", (!away).then_some(b"renamed"));
-            put(&folder, "new", away.then_some(b"renamed"));
-            put(
-                &folder,
-                "edit",
-                Some(if away { b"after" } else { b"before" }),
-            );
-            capture(&folder, &cache, &Disk::default()).unwrap()
-        };
-        let incoming = snap(true);
-        let home = snap(false);
-        let job = Landing::new(&folder, &cache, &journal);
-        let mut writes = 0;
-        let result = job.apply_with(&home, &home, &incoming, Action::Land, "Mini", &mut || {
-            writes += 1;
-            if writes == crash {
-                Err(io::Error::other("power lost"))
-            } else {
-                Ok(())
-            }
-        });
-        let restarted = Landing::new(&folder, &cache, &journal);
-        restarted.recover().unwrap();
-        restarted.recover().unwrap();
-        let after = capture(&folder, &cache, &Disk::default()).unwrap();
-        assert!(
-            after == home || after == incoming,
-            "write {crash}: {after:?}"
-        );
-        if writes < crash {
-            result.unwrap();
-            assert_eq!(after, incoming);
-            eprintln!("plain landing stops: {writes}");
-            assert!(writes >= 7);
-            return;
-        }
-        assert!(result.is_err());
-    }
-    panic!("never reached the final write");
 }
 
 #[test]
@@ -196,8 +158,8 @@ fn an_edit_during_preparation_is_not_overwritten() {
     job.prepare(&here, &here, &away, Action::Land, "Mini")
         .unwrap();
     put(&folder, "b", Some(b"later"));
-    assert!(job.finish().is_err());
-    assert_eq!(fs::read(folder.join("a")).unwrap(), b"home");
+    assert_eq!(job.finish().unwrap().left, ["b"]);
+    assert_eq!(fs::read(folder.join("a")).unwrap(), b"away");
     assert_eq!(fs::read(folder.join("b")).unwrap(), b"later");
 }
 
@@ -250,7 +212,7 @@ fn home_fast_forwards_or_keeps_its_own_commit_and_staging() {
 }
 
 #[test]
-fn a_conflict_holds_clean_files_until_the_agent_has_combined_everything() {
+fn clean_files_land_and_undo_includes_the_agents_edits() {
     let root = tempdir().unwrap();
     let folder = root.path().join("home");
     let cache = root.path().join("cache");
@@ -268,25 +230,18 @@ fn a_conflict_holds_clean_files_until_the_agent_has_combined_everything() {
         .prepare(&base, &here, &away, Action::Land, "Mini")
         .unwrap();
     assert_eq!(result.conflicts, ["conflict"]);
-    assert!(job.finish().is_err());
-    assert_eq!(fs::read(folder.join("clean")).unwrap(), b"before");
-    let combine = root.path().join("combine");
-    job.export_conflicts(&combine).unwrap();
+    job.finish().unwrap();
     assert_eq!(
-        fs::read(combine.join("before/conflict")).unwrap(),
+        fs::read(job.journal.join("before/conflict")).unwrap(),
         b"before"
     );
-    assert_eq!(fs::read(combine.join("away/conflict")).unwrap(), b"away");
-    assert_eq!(fs::read(combine.join("home/conflict")).unwrap(), b"home");
-    fs::write(
-        combine.join("combined/conflict"),
-        "<<<<<<< home\nold\n=======\nnew\n>>>>>>> away\n",
-    )
-    .unwrap();
-    assert!(job.combined(&combine).is_err());
-    fs::write(combine.join("combined/conflict"), "both").unwrap();
-    job.combined(&combine).unwrap();
-    job.finish().unwrap();
+    assert_eq!(
+        fs::read(job.journal.join("away/conflict")).unwrap(),
+        b"away"
+    );
+    assert_eq!(fs::read(folder.join("conflict")).unwrap(), b"home");
+    put(&folder, "conflict", Some(b"both"));
+    job.combined().unwrap();
     assert_eq!(fs::read(folder.join("clean")).unwrap(), b"other");
     assert_eq!(fs::read(folder.join("conflict")).unwrap(), b"both");
     job.action(Action::Undo).unwrap();
@@ -344,95 +299,6 @@ fn plain_endings_follow_home_and_no_change_preserves_the_file() {
     assert_eq!(fs::read(home.join("text")).unwrap(), b"A\r\nb\r\nC\r\n");
     job.action(Action::Undo).unwrap();
     assert_eq!(fs::read(home.join("text")).unwrap(), b"a\r\nb\r\nC\r\n");
-}
-
-#[test]
-fn a_crash_at_each_git_write_resumes_without_a_stale_index_lock() {
-    for crash in 1..70 {
-        let root = tempdir().unwrap();
-        let folder = repo(root.path());
-        let cache = root.path().join("cache");
-        let base = capture(&folder, &cache, &Disk::default()).unwrap();
-        let pack = root.path().join("pack");
-        base.pack(&folder, &cache, None, &pack).unwrap();
-        let away = root.path().join("away");
-        receive(&pack, &away, None).unwrap();
-        put(&away, "page", Some(b"committed"));
-        git(&away, &["commit", "-qam", "next"]);
-        put(&away, "page", Some(b"staged"));
-        git(&away, &["add", "page"]);
-        put(&away, "page", Some(b"working"));
-        let there = root.path().join("there");
-        let next = capture(&away, &there, &Disk::default()).unwrap();
-        next.pack(&away, &there, Some(&base), &pack).unwrap();
-        let incoming = import(&folder, &cache, &base, &pack).unwrap();
-        let mut written = 0;
-        let journal = root.path().join("journal");
-        let result = Landing::new(&folder, &cache, &journal).apply_with(
-            &base,
-            &base,
-            &incoming,
-            Action::Land,
-            "Mini",
-            &mut || {
-                written += 1;
-                if written == crash {
-                    Err(io::Error::other("interrupted"))
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        Landing::new(&folder, &cache, &journal).recover().unwrap();
-        assert!(!folder.join(".git/index.lock").exists());
-        let after = capture(&folder, &cache, &Disk::default()).unwrap();
-        assert!(
-            after == base || after == next,
-            "crash {crash} left {after:?}"
-        );
-        if written < crash {
-            result.unwrap();
-            assert_eq!(after, next);
-            eprintln!("Git landing stops: {written}");
-            assert!(written >= 10);
-            return;
-        }
-        assert!(result.is_err());
-    }
-    panic!("did not reach the end of the writes");
-}
-
-#[test]
-fn rollback_only_restores_files_this_landing_moved() {
-    let root = tempdir().unwrap();
-    let folder = root.path().join("home");
-    let cache = root.path().join("cache");
-    fs::create_dir(&folder).unwrap();
-    let take = |bytes: &[u8]| {
-        for path in ["a", "b", "c"] {
-            put(&folder, path, Some(bytes));
-        }
-        capture(&folder, &cache, &Disk::default()).unwrap()
-    };
-    let incoming = take(b"away");
-    let base = take(b"home");
-    let job = Landing::new(&folder, &cache, &root.path().join("journal"));
-    job.prepare(&base, &base, &incoming, Action::Land, "Mini")
-        .unwrap();
-    let mut cut = false;
-    let result = job.start_writing(&mut || {
-        if !cut && fs::read(folder.join("a")).ok().as_deref() == Some(&b"away"[..]) {
-            cut = true;
-            put(&folder, "b", Some(b"changed"));
-            put(&folder, "c", None);
-        }
-        Ok(())
-    });
-    assert!(cut && result.is_err());
-    assert_eq!(fs::read(folder.join("a")).unwrap(), b"home");
-    assert_eq!(fs::read(folder.join("b")).unwrap(), b"changed");
-    assert!(!folder.join("c").exists());
-    job.recover().unwrap();
 }
 
 #[test]
@@ -626,37 +492,6 @@ fn renames_keep_both_versions_of_a_binary_and_undo_reverses_only_the_trip() {
     assert_eq!(fs::read(home.join("moved")).unwrap(), b"local\0");
     job.action(Action::Undo).unwrap();
     assert_eq!(capture(&home, &cache, &Disk::default()).unwrap(), local);
-}
-
-#[test]
-fn a_heading_or_existing_marker_in_an_example_can_be_combined() {
-    for example in [
-        "Heading\n========\n",
-        "<<<<<<< old example\n",
-        ">>>>>>> other example\n",
-    ] {
-        let root = tempdir().unwrap();
-        let folder = root.path().join("home");
-        fs::create_dir(&folder).unwrap();
-        let cache = root.path().join("cache");
-        let snap = |text: &str| {
-            put(&folder, "guide.md", Some(text.as_bytes()));
-            capture(&folder, &cache, &Disk::default()).unwrap()
-        };
-        let base = snap("old");
-        let away = snap("updated");
-        let home = snap(example);
-        let job = Landing::new(&folder, &cache, &root.path().join("journal"));
-        job.prepare(&base, &home, &away, Action::Land, "Mini")
-            .unwrap();
-        let combine = root.path().join("combine");
-        job.export_conflicts(&combine).unwrap();
-        let both = format!("{example}updated\n");
-        fs::write(combine.join("combined/guide.md"), &both).unwrap();
-        job.combined(&combine).unwrap();
-        job.finish().unwrap();
-        assert_eq!(fs::read_to_string(folder.join("guide.md")).unwrap(), both);
-    }
 }
 
 #[test]
