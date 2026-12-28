@@ -121,6 +121,7 @@ const areas = new Map([
   ["updates-switch", "./updates-switch.test.mjs"],
   ["updates-trial", "./updates-trial.test.mjs"],
   ["rental-updates", "./rental-updates.test.mjs"],
+  ["sleeping-sandbox", "./sleeping-sandbox.test.mjs"],
   ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],
   ["vault-copies", "./vault-copies.test.mjs"],
