@@ -19,6 +19,9 @@ pub struct Placed {
 
 /// What puts projects here from your other computers (the box's work).
 pub trait ProjectPlaces: Send + Sync {
+    fn trips(&self) -> &dyn ProjectTrips;
+    /// The local project store opens before its link can send to peers on startup.
+    fn transfer_ready(&self) -> bool;
     /// `project` (`{from, source, remote?}`) put here, or the one asked for already, brought up to
     /// date where nothing of its own here would be lost.
     fn place(&self, project: &Value) -> Result<Placed, Refusal>;
@@ -40,7 +43,7 @@ impl Engine {
         let _ = self.project_places.set(places);
     }
 
-    pub(crate) fn project_places(&self) -> Option<&Arc<dyn ProjectPlaces>> {
+    pub fn project_places(&self) -> Option<&Arc<dyn ProjectPlaces>> {
         self.project_places.get()
     }
 
@@ -128,4 +131,67 @@ impl Engine {
         queue::drain(self, place.target(), session, &saved, &entries).await?;
         Ok(true)
     }
+}
+
+/// Only the local resident provides a source path. The receiving resident
+/// resolves the move id against the transfer it accepted from that peer.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ProjectTrip {
+    pub id: String,
+    pub folder: PathBuf,
+    pub peer: String,
+    pub sessions: Vec<String>,
+    pub env: Option<bool>,
+    #[serde(default)]
+    pub home: bool,
+}
+
+pub trait ProjectTrips: Send + Sync {
+    /// The visiting sessions can run and the incoming journal is gone.
+    fn activated(&self, _id: &str) {}
+    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()>;
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, identity: Option<&str>) -> io::Result<()>;
+    fn can_admit(&self, peer: &str, id: &str, carry: &std::path::Path) -> io::Result<()>;
+    /// After the switch decision the files own their recovery, including every side chat.
+    fn admit<'a>(
+        &'a self, peer: &'a str, id: &'a str, carry: &'a std::path::Path, family: &'a [String],
+    ) -> futures_util::future::BoxFuture<'a, io::Result<Option<String>>>;
+    /// Home confirmed that it retained this return as a comparison point.
+    fn accepted(&self, peer: &str, id: &str) -> io::Result<()>;
+    fn bundle(&self, trip:&ProjectTrip, carry:&std::path::Path) -> io::Result<()>;
+    fn settle(&self,peer:&str,trip:&str,admitted:bool,carry:Option<&std::path::Path>)->io::Result<()>;
+    fn returning(&self,folder:&std::path::Path,peer:&str)->bool;
+    fn quiet(&self,session:&str);
+    fn home(&self,folder:&std::path::Path)->Option<(String,Value)>;
+    fn deleting<'a>(&'a self,folder:&'a std::path::Path)->futures_util::future::BoxFuture<'a,io::Result<Option<String>>>;
+    fn deleted<'a>(&'a self,session:&'a str,_folder:&'a std::path::Path)->futures_util::future::BoxFuture<'a,io::Result<()>>{self.retired(session)}
+    fn retired<'a>(&'a self,session:&'a str)->futures_util::future::BoxFuture<'a,io::Result<()>>;
+    fn inspect<'a>(
+        &'a self,
+        folder: &'a std::path::Path,
+        peers: Vec<String>,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<TripPreview>>;
+    fn send<'a>(
+        &'a self,
+        trip: &'a ProjectTrip,
+        final_copy: bool,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<LeftBehind>>;
+    fn receive(&self, peer: &str, trip: &str, session: &str) -> io::Result<PathBuf>;
+}
+
+#[derive(Default)]
+pub struct TripPreview {
+    pub identity: String,
+    pub name: String,
+    pub env: Vec<String>,
+    pub home: Option<String>,
+    pub copying_settings: bool,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftBehind {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    pub left_count: usize,
 }

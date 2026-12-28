@@ -25,10 +25,32 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,
-the second compressed pack was 293 bytes unchanged and 440 bytes for one
-edit. These are the payloads before the placement link frames. The test
+the second compressed pack was 293 bytes unchanged and 439 bytes for one
+edit. A new ignore rule with one excluded file took 451 bytes. Its entry
+stayed unchanged. A third computer received the difference and the
+original comparison in 569 bytes. These are the payloads before the placement link frames. The test
 keeps them below 1,024 and 2,048 bytes respectively. Neither the working
 tree nor the index sends all its names again.
+
+For 2,500 conversations the project part of the chooser is 967 bytes,
+including the full count. A settings question is only shown if every
+name fits. The project link tests count JSON payloads before framing. A disk probe
+takes 17 bytes and its answer 110. Naming the selected source folder
+takes 28 bytes and the reply offering a previously copied commit takes 198. A final offer for one conversation
+with a 4 GB pack takes 433 bytes, its receipt 79. The home pointer
+takes 112 bytes, a return probe 17. A return offer with the accepted
+snapshot ID and 20 names out of 2,500 files left away takes 1,086 bytes.
+An onward copy inherits that same ID. After Undo, its next return with one
+new file keeps a 256 KiB recording out of the pack and stays below 1 KiB.
+A new placement asks for a copy in 165 bytes, or 178 on retry after
+cancellation. The offer takes 332 bytes,
+admission 38, retirement 37, cancellation 36 and acknowledgement 4. Reuse names one
+placement and commit. Approved settings travel once inside the conversation bundle. A sparse checkout with
+2,500 protected paths and 30 edits names 20 of those edits in 242 bytes
+including the count. Only the local base keeps all the protected names.
+Chunks use the existing 46,000 byte project link. The folder has no
+subscription. Only the selected computer gets a disk question and transfer.
+Opening the chooser makes no project link requests.
 
 The December 24, 2026 measurements point to processor time as the limit, since
 24,000 idle connections in pairs would nearly fill the relay's one core.
@@ -726,6 +748,17 @@ addition. A waiting batch carries `afterSignIn` once in the queue header, 19 JSO
 either 0 or 2,000 ordered IDs (`carrying_batch_order_costs_one_flag_regardless_of_history`).
 A source refuses a move to an incompatible computer locally. There is no extra round trip
 or traffic while a conversation waits.
+
+For a project, a refused agent check returns the position of the conversation in the
+request. The source resolves that to the selected session without another message.
+`a_refusal_returns_one_position_even_for_thousands_of_conversations` measures 10 extra
+JSON bytes for the first conversation and 13 for the 2,000th side chat. No history
+travels in this check. A successful answer and earlier versions pay nothing for it.
+
+When home keeps a project snapshot, the existing switch reply carries its move
+ID in `accepted`. This adds 34 JSON bytes for a 20-byte ID. A released return
+omits it. `switch_reply_only_names_the_accepted_snapshot` measures both replies
+with 2,500 sessions and generation 1,001. Replay uses the original decision.
 
 ## Insights with the screen closed
 

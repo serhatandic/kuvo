@@ -31,7 +31,7 @@ fn crowded() -> Value {
             { "id": "ses_lighthouse", "title": "Get the Lighthouse score up", "working": false },
         ],
         "stops": [{ "session": SESSION, "command": "npm run dev" }, { "session": "ses_dark", "command": "npm test -- --watch" }],
-        "env": { "files": [".env", ".env.local"] },
+        "env": { "files": [".env", ".env.local"], "identity": "first" },
     })
 }
 
@@ -761,6 +761,25 @@ fn a_yes_to_settings_files_is_for_the_names_shown(cx: &mut TestAppContext) {
     click(cx, "trip-go");
     let went = moves(&stand_in).pop().unwrap();
     assert_eq!((&went["env"], went.get("envFiles")), (&json!(false), None), "the old yes isn't one to these");
+}
+
+#[gpui::test]
+fn a_yes_to_settings_files_is_for_the_folder_shown(cx: &mut TestAppContext) {
+    let stand_in = stand_in(Some(crowded()));
+    let (_, cx) = open(cx, &stand_in);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "trip-env");
+    let mut replacement = crowded();
+    replacement["env"]["identity"] = json!("replacement");
+    stand_in.set_trip_project(replacement);
+    click(cx, "trip-go");
+    assert_eq!(moves(&stand_in)[0]["envIdentity"], json!("first"));
+    assert!(shown(cx, "trip-ask") && !shown(cx, "trip-failed"));
+    click(cx, "trip-go");
+    let sent = moves(&stand_in).pop().unwrap();
+    assert_eq!(sent["env"], json!(false));
+    assert!(sent.get("envIdentity").is_none());
 }
 
 #[gpui::test]

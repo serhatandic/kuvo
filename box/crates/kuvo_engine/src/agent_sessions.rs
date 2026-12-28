@@ -532,6 +532,10 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// Move the saved conversation to a project here, without changing its ID or transcript.
+    fn recover_project<'a>(&'a self,_id:&'a str,_from:&'a str,_to:&'a str)->AgentCall<'a,()>{
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     fn move_project<'a>(
         &'a self,
         _id: &'a str,
@@ -543,7 +547,9 @@ pub trait AgentSessionSource: Send + Sync {
 
     /// COMPAT(2027-03-11): A move explicitly takes a legacy conversation into the resident store before packing it.
     /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-    fn prepare_move<'a>(&'a self, _id:&'a str)->AgentCall<'a,()> { Box::pin(async{Ok(())}) }
+    fn prepare_move<'a>(&'a self, _id: &'a str) -> AgentCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 
     /// Change its header. Answers the header as saved, or `None` when it's gone.
     fn update<'a>(

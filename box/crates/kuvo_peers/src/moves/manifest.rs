@@ -10,7 +10,7 @@ use super::Kind;
 
 const FORMAT: format::ObjectFormat = format::ObjectFormat {
     family: "Move bundle manifest",
-    current: 3,
+    current: 4,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -108,8 +108,10 @@ impl Manifest {
         let Value::Object(fields) = fields else {
             unreachable!("a manifest serializes to an object");
         };
-        let current = if self.forward_evidence.is_some() {
+        let current = if self.extra.contains_key("trip") {
             FORMAT.current
+        } else if self.forward_evidence.is_some() {
+            3
         } else if self.session_notes.is_some() {
             2
         } else {

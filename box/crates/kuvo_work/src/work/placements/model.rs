@@ -121,6 +121,9 @@ pub struct Placement {
     /// The address it's cloned from, as listed there (or given).
     #[serde(default)]
     pub remote: Option<String>,
+    /// A folder reserved before its source identified itself as a legacy peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
     /// Its folder here, once there's one.
     #[serde(default)]
     pub directory: Option<String>,
@@ -166,13 +169,19 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// What's sent to its sessions waits: it was never here yet and is still being got ready,
-    /// or it's being brought up to date. One that stopped or failed no longer holds them: they
-    /// go on rather than wait forever, and a retry holds new ones again until it's ready.
+    /// The reserved directory of a first trip cannot run a queued turn
+    /// until admission, including across a failed attempt or a restart.
+    pub(super) fn reservation(&self) -> bool {
+        self.directory.as_deref().is_some_and(|d| {
+            let trip = self.id.replacen("plc_", "mov_", 1);
+            std::path::Path::new(d).ends_with(std::path::Path::new("run/trips").join(trip).join("work"))
+        })
+    }
     pub fn holds(&self) -> bool {
         self.state.busy()
             || (self.placed.is_none()
-                && !matches!(self.state, State::Failed | State::Cancelled | State::Ready))
+                && self.state != State::Ready
+                && (self.reservation() || !matches!(self.state, State::Failed | State::Cancelled)))
     }
 }
 

@@ -160,6 +160,30 @@ pub(crate) async fn open(
             answer
         }
     };
+    let takes=query_value(query,"takes").as_deref()==Some("1");
+    if let Some(project)=answer.get_mut("project").and_then(Value::as_object_mut) {
+        let landing=project.remove("landing");
+        if takes {
+            project.remove("bringBack");
+            if crate::moves::project_moves() && project.contains_key("placement")
+                && project.get("state").is_some_and(|state|state=="ready") && !project.contains_key("home") {
+                let view=reader.view();
+                let name=project.get("computer").and_then(Value::as_str)
+                    .and_then(kuvo_wire::keys::decode_exact::<32>)
+                    .and_then(|key|view.roster.member(&key).map(|p|p.name.clone()))
+                    .filter(|s|!s.is_empty()).unwrap_or_else(||"this computer".into());
+                project.insert("shown".into(),serde_json::json!({"tone":"quiet","short":"Older copy","words":format!("This copy was made by an older version. Its files stay on {name}."),"card":false}));
+            }
+            if project.get("home").is_some(){
+                project.retain(|k,_|matches!(k.as_str(),"home"|"computer"|"directory"));
+            }
+            if let Some(landing)=landing {answer["landing"]=landing;}
+        }else if project.get("placement").is_some() {
+            project.remove("home");
+        }else if project.get("home").is_some() || landing.is_some(){
+            answer.as_object_mut().unwrap().remove("project");
+        }
+    }
     if !answer["data"].is_array() {
         answer["data"] = json!([]);
     }

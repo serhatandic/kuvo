@@ -21,12 +21,12 @@ mod wake_archive;
 mod wake_folder;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io,
     path::Path,
 };
 
-use kuvo_store::{files, format::ObjectFormat};
+use kuvo_store::{files, format::{ObjectFormat, read_move_journal}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,7 +42,6 @@ pub(crate) use listing::{is_mac, plain_name, register, register_start};
 pub(crate) use notices::{Announcer, Notices};
 pub(crate) use session_files::owner_attachment_files;
 
-const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 /// What a place says of the conversation while a turn runs in it.
 pub const TURN_RUNS: &str = " A turn is running. The move waits up to a minute for it to finish.";
@@ -97,6 +96,19 @@ struct Shown {
     size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<bool>,
+    #[serde(default, flatten)]
+    trip: Option<TripShown>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TripShown {
+    trip: String,
+    phase: String,
+    going: String,
+    keep_open: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -176,8 +188,7 @@ impl Journal {
         if move_id(id).is_none() {
             return Ok(None);
         }
-        let Some(stored) = JOURNAL
-            .read(&journal_file(run, id))
+        let Some(stored) = read_move_journal(&journal_file(run, id))
             .map_err(io::Error::other)?
         else {
             return Ok(None);
@@ -188,12 +199,12 @@ impl Journal {
 
     fn save(&self, run: &Path) -> io::Result<()> {
         let path = journal_file(run, &self.id);
-        JOURNAL.read(&path).map_err(io::Error::other)?;
+        read_move_journal(&path).map_err(io::Error::other)?;
         let fields = serde_json::to_value(self)?;
         let Value::Object(fields) = fields else {
             unreachable!("move journal serializes to an object");
         };
-        let data = serde_json::to_vec(&JOURNAL.encode(fields))?;
+        let data = serde_json::to_vec(&kuvo_store::format::encode_move_journal(fields))?;
         files::write_atomic_through(&path, &data, run)
     }
 
@@ -211,6 +222,34 @@ impl Journal {
         self.live() && (self.role == Role::From) == self.stage.switched()
     }
 
+    fn freezes(&self) -> bool {
+        self.step.as_deref() != Some("check")
+            && self.extra.get("phase").and_then(Value::as_str) != Some("copying")
+    }
+
+    fn roots(&self) -> io::Result<Vec<String>> {
+        match self.extra.get("trip") {
+            Some(t) => Ok(serde_json::from_value(t["sessions"].clone())?),
+            None => Ok(vec![self.sessions.first().unwrap_or(&self.thing).clone()]),
+        }
+    }
+
+    fn cancelled(&self, run: &Path) -> bool {
+        self.extra.contains_key("trip")
+            && run
+                .join("moves")
+                .join(format!("{}.cancel", self.id))
+                .exists()
+    }
+
+    fn set_phase(&mut self, run: &Path, phase: &str) -> io::Result<()> {
+        if self.cancelled(run) {
+            return Err(io::Error::other("The session stayed here."));
+        }
+        self.extra.insert("phase".into(), phase.into());
+        self.save(run)
+    }
+
     fn shown(&self) -> Option<Shown> {
         Some(Shown {
             id: self.id.clone(),
@@ -225,6 +264,37 @@ impl Journal {
             sent: self.sent,
             size: self.size,
             waiting: None,
+            trip: self.extra.get("trip").and_then(|t| {
+                let phase = match self.stage {
+                    Stage::Holding if self.step.as_deref() == Some("check") => "checking",
+                    Stage::Holding => self
+                        .extra
+                        .get("phase")
+                        .and_then(Value::as_str)
+                        .unwrap_or("copying"),
+                    Stage::Copying => "sending",
+                    Stage::Switching => "starting",
+                    Stage::Finishing => "done",
+                };
+                let keep_open = phase != "done";
+                let computer = if cfg!(target_os = "macos") {
+                    "Mac"
+                } else {
+                    "PC"
+                };
+                let state = if kuvo_os::power::laptop() {
+                    "open"
+                } else {
+                    "on"
+                };
+                Some(TripShown {
+                    trip: t["id"].as_str()?.into(),
+                    phase: phase.into(),
+                    keep_open,
+                    going: if t["home"] == true { "home" } else { "away" }.into(),
+                    title: (keep_open && phase != "checking").then(|| format!("Keep this {computer} {state}")),
+                })
+            }),
         })
     }
 
@@ -240,9 +310,7 @@ fn journal_file(run: &Path, id: &str) -> std::path::PathBuf {
 }
 
 fn journal_rows(run: &Path) -> impl Iterator<Item = Result<Journal, kuvo_store::format::Error>> {
-    matching_paths(&run.join("moves"), "mov_", Some(".json")).filter_map(|(_, path)| match JOURNAL
-        .read(&path)
-    {
+    matching_paths(&run.join("moves"), "mov_", Some(".json")).filter_map(|(_, path)| match read_move_journal(&path) {
         Ok(Some(object)) => serde_json::from_value::<Journal>(object.fields.into())
             .ok()
             .map(Ok),
@@ -413,7 +481,7 @@ pub(crate) fn locate_checked(run: &Path, ownership: &mut Ownership) -> io::Resul
         {
             continue;
         }
-        let Some(row) = JOURNAL.read(&entry.path()).map_err(io::Error::other)? else {
+        let Some(row) = read_move_journal(&entry.path()).map_err(io::Error::other)? else {
             continue;
         };
         active.push(serde_json::from_value(row.fields.into())?);
@@ -462,8 +530,9 @@ fn apply_owners(
         } else {
             None
         };
+        let freezes = movement.freezes();
         for id in std::iter::once(movement.thing).chain(movement.sessions) {
-            if movement.step.as_deref() != Some("check") {
+            if freezes {
                 ownership.frozen.insert(id.clone());
             }
             if let Some(destination) = destination
@@ -501,7 +570,7 @@ impl BackupFences {
     pub fn read(run: &Path) -> Result<Self, kuvo_store::format::Error> {
         let mut frozen = BTreeSet::new();
         for movement in journals(run)?.into_iter().filter(Journal::live) {
-            if movement.step.as_deref() != Some("check") {
+            if movement.freezes() {
                 frozen.insert(movement.thing);
                 frozen.extend(movement.sessions);
             }
@@ -548,7 +617,7 @@ fn retention_journals(run: &Path) -> io::Result<Vec<Journal>> {
         else {
             continue;
         };
-        let record = JOURNAL.read(&entry.path()).map_err(io::Error::other)?
+        let record = read_move_journal(&entry.path()).map_err(io::Error::other)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing move journal."))?;
         let record: Journal = serde_json::from_value(record.fields.into())?;
         if !record.id.is_empty() && record.id != id {
@@ -617,3 +686,10 @@ pub(crate) const STARTING: &str = "moves.starting";
 pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 /// A computer that takes a conversation's side chats with it (`kuvo.sideOf`) as part of its move.
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
+/// Kept private to the two-resident fixtures until a trip can come home.
+pub fn project_moves() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("KUVO_TEST_PROJECT_MOVES").is_some_and(|switch| switch == "1")
+}
+
+pub const PROJECT_MOVES: &str = "moves.projects";

@@ -11,7 +11,7 @@ use std::{
 use http::{Method, StatusCode};
 use kuvo_os::process::ProcessIdentity;
 use kuvo_server::Refusal;
-use kuvo_store::{files, format::ObjectFormat};
+use kuvo_store::{files, format::{ObjectFormat, read_move_journal}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -22,7 +22,6 @@ use crate::{
     queue,
 };
 
-const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 const RECENT_DEPARTURE: u64 = 2 * 24 * 60 * 60_000;
 const HELD: &str = "This record is held while its owner changes.";
@@ -182,6 +181,7 @@ impl Drop for PromptWrite {
 
 #[derive(Deserialize)]
 struct Fence {
+    phase: Option<String>,
     id: String,
     thing: String,
     role: String,
@@ -298,7 +298,7 @@ fn journal_held(
         {
             continue;
         }
-        let Some(stored) = JOURNAL.read(&entry.path()).map_err(io::Error::other)? else {
+        let Some(stored) = read_move_journal(&entry.path()).map_err(io::Error::other)? else {
             continue;
         };
         let row: Fence = serde_json::from_value(stored.fields.into())?;
@@ -306,6 +306,7 @@ fn journal_held(
             return Err(io::Error::other("An ownership record could not be read"));
         }
         if row.step.as_deref() == Some("check")
+            || row.phase.as_deref() == Some("copying")
             || row.failed.as_deref().is_some_and(|text| !text.is_empty())
         {
             continue;
@@ -931,6 +932,18 @@ impl AgentMove {
             .after(session, message, limit)
             .await
             .map_err(MoveEngineError::Storage)
+    }
+
+    pub async fn project_sessions(&self) -> io::Result<Vec<crate::AgentSessionRow>> {
+        self.source.inventory().await
+    }
+    /// Close the prompt fence and drain writers without waiting for the turn we need to pause.
+    pub async fn settle_writes(&self, sessions: &[String]) -> io::Result<()> {
+        settle_writes(&self.engine, sessions).await.map_err(io::Error::other)
+    }
+
+    pub async fn continue_cut(&self, session: &str, turn: &str) -> io::Result<()> {
+        queue::continue_move(&self.engine, session, turn).await
     }
 
     pub async fn settle(&self, sessions: &[String]) -> Result<(), MoveEngineError> {

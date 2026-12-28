@@ -217,6 +217,7 @@ models.told
 moves
 moves.agents
 moves.check
+moves.projects
 moves.refusal-reason
 moves.side-chats
 moves.two-computers

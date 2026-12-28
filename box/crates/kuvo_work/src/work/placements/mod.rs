@@ -267,7 +267,12 @@ impl Placements {
     /// than a day ago go too (a `.env` in one never stays for want of another copy being made).
     fn look_again(&self) {
         pack::forget_old(&self.home);
-        let again: Vec<String> = self.all().into_iter()
+        if kuvo_peers::moves::project_moves() {
+            self.sweep_trips();
+        }
+        let again: Vec<String> = self
+            .all()
+            .into_iter()
             .filter(|p| looks_again(p, || self.reachable(&p.from)))
             .map(|p| p.id).collect();
         for id in again { self.run(&id); }
@@ -360,6 +365,7 @@ impl Placements {
     /// now go (as the box starts, too).
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
         if self.engine.set(engine).is_err() { return; }
+        if kuvo_peers::moves::project_moves(){self.resume_returns();}
         for placement in self.all().into_iter().filter(|p| !p.holds()) {
             self.release(placement.sessions);
         }
@@ -507,7 +513,16 @@ impl Placements {
     /// The project a session here works in, as its page tells it; none for one that isn't in a
     /// placement.
     pub async fn session_project(&self, session: &str, local: bool) -> Option<Value> {
+        if let Some(project)=self.trip_view(session){return Some(project);}
         let placement = self.all().into_iter().find(|p| p.sessions.iter().any(|s| s == session))?;
+        if self.visiting(&placement) && placement.state==State::Ready {
+            let folder=placement.directory.as_deref()?;
+            let Some((_,origin))=kuvo_engine::ProjectTrips::home(self,Path::new(folder)) else {
+                return Some(json!({"computer":"here","directory":folder,"shown":{"tone":"quiet","card":false,"words":format!("The project folder is no longer at {folder}.")}}));
+            };
+            let here=self.link.get()?.reader().view().roster.here?;
+            return Some(json!({"computer":encode(&here),"directory":folder,"home":origin}));
+        }
         let told = self.told_one(&placement.id, local).await?;
         let here = self.link.get().and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
         let mut project = serde_json::Map::new();
@@ -550,7 +565,17 @@ impl Placements {
     /// [`Placements::place`], for a computer known to be one of the setup's.
     fn place_member(&self, from: &str, source: &str, remote: Option<String>) -> Placement {
         let remote = remote.filter(|remote| kuvo_services::git::remote::cloneable(remote));
-        let existing = self.all().into_iter().find(|p| p.from == from && p.source == source);
+        let id = placement_id();
+        let directory = self.first_folder(from, &id);
+        // A beta copy and a trip have different consent and return records.
+        let existing = self.all().into_iter().find(|p| {
+            p.from == from && p.source == source && match (self.visiting(p), directory.is_some()) {
+                (false, false) => true,
+                (true, true) => p.state != State::Cancelled && (p.state != State::Ready || self.live_visit(p)),
+                _ => false,
+            }
+        });
+        if let Some(p)=&existing && self.visiting(p) && p.state==State::Ready{return p.clone()}
         let placement = match existing {
             Some(placement) => self.update(&placement.id, |p| {
                 if remote.is_some() { p.remote = remote.clone(); }
@@ -559,8 +584,8 @@ impl Placements {
             None => {
                 let name = Path::new(source).file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
                 let placement = Placement {
-                    id: placement_id(), from: from.to_owned(), source: source.to_owned(), source_id: None, name, remote,
-                    directory: None, how: None, state: State::Checking, progress: None, waiting: None,
+                    id, from: from.to_owned(), source: source.to_owned(), source_id: None, legacy: false, name, remote,
+                    directory, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
                     error: None, placed: None, env_only: false, pulling: None, sessions: Vec::new(),
                     bringing: None, brought: None, bring_back: None,
@@ -701,6 +726,31 @@ impl Placements {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
         if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
+        if self.visiting(&placement) {
+            match self.trip_ready(&placement).await {
+                None => return,
+                Some(true) => {
+                    if let Err(e) = self.start_visit(&placement).await {
+                        if !self.reachable(&placement.from) {
+                            self.wait_away(id);
+                        } else {
+                            self.copy_failed(id, e.to_string());
+                        }
+                    }
+                    return;
+                }
+                Some(false) => {
+                    // Only a fresh reservation can become a legacy placement.
+                    // Never refresh a completed or interrupted trip that way.
+                    let Some(at) = placement.directory.as_deref().and_then(|d| Path::new(d).parent()) else { return };
+                    if at.with_extension("json").exists() || at.join("pending.json").exists() {
+                        self.wait_away(id);
+                        return;
+                    }
+                    if self.step(id, |p| p.legacy = true).is_none() { return; }
+                }
+            }
+        }
         if self.recovered(&placement, &cancel).await { return; }
         let asked = self.ask_facts(&placement).await;
         self.work_with(id, asked, cancel).await;
@@ -1001,6 +1051,12 @@ impl Placements {
     }
 
     fn remove_staging(&self, placement: &Placement) {
+        if self.visiting(placement) {
+            if placement.state == State::Cancelled {
+                let _ = self.cancel_visit(placement);
+            }
+            return;
+        }
         if let Some(staging) = Self::staging_of(placement) { Self::discard_staging(&staging); }
         // (Older versions kept staging under Kuvo's home; clean any left behind too.)
         discard_tree(self.home.join("box/placements").join(&placement.id));
@@ -1633,6 +1689,15 @@ impl Placements {
 
     /// What another computer asks of this one's projects, or of a placement here.
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
+        if ask.get("tripDisk").is_some()
+            || ask.get("tripPack").is_some()
+            || ask.get("tripAbort").is_some() || ask.get("tripClosed").is_some() || ask.get("tripStart").is_some() || ask.get("tripStarted").is_some()
+        {
+            return self
+                .trip_answer(from, &ask)
+                .await
+                .map_err(|e| e.to_string());
+        }
         let from = encode(&from);
         if let Some(asked) = ask.get("facts") {
             let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
@@ -1765,6 +1830,12 @@ pub(crate) enum NotBrought {
 /// Sessions started here in another computer's project (`POST kuvo/sessions` with `project`
 /// `{from, source, remote?}`).
 impl kuvo_engine::ProjectPlaces for Placements {
+    fn trips(&self) -> &dyn kuvo_engine::ProjectTrips {
+        self
+    }
+    fn transfer_ready(&self) -> bool {
+        self.linked()
+    }
     fn place(&self, project: &Value) -> Result<kuvo_engine::Placed, kuvo_server::Refusal> {
         use http::StatusCode;
         let refusal = |status: StatusCode, why: &str| kuvo_server::Refusal::new(status, why.to_owned());
@@ -1826,7 +1897,7 @@ impl kuvo_engine::ProjectPlaces for Placements {
     }
 
     fn holds(&self, session: &str) -> bool {
-        self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.holds() && p.sessions.iter().any(|s| s == session)))
+        self.landing_held(session) || self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.holds() && p.sessions.iter().any(|s| s == session)))
     }
 
     fn placed(&self, session: &str) -> bool {
@@ -2054,6 +2125,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_first_trip_keeps_its_queued_turn_and_cancel_preserves_the_reservation() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let p = here.place_member(&encode(&[1; 32]), "/app", None);
+        settled(&here, &p.id).await;
+        let id = p.id.replacen("plc_", "mov_", 1);
+        let at = home.path().join("run/trips").join(id);
+        let work = at.join("work");
+        std::fs::create_dir_all(at.join("pull")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("mine"), "user edit").unwrap();
+        std::fs::write(at.join("pull/partial"), "partial").unwrap();
+        let known = here
+            .update(&p.id, |p| {
+                p.directory = Some(work.to_string_lossy().into_owned());
+                p.state = State::Failed;
+                p.sessions.push("ses_first".to_owned());
+            })
+            .unwrap();
+        assert!(known.holds());
+        assert!(held_sessions(home.path()).contains(&"ses_first".to_owned()));
+        here.cancel(&p.id).unwrap();
+        assert_eq!(std::fs::read(work.join("mine")).unwrap(), b"user edit");
+        assert!(!at.join("pull/partial").exists());
+    }
+
+    #[tokio::test]
     async fn cancelled_stays_cancelled_and_retry_runs_it_again() {
         let home = tempfile::tempdir().unwrap();
         let here = placements(home.path());
@@ -2108,7 +2206,7 @@ mod tests {
         for state in [State::Checking, State::Cloning, State::Waiting] {
             let mut placement = Placement {
                 id: "plc_holds".into(), from: encode(&[7u8; 32]), source: "/Users/someone/app".into(),
-                source_id: None, name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
+                source_id: None, legacy: false, name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
                 waiting: None, from_checked: false, current: None, behind_reason: None,
                 env: Env::default(), error: None, placed: None, env_only: false, pulling: None,
                 sessions: vec!["ses_held".into()], bringing: None, brought: None, bring_back: None,

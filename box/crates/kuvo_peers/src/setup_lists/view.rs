@@ -402,6 +402,20 @@ impl View {
             .is_some_and(|entry| entry.supports(ACTIVITY_REVISIONS))
     }
 
+    /// A missing feature only identifies a legacy peer once both move
+    /// workers have started and the peer has spoken during this run.
+    pub fn project_trips(&self, key: &ComputerKey) -> Option<bool> {
+        let peer = self.confirmed_announcement(&encode(key))?;
+        peer.features.as_ref()?;
+        if !self.transfers || !self.agent_moves
+            || peer.supports(crate::moves::STARTING)
+            || peer.supports(crate::moves::AGENTS_STARTING)
+        {
+            return None;
+        }
+        Some(peer.supports(crate::moves::PROJECT_MOVES))
+    }
+
     pub fn advertises(&self, key: &ComputerKey, feature: &str) -> bool {
         self.announced
             .get(&encode(key))
@@ -706,7 +720,7 @@ impl View {
     /// What this computer offers, as its other computers and its own Computers row judge it:
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
-        let gated: [(&[&'static str], bool); 6] = [
+        let gated: [(&[&'static str], bool); 7] = [
             (&[crate::calls::FEATURE, crate::calls::ASK_TURN, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::JOB_ASKS, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
             (
                 &[
@@ -720,7 +734,14 @@ impl View {
                 ],
                 self.transfers,
             ),
-            (&["moves.agents", crate::moves::SIDE_CHATS_MOVE], self.agent_moves),
+            (
+                &["moves.agents", crate::moves::SIDE_CHATS_MOVE],
+                self.agent_moves,
+            ),
+            (
+                &[crate::moves::PROJECT_MOVES],
+                self.agent_moves && self.transfers && crate::moves::project_moves(),
+            ),
             (&["typed.submission-recovery"], self.submission_recovery),
             (
                 &[

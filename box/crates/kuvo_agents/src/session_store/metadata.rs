@@ -140,12 +140,20 @@ impl SessionStore {
     pub async fn move_project(&self, id: &str, directory: String, folders: Vec<String>)
         -> io::Result<Option<Map<String, Value>>>
     {
+        self.place_project(id,directory,folders,None).await
+    }
+
+    /// A held arrival can move to a freshly recovered folder. Match its old
+    /// directory under the session lock before discarding any native state.
+    pub async fn place_project(&self,id:&str,directory:String,folders:Vec<String>,arrival:Option<String>)
+        -> io::Result<Option<Map<String,Value>>>
+    {
         let id = id.to_owned();
         let session = id.to_owned();
         let place = self.undo_place(&id);
         self.mutate_existing_with(&id, move |folder| {
             let mut header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?.into_fields();
-            if !can_move_project(&header) {
+            if arrival.is_none() && !can_move_project(&header) {
                 return Err(io::Error::new(ErrorKind::Unsupported,
                     "Moving a chat into a project isn't available in sessions with this agent."));
             }
@@ -153,6 +161,9 @@ impl SessionStore {
             let chat = header.get("metadata").and_then(|metadata| metadata.pointer("/kuvo/chat")).and_then(Value::as_str);
             if current == Some(&directory) && chat != current {
                 return Ok(header);
+            }
+            if arrival.as_deref().is_some_and(|from|current!=Some(from)){
+                return Err(io::Error::other("The session has changed folders."));
             }
             let elsewhere = current != Some(&directory);
             let original = header.clone();

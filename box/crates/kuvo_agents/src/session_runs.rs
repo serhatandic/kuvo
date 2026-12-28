@@ -108,7 +108,7 @@ enum Command {
     RentalBusy { reply: Reply<bool> },
     ActiveTurns { reply: Reply<BTreeSet<String>> },
     RentalRevoke { reply: Reply<Vec<String>> },
-    MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
+    MoveProject { session: String, arrival:Option<String>, directory: String, folders: Vec<String>, reply: Reply<Value> },
     ToolAskSink {
         session: String,
         child: Option<String>,
@@ -151,6 +151,11 @@ enum Command {
     ChildInputFinished {
         parent: String,
         id: String,
+    },
+    MoveTurn {
+        session: String,
+        turn: String,
+        reply: Reply<Option<RunningTurn>>,
     },
     StepBoundary {
         session: String,
@@ -239,6 +244,7 @@ impl Command {
             Self::EditResend { session, .. }
             | Self::RetireIdle { session, .. }
             | Self::RetryAnswer { session, .. }
+            | Self::MoveTurn { session, .. }
             | Self::StepBoundary { session, .. }
             | Self::WaitsForPerson { session }
             | Self::AfterEnd { session, .. }
@@ -1531,7 +1537,12 @@ impl SessionRuns {
     pub async fn move_project(&self, session: String, directory: String, folders: Vec<String>)
         -> io::Result<Option<serde_json::Map<String, Value>>>
     {
-        self.call(|reply| Command::MoveProject { session, directory, folders, reply }).await
+        self.place_project(session,directory,folders,None).await
+    }
+    pub async fn place_project(&self,session:String,directory:String,folders:Vec<String>,arrival:Option<String>)
+        -> io::Result<Option<serde_json::Map<String, Value>>>
+    {
+        self.call(|reply| Command::MoveProject { session, arrival, directory, folders, reply }).await
             .map(|value| value.as_object().cloned())
     }
 
@@ -1592,6 +1603,61 @@ impl SessionRuns {
             .await
     }
 
+    /// Moving never takes back a card answer, a steer, or an offer from the agent.
+    pub async fn ready_to_move(&self, session: &str) -> io::Result<()> {
+        if self.store.line(session).await?.is_some_and(|line| line.iter().any(|input| input.card_answer.is_some())) {
+            return Err(io::Error::other("An answer is still on its way to this session. Let it finish here first."));
+        }
+        Ok(())
+    }
+
+    pub async fn pause_for_move(
+        &self, session: &str, turn: &str, deadline: tokio::time::Instant,
+        mut cancel: watch::Receiver<bool>, check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(running) = self.call(|reply| Command::MoveTurn {
+            session: session.to_owned(), turn: turn.to_owned(), reply,
+        }).await? else { return Ok(()) };
+        let reason = tokio::select! {
+            biased;
+            _ = cancel.wait_for(|stop| *stop) => return Err(io::ErrorKind::Interrupted.into()),
+            result = running.finished() => return result.map(drop),
+            _ = running.move_step() => "step",
+            _ = tokio::time::sleep_until(deadline) => "timeout",
+        };
+        self.ready_to_move(session).await?;
+        check()?;
+        running.pause(reason).await
+    }
+
+    pub async fn cut_for_move(&self, session: &str, turn: &str) -> io::Result<bool> {
+        Ok(self.store.last_turn_end(session).await?.is_some_and(|end|
+            end["outcome"] == "interrupted" && end["metadata"]["kuvo"]["moveCut"]["turn"] == turn))
+    }
+
+    pub async fn stop_move_commands(
+        &self, session: &str, mut check: impl FnMut() -> io::Result<()>,
+        mut stopped: impl FnMut(String) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let background = self.store.background();
+        for job in background.running(session, false) {
+            check()?;
+            if background.stop_running(&job.id).await {
+                // Several adapters acknowledge the request before their terminal list
+                // changes. Don't tell the session it stopped until its owner confirms.
+                let mut changed = background.changes();
+                let ended = changed.wait_for(|_| !background.command(&job.id).is_some_and(|c| c.running));
+                tokio::time::timeout(Duration::from_secs(15), ended).await
+                    .map_err(|_| io::Error::other("A command is still running here. Try the move again."))?
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                stopped(job.command)?;
+            }
+        }
+        check()?;
+        self.line(|reply| line::Request::StopBackground { session: session.to_owned(), commands: false, reply })
+            .await.map(drop)
+    }
+
     pub async fn interrupt(&self, session: String) -> io::Result<bool> {
         self.interrupt_and(session, false).await
     }
@@ -1630,7 +1696,7 @@ impl SessionRuns {
 
     /// Stop the native children, commands and helper tasks left by this conversation, not its turn.
     pub async fn stop_background(&self, session: String) -> io::Result<bool> {
-        self.line(|reply| line::Request::StopBackground { session, reply })
+        self.line(|reply| line::Request::StopBackground { session, commands: true, reply })
             .await
     }
 
@@ -2425,7 +2491,7 @@ impl Service {
                     }
                     let conversation = state.conversation(session);
                     conversation.go = false;
-                    let _ = self.stop_background(session).await;
+                    let _ = self.stop_background(session, true).await;
                 }
                 for job in self.store.background().commands().into_iter().filter(|job| job.running) {
                     self.store.background().stop(&job.id).await;
@@ -2476,7 +2542,7 @@ impl Service {
                     let _ = reply.send(result);
                 });
             }
-            Command::MoveProject { session, directory, folders, reply } => {
+            Command::MoveProject { session, arrival, directory, folders, reply } => {
                 let closing = state.closing;
                 let conversation = state.conversation(&session);
                 if closing || conversation.retired || !matches!(conversation.doing, Doing::Idle)
@@ -2508,7 +2574,7 @@ impl Service {
                         for entry in roster.all() {
                             entry.agent.close_thread(&session).await?;
                         }
-                        store.move_project(&session, directory, folders).await
+                        store.place_project(&session, directory, folders,arrival).await
                             .map(|header| header.map(Value::Object).unwrap_or(Value::Null))
                     }.await;
                     (session, FileOperation::MovedProject, result, reply)
@@ -2809,9 +2875,15 @@ impl Service {
                     self.arm_idle(state, &parent);
                 }
             }
-            Command::StepBoundary { session, turn } => {
-                self.step_boundary(state, &session, &turn).await
+            Command::MoveTurn { session, turn, reply } => {
+                let selected = match &state.conversation(&session).doing {
+                    Doing::Running(live) if live.id == turn && !live.compacting => Ok(Some(live.turn.clone())),
+                    Doing::Idle => Ok(None),
+                    _ => Err(io::Error::other("The session changed turns. Try the move again.")),
+                };
+                let _ = reply.send(selected);
             }
+            Command::StepBoundary { session, turn } => self.step_boundary(state, &session, &turn).await,
             Command::WaitsForPerson { session } => self.waits_for_person(state, &session).await,
             // (One whose end was since followed, or replaced by a later end's, is let go of.)
             Command::AfterRestart { session } => {

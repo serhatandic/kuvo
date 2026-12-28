@@ -387,7 +387,13 @@ fn announcement(run: &Path, waiting: &BTreeSet<String>) -> Option<Announcement> 
         .collect();
     let changes: Vec<_> = moves
         .iter()
-        .map(|movement| (&movement.id, movement.stage, movement.waiting == Some(true)))
+        // Checking, copying and finishing the step all share the holding stage.
+        .map(|movement| (
+            &movement.id,
+            movement.stage,
+            movement.trip.as_ref().map(|trip| &trip.phase),
+            movement.waiting == Some(true),
+        ))
         .collect();
     let digest = Sha256::digest(serde_json::to_vec(&changes).ok()?).into();
     Some(Announcement {

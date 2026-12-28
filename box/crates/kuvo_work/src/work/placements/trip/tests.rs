@@ -7,7 +7,7 @@ use std::{
 };
 use tempfile::tempdir;
 
-fn git(at: &Path, args: &[&str]) -> String {
+pub(super) fn git(at: &Path, args: &[&str]) -> String {
     let out = Command::new(kuvo_os::git::program())
         .current_dir(at)
         .env("HOME", at.parent().unwrap())
@@ -29,7 +29,7 @@ fn git(at: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
-fn repo(root: &Path) -> PathBuf {
+pub(super) fn repo(root: &Path) -> PathBuf {
     let folder = root.join("website");
     fs::create_dir(&folder).unwrap();
     git(&folder, &["init", "-q", "-b", "main"]);
@@ -141,6 +141,34 @@ fn a_second_pack_contains_only_the_difference() {
     assert_eq!(fs::read(next.join("page")).unwrap(), b"edited");
     assert_eq!(fs::read(away.join("page")).unwrap(), b"one\ntwo\nthree\n");
     assert_eq!(fs::read(next.join("file-2499")).unwrap(), b"data 2499\n");
+    fs::write(home.join(".gitignore"), "file-2499\n").unwrap();
+    let changed = capture(&home, &cache, &Disk::default()).unwrap();
+    let size = changed
+        .pack(&home, &cache, Some(&second), &diff)
+        .unwrap()
+        .size;
+    let onward = changed
+        .pack_from(
+            &home,
+            &cache,
+            Some(&second),
+            &root.path().join("onward"),
+            Some(&first),
+        )
+        .unwrap();
+    eprintln!(
+        "2500 files and 1001 commits: onward with original changes {} B",
+        onward.size
+    );
+    assert!(onward.size < 2048);
+    let returned = super::landing::import(&home, &cache, &second, &diff).unwrap();
+    let saved = super::Git::scratch(&home, &cache).unwrap();
+    assert_eq!(
+        saved.tree(&returned.git.unwrap().work).unwrap()["file-2499"],
+        saved.tree(&second.git.unwrap().work).unwrap()["file-2499"]
+    );
+    eprintln!("2500 files and 1001 commits: new ignore and one exclusion {size}");
+    assert!(size < 2048);
 }
 
 #[test]
@@ -345,10 +373,21 @@ fn names_and_features_are_checked_before_packing() {
 }
 
 #[test]
-fn a_plain_folder_needs_no_git_and_sends_no_build_or_private_files() {
+fn a_plain_folder_sends_no_build_or_private_files_and_checks_git() {
     let root = tempdir().unwrap();
     let home = root.path().join("plain");
     fs::create_dir_all(home.join("target")).unwrap();
+    assert!(
+        capture(
+            &home,
+            &root.path().join("no-git"),
+            &Disk {
+                git: false,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
     fs::write(home.join("target/output"), "compiled").unwrap();
     fs::write(home.join(".env"), "secret").unwrap();
     fs::write(home.join("page"), "working").unwrap();
@@ -504,4 +543,74 @@ fn a_staged_deletion_does_not_readd_an_untracked_private_replacement() {
     fs::write(home.join(".env"), "private").unwrap();
     let away = copied(&home);
     assert!(!away.join(".env").exists());
+}
+#[test]
+fn replacing_a_file_with_a_directory_never_expands_the_private_inventory() {
+    let root = tempdir().unwrap();
+    let home = repo(root.path());
+    fs::remove_file(home.join("page")).unwrap();
+    fs::create_dir(home.join("page")).unwrap();
+    fs::write(home.join("page/public"), "take").unwrap();
+    fs::write(home.join("page/.env"), "private").unwrap();
+    let cache = root.path().join("objects");
+    let shot = capture(&home, &cache, &Disk::default()).unwrap();
+    let pack = root.path().join("pack");
+    shot.pack(&home, &cache, None, &pack).unwrap();
+    let away = root.path().join("away");
+    receive(&pack, &away, None).unwrap();
+    assert!(!away.join("page/.env").exists());
+    assert_eq!(fs::read(away.join("page/public")).unwrap(), b"take");
+}
+
+#[test]
+fn sparse_names_are_protected_locally_but_only_present_edits_are_named() {
+    let root = tempdir().unwrap();
+    let folder = repo(root.path());
+    for i in 0..2500 {
+        fs::write(folder.join(format!("entry-{i}")), "unchanged").unwrap();
+    }
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-qm", "many"]);
+    for i in 0..2500 {
+        if i < 30 {
+            fs::write(folder.join(format!("entry-{i}")), "edited").unwrap();
+        } else if i >= 32 {
+            fs::remove_file(folder.join(format!("entry-{i}"))).unwrap();
+        }
+    }
+    let mut child = Command::new(kuvo_os::git::program())
+        .current_dir(&folder)
+        .args(["update-index", "--skip-worktree", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut input = child.stdin.take().unwrap();
+        for i in 0..2500 {
+            writeln!(&mut input, "entry-{i}").unwrap();
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    let cache = root.path().join("cache");
+    let shot = capture(&folder, &cache, &Disk::default()).unwrap();
+    assert_eq!(shot.left.len(), 2500);
+    let (names, count) = shot.left_behind(&folder, &cache).unwrap();
+    assert_eq!((names.len(), count), (20, 30));
+    assert!(
+        names
+            .iter()
+            .all(|name| fs::read(folder.join(name)).unwrap() == b"edited")
+    );
+    let n = serde_json::to_vec(&serde_json::json!({"left":names,"leftCount":count}))
+        .unwrap()
+        .len();
+    eprintln!("2500 protected names, 30 edits: {n} B");
+    assert!(n < 700);
+}
+
+#[test]
+fn a_computer_with_git_reports_it_in_the_disk_probe() {
+    let scratch = tempdir().unwrap();
+    assert!(Disk::here(scratch.path()).unwrap().git);
 }

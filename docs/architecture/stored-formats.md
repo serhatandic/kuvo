@@ -52,7 +52,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Git preferences and backups | `box/git.json`, per-repository backup objects and refs | v1 migration record. Git objects and refs are external. Settings embedded in engine configuration follow its schema. |
 | Artifacts | `artifacts/artifacts.db{,-wal,-shm}`, `artifacts/{copies,settings.json}`; the Library index and thumbnails | SQLite, `user_version` 1: a row for each file, one for each of its versions, and which conversations and bots it's from. A newer version closes only the artifacts, and leaves the file as it is. The running Kuvo is its only writer, and one change is one transaction. A copy is a plain file named by its hash, and goes once no version keeps it. `gone` in a file's row is since when it isn't there: 30 days later its last copy goes, unless it's pinned, was `shown` or a conversation names it. v1 on the storage budget and the Library log. Thumbnails are rebuilt from the files; content keeps its own format. Which conversations were read for the files they cite is in `artifacts/citations-v1.json` (each one's revision) and, for each start that found some changed, a line of only those in `citations-changes-v1.jsonl` (`null`: gone), until 64 KB are written into the whole file. An earlier Kuvo reads the whole file alone; a line that's missing or older only has a conversation read again. |
 | Search database | `search-index/conversations.sqlite`; `session_search.sqlite` | The first is made of the conversations: each one's text and its trigrams (SQLite FTS5), for this computer's own search. `user_version` 1; one that's missing, damaged or of any other version is begun anew and made again in the background, so a release never reads another's. Only this user can read it, a deleted conversation's words are overwritten in it, and it's in no backup or export. Releases before it kept a JSON file for each conversation in `search/`, which goes once the new file is complete; an older box makes its own again. The second is external: Grok's own. |
-| Moves and handoffs | `run` move journals and receipts, archives, attachment bytes | v1 on journal, outcomes, ownership receipts, routing hints and peer notices. Bundle manifests are read at v0 to v3; the writer uses v1 for plain bundles, v2 with session notes, v3 with replay evidence. Tar and attachment bytes keep their external encodings. |
+| Moves and handoffs | `run` move journals and receipts, archives, attachment bytes | v1 on ordinary move journals, outcomes, ownership receipts, routing hints and peer notices. Project move journals alone use v2, from reservation through activation. Older computers leave the journal in place so only a reader that admits the files can finish the switch. Readers accept bundle manifests from v0 through v4. Writers use v1 for plain bundles, v2 with session notes, v3 with replay evidence and v4 for project trips. Tar and attachment bytes keep their external encodings. |
 | Automatic conversation summaries | `box/conversation-compaction{,-bots,-sessions}.json`; optional `summarizeLimit` in `agents/sessions/<id>/session.json` | The three computer-owned settings are unmarked JSON token-count strings (legacy `"never"` is still read). The two new optional files each fall back to the unchanged legacy file, then 400000. Export includes them as portable computer settings; moving a conversation leaves them in place. The session computer owns its override in the additive v1 header, carried by both conversation moves and Export. Without the override the conversation follows the matching setting on its current computer. Older boxes ignore the new files and field. |
 | Computer settings and local tools | `box/settings.db{,-wal,-shm}`, `box/settings-unreadable-<ms>.db{,-wal,-shm}`, `box/settings-next{,-draft}.db`, `box/.settings.lock`, `box/{pages,permissions,permissions-later,models,model-names,kuvo-updates}.json`, `box/asks-counted.json` (`kuvo:1`), `box/work-queue-preferences.json` (formatVersion 1), `box/marketplace/removed-here-v1/<id>`, `box/marketplace/off-here-v1/<id>`, `box/marketplace/refusals-v1/<id>`, `config/opencode/skills/**/.kuvo-local-skill`, `box/marketplace/restored-skills/<name>`, `trash/skills` | Mostly Folder. `settings.db` is SQLite, `user_version` 1; see [the settings' database](#the-settings-database). Its `approval` holds how new sessions start: `everywhere` (the setup's choice), `own` (this computer's, where it's another) and `last`, what they come to here, the one older versions read and write; a `last` that differs from both is this computer's own. `asks-counted.json` counts what the person was asked in the last eight days, by a command's kind, a website or a folder, never the whole command; it is never sent or backed up. A local skill marker blocks automatic sharing on this computer. Skill archives keep the original folder in the existing move record, with an empty key for local deletions. A missing managed flag means local. The restore receipt contains the last removal key applied here, so later edits survive repeated delivery. Older readers ignore the receipt and refuse automatic import of folders containing the hidden marker. Bundled bot words use a validated `kuvo:1`; other bundles follow the release. Refusal files hold only fixed non-secret words. `off-here-v1` names an integration turned off on this computer, by its installation; an older version ignores it, so the integration is on there, still signed in, until Kuvo is updated again. |
 | Engine/plugin/MCP configuration | `config/opencode/`, `settings` in `box/settings.db`, `bin/{integrations,integrations-mac,mcp-catalog,bot-kit,bot-words}.json` | Kuvo's settings are taken once from legacy engine settings, and only shared ones are written for the engine when it starts. Engine, plugin and provider files are external. Integration settings stay out of backups: they can hold inline credentials and absolute paths. |
@@ -714,12 +714,79 @@ Daily backups and paired restores are retired. Keep the checks for removals alre
 
 ### Publishing a moved conversation
 
+A project travels in one v4 move manifest. Its trip id identifies the transfer,
+its roots name the selected sessions, and its lane lists the entire family.
+The receiver verifies each root against the same completed transfer before
+admitting the family together. Chats and bots still use the earlier versions.
+Older readers refuse v4.
+
+The local v1 trip record under `run/trips/mov_*.json` identifies the peer,
+sessions and local folder. Its directory holds immutable first and final
+snapshots, pack receipts and staged data. The move can resume from these
+records after a restart. Older versions ignore the directory. A new version
+stops when the record is newer. A move cancellation is an empty marker.
+A transfer has at most six numbered passes. Its first-N.json snapshots
+and pass-N.json receipts stay until the admission decision. sending.json
+records the next pass. pending.json pins the identity of the first private
+checkout across a rename. Partial packs in parts/ are kept by digest for
+one day. Each recipient has a separate grant beside the shared pack.
+An admitted marker protects a working copy from late cancellation. On an
+explicit give-up, only the aborted marker remains for one day.
+
+choice.json names the approved files and the source folder identity. The
+private settings/ directory holds at most 20 plain files of at most 1 MB
+each through admission or cancellation. Their bytes travel only as private
+trip-settings/ members of the conversation carry. An optional tripSettings
+on a local project remembers the folder identity and approved names only.
+Older readers ignore it. A legacy copyEnv yes alone grants no trip access.
+
+The same record can have an origin, with a random return token, the computer,
+the project name and the original trip. Only the local departure supplies the
+real folder and its file identity. For a third computer, original.json is the
+base reconstructed from the differences carried by that pack. A newer
+or unreadable record cannot
+authorize a landing. The latest- marker for the folder holds the ID for Undo,
+session- points a switched conversation to its trip, quiet acknowledges the
+landing on the next message and retired is the time in seconds when the last session left a copy.
+
+The original base stays complete while a copy or a copy made from it is
+in use. Both ends link the last accepted return as `accepted-<visitor>.json`
+for that visiting folder. A later exclusion keeps that version. The visitor marker identifies the folder. This is the next comparison
+point even after Undo. The immutable first base still decodes the transfer.
+A closed marker acknowledges that a direct child and its descendants have
+retired. A fresh placement between two capable computers uses the same
+record from the outset. Its listed.json pins the source project ID.
+Older placements remain independent and never authorize landing.
+An onward pack can carry the inverse delta for the original comparison
+or use from_head to reconstruct trees from the commit.
+
+Home prepares a landing in `run/trips/<trip>/landing/`. A v2 `state.json`
+selects `land.json`, `undo.json` or `put-back.json`. Each plan records the
+folder identity, before and after Git trees, branch tips and report. The
+private object store holds home before checkout. Plain folders use a private
+Git directory here too. The journal also records the first acceptance time,
+a pending instruction and the result. Restart and Retry resume unfinished
+work. A separate recovery records the new folder and its identity before
+moving the sessions. No other result file can authorize a write. Git applies the
+paths still at their old values and the report names any other edits.
+Before Done the same plan records the observed result and a reverse tree
+that changes only what this checkout installed. Their atomic publication
+ends replay even if the state still says Writing. Earlier completed plans
+without a reverse tree use the original before tree for Undo.
+For conflicts, `before/` and `away/` keep the other versions for the agent.
+Where home keeps its own index, `staged/` holds distinct staged contents.
+The undo window closes after seven days or at the next landing here.
+Older computers ignore this directory. An unknown state version stops
+recovery without touching the project.
+
 A session's project pack is a placement archive with `formatVersion: 2`.
 Older placement readers accept only v1. Git projects carry one branch tip
 (possibly detached or unborn), Git objects and the index and working-tree
 changes against the previous trees or the commit. The receiver rebuilds both
 trees and checks their IDs before checkout. Plain folders carry only new
-contents and changed or deleted entries. Git history and tracked settings
+contents and changed or deleted entries. For an excluded path both trees retain
+its arrival entry. Only an observed removal is a deletion. Names on the
+receipt are for display. Git history and tracked settings
 travel with the branch. Untracked private settings and edits hidden from Git
 stay outside the pack. An optional setup carries a clean origin, the branch
 upstream and fallback author settings. Ordinary placement packs stay v1.

@@ -907,6 +907,74 @@ for (const chief of [false, true]) test(chief
   assert.equal((await state(box,id)).model.providerID,provider);
 });
 
+// Only the side chat of the second chosen session is waiting. Neither the
+// root's queue nor a check of its immediate side chats would catch it.
+for (const accepts of [false, true]) test(accepts
+  ? "a project takes a side chat's waiting messages in order on its chosen account"
+  : "a project refuses the whole family before pausing when the peer cannot keep sign-in waits",
+  {timeout:100000}, async t => {
+  const {computer, relay} = await bench(t,{agents:true});
+  const source = await computer("Studio"), dest = await computer("Lab");
+  const {member} = seedPeerSetup(source.home,relay.url);
+  seedPeerSetup(dest.home,relay.url,2);
+  const work = box => path.join(box.home,"agents/codex/accounts/account2");
+  for (const box of [source,dest]) {
+    const root = box.agents.root;
+    standInCodex(root,{signedIn:"chatgpt"});
+    Object.assign(box.env,{KUVO_TEST_PROJECT_MOVES:"1",CODEX_HOME:path.join(root,".codex"),KUVO_CODEX_ROOT:root});
+    write(path.join(box.home,"agents/accounts.json"),JSON.stringify([{formatVersion:1},{kind:"codex",id:"account2",label:"Work"}]));
+    write(path.join(work(box),"fixture"),"empty");
+  }
+  if (!accepts) dest.env.KUVO_TEST_NO_SIGN_IN_WAITS = "1";
+  const id = "ses_projectWait", other = "ses_selected", side = "ses_workSide";
+  const directory = path.join(source.env.HOME,"project");
+  write(path.join(directory,"page"),"saved");
+  for (const root of [id,other]) source.agents.seed(root,{directory});
+  seedCodexSession(source.home,side,{directory,metadata:{kuvo:{sideOf:other}}});
+  const file = path.join(source.home,"agents/sessions",side,"session.json");
+  const header = readJSON(file);
+  header.model.providerID = provider+"@account2";
+  write(file,JSON.stringify(header));
+  const a = source.start(), b = dest.start();
+  [source.listener,dest.listener] = await Promise.all([a.ready(),b.ready()]);
+  const logs = () => a.log()+"\n"+b.log();
+  await until(async () => (await read(source,"moves/places?kind=chat&id="+id)).places.some(p => p.key===member.key && p.ok),logs,30000);
+  const words = ["First","Second"];
+  for (const word of words) assert.equal((await send(source,side,word)).waits,true);
+  assert.deepEqual((await listing(source,side,2)).items.map(m=>m.words),words);
+  if (!accepts) await source.agents.holdTurn(id);
+  const start = await request(source.listener,"POST","kuvo/moves",{kind:"chat",id,project:true,with:[other],to:member.key,receipt:true},headers);
+  if (!accepts) {
+    assert.equal(start.status,409,start.text);
+    assert.match(start.json.message,/update.*waiting messages/i);
+    assert.equal(start.json.reason,"session");
+    assert.equal(start.json.field,other);
+    assert.equal(source.agents.cancels(id),0);
+    assert.deepEqual((await listing(source,side,2)).items.map(m=>m.words),words);
+    await source.agents.finishTurn(id);
+    return;
+  }
+  assert.equal(start.status,202,start.text);
+  await until(async () => {
+    const result = await read(source,"moves/receipt?id="+start.json.move.id);
+    assert.notEqual(result.state,"failed",JSON.stringify(result));
+    return result.state==="done";
+  },logs,50000);
+  const q = await listing(dest,side,2);
+  assert.equal(q.needs?.account.id,provider+"@account2");
+  assert.deepEqual(q.items.map(m=>m.words),words);
+  assert.equal((await state(dest,side)).model.providerID,provider+"@account2");
+  await read(dest,"sign-in/action?integration=codex-cli%40account2&agents=1",{action:"addKey",key:"sk-fixture"});
+  await until(async () => (await dest.agents.rows(dest.listener,side)).filter(row=>row.type==="idle").length===2,logs,30000);
+  const calls = fs.readFileSync(path.join(dest.agents.root,"codex-heard.jsonl"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
+  const turns = calls.filter(row=>row.message?.method==="turn/start");
+  assert.equal(turns.length,2);
+  for (const [i,turn] of turns.entries()) {
+    assert.ok(JSON.stringify(turn.message.params.input).includes(words[i]));
+    assert.equal(calls.find(row=>row.pid===turn.pid && row.env)?.env.CODEX_HOME,work(dest));
+  }
+});
+
 for (const mode of ["old", "new", "choosing", "restart", "own", "first"]) test({
   old: "a transfer of waiting work cannot reach 105 even with both accounts ready",
   new: "a login changed during transfer never redirects waiting work",

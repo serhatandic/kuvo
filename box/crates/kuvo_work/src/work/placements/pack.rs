@@ -171,6 +171,8 @@ pub struct Manifest {
     pub bundle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trip: Option<super::trip::Changes>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub original: Option<super::trip::Earlier>,
     /// Each [`DELETED`] file is one deleted there. Older computers say it too of a file they were
     /// told of that's again as its commit has it.
     #[serde(default)]
@@ -221,7 +223,7 @@ fn packs(home: &Path) -> PathBuf { home.join("box/packs") }
 
 pub fn pack_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.tgz")) }
 
-fn owner_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.for")) }
+pub(super) fn owner_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.for")) }
 
 /// A relative path git or a pack may name, never out of its folder or into `.git`.
 pub fn safe_path(path: &str) -> bool {
@@ -451,6 +453,7 @@ async fn build_for(home: &Path, directory: &str, from: &str, ask: &Ask, sending:
         remote: facts.remote.clone(),
         bundle: bundled,
         trip: None,
+        original:None,
         deletions: true,
         files,
     };
@@ -533,12 +536,20 @@ pub(super) fn forget_old(home: &Path) {
     }
 }
 
+// A trip grants one peer access to this digest. Another trip or a
+// legacy placement can independently use the same content.
+pub(super) fn recipient(home:&Path, id:&str, peer:&str) -> PathBuf {
+    packs(home).join(format!("{id}.{}.for", hex::encode(sha2::Sha256::digest(peer.as_bytes()))))
+}
+
 /// `len` bytes of pack `id` from `offset`, for `from` (only the computer it was made for).
 pub fn chunk(home: &Path, from: &str, id: &str, offset: u64, len: u32) -> io::Result<Vec<u8>> {
     let gone = || io::Error::new(io::ErrorKind::NotFound, "There's no such pack here.");
     if !valid_id(id) { return Err(gone()); }
-    let owner = std::fs::read_to_string(owner_path(home, id)).map_err(|_| gone())?;
-    if owner.trim() != from { return Err(gone()); }
+    if !recipient(home,id,from).is_file() {
+        let owner = std::fs::read_to_string(owner_path(home, id)).map_err(|_| gone())?;
+        if owner.trim() != from { return Err(gone()); }
+    }
     part_of(&pack_path(home, id), offset, len).map_err(|error| if error.kind() == io::ErrorKind::NotFound { gone() } else { error })
 }
 

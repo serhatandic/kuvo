@@ -376,7 +376,7 @@ async fn delete_held(
         if !deleted && given.contains_key("was") {
             return Err(stale());
         }
-        forget(&engine, &id).await;
+        forget(&engine, &id, Some(session.directory())).await;
         return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
     }
     // (One that isn't here is gone already, unless the client read it as it was: side
@@ -426,7 +426,7 @@ async fn delete_as_read(
         })?
         .ok_or_else(stale)?;
     for one in &gone {
-        forget(engine, one).await;
+        forget(engine, one, Some(session.directory())).await;
     }
     if !gone.contains(&session.id) {
         return Err(stale());
@@ -459,7 +459,7 @@ pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSess
     for side in sides_of(engine, list, main).await {
         let Ok(Some((source, _))) = engine.agent_session(&side).await else { continue };
         match source.delete(&side).await {
-            Ok(_) => forget(engine, &side).await,
+            Ok(_) => forget(engine, &side,None).await,
             Err(error) => eprintln!("Kuvo could not delete side chat {side} with its conversation: {error}"),
         }
     }
@@ -888,7 +888,10 @@ fn agent_patch(patch: Value) -> crate::AgentSessionPatch {
 }
 
 /// A deleted conversation's wake-ups and saved queue go with it.
-async fn forget(engine: &Engine, id: &str) {
+async fn forget(engine: &Engine, id: &str, folder:Option<&str>) {
+    if let (Some(places),Some(folder))=(engine.project_places(),folder) && places.trips().deleted(id,std::path::Path::new(folder)).await.is_err() {
+        eprintln!("Keeping the session’s project copy until it can go to the trash.");
+    }
     if let Err(error) = change_wakes(engine, id, |home, id| wakes::Database::of(home).write(|tables| tables.remove_place(id))).await {
         eprintln!("Removing the deleted conversation's wake-ups: {error}");
     }

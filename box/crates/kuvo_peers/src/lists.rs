@@ -1242,9 +1242,12 @@ impl View {
                 facts.computer = Some(origin.computer.clone());
                 facts.on = Some(origin.remote(&row.actions));
                 if facts.kind == Kind::Project {
-                    facts.project = Some(project_key(
-                        facts.project.as_deref().unwrap_or(&facts.directory),
-                    ));
+                    let folder=facts.project.as_deref().unwrap_or(&facts.directory);
+                    facts.project=Some(match &facts.home {
+                        Some(home) if home.computer==local.id => folder.to_owned(),
+                        Some(home)=>format!("{}:{folder}",home.computer),
+                        None=>project_key(folder),
+                    });
                 }
                 sessions.insert(row.id.clone(), facts.clone());
                 remote.insert(row.id.clone(), facts);
@@ -1942,6 +1945,9 @@ fn peer_projects(
         let Some(project) = &facts.project else {
             continue;
         };
+        // A visiting session belongs to its own project. Do not replace
+        // that project's name or membership with the host's.
+        if facts.home.is_some(){continue;}
         let (updated, asking, working) = totals.entry(project.clone()).or_default();
         if updated
             .as_ref()

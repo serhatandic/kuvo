@@ -82,3 +82,17 @@ mod tests {
         assert!(!sparing_battery_in(sys.path()));
     }
 }
+
+pub(super) fn laptop() -> bool {
+    std::fs::read_dir("/sys/class/power_supply")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let read =
+                |file: &str| std::fs::read_to_string(entry.path().join(file)).unwrap_or_default();
+            read("type").trim() == "Battery"
+                && read("scope").trim() == "System"
+                && read("present").trim() == "1"
+        })
+}

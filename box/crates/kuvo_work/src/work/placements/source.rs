@@ -90,7 +90,7 @@ pub async fn facts(box_home: &Path, directory: &str) -> Option<Facts> {
 }
 
 /// `.env`-style files in a folder that isn't a repository: its top and one level down.
-fn plain_env(folder: &Path) -> Vec<String> {
+pub(super) fn plain_env(folder: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut look = |dir: &Path, prefix: &str| {
         let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -99,7 +99,7 @@ fn plain_env(folder: &Path) -> Vec<String> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_file() && env_like(&name) && found.len() < MOST_ENV { found.push(format!("{prefix}{name}")); }
-            if kind.is_dir() && !super::pack::skipped(&name) { dirs.push(name); }
+            if kind.is_dir() && !super::pack::skipped(&name) && !entry.path().join(".git").exists() { dirs.push(name); }
         }
         dirs
     };

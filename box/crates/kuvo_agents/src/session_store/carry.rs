@@ -183,17 +183,32 @@ impl Carrying {
         }
     }
 
+    pub fn runs(&self) -> &SessionRuns {
+        &self.runs
+    }
+
     /// A conversation and everything that goes with it: its subagents' sessions, and its side
     /// chats (`kuvo.sideOf`, in the order they were started) with theirs.
     pub async fn family(&self, root: &str) -> io::Result<Vec<String>> {
+        self.families(&[root.to_owned()]).await
+    }
+
+    /// A single inventory read for the selected roots and all their descendants.
+    pub async fn families(&self, roots: &[String]) -> io::Result<Vec<String>> {
+        Ok(self.families_with_roots(roots).await?.0)
+    }
+
+    /// For each session in the inventory, which selected root brought it along.
+    pub async fn families_with_roots(&self, roots: &[String]) -> io::Result<(Vec<String>, Vec<usize>)> {
         let all = self.store.headers().await?;
-        if !all.iter().any(|header| header.id() == root) {
+        if roots.is_empty() || roots.iter().any(|root| !all.iter().any(|header| header.id() == root)) {
             return Err(ErrorKind::NotFound.into());
         }
         let mut family = vec![];
-        let mut pending = VecDeque::from([root.to_owned()]);
+        let mut owners = Vec::new();
+        let mut pending: VecDeque<_> = roots.iter().cloned().enumerate().collect();
         let mut known = BTreeSet::new();
-        while let Some(id) = pending.pop_front() {
+        while let Some((root, id)) = pending.pop_front() {
             if !known.insert(id.clone()) {
                 return Err(invalid("Its conversations aren't its own."));
             }
@@ -201,17 +216,18 @@ impl Carrying {
                 .iter()
                 .filter(|header| header.parent() == Some(id.as_str()))
             {
-                pending.push_back(child.id().to_owned());
+                pending.push_back((root, child.id().to_owned()));
             }
             let mut sides = all
                 .iter()
                 .filter(|header| header.parent().is_none() && header.side_of() == Some(id.as_str()))
                 .collect::<Vec<_>>();
             sides.sort_by(|one, other| one.created().cmp(&other.created()).then_with(|| one.id().cmp(other.id())));
-            pending.extend(sides.into_iter().map(|side| side.id().to_owned()));
+            pending.extend(sides.into_iter().map(|side| (root, side.id().to_owned())));
             family.push(id);
+            owners.push(root);
         }
-        Ok(family)
+        Ok((family, owners))
     }
 
     /// The side chats kept beside `root` (`kuvo.sideOf`), in the order they were started.
@@ -317,7 +333,14 @@ impl Carrying {
         most: u64,
         origin: Option<&str>,
     ) -> io::Result<Packed> {
-        let family = self.family(root).await?;
+        self.pack_roots(&[root.to_owned()], into, conversation, most, origin).await
+    }
+
+    pub async fn pack_roots(
+        &self, roots: &[String], into: &Path, conversation: bool, most: u64, origin: Option<&str>,
+    ) -> io::Result<Packed> {
+        let family = self.families(roots).await?;
+        let root = &roots[0];
         self.settle(&family).await?;
         for id in &family {
             self.runs.resolve_legacy_model(id).await?;
@@ -408,8 +431,9 @@ impl Carrying {
         })
     }
 
-    pub async fn digest(&self, root: &str, conversation: bool) -> io::Result<String> {
-        let family = self.family(root).await?;
+    pub async fn digest(&self, roots: &[String], conversation: bool) -> io::Result<String> {
+        let family = self.families(roots).await?;
+        let root = &roots[0];
         self.settle(&family).await?;
         let (store, roster, root) = (self.store.clone(), self.agents.roster(), root.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -428,8 +452,8 @@ impl Carrying {
     }
 
     /// Retain the portable transcript next to the moved chat's trash record.
-    pub async fn keep(&self, root: &str, into: &Path) -> io::Result<()> {
-        let family = self.family(root).await?;
+    pub async fn keep(&self, family: &[String], into: &Path) -> io::Result<()> {
+        let family = family.to_vec();
         let (store, into) = (self.store.clone(), into.to_owned());
         tokio::task::spawn_blocking(move || {
             files::remove_tree_synced(&into)?;
@@ -458,8 +482,9 @@ impl Carrying {
         rewritten: BTreeMap<String, Vec<Value>>,
         queued: BTreeSet<String>,
         chat: bool,
+        project_roots: Vec<String>,
     ) -> io::Result<Placement> {
-        self.place_on(from, keep, directory, root, sessions, rewritten, queued, chat, false).await
+        self.place_on(from, keep, directory, root, sessions, rewritten, queued, chat, false, project_roots).await
     }
 
     pub async fn place_on(
@@ -473,10 +498,13 @@ impl Carrying {
         queued: BTreeSet<String>,
         chat: bool,
         waits: bool,
+        project_roots: Vec<String>,
     ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
-        let mut verified = tokio::task::spawn_blocking(move || manifest(&path, &id)).await??;
+        let project = !project_roots.is_empty();
+        let mut verified = tokio::task::spawn_blocking(move || verify_manifest(&path, &id, &project_roots)).await??;
+        verified.project = project;
         let manifest = &mut verified.manifest;
         if manifest
             .sessions
@@ -1018,10 +1046,16 @@ fn digest_of(records: &[FileProof], lanes: &[Lane], said: &[String]) -> String {
 }
 
 struct Verified {
+    project: bool,
     manifest: Manifest,
     headers: BTreeMap<String, Map<String, Value>>,
 }
+#[cfg(test)]
 fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
+    verify_manifest(from, root, &[])
+}
+
+fn verify_manifest(from: &Path, root: &str, project_roots: &[String]) -> io::Result<Verified> {
     let manifest: Manifest =
         serde_json::from_reader(files::open_payload(&from.join("carry.json"))?)?;
     if manifest.root != root || !valid_id(root) {
@@ -1046,7 +1080,11 @@ fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
         // (Each one after the root is a subagent's of one before it, or a side chat beside one.)
         let side = header.side_of().filter(|main| ids.contains(*main));
         if header.parent() != session.parent.as_deref()
-            || session.id != root && session.parent.is_none() && side.is_none()
+            || if project_roots.contains(&session.id) {
+                session.parent.is_some() || header.side_of().is_some()
+            } else {
+                session.id != root && session.parent.is_none() && side.is_none()
+            }
         {
             return Err(invalid("Its conversations aren't its own."));
         }
@@ -1130,7 +1168,11 @@ fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
     if digest_of(&manifest.records, &manifest.lanes, &said) != manifest.digest {
         return Err(invalid("Its conversation didn't come whole."));
     }
-    Ok(Verified { manifest, headers })
+    Ok(Verified {
+        manifest,
+        headers,
+        project: false,
+    })
 }
 
 fn checked(from: &Path, proof: &FileProof) -> io::Result<()> {
@@ -1181,6 +1223,38 @@ impl Placed {
     fn save(&self, keep: &Path) -> io::Result<()> {
         files::write_atomic(&keep.join("placed.json"), &serde_json::to_vec(self)?)
     }
+}
+
+/// Read paths in the syntax of the computer the conversation came from.
+/// An unrelated folder, missing subdirectory or link maps to the project root.
+fn in_project(root: &str, old: &str, here: &Path) -> Option<PathBuf> {
+    let root = root.replace('\\', "/");
+    let old = old.replace('\\', "/");
+    let tail = old
+        .strip_prefix(root.trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    let mut folder = here.to_owned();
+    for name in tail.split('/') {
+        if matches!(name, "" | "." | "..")
+            || name.contains(':')
+            || name.eq_ignore_ascii_case(".git")
+        {
+            return None;
+        }
+        folder.push(name);
+        if !fs::symlink_metadata(&folder).ok()?.is_dir() {
+            return None;
+        }
+    }
+    Some(folder)
+}
+
+fn location(header: &Map<String, Value>) -> Option<&str> {
+    header
+        .get("location")
+        .and_then(|l| l.get("directory"))
+        .or_else(|| header.get("directory"))?
+        .as_str()
 }
 
 fn place_now(
@@ -1234,6 +1308,17 @@ fn place_now(
         if session.id == manifest.root {
             came = selected_model(&header);
         }
+        let subfolder = if verified.project && session.id != manifest.root {
+            verified
+                .headers
+                .get(&manifest.root)
+                .and_then(location)
+                .zip(location(&header))
+                .and_then(|(root, old)| in_project(root, old, directory))
+        } else {
+            None
+        };
+        let directory = subfolder.as_deref().unwrap_or(directory);
         place_header(&mut header, directory, chat);
         kuvo_store::session_rules::arrive(&mut header, here);
         let mut agent = read_agent(&source)?;
@@ -1619,6 +1704,27 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
 pub(super) mod tests {
     use super::*;
     use crate::session_store::MessageOrder;
+
+    #[test]
+    fn a_project_family_keeps_its_relative_folders_between_systems() {
+        let here = tempfile::tempdir().unwrap();
+        let child = here.path().join("api");
+        fs::create_dir(&child).unwrap();
+        for (root, away) in [
+            (r"C:\Users\test\site", r"C:\Users\test\site\api"),
+            ("/Users/test/site", "/Users/test/site/api"),
+        ] {
+            assert_eq!(in_project(root, away, here.path()), Some(child.clone()));
+        }
+        for path in [
+            "/site/../api",
+            "/site-backup/api",
+            "/site/.git",
+            "/site/absent",
+        ] {
+            assert!(in_project("/site", path, here.path()).is_none());
+        }
+    }
 
     const CUT: &str = "KUVO_TEST_PLACEMENT_STEP";
 

@@ -222,3 +222,12 @@ pub fn subscribe(events: mpsc::Sender<()>) {
             }
         });
 }
+
+pub(super) fn laptop() -> bool {
+    std::process::Command::new("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("InternalBattery")
+        })
+}

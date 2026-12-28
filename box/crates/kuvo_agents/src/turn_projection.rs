@@ -128,6 +128,7 @@ pub(crate) struct Projection {
 
 /// What ends an own turn's wait for its database: Stop, or its resident making way for the next.
 pub(crate) struct Waits {
+    pub pause: Arc<std::sync::OnceLock<&'static str>>,
     pub stop: tokio_util::sync::CancellationToken,
     pub making_way: tokio_util::sync::CancellationToken,
     /// Its Stop is the person's Send Now: another message goes next.
@@ -1219,6 +1220,11 @@ impl Projection {
                     && self.waits.as_ref().is_some_and(|waits| waits.superseded.load(std::sync::atomic::Ordering::SeqCst))
                 {
                     end["reason"] = json!("superseded");
+                } else if matches!(result.outcome, Outcome::Interrupted)
+                    && let Some(reason) = self.waits.as_ref().and_then(|waits| waits.pause.get())
+                {
+                    // Same commit as the actual outcome. An intent alone never implies a cut.
+                    end["metadata"]["kuvo"]["moveCut"] = json!({"turn":self.turn,"at":reason});
                 }
                 rows.push(end);
                 rows
@@ -2742,7 +2748,7 @@ mod tests {
             bot: false,
         };
         let stop = tokio_util::sync::CancellationToken::new();
-        let waits = Waits { stop: stop.clone(), making_way: Default::default(), superseded: Default::default() };
+        let waits = Waits { pause: Default::default(), stop: stop.clone(), making_way: Default::default(), superseded: Default::default() };
         let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None)
             .await
             .unwrap()

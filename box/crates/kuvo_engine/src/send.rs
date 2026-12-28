@@ -382,6 +382,7 @@ async fn deliver(
     let (answer, persons) = take(engine, list, session, arrival).await?;
     if persons {
         engine.bring_back(session).await;
+        if let Some(places)=engine.project_places(){places.trips().quiet(session);}
     }
     Ok(answer)
 }

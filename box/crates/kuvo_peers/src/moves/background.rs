@@ -16,6 +16,8 @@ struct Work {
 
 #[derive(Deserialize)]
 struct Command {
+    #[serde(default)]
+    command: String,
     started: Millis,
 }
 
@@ -68,4 +70,29 @@ fn work_count(count: usize, one: &str, many: &str) -> Option<String> {
         1 => Some(one.into()),
         _ => Some(format!("{count} {many}")),
     }
+}
+
+pub(super) fn commands(run: &Path, sessions: &[String], now: Millis) -> (Vec<serde_json::Value>, usize) {
+    let kept = kuvo_store::background::kept::<Work>(&run.join(kuvo_store::background::FOLDER));
+    let mut stops = Vec::new();
+    let mut count = 0;
+    for ((_, id), work) in kept {
+        if !sessions.contains(&id) {
+            continue;
+        }
+        for command in work.commands {
+            if now.saturating_sub(command.started) < WORK_LIMIT && !command.command.is_empty() {
+                count += 1;
+                if stops.len() < 20 {
+                    let mut text = command.command;
+                    if text.len() > 160 {
+                        text.truncate(text.floor_char_boundary(157));
+                        text.push('…');
+                    }
+                    stops.push(serde_json::json!({"session":id,"command":text}));
+                }
+            }
+        }
+    }
+    (stops, count)
 }

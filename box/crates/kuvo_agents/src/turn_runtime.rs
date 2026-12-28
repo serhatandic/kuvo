@@ -79,15 +79,21 @@ struct Models {
 }
 
 #[derive(Clone)]
-struct Switch(Arc<Mutex<Models>>);
+struct Switch {
+    models: Arc<Mutex<Models>>,
+    step_done: Arc<tokio::sync::Notify>,
+}
 
 impl Switch {
     fn new(on: ModelRef) -> Self {
-        Self(Arc::new(Mutex::new(Models { on, wanted: None, summarizing: false, left: false })))
+        Self {
+            models: Arc::new(Mutex::new(Models { on, wanted: None, summarizing: false, left: false })),
+            step_done: Arc::default(),
+        }
     }
 
     fn models(&self) -> MutexGuard<'_, Models> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.models.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn waits(&self) -> bool {
@@ -253,6 +259,7 @@ pub struct RunningTurn {
     making_way: CancellationToken,
     /// Its Stop is for a message that goes next (`supersede`).
     superseded: Arc<AtomicBool>,
+    pause: Arc<std::sync::OnceLock<&'static str>>,
     switch: Switch,
 }
 
@@ -279,7 +286,8 @@ impl RunningTurn {
         let making_way = CancellationToken::new();
         let superseded = Arc::new(AtomicBool::new(false));
         let switch = Switch::new(attempt.input.model.clone());
-        let writer = writer.waiting(Waits { stop: stop.clone(), making_way: making_way.clone(), superseded: superseded.clone() });
+        let pause: Arc<std::sync::OnceLock<&'static str>> = Arc::default();
+        let writer = writer.waiting(Waits { pause: pause.clone(), stop: stop.clone(), making_way: making_way.clone(), superseded: superseded.clone() });
         tokio::spawn(run(
             attempt,
             control,
@@ -294,7 +302,7 @@ impl RunningTurn {
             boundary,
             reopen,
         ));
-        Self { state, stop, waiting_start, retries, making_way, superseded, switch }
+        Self { state, stop, waiting_start, retries, making_way, superseded, switch, pause }
     }
 
     /// The turn goes on on `model` once the step it's at is done. The last one asked for counts:
@@ -433,6 +441,23 @@ impl RunningTurn {
     /// for good: its end says so.
     pub(crate) fn supersede(&self, next: bool) {
         self.superseded.store(next, Ordering::SeqCst);
+    }
+
+    /// The next completed step of this turn, never its first words or a steering window.
+    pub(crate) async fn move_step(&self) {
+        self.switch.step_done.notified().await;
+    }
+
+    pub(crate) async fn pause(&self, reason: &'static str) -> io::Result<()> {
+        if self.is_finishing() || self.stop.is_cancelled() {
+            return self.finished().await.map(drop);
+        }
+        if self.control().asks.waits_for_an_answer() {
+            return Err(io::Error::other("This session is waiting for an answer. Answer it here first."));
+        }
+        let _ = self.pause.set(reason);
+        self.interrupt().await?;
+        self.finished().await.map(drop)
     }
 
     pub async fn interrupt(&self) -> io::Result<()> {
@@ -956,6 +981,10 @@ where
                     TurnEvent::CompactionEnded { .. } | TurnEvent::StepStarted { .. } => switch.models().summarizing = false,
                     _ => {}
                 }
+                // Adapters also synthesize display steps on first text and at turn end.
+                // Only a live completion, with no concurrent tool left, can end this wait.
+                let completed = tools.is_empty() && update.event.delivery == Delivery::Live
+                    && (settled || completed_step(&controls.model.provider, &update.event.event));
                 let step = !native_steer && matches!(&update.event.event, TurnEvent::StepBoundary);
                 // A native execution or model activity proves this is no
                 // longer a silent handoff. Codex and ACP open a display
@@ -973,6 +1002,7 @@ where
                 let error = result.as_ref().err().map(shared_error);
                 update.finish(result);
                 if let Some(error) = error { return End::Unwritable(error); }
+                if completed { switch.step_done.notify_waiters(); }
                 if step || newly_started { boundary().await; }
                 if settled && !expired && leave.is_none() && !stop.is_cancelled()
                     && may_leave(switch, controls, foreground)
@@ -982,6 +1012,20 @@ where
                 }
             }
         }
+    }
+}
+
+fn completed_step(provider: &str, event: &TurnEvent) -> bool {
+    use crate::accounts::{AgentKind, Provider};
+    match event {
+        // Claude Code and OpenCode name the nonterminal finish.
+        TurnEvent::StepEnded { finish: Some(why), error: None, .. } => why == "tool-calls",
+        // Codex reports usage at the end of a model call. Empty ends are display-only.
+        TurnEvent::StepEnded { usage: Some(_), error: None, .. } =>
+            Provider::of_model(provider).is_some_and(|p| p.kind == AgentKind::Codex),
+        TurnEvent::StepBoundary =>
+            Provider::of_model(provider).is_some_and(|p| p.kind == AgentKind::Cursor),
+        _ => false,
     }
 }
 
@@ -1066,6 +1110,7 @@ mod tests {
             retries: Retries::new(watch::channel(gate).0),
             making_way: CancellationToken::new(),
             superseded: Default::default(),
+            pause: Default::default(),
             switch: Switch::new(controls.model.clone()),
         };
         (turn, controls, publish)

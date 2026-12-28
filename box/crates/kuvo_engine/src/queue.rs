@@ -1781,6 +1781,46 @@ struct CarriedWaiting {
     message: Prompt,
 }
 
+/// Keep the continuation in the queue owned by the conversation. Cancellation
+/// releases it here, a switch releases it there. Its id is stable across retries.
+pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str) -> io::Result<()> {
+    let _guard = engine.turn(session).await;
+    let id = format!(
+        "msg_{}",
+        &hex::encode(Sha256::digest(format!("move/{session}/{turn}")))[..32]
+    );
+    let text = "Your turn was interrupted. Continue the work you were doing from where you stopped.".to_owned();
+    let mut prompt = Prompt {
+        id: id.clone(),
+        text: text.clone(),
+        delivery: Delivery::Queue,
+        files: Vec::new(),
+        send_now: false,
+        metadata: None,
+    };
+    prompt.mark_person(false);
+    engine
+        .queues
+        .put(session, move |state| {
+            // Keep the continuation under the existing hold. Only its owner can resume it.
+            if !state.contains(&id) {
+                let next = Waiting {
+                    id: id.clone(),
+                    text,
+                    at: disk::now(),
+                    prompt: Arc::new(prompt),
+                    ..Default::default()
+                };
+                state.waiting.insert(0, next);
+                if !state.order.is_empty() {
+                    state.order.insert(0, id);
+                }
+            }
+        })
+        .await
+        .map(drop)
+}
+
 pub(crate) async fn pack_move(
     engine: &Engine,
     target: Target<'_>,

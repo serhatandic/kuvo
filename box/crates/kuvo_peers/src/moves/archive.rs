@@ -118,6 +118,9 @@ pub(super) fn write_chat(
     }
     files::write_generated(path, |file| {
         let mut archive = Builder::new(GzEncoder::new(file, Compression::default()));
+        // Wake folders can contain holes. Even older receivers expect
+        // regular entries, and the bundle limit counts their full length.
+        archive.sparse(false);
         let mut header = Header::new_gnu();
         header.set_size(bytes.len() as u64);
         header.set_mode(0o600);
@@ -288,6 +291,9 @@ fn plain_members(root: &Path) -> io::Result<Vec<(String, PathBuf, u64)>> {
             return Err(io::ErrorKind::InvalidData.into());
         }
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| {
+        a.0.starts_with("trip-settings/").cmp(&b.0.starts_with("trip-settings/"))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     Ok(files)
 }

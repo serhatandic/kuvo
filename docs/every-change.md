@@ -7,6 +7,17 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
+- While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.
+- When the same lines change on both computers, your agent combines them in a separate folder. If you edit a file while the agent works, Kuvo keeps your edit and offers Try Again. You can undo the combined changes.
+
+- A bot can move from Linux even when its workspace contains a file with gaps between writes.
+- A new project copy waits for the other computer to finish starting before it can use an older copy’s settings. Stop keeps a finished download ready for Try Again.
+- If some changes have already come home, you can undo them while the rest wait. A damaged return leaves other sessions free to bring their changes home.
+
+- Moving a session checks that the folder is still the one you chose. If a new project copy stops, the first message waits for the files before it runs.
+
+- When a project comes home in stages, each session brings only the changes since the last return. If the original disk is missing, you can use a separate folder.
 - If Kuvo can’t check an agent’s sign-in, it sends your message to the chosen agent. If the agent asks you to sign in, later messages wait for you.
 
 - Moving a conversation waits for messages already being saved. If Kuvo can’t read a waiting message, it names the conversation and asks you to check its queue.

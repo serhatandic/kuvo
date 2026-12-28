@@ -141,6 +141,7 @@ impl Choice {
             with: self.going().map(|other| other.id.clone()).collect(),
             env: env.map(|_| self.ticks.env),
             env_files: env.map(|env| env.files.clone()).filter(|_| self.ticks.env).unwrap_or_default(),
+            env_identity: env.and_then(|env| env.identity.clone()),
         })
     }
 

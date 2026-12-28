@@ -38,7 +38,20 @@ fn older_manifests_keep_their_conversations_and_write_the_version_their_fields_n
         input["formatVersion"] = json!(written);
         assert_eq!(read(&path), input, "input version {version:?}");
     }
-    for stamp in [json!(4), json!(-1), json!(null), json!("3")] {
+    // A project family alone needs v4, even when it has no notes or replay evidence.
+    let mut project = fields.clone();
+    project["formatVersion"] = json!(4);
+    project["exports"] = json!([]);
+    project["lane"] = json!({"root":"ses_saved","sessions":["ses_saved","ses_other","ses_side"]});
+    project["trip"] = json!({"id":"mov_project","roots":["ses_saved","ses_other"],"wakes":[]});
+    let mut kept = Manifest::decode(&serde_json::to_vec(&project).unwrap()).unwrap();
+    kept.write(&path).unwrap();
+    assert_eq!(read(&path), project);
+    kept.extra.remove("trip");
+    kept.write(&path).unwrap();
+    assert_eq!(read(&path)["formatVersion"], 1);
+
+    for stamp in [json!(5), json!(-1), json!(null), json!("3")] {
         let mut input = fields.clone();
         input["formatVersion"] = stamp;
         assert!(matches!(
@@ -49,12 +62,37 @@ fn older_manifests_keep_their_conversations_and_write_the_version_their_fields_n
 }
 
 #[test]
+fn only_a_project_move_needs_a_new_journal_reader() {
+    use kuvo_store::format::{Error, ObjectFormat, encode_move_journal, read_move_journal};
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mov_example.json");
+    let earlier = ObjectFormat::additive("Move journal");
+    for project in [false, true] {
+        let mut row = json!({"id":"mov_example","sessions":["ses_main","ses_side"]});
+        if project {
+            row["trip"] = json!({"id":"mov_example"});
+        }
+        let fields = row.as_object().unwrap().clone();
+        let mut written = encode_move_journal(fields.clone());
+        files::write_atomic(&path, &serde_json::to_vec(&written).unwrap()).unwrap();
+        assert_eq!(earlier.read(&path).is_err(), project);
+        assert_eq!(read_move_journal(&path).unwrap().unwrap().fields, fields);
+        written["formatVersion"] = json!(if project { 3 } else { 2 });
+        files::write_atomic(&path, &serde_json::to_vec(&written).unwrap()).unwrap();
+        assert!(matches!(read_move_journal(&path), Err(Error::Unsupported { .. })));
+        assert_eq!(read(&path), written);
+    }
+}
+
+#[test]
 fn a_destination_cannot_change_a_committed_decision_after_restart() {
     let folder = tempfile::tempdir().unwrap();
     let run = folder.path().join("run");
     let id = "mov_decided";
     let peer = "source";
     let switched = Decision {
+        accepted: None,
         decided: Decided::Switched,
         at: 7,
         peer: Some(peer.into()),
@@ -168,6 +206,7 @@ fn protects_attachments_covers_active_moves_departures_and_recent_drops() {
         .record(
             "mov_dropModern",
             &Decision {
+                accepted: None,
                 decided: Decided::Dropped,
                 at: now,
                 peer: Some("other".into()),

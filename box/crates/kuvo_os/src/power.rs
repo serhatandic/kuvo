@@ -295,3 +295,9 @@ mod tests {
         assert_eq!(next(), "released");
     }
 }
+
+/// Unknown means the resident may promise only that the work is there.
+pub fn laptop() -> bool {
+    static LAPTOP: LazyLock<bool> = LazyLock::new(sys::laptop);
+    *LAPTOP
+}
