@@ -22,8 +22,8 @@ const fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
 }
 
-// scripts/rust-release.sh names the version it builds; a developer's build names none.
+// scripts/rust-release.sh says it builds a release; a developer's build doesn't.
 const _: () = assert!(
-    option_env!("KUVO_APP_VERSION").is_none() || !same(MARKETPLACE_KEY, TEST_MARKETPLACE_KEY),
+    option_env!("KUVO_RELEASE_BUILD").is_none() || !same(MARKETPLACE_KEY, TEST_MARKETPLACE_KEY),
     "The Marketplace list's key is still the test key. Pin the real one before building a release."
 );

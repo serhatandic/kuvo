@@ -55,7 +55,6 @@ static ALLOCATOR: memory::Allocator = memory::Allocator;
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     memory::keep_little();
-    kuvo_keeper::build_stamp::retain();
     let _ = PROCESS_STARTED.set(std::time::Instant::now());
     kuvo_os::process::raise_open_files();
     // SAFETY: nothing has started a thread or opened a database yet.

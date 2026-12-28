@@ -1,4 +1,4 @@
-"""Run the release's real Rust build script, then the private feed's pre-signing stamp guard.
+"""Stamp a linked release program for real, then the private feed's pre-signing stamp guard.
 
 Only throwaway binaries, environment, home and feed are used: no keychain, build signing or release
 publishing. The fixture is not a cross-platform release; rust-release.sh's existing check handles
@@ -22,6 +22,10 @@ TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-
 PIN = "A" * 43 + "="
 
 
+def stamp(commit, version="9.0.0-beta.1"):
+    return f"kuvo-release-stamp-v1:::{commit[:12]}{version:-<36} "
+
+
 class Stamp(unittest.TestCase):
     def test_a_release_doesnt_compile_with_the_marketplace_test_key(self):
         with tempfile.TemporaryDirectory(prefix="kuvo-marketplace-key.") as scratch:
@@ -38,41 +42,47 @@ class Stamp(unittest.TestCase):
                 return subprocess.run([rustc, "--edition=2024", "--crate-type=lib", source, "--out-dir", home],
                                       env={**env, **version}, capture_output=True, text=True)
 
-            release = {"KUVO_APP_VERSION": "0.8.0"}
+            release = {"KUVO_RELEASE_BUILD": "1"}
             self.assertEqual(compiles(placeholder, {}).returncode, 0, "a developer's build")
             refused = compiles(placeholder, release)
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("still the test key", refused.stderr)
             self.assertEqual(compiles(PIN, release).returncode, 0)
 
-    def test_commit_survives_release_linking_without_any_analytics_or_printing(self):
+    def test_a_stamp_written_after_linking_is_what_the_program_reads(self):
         with tempfile.TemporaryDirectory(prefix="kuvo-linked-stamp.") as scratch:
             home = Path(scratch)
             env = {"HOME": scratch, "TMPDIR": scratch, "PATH": os.environ["PATH"]}
             rustc = shutil.which("rustc") or os.environ.get("RUSTC")
             self.assertIsNotNone(rustc, "Rust compiler needed for the release stamp test")
-            keeper = ROOT / "box/crates/kuvo_keeper"
-            build = home / "build-script"
-            subprocess.run([rustc, "--edition=2024", keeper / "build.rs", "-o", build], env=env, check=True)
-            commit = "be91d442af60" + "a" * 28
-            output = subprocess.check_output([build], env={**env, "GITHUB_SHA": commit}, text=True)
-            self.assertIn(f"cargo:rustc-env=KUVO_BUILD_COMMIT={commit[:12]}\n", output)
-            no_stamp = subprocess.check_output([build], env=env, text=True)
-            self.assertNotIn("cargo:rustc-env=KUVO_BUILD_COMMIT=", no_stamp)
-
-            # Link the real stamp module as the only work of a stripped release executable.
             if os.uname().sysname == "Darwin":
                 # rust-objcopy needs the toolchain's libLLVM to strip the executable.
                 sysroot = subprocess.check_output([rustc, "--print", "sysroot"], env=env, text=True).strip()
                 env["DYLD_LIBRARY_PATH"] = str(Path(sysroot) / "lib")
+            stamp = ROOT / "box/crates/kuvo_keeper/src/build_stamp.rs"
             source = home / "main.rs"
-            source.write_text(f'#[path = "{keeper}/src/build_stamp.rs"] mod build_stamp;\n'
-                              'fn main() { build_stamp::retain(); }\n')
+            source.write_text(f'#[path = "{stamp}"] mod build_stamp;\n'
+                              'fn main() { println!("{:?} {:?}", build_stamp::commit(), build_stamp::version()); }\n')
             binary = home / "program"
-            subprocess.run([rustc, "--edition=2024", "-Copt-level=s", "-Clto=fat", "-Ccodegen-units=1",
-                            "-Cstrip=symbols", source, "-o", binary],
-                           env={**env, "KUVO_BUILD_COMMIT": commit[:12]}, check=True)
-            self.assertTrue(commit[:12].encode() in binary.read_bytes(), "missing linked release stamp")
+            def stamped(commit, version, *programs):
+                return subprocess.run(["python3", "-I", ROOT / "scripts/stamp-programs.py", commit, version, *programs],
+                                      env=env, capture_output=True, text=True)
+            commit = "be91d442af60" + "a" * 28
+            for lto, units in [("fat", 1), ("thin", 4)]:
+                subprocess.run([rustc, "--edition=2024", "-Copt-level=s", f"-Clto={lto}", f"-Ccodegen-units={units}",
+                                "-Cstrip=symbols", source, "-o", binary], env=env, check=True)
+                self.assertEqual(subprocess.check_output([binary], env=env, text=True), "None None\n")
+                linked = binary.read_bytes()
+                empty = home / "empty"
+                empty.write_bytes(b"no room")
+                refused = stamped(commit, "0.8.0-beta.106", binary, empty)
+                self.assertIn("0 places for a stamp", refused.stderr)
+                self.assertEqual(binary.read_bytes(), linked, "one was stamped though another was refused")
+                self.assertEqual(stamped(commit, "0.8.0-beta.106", binary).returncode, 0)
+                self.assertIn(commit[:12].encode(), binary.read_bytes())
+                self.assertEqual(subprocess.check_output([binary], env=env, text=True),
+                                 'Some("be91d442af60") Some("0.8.0-beta.106")\n')
+                self.assertIn("has a stamp already", stamped(commit, "0.8.0-beta.107", binary).stderr)
 
     def test_feed_refuses_a_missing_stamp_before_signing(self):
         with tempfile.TemporaryDirectory(prefix="kuvo-release-stamp.") as scratch:
@@ -88,27 +98,39 @@ class Stamp(unittest.TestCase):
                 path.mkdir(parents=True)
                 for program in ["kuvo-box", "kuvo-keeper"]:
                     name = program + (".exe" if "windows" in target else "")
-                    (path / name).write_text(commit[:12] + PIN)
+                    (path / name).write_text(stamp(commit) + PIN)
             # (Checked in a copy with a made-up Marketplace key pinned: the real one's its owner's to make.)
             (home / "copy/scripts").mkdir(parents=True)
             marketplace_fixture.pin(home / "copy", PIN)
-            for script in ["rust-release.sh", "marketplace-pin.sh"]:
+            for script in ["rust-release.sh", "marketplace-pin.sh", "stamp-programs.py"]:
                 shutil.copy2(RELEASE.with_name(script), home / "copy/scripts" / script)
             check = [str(home / "copy/scripts/rust-release.sh"), "check-stamp", str(programs), commit]
             subprocess.run(check, env=env, check=True)
             linux = programs / "rust-program-x86_64-unknown-linux-musl/kuvo-box"
             def pieces(key):
                 return "|".join(key[at:at + 8] for at in range(0, len(key), 8))
-            linux.write_text(commit[:12] + pieces(PIN))
+            linux.write_text(stamp(commit) + pieces(PIN))
             subprocess.run(check, env=env, check=True)
             for held, why in [(PIN + marketplace_fixture.PLACEHOLDER, "signed with the test key"), ("", "with the pinned key"),
                               (PIN + pieces(marketplace_fixture.PLACEHOLDER), "signed with the test key"),
                               (pieces(PIN)[:-5], "with the pinned key")]:
-                linux.write_text(commit[:12] + held)
+                linux.write_text(stamp(commit) + held)
                 refused = subprocess.run(check, env=env, capture_output=True, text=True)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(why, refused.stderr)
-            linux.write_text(commit[:12] + PIN)
+            linux.write_text(stamp(commit) + PIN)
+            other = "f" * 40
+            for held, why in [(commit + "9.0.0-beta.1", "has 0 stamps"), (stamp(commit) * 2, "has 2 stamps"),
+                              (stamp("-" * 12, ""), "was never stamped"), (stamp(other), "is stamped ffffffffffff, not"),
+                              (stamp(commit, ""), "is stamped with no version"),
+                              (stamp(commit, "9.0.0-beta.2"), "is stamped 9.0.0-beta.2, not 9.0.0-beta.1")]:
+                linux.write_text(held + PIN)
+                refused = subprocess.run([*check, "9.0.0-beta.1"], env=env, capture_output=True, text=True)
+                self.assertNotEqual(refused.returncode, 0, why)
+                self.assertIn(why, refused.stderr)
+                self.assertIn("x86_64-unknown-linux-musl: kuvo-box isn't stamped as built from", refused.stderr)
+            linux.write_text(stamp(commit) + PIN)
+            subprocess.run([*check, "9.0.0-beta.1"], env=env, check=True)
             (programs / "rust-program-x86_64-unknown-linux-musl/kuvo-keeper").write_text("unstamped")
             (home / "root/feed").mkdir(parents=True)
             (home / "root/feed-url").write_text("http://127.0.0.1:8791/appcast.xml")

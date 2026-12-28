@@ -24,7 +24,6 @@ pub(super) fn definition() -> Value {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Map {
-    version: String,
     entries: Vec<Entry>,
     unresolved_label_sites: usize,
 }
@@ -297,7 +296,8 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
     if !args["version"].is_null() && !args["version"].is_string() {
         return super::tools::text("Version must be a string.", true);
     }
-    let version = &corpus().0.version;
+    // The release this guide is part of. A developer's build must not claim to be one.
+    let version = kuvo_keeper::build_stamp::version().unwrap_or("dev");
     let query = words(question);
     let docs = excerpts(question);
     let paths = if guide_answers(question, &query, &docs) {
