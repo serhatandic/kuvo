@@ -445,8 +445,12 @@ test("Search finds a sleeping sandbox without waking it and loses deleted words 
   await stop();
   const [hit] = (await search(desk)).results;
   assert.equal(leases.wakes, 0);
-  // Opening actually asks the broker. This proves the stand-in would catch an accidental wake.
-  await desk.ask("GET", `kuvo/peer-session/${hit.computer.id}/${hit.session}/messages?limit=10`, undefined, headers, 30000);
+  // A restored follow is passive even when no copy has arrived.
+  const page = await desk.ask("GET", `kuvo/peer-session/${hit.computer.id}/${hit.session}/messages?limit=10`, undefined, headers, 30000);
+  assert.equal(page.json.away.missing, true, page.text);
+  assert.equal(leases.wakes, 0);
+  const explicit = await desk.ask("POST", `kuvo/computers/${hit.computer.id}/connect?wait=work`, {}, headers, 30000);
+  assert.equal(explicit.json.reason, "wakeFailed", explicit.text);
   assert.equal(leases.wakes, 1);
   await end();
   await until(() => !fs.existsSync(file(desk)), "The search file outlived the rental.", 30000, 100);

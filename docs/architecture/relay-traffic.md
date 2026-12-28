@@ -126,7 +126,20 @@ running this once with `renew` and once with `pass`.
   1,080 with it. Its steps send nothing, and each computer waits two seconds by itself
   before showing it (`bots/still.rs`). `bots-why.test.mjs` holds this.
 - **Mail about the Work Queue is packed** where that's shorter (`line.mail-packed`, `kuvo_wire::mail`).
-- **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
+- **Usage on demand.** It goes while somebody looks, once a day and once at rental drain
+  (`usage-readings.md`). A reader sends its actual cursor. Each new page travels once.
+  A completed drain with one new call has a 2,048-byte budget including offer, pull,
+  packed reply and receipt. A drain at an unchanged cursor has a 1,280-byte budget
+  and zero records. `KUVO_TEST_MEASURE_INSIGHTS=1` exercises the sealed exchange after
+  12,000 calls in `a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main`.
+  `sleeping-sandbox.test.mjs` also counts the actual resident frames with 2,000 sessions.
+  The extra `sandbox.work` capability adds 15 bytes to a full feature list, once per revision.
+- **Read marks on standby.** No traffic for a sleeping owner. Only the session ID and
+  turn end travel on the next connection, up to 128 per request. With 2,000 sessions
+  the sealed request and receipt budget is 800 bytes plus 56 per selected turn
+  (`a_read_receipt_only_needs_the_selected_turns_and_never_starts_a_guest`).
+  The capability adds 21 bytes to a full announcement. A pending read adds
+  13 bytes to an existing scheduled check reply before packing.
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).
 - **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).
@@ -868,6 +881,13 @@ the choice back adds 61 bytes for `takeSessions` plus only the settings ids sele
 person, if any. The session list stays on the source. The usual moves carry each conversation
 once, and only the bot bundle includes the result (up to 8 KiB of words about sessions left
 behind plus a short count). There is no batch status poll between the participating computers.
+
+Looking at a sleeping bot’s sessions uses the session list already here and sends zero bytes.
+The source checks the same selection revision on waking. The bot’s progress uses the existing
+move response. Observers advertising `moves.tools` get the line only with an ordinary move
+notice. A new line alone sends zero bytes. In `moves::notices`, `Moving “Website header”, 2 of 3`
+adds 49 bytes to the serialized list of 20 moves with 50 conversations each. A change of stage
+with that line fits in a delta under 400 bytes. Earlier readers receive zero additional bytes.
 
 ## Watching a move between two other computers
 

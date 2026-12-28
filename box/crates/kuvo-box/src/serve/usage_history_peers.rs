@@ -129,6 +129,91 @@ async fn send_insight(relay: &RelayHandle, host: Host, mail: Mail, packed: bool,
     };
     send(relay, host, body, at).await
 }
+// The reader alone knows the committed cursor. A sender's last served cursor
+// can trail by a full page. Start at the reader's position, and only advance
+// after its commit. These messages never schedule another wake or refresh.
+async fn receive_closing(service: &Service, relay: &RelayHandle, host: Host, value: Value) {
+    let Some(token) = value["closing"].as_str().filter(|token| token.len() == 16).map(str::to_owned)
+        else { return };
+    let id = encode(&host.key);
+    let worker = service.clone();
+    let reply = blocking(move || {
+        let cursor = if value["action"] == "closing" {
+            worker.peer_cursor(&id)?
+        } else {
+            match Mail::from_wire(value) {
+                Some((page @ Mail::Page { more: true, .. }, _)) => worker.take_page(&id, page)?,
+                Some((page @ Mail::Page { more: false, .. }, _)) => {
+                    if worker.take_last_page(&id, page)? {
+                        return Ok(Some(json!({"kind":"insights","action":"closed"})));
+                    }
+                    None
+                }
+                _ => None,
+            }
+        };
+        Ok(cursor.map(|cursor| Mail::Pull { cursor, refresh: false }.into_wire(false)).transpose()?)
+    }).await;
+    if let Some(Some(mut reply)) = reply {
+        reply["closing"] = json!(token);
+        send(relay, host, reply, limits::now() as i64).await;
+    }
+}
+
+/// Called under the rental gate's drain fence and a single short deadline.
+/// This temporary subscription owns no work beyond that deadline.
+pub(super) async fn before_sleep(service: &Service, directory: &Reader, relay: &RelayHandle) {
+    let view = directory.view();
+    if !view.relay_connected { return; }
+    let mut readers = BTreeMap::new();
+    for peer in &view.roster.members {
+        let id = encode(&peer.key);
+        if view.advertises(&peer.key, "rental.guest") || view.peer_is_away(&id, directory.now())
+            || !view.confirmed_announcement(&id).is_some_and(|said|
+                said.supports("sandbox.work") && said.supports("usage.insights"))
+        {
+            continue;
+        }
+        if let Some(host) = peer.host() {
+            readers.insert(id, (host, None::<Cursor>, false));
+        }
+    }
+    if readers.is_empty() { return; }
+    let mut random = [0; 12];
+    if getrandom::fill(&mut random).is_err() { return; }
+    let token = encode(&random);
+    service.recount().await;
+    let Some(mut inbox) = relay.subscribe() else { return };
+    for (host, _, _) in readers.values() {
+        send(relay, host.clone(), json!({"kind":"insights","action":"closing","closing":token}), directory.now()).await;
+    }
+    let mut parts = PeerMailParts::default();
+    while !readers.is_empty() {
+        let Ok(event) = inbox.recv().await else { break };
+        let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else { continue };
+        let id = encode(key);
+        let Some((host, expected, sent_last)) = readers.get_mut(&id) else { continue };
+        let Some(value) = parts.take(&id, envelope) else { continue };
+        if value["kind"] != "insights" || value["closing"] != token { continue; }
+        if *sent_last {
+            if value["action"] == "closed" { readers.remove(&id); }
+            continue;
+        }
+        let Some((Mail::Pull { cursor, refresh: false }, _)) = Mail::from_wire(value) else { continue };
+        if expected.as_ref().is_some_and(|next| *next != cursor) { continue; }
+        let current = directory.view();
+        if !current.relay_connected || current.away(key) || current.roster.member(key).is_none() { break; }
+        let worker = service.clone();
+        let Some(Some(page)) = blocking(move || worker.peer_page(&id, cursor, false)).await else { continue };
+        let Mail::Page { more, next, epoch, .. } = &page else { continue };
+        *expected = Some(Cursor { after: *next, epoch: Some(epoch.clone()) });
+        *sent_last = !more;
+        let Ok(mut wire) = page.into_wire(true) else { continue };
+        wire["closing"] = json!(token);
+        send(relay, host.clone(), wire, directory.now()).await;
+    }
+}
+
 async fn snapshot(service: &Service, now: i64) -> Option<Snapshot> {
     let service = service.clone();
     blocking(move || service.history_snapshot(now)).await
@@ -214,10 +299,14 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
         .iter()
         .map(|m| (encode(&m.key), m.name.clone()))
         .collect::<BTreeMap<_, _>>();
+    let now = limits::now() as i64;
+    let standby: BTreeSet<_> = view.roster.members.iter()
+        .filter(|m| view.on_standby(&m.key, now)).map(|m| encode(&m.key)).collect();
     let connected: BTreeSet<_> = view
         .pending("usage.insights", |_| false)
         .into_iter()
         .map(|c| c.id)
+        .filter(|id| !standby.contains(id))
         .collect();
     let unsupported = view
         .roster
@@ -225,7 +314,7 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
         .iter()
         .filter(|m| m.address.is_some() && !view.away(&m.key))
         .map(|m| encode(&m.key))
-        .filter(|key| !connected.contains(key))
+        .filter(|key| !connected.contains(key) && !standby.contains(key))
         .collect();
     Scope {
         setup: scope_id.clone(),
@@ -236,6 +325,8 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
             BTreeMap::new()
         },
         historical: setup.insight_origins(),
+        rentals: view.roster.members.iter().filter(|peer| view.wakes_by_itself(&peer.key))
+            .map(|peer| encode(&peer.key)).collect(),
         on_demand: connected.iter().filter(|id| on_demand(view, id)).cloned().collect(),
         connected,
         unsupported,
@@ -349,6 +440,7 @@ pub async fn follow(
             .roster
             .members
             .iter()
+            .filter(|m| !view.on_standby(&m.key, now))
             .filter_map(|m| Some((encode(&m.key), m.host()?)))
             .filter(|(id, _)| scope.peers.contains_key(id))
             .collect::<BTreeMap<_, _>>();
@@ -359,7 +451,19 @@ pub async fn follow(
                 pulled.clear();
                 tell_pages = true;
             }
-            told.retain(|key, _| hosts.contains_key(key));
+            told.retain(|key, sent| {
+                if hosts.contains_key(key) { return true; }
+                if !scope.rentals.contains(key) || !scope.peers.contains_key(key) { return false; }
+                // Forget pending requests when the guest leaves. Remember what it
+                // already received so reconnecting needn't replay a snapshot.
+                *sent = Sent {
+                    digest: sent.digest.take(),
+                    fallback_revision: sent.fallback_revision.take(),
+                    at: sent.at,
+                    ..Default::default()
+                };
+                true
+            });
             pulled.retain(|key, _| hosts.contains_key(key));
             parts.retain(|key| hosts.contains_key(key));
             last_scope = scope;
@@ -617,6 +721,13 @@ pub async fn follow(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        Some("insights") if value.get("closing").is_some() => {
+                            // Guest pulls and receipts go exclusively to the bounded drain
+                            // subscription. Never feed them to the normal daily copier too.
+                            if view.wakes_by_itself(key) && view.advertises(key, "sandbox.work") {
+                                receive_closing(&service, &relay, host, value).await;
                             }
                         }
                         Some("insights")=>{

@@ -256,7 +256,9 @@ impl Wakes {
                     }
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
-                    if !self.round(now, &env, &mut watching, &bots, std::mem::take(&mut first)).await {
+                    if self.round(now, &env, &mut watching, &bots, first).await {
+                        first = false;
+                    } else {
                         pace.held_up(Instant::now());
                     }
                 }
@@ -295,8 +297,11 @@ impl Wakes {
         };
         let places = self.places();
         let mut held = BTreeSet::new();
-        if folder::names(&places.bots).iter().any(|id| crate::bots::here::bot_id(id)) {
-            for id in bots.scheduled_deletes(first).await {
+        if (first && kuvo_os::rental::wake_stamp().is_some())
+            || folder::names(&places.bots).iter().any(|id| crate::bots::here::bot_id(id))
+        {
+            let Some(deletes) = bots.scheduled_deletes(first).await else { return false };
+            for id in deletes {
                 let session = folder::text(&places.bots.join(&id).join("session"));
                 held.extend([session.trim().to_owned(), id]);
             }

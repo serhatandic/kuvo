@@ -810,7 +810,7 @@ impl Origin {
 
     fn session_actions(&self, actions: &[SessionAction]) -> Vec<SessionAction> {
         if self.rental && self.standing.away() {
-            actions.iter().filter(|action| **action == SessionAction::Open).cloned().collect()
+            actions.to_vec()
         } else { self.actions(actions) }
     }
 
@@ -1001,6 +1001,31 @@ impl View {
         }))
     }
 
+    /// Only what the current owner offered on this specific row. These are
+    /// suggestions for the menu. All mutations still run the owner's live checks.
+    pub fn standby_menu(&self, from: &str, id: &str, now: Millis) -> Option<serde_json::Value> {
+        use serde_json::json;
+        let (lists, _) = self.list_origins(now).find(|(_, origin)| origin.computer.id == from && origin.rental)?;
+        let row = lists.sessions.iter().find(|session| session.id == id)?;
+        if !self.lists_owner(id, from, now) || !row.actions.contains(&SessionAction::Manage)
+            || !matches!(row.facts.kind, Kind::Chat | Kind::Project)
+        {
+            return None;
+        }
+        let standing = kuvo_protocol::session_menu::Standing {
+            archived: row.facts.archived == Some(true),
+            pinned: row.facts.pinned == Some(true),
+            can_move: row.facts.kind == Kind::Chat && row.facts.project.is_none()
+                && row.facts.archived != Some(true) && row.facts.running != Some(true),
+            ..Default::default()
+        };
+        // Only the owner's live question can name a worktree. If its words
+        // differ, the client asks again before sending anything destructive.
+        let confirm = kuvo_protocol::session_menu::delete_question(row.facts.title.as_deref().unwrap_or_default());
+        let actions = kuvo_protocol::session_menu::actions(standing, confirm);
+        Some(json!({"session": id, "actions": actions}))
+    }
+
     pub fn sessions(&self, now: Millis) -> routes::get_kuvo_setup_sessions_events::Status200 {
         let local = &self.local_lists;
         let mut sessions = Vec::new();
@@ -1013,7 +1038,11 @@ impl View {
                     .filter(|row| self.lists_owner(&row.id, &origin.computer.id, now))
                     .map(|row| GetKuvoSetupSessionsEventsStatus200SessionsItem {
                         id: row.id.clone(),
-                        facts: named_session(row.facts.clone(), row.agent.clone()),
+                        facts: {
+                            let mut facts = named_session(row.facts.clone(), row.agent.clone());
+                            self.read_here(&origin.computer.id, &row.id, &mut facts);
+                            facts
+                        },
                         actions: origin.session_actions(&row.actions),
                         computer: origin.computer.clone(),
                         away: origin.away(),
@@ -1241,6 +1270,7 @@ impl View {
                 let mut facts = named_session(row.facts.clone(), row.agent.clone());
                 facts.computer = Some(origin.computer.clone());
                 facts.on = Some(origin.remote(&row.actions));
+                self.read_here(&origin.computer.id, &row.id, &mut facts);
                 if facts.kind == Kind::Project {
                     let folder=facts.project.as_deref().unwrap_or(&facts.directory);
                     facts.project=Some(match &facts.home {
@@ -1480,7 +1510,7 @@ fn newest(a: &Number, b: &Number) -> std::cmp::Ordering {
     number(b).total_cmp(&number(a))
 }
 
-fn unread_row(facts: &Facts) -> kuvo_protocol::session_unread::Row<'_> {
+pub(crate) fn unread_row(facts: &Facts) -> kuvo_protocol::session_unread::Row<'_> {
     use kuvo_protocol::session_unread::{Kind as Mark, Row};
     Row {
         kind: match facts.kind {

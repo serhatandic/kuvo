@@ -261,6 +261,16 @@ fn bot_recipients_changed(before: &View, after: &View) -> bool {
     kuvo_peers::remote_work::routing_changed(before, after) || listed(before) != listed(after)
 }
 
+/// A late answer on a guest leaves the round due. Ordinary computers can
+/// work offline. Peers too old to answer send the edit itself on reconnect.
+async fn checked_before_firing(
+    guest: bool,
+    budget: Duration,
+    check: impl std::future::Future<Output = ()>,
+) -> bool {
+    tokio::time::timeout(budget, check).await.is_ok() || !guest
+}
+
 fn sooner(next: &mut Option<Instant>, delay: Duration) {
     let at = Instant::now() + delay;
     *next = Some(next.map_or(at, |old| old.min(at)));
@@ -974,7 +984,7 @@ impl Bots {
             let features = Self::features_of(&view, &held.to);
             let takes = |feature: &str| features.iter().any(|each| each == feature);
             if !view.relay_connected || peer.and_then(Member::host).is_none()
-                || peer.is_some_and(|peer| view.away(&peer.key))
+                || peer.is_some_and(|peer| view.away(&peer.key) || view.on_standby(&peer.key, now))
             {
                 // Forget only this recipient's throttle while it is actually away;
                 // the next reach event sends it immediately, not every agents heartbeat.
@@ -1062,18 +1072,21 @@ impl Bots {
     /// the normal ownership, authorization and receipt checks.
     /// `first`: this computer just started or woke, so its connection may only be on its way, and
     /// is waited for a moment.
-    pub(crate) async fn scheduled_deletes(&self, first: bool) -> HashSet<String> {
+    pub(crate) async fn scheduled_deletes(&self, first: bool) -> Option<HashSet<String>> {
         let mut blocked = HashSet::new();
+        let guest = kuvo_os::rental::wake_stamp().is_some();
+        let mut pending_reads = false;
         let view = self.inner.peers.view();
         // Disconnection is not a deletion. Local intents are checked under
         // the firing locks even when there is no relay or no peer reply.
         // So while this computer is offline, a bot deleted on another one still does what's due.
-        if !view.relay_connected && !first { return blocked; }
+        if !view.relay_connected && !first { return Some(blocked); }
         let mut waiting: HashMap<_, _> = view.roster.members.iter()
+            .filter(|peer| !view.on_standby(&peer.key, self.inner.peers.now()))
             .filter_map(Member::host).map(|host| (host.key, host.address)).collect();
-        if waiting.is_empty() { return blocked; }
+        if waiting.is_empty() { return Some(blocked); }
         let Some(mut events) = self.state().reach.get().and_then(|reach| reach.relay.subscribe())
-            else { return blocked };
+            else { return Some(blocked) };
         let request = new_edit_id();
         // Older peers send the edit itself on reconnect instead of answering.
         let budget = if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
@@ -1112,6 +1125,7 @@ impl Bots {
                         let Some(answer) = envelope.0.get("botDeletes") else { continue };
                         if answer["request"] != request { continue; }
                         let Some(ids) = answer["ids"].as_array() else { continue };
+                        pending_reads |= guest && answer["reads"] == true;
                         blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
                         waiting.remove(key);
                     }
@@ -1119,9 +1133,18 @@ impl Bots {
                 }
             }
         };
-        // Keep confirmed IDs even if another peer never replies.
-        let _ = tokio::time::timeout(budget, check).await;
-        blocked
+        // A timeout isn't proof of an empty outbox. If a connected sender
+        // still owes this guest an answer, leave the jobs due for the next
+        // round. An absent sender or an older peer doesn't block them.
+        let checked = checked_before_firing(guest, budget, check).await;
+        let view = self.inner.peers.view();
+        if pending_reads || (!checked && (!view.relay_connected ||
+            waiting.keys().any(|key| view.roster.member(key).is_some() && !view.away(key)
+                && !view.lacks(key, BOT_DELETE_CHECK))))
+        {
+            return None;
+        }
+        Some(blocked)
     }
 
     async fn take_mail(&self, sender: String, payload: &Map<String, Value>) {
@@ -1137,10 +1160,20 @@ impl Bots {
         if let Some(request) = payload.get("askBotDeletes").and_then(Value::as_str).filter(|id| is_edit(id))
             && let Some(link) = self.link()
         {
+            // A guest's first scheduled round must also wait for job and model changes.
+            // This answer only defers a run. The signed edit still decides what changes.
+            let guest = view.roster.members.iter().any(|peer|
+                encode(&peer.key) == sender && view.wakes_by_itself(&peer.key));
             let ids: Vec<_> = self.all_held(&link).into_iter()
-                .filter(|held| held.to == sender && held.deletes() && Self::stopped_why(held, &link).is_none())
+                .filter(|held| held.to == sender && (guest || held.deletes()) && Self::stopped_why(held, &link).is_none())
                 .map(|held| held.bot).collect();
-            self.mail(&sender, json!({"botDeletes": {"request": request, "ids": ids}})).await;
+            let mut answer = json!({"botDeletes": {"request": request, "ids": ids}});
+            if guest && view.reads_pending(&sender) {
+                // The sender keeps the turn ids. Don't let the guest's first
+                // scheduled round get ahead of the owner's receipt.
+                answer["botDeletes"]["reads"] = json!(true);
+            }
+            self.mail(&sender, answer).await;
             if !ids.is_empty() { self.send_held_soon(); }
         }
         let scoped = payload.get("scopedBotEdit").filter(|edit| edit.is_object());
@@ -1854,6 +1887,16 @@ mod tests {
 
     use super::{edits_lock, link_of};
     use crate::bots::setup::Setup;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_delete_check_cannot_release_an_overdue_guest_job() {
+        use std::time::Duration;
+        let budget = Duration::from_secs(3);
+        let reply = || tokio::time::sleep(Duration::from_secs(4));
+        assert!(!super::checked_before_firing(true, budget, reply()).await);
+        assert!(super::checked_before_firing(false, budget, reply()).await);
+        assert!(super::checked_before_firing(true, budget, async {}).await);
+    }
 
     /// A setup holding this computer's secret, as a Mac's does from your Keychain.
     struct Holding([u8; 32]);

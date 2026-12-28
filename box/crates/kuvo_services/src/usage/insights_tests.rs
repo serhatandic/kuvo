@@ -183,6 +183,45 @@ mod more_coverage {
         serde_json::from_value(json!({"key":hash(&json!([session,call])),"at":at,"session":session,"call":call,"computer":computer,"provider":"claude-code","model":"fixture-peer-price","bot":"bot_demo","botName":"Demo","attributed":attributed,"tokens":{"input":100,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}})).unwrap()
     }
     #[tokio::test]
+    async fn only_a_committed_last_page_covers_a_sleeping_sandbox() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Service::new(home.path().into(), "Desk".into(), "desk".into(), "fixture");
+        let mut scope = Scope {
+            setup: Some("setup".into()), own: Some("desk".into()),
+            peers: [("lab".into(), "Lab".into())].into(), rentals: ["lab".into()].into(),
+            ..Default::default()
+        };
+        service.peer_roster(scope.clone()).unwrap();
+        let now = kuvo_store::now_ms();
+        let late = || service.behind_computers(None, &json!([]), now + DAY).1;
+        let missing = late();
+        assert_eq!(missing[0]["standby"], true);
+        assert_eq!(missing[0]["away"], false);
+        let page = |after, next| Mail::Page {
+            after, next, epoch: "e1".into(), more: false, reset: false, scanned: Some(now),
+            issues: vec![], records: vec![],
+        };
+        scope.connected.insert("lab".into());
+        service.peer_roster(scope.clone()).unwrap();
+        service.take_page("lab", page(0, 1)).unwrap();
+        assert!(!service.take_last_page("lab", page(0, 2)).unwrap());
+        scope.connected.clear();
+        service.peer_roster(scope.clone()).unwrap();
+        assert_eq!(late().len(), 1, "an old or out-of-order copy isn't a final receipt");
+        scope.connected.insert("lab".into());
+        service.peer_roster(scope.clone()).unwrap();
+        assert!(service.take_last_page("lab", page(1, 2)).unwrap());
+        scope.connected.clear();
+        service.peer_roster(scope.clone()).unwrap();
+        assert!(late().is_empty(), "the final copy stays complete throughout standby");
+        scope.connected.insert("lab".into());
+        service.peer_roster(scope.clone()).unwrap();
+        scope.connected.clear();
+        service.peer_roster(scope).unwrap();
+        assert_eq!(late().len(), 1, "a later unclean stop isn't covered by that receipt");
+    }
+
+    #[tokio::test]
     async fn a_missed_screen_delta_is_replaced_from_the_last_checked_digest() {
         let home = tempfile::tempdir().unwrap();
         let make = |here: &str, other: &str| {
@@ -1562,6 +1601,42 @@ fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
     );
     assert_eq!((records, frames), (60, 60));
     assert!(bytes < 90_000);
+
+    // After a restart the sender's served cursor can still lag the final page.
+    // Bill both directions of one drain, including the sealed offer and receipt.
+    let mut scope = resumed.scope();
+    scope.rentals.insert("worker".into());
+    scope.connected.insert("worker".into());
+    resumed.peer_roster(scope).unwrap();
+    more_coverage::ready(&reconnected);
+    reconnected.remember_counted(now);
+    for changed in [true, false] {
+        if changed { append(1); }
+        let cursor = resumed.peer_cursor("worker").unwrap().unwrap();
+        let mut bytes = Vec::new();
+        let mut exchange = |mut payload: Value, sending: bool| {
+            payload["closing"] = json!("abcdefghijklmnop");
+            let frames = usage_peer_mails(payload, now).unwrap();
+            assert_eq!(frames.len(), 1);
+            let (from, to, a, b) = if sending { (1, 2, sender, receiver) } else { (2, 1, receiver, sender) };
+            let sealed = frames[0].seal(&[from; 32], &b).unwrap();
+            bytes.push(sealed.len() + 17);
+            let mail = kuvo_wire::mail::Envelope::open(&sealed[5..], &[to; 32], &a).unwrap();
+            PeerMailParts::default().take("other", &mail).unwrap()
+        };
+        exchange(json!({"kind":"insights","action":"closing"}), true);
+        let pull = exchange(Mail::Pull { cursor, refresh: false }.into_wire(false).unwrap(), false);
+        let (Mail::Pull { cursor, .. }, _) = Mail::from_wire(pull).unwrap() else { panic!() };
+        let page = reconnected.peer_page("main", cursor, false).unwrap().unwrap();
+        let wire = exchange(page.into_wire(true).unwrap(), true);
+        let (page, _) = Mail::from_wire(wire).unwrap();
+        assert!(matches!(&page, Mail::Page { records, .. } if records.len() == usize::from(changed)));
+        assert!(resumed.take_last_page("worker", page).unwrap());
+        exchange(json!({"kind":"insights","action":"closed"}), false);
+        eprintln!("before sleep after {} calls, one new = {changed}, bytes = {bytes:?}", history + 185);
+        assert!(bytes.iter().sum::<usize>() < if changed { 2048 } else { 1280 });
+    }
+
 }
 
 /// A page as it goes to a computer that reads packed ones, to one that doesn't, and as one that

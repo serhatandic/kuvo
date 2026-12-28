@@ -364,6 +364,8 @@ impl Work {
             // ordinary receipt follower find the decision on the source.
             Went::Away { sent: true, .. } if moves && ticket.is_some() => Ok(json!({"move":ticket,"unconfirmed":true})),
             Went::Away { sent: true, .. } if moves => Err(format!("{name} didn’t answer in time, so it may be moving already. Check where it is before you try again: nothing moves twice.")),
+            Went::Away { why: super::calls::Unanswered::Sandbox, .. } =>
+                Err(format!("{name} is on standby. The latest move status isn’t kept here.")),
             Went::Away { why, .. } => Err(format!("The conversation is on {name}, which isn’t answering ({why}), so it can’t be moved now. Try again once it’s back.")),
         }
     }

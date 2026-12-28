@@ -217,16 +217,23 @@ pub struct Request {
 }
 
 impl Request {
-    /// A direct request needs the computer awake on both sides of the call.
-    /// Browsing saved lists, stopping all work and polling a move do not.
+    /// Classify every tool before admission. A list, status or saved read never
+    /// starts a guest or extends its idle time. A move here already names its target.
     pub(crate) fn needs_computer(&self) -> bool {
+        let action = self.args.get("do").and_then(Value::as_str);
         match self.tool {
-            Tool::ListSessions | Tool::StopWork => false,
-            Tool::Computers => matches!(self.args.get("do").and_then(Value::as_str), Some("place" | "move")),
-            Tool::ListModels | Tool::ListProjects | Tool::StartSession | Tool::Bots | Tool::Settings
-            | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession
-            | Tool::AnswerAsk => true,
+            Tool::ListSessions | Tool::ListModels | Tool::ListProjects | Tool::StopWork => false,
+            Tool::Computers => matches!(action, Some("place" | "move")),
+            Tool::Bots => matches!(action, Some("make" | "replace" | "change" | "delete" | "undo")),
+            Tool::Settings => matches!(action, Some("change" | "apply" | "undo")),
+            Tool::StartSession | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel
+            | Tool::ResumeSession | Tool::AnswerAsk => true,
         }
+    }
+
+    pub(crate) fn waits_for_presence(&self) -> bool {
+        matches!(self.tool, Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::AnswerAsk)
+            && !self.unbound_answer()
     }
 
     /// An id-less answer belongs only to the current live call.
@@ -1495,6 +1502,57 @@ pub fn note_homes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replay the same day on the former and present demand rules. An explicit
+    /// remote bot read used to start the guest and renew the idle hour on every
+    /// call. Starts alone can therefore hide a guest running round the clock.
+    #[test]
+    fn an_ordinary_day_only_starts_for_bursts_of_work() {
+        let needs = |tool: Tool, action: &str| Request {
+            tool, args: Map::from_iter([("do".into(), json!(action))]),
+            lead: Lead { name: "Lee".into(), free: false, rules: vec![], bot: None, start: None },
+        }.needs_computer();
+        let day = |before: bool| {
+            let (mut starts, mut until, mut minutes) = (0, 0, 0);
+            let (mut waiting, mut delivered) = (0, 0);
+            for minute in 0..1440 {
+                let poll = minute % 5 == 0 && (before || needs(Tool::Bots, "read"));
+                let look = minute % 48 == 0 && needs(Tool::ListSessions, "");
+                // Ten edits to a bot's name use the existing held-edit lane.
+                if (0..10).any(|n| minute == 60 + 120 * n) { waiting += 1; }
+                let message = [480, 481, 482, 960, 961].contains(&minute);
+                let moving = minute == 980 && needs(Tool::Computers, "move");
+                if poll || look || message || moving {
+                    if minute >= until { starts += 1; }
+                    until = minute + 60;
+                }
+                if minute < until {
+                    minutes += 1;
+                    delivered += std::mem::take(&mut waiting);
+                }
+            }
+            (starts, minutes, delivered, waiting)
+        };
+        assert_eq!(day(true), (1, 1440, 10, 0));
+        assert_eq!(day(false), (2, 142, 9, 1));
+    }
+
+    #[test]
+    fn only_an_immediate_operation_needs_a_start() {
+        use Tool::*;
+        for (tool, action, wakes) in [
+            (ListSessions, "", false), (ListProjects, "", false), (ListModels, "", false),
+            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false),
+            (StartSession, "", true), (ResumeSession, "", true), (Computers, "move", true),
+            (Bots, "delete", true), (Settings, "apply", true),
+        ] {
+            let request = Request {
+                tool, args: Map::from_iter([("do".into(), json!(action))]),
+                lead: Lead { name: "Lee".into(), free: false, rules: vec![], bot: None, start: None },
+            };
+            assert_eq!(request.needs_computer(), wakes, "{tool:?} {action}");
+        }
+    }
 
     /// An answer's words go along to its lead's computer; too long for a letter, they stay behind
     /// and the session it answered is still named.

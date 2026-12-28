@@ -70,6 +70,7 @@ impl MarketplacePeers for Peer {
                 name: name.into(),
                 here: name == self.key,
                 available: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
+                standby: false,
                 present: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 supports_skill_removal: true,
                 supports_integrations: true,

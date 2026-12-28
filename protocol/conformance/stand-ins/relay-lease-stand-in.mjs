@@ -16,12 +16,13 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   // Actions nobody gets an answer to.
   const unheard = new Set();
   const calls = [];
-  let wakes = 0;
+  let wakes = 0, acceptWakes = false;
   const removals = new Map();
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
     get wakes() { return wakes; },
+    set acceptWakes(value) { acceptWakes = value; },
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
     removals,
     /** From here on as a relay from before it kept any. */
@@ -47,7 +48,10 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         const { data } = JSON.parse(Buffer.concat(chunks));
-        if (JSON.parse(Buffer.from(data, "base64url")).action === "wake") wakes++;
+        if (JSON.parse(Buffer.from(data, "base64url")).action === "wake") {
+          wakes++;
+          if (acceptWakes) return response.writeHead(200).end(JSON.stringify({ accepted: true }));
+        }
         return response.writeHead(404).end();
       }
       if (request.url !== "/setup-lease") return response.writeHead(404).end();

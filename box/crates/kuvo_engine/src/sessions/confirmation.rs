@@ -16,7 +16,7 @@ use crate::{
     worktree_notes::{self, Location, Records},
 };
 
-const UNDO: &str = "This can’t be undone.";
+use kuvo_protocol::session_menu::UNDO;
 
 #[derive(Serialize)]
 pub(super) struct Confirmation {
@@ -220,12 +220,7 @@ fn listed(each: &[String]) -> Option<String> {
 }
 
 fn title(session: &Session) -> String {
-    let name = if session.title.is_empty() {
-        "New Session"
-    } else {
-        &session.title
-    };
-    format!("Delete “{name}”?")
+    kuvo_protocol::session_menu::delete_title(&session.title)
 }
 
 /// What deleting `session` takes with it.

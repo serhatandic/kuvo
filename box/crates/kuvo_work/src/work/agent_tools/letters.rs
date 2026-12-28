@@ -886,6 +886,12 @@ impl Work {
                     // (Its ID first, so that one cut short is left again as the same letter.)
                     let kept = got["letter"].as_str().filter(|_| again);
                     let id = kept.map_or_else(letter_id, str::to_owned);
+                    if !again && self.peers.view().relay_connected
+                        && let Some(calls) = self.calls.get()
+                        && let Err(error) = calls.before_letter(peer.key).await
+                    {
+                        return not_sent(error.to_string());
+                    }
                     if let Some(operation) = operation.filter(|_| kept.is_none())
                         && let Err(error) = operation.keep(json!({ "to": target.session, "letter": id })).await
                     {
@@ -1037,21 +1043,12 @@ impl Work {
                         "{name}'s computer runs an older Kuvo, which can't say how a turn ended. Read the conversation without stopped: its end says an error where there was one."
                     ));
                 }
-                // A read travels by letter, outside the work call queue. Wake before leaving
-                // the letter so a failed wake never queues a read for some later day.
-                let asleep = if view.advertises(&peer.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE) {
-                    let why = format!("Kuvo couldn't reach {} to read {name}'s conversation. Try again in a moment.", name_of(&peer));
-                    if let Some(calls) = self.calls.get() && !calls.wake_for(peer.key, "letters-read").await {
-                        return refused(why);
-                    }
-                    why
+                let asleep = if view.wakes_by_itself(&peer.key) {
+                    format!("{} is on standby. Its conversation can be read when it wakes.", name_of(&peer))
                 } else {
-                    format!(
-                        "{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.",
-                        name_of(&peer)
-                    )
+                    format!("{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.", name_of(&peer))
                 };
-                if self.peers.view().away(&peer.key) {
+                if view.away(&peer.key) || self.standby_copy(&peer).is_some() {
                     return refused(asleep);
                 }
                 let read = match query {

@@ -404,7 +404,7 @@ pub async fn run(
     );
     vault.attach_computers(peers.reader());
     if let Some(relay) = peers.relay_handle() {
-        vault.start_fleet(setup.handle(), peers.reader(), relay);
+        vault.start_fleet(setup.handle(), peers.reader(), relay, owners.clone());
     }
     let (peer_waiting, waiting_source) = tokio::sync::watch::channel(Arc::new(
         peers.reader().view().peer_waiting(peers.reader().now()),
@@ -419,6 +419,17 @@ pub async fn run(
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
         )))
+        .with_read_marks({
+            let marks = peers.read_marks();
+            move |computer, session, project| {
+                let marks = marks.clone();
+                async move { marks.mark(computer, session, project).await }
+            }
+        })
+        .with_standby_menu({
+            let directory = peers.reader();
+            move |from, id| directory.view().standby_menu(from, id, directory.now())
+        })
         .with_other_models({
             let directory = peers.reader();
             move || directory.view().other_models()
@@ -767,7 +778,7 @@ pub async fn run(
     let memory =
         kuvo_peers::memory_read::Handle::new(peers.reader(), peers.relay_handle(), move || {
             accepted.ownership_state().id
-        });
+        }).with_rentals(owners.clone());
     stamp("Opening the Work Queue");
     kuvo_keeper::note_startup(home, generation, "Opening the Work Queue");
     let work_queue = kuvo_work::queue::register(
@@ -949,7 +960,10 @@ pub async fn run(
     let sign_ins = marketplace_reader.clone();
     let account_dispatcher = Arc::new(std::sync::OnceLock::<kuvo_server::Dispatcher>::new());
     let account_changes = (archives.clone(), account_dispatcher.clone());
+    let read_marks = tokio::spawn(peers.read_marks().follow(memory.clone()));
+    let read_sessions = sessions.clone();
     let memory_reads = memory.serve(move |from, read| {
+        let read_sessions = read_sessions.clone();
         let (settings, dispatcher) = account_changes.clone();
         let sign_ins = sign_ins.clone();
         let project_removal = project_removal.clone();
@@ -963,6 +977,8 @@ pub async fn run(
                 Some("ownership") if queues.serves_ownership(&read) => queues.answer(read).await,
                 Some("ownership") => owner.answer(read).await,
                 Some("search") => search.answer(engine, from, read).await,
+                Some("sessions") if read.kind == kuvo_peers::memory_read::Kind::ReadTurns =>
+                    kuvo_peers::setup_lists::read_marks::receive(engine, read_sessions, read).await,
                 Some("library") => library_reader.answer_library_read(read).await,
                 Some("projects") => project_removal.answer(read).await,
                 Some("outputs") => library_reader.answer_outputs_read(from, read).await,
@@ -1474,7 +1490,7 @@ pub async fn run(
     let at_computer = tokio::spawn(at_computer.follow(peers.reader(), peers.relay_handle(), app_lines));
     let history_peers = peers.relay_handle().map(|relay| {
         tokio::spawn(usage_history_peers::follow(
-            insights,
+            insights.clone(),
             limits.clone(),
             peers.reader(),
             relay,
@@ -1509,7 +1525,7 @@ pub async fn run(
         setup.handle(),
         engine.clone(),
     ).await;
-    let rental_lease = rental_runtime.map(|runtime| rental::start(runtime, wakes.clone(), setup.handle(), engine.clone(), sessions.clone(), agent_handover.as_ref().map(|(runs, _)| runs.clone()), terminals.clone(), peers.clone(), updates.as_ref().map(crate::updates::Worker::rental_wake)));
+    let rental_lease = rental_runtime.map(|runtime| rental::start(runtime, wakes.clone(), setup.handle(), engine.clone(), sessions.clone(), agent_handover.as_ref().map(|(runs, _)| runs.clone()), terminals.clone(), peers.clone(), updates.as_ref().map(crate::updates::Worker::rental_wake), insights));
     crate::updates::register_check(
         &mut routes,
         kuvo_store::home::Home::new(home.to_owned())?,
@@ -2051,6 +2067,8 @@ pub async fn run(
         owner_requests.abort();
         let _ = owner_requests.await;
     }
+    read_marks.abort();
+    let _ = read_marks.await;
     if let Some(memory_reads) = memory_reads {
         memory_reads.abort();
         let _ = memory_reads.await;
