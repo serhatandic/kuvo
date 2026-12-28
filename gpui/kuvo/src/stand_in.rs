@@ -5943,7 +5943,11 @@ impl StandIn {
                 results.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let named = |names: &[String]| names.iter().map(|name| json!({ "id": name, "name": name })).collect::<Vec<_>>();
                 let (away, incomplete) = (named(&state.search.away), named(&state.search.incomplete));
-                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away, "incompleteComputers": incomplete }))
+                let mut found = json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away, "incompleteComputers": incomplete });
+                if route.starts_with("kuvo/setup/") && !state.search.notes.is_empty() {
+                    found["searchNotes"] = json!(state.search.notes);
+                }
+                answer(200, found)
             }
             // (The Work Queue's items, from this box's own copy.)
             ("GET", ["kuvo", "setup", "find"]) => {
@@ -6779,7 +6783,8 @@ impl StandIn {
             }
             ("GET", ["kuvo", "agents", "api", "session", _]) => answer(404, json!({ "message": "There’s no such session." })),
             ("GET", ["kuvo", "agents", "api", "session", session, "message"]) |
-            ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session)
+            ("GET", ["api", "session", session, "message"]) if (state.sessions.contains_key(*session)
+                    || state.setup_kept.iter().any(|row| row["id"] == *session))
                 && (!route.starts_with("kuvo/agents/") || state.unread_before_import.contains(*session) || state.agent_sessions.contains(*session)) => {
                 if route.starts_with("kuvo/agents/") && state.unread_before_import.remove(*session) {
                     state.agent_sessions.insert((*session).to_owned());

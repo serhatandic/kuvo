@@ -29,6 +29,8 @@ use crate::{
 pub const FEATURE: &str = "work-queue.forward.memory";
 pub const PROJECT_REMOVAL_FEATURE: &str = "projects.remove.remote";
 pub const SEARCH_FEATURE: &str = "search.setup";
+/// Peer-only. A sandbox can leave settled search rows on one personal computer.
+pub const SEARCH_COPY: &str = "search.sandbox-copy";
 /// Peer-only and temporary: this computer serves the reads above, and holds them back only while
 /// it starts. Without it, a computer that leaves them out is older.
 pub const STARTING: &str = "conversations.starting";
@@ -67,6 +69,8 @@ pub enum Kind {
     /// later. `area` and `item` say what: to a coding agent's account there, or installing or
     /// updating its agent (`accounts`), or looking for updates there (`updates`).
     SettingsChange,
+    /// Apply a revision-checked batch to the sender's rebuildable search index.
+    SearchCopy,
 }
 
 /// A part of an item's file: the file as the item's entry names it, and where the part begins.
@@ -84,7 +88,7 @@ pub struct Piece {
 impl Kind {
     /// It changes something: done at most once, and never after its asker stopped waiting.
     fn changes(&self) -> bool {
-        matches!(self, Kind::ProjectRemoval | Kind::MarketplaceSignIn | Kind::SettingsChange)
+        matches!(self, Kind::ProjectRemoval | Kind::MarketplaceSignIn | Kind::SettingsChange | Kind::SearchCopy)
     }
 }
 
@@ -310,8 +314,8 @@ impl Handle {
     }
 
     /// Each service selects the operations it accepts. Only the explicitly
-    /// admitted project removal, Marketplace sign-in and changes of a settings page can reach a handler
-    /// with a non-GET method.
+    /// admitted project removal, Marketplace sign-in, search copy and settings changes
+    /// can reach a handler with a non-GET method.
     pub fn serve<F, Fut>(&self, handler: F) -> Option<tokio::task::JoinHandle<()>>
     where
         F: Fn(ComputerKey, Read) -> Fut + Send + 'static,
@@ -371,7 +375,7 @@ impl Handle {
             let read = act.into_read();
             let late = match read.kind {
                 Kind::MarketplaceSignIn => "The sign-in request arrived too late. Try again.",
-                Kind::SettingsChange => "The request arrived too late. Nothing was changed; try again.",
+                Kind::SettingsChange | Kind::SearchCopy => "The request arrived too late. Nothing was changed; try again.",
                 _ => "The request arrived too late. The project wasn't removed; try again.",
             };
             let removing = read.kind.changes();
@@ -477,7 +481,7 @@ impl Act {
             Kind::Record => ("GET", None, None, None),
             Kind::File { name, piece } => ("GET", Some("file".to_owned()), Some(name), piece),
             Kind::ProjectRemoval => ("DELETE", None, None, None),
-            Kind::MarketplaceSignIn | Kind::SettingsChange => ("POST", None, None, None),
+            Kind::MarketplaceSignIn | Kind::SettingsChange | Kind::SearchCopy => ("POST", None, None, None),
         };
         Self {
             id,
@@ -511,6 +515,7 @@ impl Act {
                     Some("marketplace") => marketplace_sign_in_item(&self.item),
                     Some("accounts") => matches!(self.item.as_str(), "install" | "rename" | "signOut" | "disconnect" | "remove" | "update"),
                     Some("updates") => self.item == "look",
+                    Some("search") => self.item == "copy",
                     _ => false,
                 },
                 "DELETE" => {
@@ -526,6 +531,8 @@ impl Act {
     fn into_read(self) -> Read {
         let kind = if self.method == "DELETE" {
             Kind::ProjectRemoval
+        } else if self.method == "POST" && self.area.as_deref() == Some("search") {
+            Kind::SearchCopy
         } else if self.method == "POST" && matches!(self.area.as_deref(), Some("accounts" | "updates")) {
             Kind::SettingsChange
         } else if self.method == "POST" {

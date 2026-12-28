@@ -59,7 +59,9 @@ impl Workspace {
     }
 
     fn client_for_peer(&self, on: &kuvo_box::sessions::OnComputer) -> Option<BoxClient> {
-        on.opens().then(|| self.client.peer(&on.id)).flatten()
+        // A rental on standby can open through the nearest computer even before
+        // its direct connection arrives. The merged row still decides whether it opens.
+        on.opens().then(|| self.client.peer(&on.id).unwrap_or_else(|| self.client.peer_for_owner(&on.id, &on.name)))
     }
 
     /// Opens a conversation where it belongs: a bot's own in Bots (that bot picked), any other in

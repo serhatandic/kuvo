@@ -1440,7 +1440,7 @@
     "GET kuvo/setup/search": {
       "relayBytes": 409600,
       "area": "misc",
-      "description": "Searches reachable computers when asked and names computers whose search could not run, and those that haven't read all their conversations yet (`incompleteComputers`): asked again in a moment, they may find more."
+      "description": "Searches reachable computers and saved words of sleeping sandboxes without waking them. `searchNotes` explains missing sandbox results. `incompleteComputers` names computers still indexing, which may find more on retry."
     },
     "GET kuvo/setup/find": {
       "relayBytes": 409600,

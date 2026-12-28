@@ -20,7 +20,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{AgentSessionSource, Engine, search_words::Kept, sessions};
 
-const MOST_TEXT: usize = 400_000;
+pub(crate) const MOST_TEXT: usize = 400_000;
 /// How long a search reads conversations that changed since their text was kept, before it answers
 /// with what it has.
 const MOST_READING: Duration = Duration::from_secs(1);
@@ -59,6 +59,8 @@ pub struct SearchFound {
     pub results: Vec<SearchResult>,
     /// Some conversations weren't read yet: a search in a moment may find more.
     pub incomplete: bool,
+    /// A copy may be missing until its owner returns. Asking again now cannot complete it.
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,10 +99,10 @@ fn updated(session: &Value) -> u64 {
 /// A conversation as the search orders it.
 pub(crate) struct Listed<'a> {
     pub(crate) id: &'a str,
-    parent: &'a str,
+    pub(crate) parent: &'a str,
     pub(crate) updated: u64,
     /// Kuvo's own, or a part of another.
-    hidden: bool,
+    pub(crate) hidden: bool,
 }
 
 impl<'a> Listed<'a> {
@@ -457,7 +459,7 @@ pub fn words_around(text: &str, words: &str) -> Option<String> {
 }
 
 /// As `words_around`, for `wanted` folded already.
-fn around(text: &str, wanted: &str) -> Option<String> {
+pub(crate) fn around(text: &str, wanted: &str) -> Option<String> {
     let folded = fold(text);
     let at = folded.find(wanted)?;
     Some(snippet(text, folded[..at].chars().count(), wanted.chars().count()))
@@ -623,7 +625,7 @@ async fn query(
             (look, reads)
         });
         let Ok((back, reads)) = gone_on.await else {
-            return SearchFound { results: Vec::new(), incomplete: true };
+            return SearchFound { incomplete: true, ..Default::default() };
         };
         look = back;
         if !reads {
@@ -667,7 +669,7 @@ async fn query(
             computer: None,
         }
     });
-    SearchFound { results: results.collect(), incomplete: look.incomplete }
+    SearchFound { results: results.collect(), incomplete: look.incomplete, note: None }
 }
 
 fn limit(value: Option<&str>) -> usize {
@@ -754,12 +756,14 @@ async fn search_setup(
     let mut away = Vec::new();
     let mut unavailable = Vec::new();
     let mut incomplete = Vec::new();
+    let mut notes = Vec::new();
     let mut results = Vec::new();
     let mut add = |computer: SearchComputer, found: SearchFound| {
         for mut row in found.results {
             row.computer = Some(computer.clone());
             results.push(row);
         }
+        notes.extend(found.note);
         if found.incomplete {
             incomplete.push(computer);
         }
@@ -803,8 +807,10 @@ async fn search_setup(
     if brief {
         results = results.into_iter().map(SearchResult::brief).collect();
     }
-    json!({ "results": results, "awayComputers": away, "unavailableComputers": unavailable,
-        "incompleteComputers": incomplete })
+    let mut answer = json!({ "results": results, "awayComputers": away, "unavailableComputers": unavailable,
+        "incompleteComputers": incomplete });
+    if !notes.is_empty() { answer["searchNotes"] = json!(notes); }
+    answer
 }
 
 // Session IDs and encoded computer keys use ASCII. Their order follows the

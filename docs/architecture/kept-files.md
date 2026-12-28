@@ -170,6 +170,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `data/` | by others | — | OpenCode's own |
 | `search-index/conversations.sqlite` | by rows | — | Kuvo's folder: there's one |
 | `search-index/conversations.sqlite.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
+| `search-index/sandbox-*.sqlite` | by rows | — | The sandbox leaves, its rental ends or another computer takes the copy |
+| `search-index/sandbox-*.sqlite.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `desktop/` | by others | — | Kuvo's folder: there's one |
 | `updates/` | by others | — | The next version |
 | `updates/start-fresh` | whole | 4 KB | The fresh home is whole |
@@ -427,6 +429,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/vault/lists/*.db` | `*` | Its list is whole, or a newer one takes its place |
 | `data/opencode-migration/kept*.db` | `*` | Never: it's what today's database lacks |
 | `search-index/conversations.sqlite` | `*` | Its conversation is deleted |
+| `search-index/sandbox-*.sqlite` | `receipt` | Kuvo's folder: there's one |
+| `search-index/sandbox-*.sqlite` | `*` | Its conversation is deleted |
 | `run/lists/sessions-v2.sqlite` | `list` | Kuvo's folder: there's one |
 | `run/lists/sessions-v2.sqlite` | `sessions` | Its conversation is deleted |
 | `run/lists/sessions-v1.sqlite` | `rows` | An earlier version's: it's taken in, or removed once an update from it is over |

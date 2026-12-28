@@ -110,6 +110,11 @@ impl Envelope {
         self.seal_with(self.encode_packed()?, local, remote, false, None)
     }
 
+    /// Bytes of the sealed frame for a peer offering PACKED, including its link header.
+    pub fn packed_frame_size(&self) -> Result<usize, Error> {
+        Ok(self.encode_packed()?.len() + NOISE_OVERHEAD + FRAME_HEADER)
+    }
+
     fn encode_packed(&self) -> Result<Vec<u8>, Error> {
         let plain = self.encode();
         if plain.len() > MOST {

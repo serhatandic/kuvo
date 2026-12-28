@@ -608,3 +608,39 @@ fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// The merged list permits opening a rental's conversation even before this
+/// window has a connection to it. Pressing a result uses that same permission.
+#[gpui::test]
+fn a_sleeping_sandbox_result_opens_before_the_window_reaches_it(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.share_setup_lists();
+    stand_in.peer_asleep("key_devbox");
+    stand_in.setup_kept(vec![json!({
+        "id": "ses_standby", "computer": {"id":"key_devbox","name":"Sandbox"}, "away":false,
+        "actions":["open"], "facts":{"kind":"chat","title":"The checklist","directory":"/work","created":1,"updated":2}
+    })]);
+    stand_in.hold_messages("ses_standby", vec![json!({
+        "id":"msg_standby","type":"user","text":"Compare the totals.","time":{"created":2}
+    })]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    search(cx, "totals");
+    assert!(stand_in.peer_box("key_devbox").is_none());
+    click(cx, "search-said/ses_standby");
+    assert!(!shown(cx, "search-problem"));
+    assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_standby"));
+    assert!(workspace.read_with(cx, |w, cx| !w.conversation().unwrap().read(cx).client().here()));
+}
+
+#[gpui::test]
+fn a_gap_in_the_saved_search_is_explained_without_retrying(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.set_search_notes(&["Sandbox is asleep. Some conversations may be missing."]);
+    let (_, cx) = open(cx, stand_in.clone());
+    search(cx, "zebra");
+    assert!(shown(cx, "search-nothing") && shown(cx, "search-standby"));
+    assert!(!shown(cx, "search-away") && !shown(cx, "search-looking"));
+    stand_in.set_search_notes(&[]);
+    search(cx, "redis");
+    assert!(shown(cx, "search-said/ses_limits") && !shown(cx, "search-standby"));
+}

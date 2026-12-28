@@ -217,11 +217,34 @@ owner. The archive owner rechecks its own confirmation revision before a write.
 
 A conversation's owner supplies its directory and tool readiness. Search asks reachable peers
 at query time and reports `awayComputers` separately from `unavailableComputers`. The matching
-snippets travel in memory and each owner keeps its own transcript index. While that isn't made whole
-(it was just installed, or the index was damaged) an owner answers with what it has and says
-`incomplete`; `incompleteComputers` names those, and a client asks again in a moment. With `brief=1` a result
-has no session header, only its snippet: a client names it from the list it follows. Peers are asked
-with `brief: true` and leave their headers out too; an older one sends them, and they're dropped here.
+snippets travel in memory. An owner still building its index answers with what it has and says
+`incomplete`. A client asks the `incompleteComputers` again in a moment. With `brief=1`, only
+the ID, title and update time travel with each result's snippet. Earlier peers can return the
+whole header, which the asking computer shortens.
+
+When both peers offer `search.sandbox-copy`, a rental leaves settled search text and brief
+headers (including parent IDs) on the main computer. If a rental leads, the personal computer
+with the lowest key holds them. Memory mail `POST search/copy` carries base64url zstd JSON.
+`Check` compares the SHA-256 digest of the ID to update-time map sorted by ID. If different,
+compare digests by first byte of the ID's SHA-256 and ask for revisions only in differing groups.
+`Change` carries deletions and new or changed rows (text or a `line.copy-deltas` edit).
+Each batch checks the previous and resulting revision and commits with a receipt. If one row
+fails validation or a SQLite constraint, the holder discards its words and commits the rest.
+The digest includes the refused ID and revision. The receipt names newly refused IDs in
+`refused`, and `Check` reports all outstanding refusals. A reconnect skips those revisions
+along with committed rows. A changed revision replaces a refusal with a whole row, and a
+deletion clears it. The copy remains incomplete while any refusal stands.
+
+If a batch fails as a whole, the rental waits 15 seconds before checking again. Each failure
+doubles the wait up to one hour. Index updates wait for the same deadline. Success, a change
+of holder or the holder coming back resets the wait.
+The holder announces `searchCopies` by rental key once complete.
+A former holder deletes its file when it learns the new holder has finished.
+
+If a rental cannot answer, Search asks that holder alone (`GET search/saved`, `owner` is the
+rental key). Results have brief headers and name the rental. Search never requests a wake.
+Optional `searchNotes` explain a missing or incomplete copy without requesting a retry.
+A computer without this capability keeps the earlier live search.
 
 `GET kuvo/setup/find?q=` (feature `search.names`) finds Work Queue items by number, title and what
 they say. It reads only this computer's copy, so nothing goes between computers. At most 50 are

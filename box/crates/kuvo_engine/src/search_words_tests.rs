@@ -196,7 +196,7 @@ async fn a_file_thats_damaged_missing_or_another_versions_is_made_again() {
     let (session, n) = words.with(|db| Ok(all(db)?.into_iter().next().map(|(session, kept)| (session, kept.n)).unwrap())).unwrap();
     *words.held.lock().unwrap() = None;
     sqlite::remove_derived(&file).unwrap();
-    words.with(|db| (0..=n).try_for_each(|at| save(db, &format!("ses_other{at}"), 1, "somebody else's"))).unwrap();
+    words.with(|db| (0..=n).try_for_each(|at| save(db, &format!("ses_other{at}"), 1, "somebody else's").map(|_| ()))).unwrap();
     assert_eq!(words.with(|db| text(db, &session, n)).unwrap(), None);
     drop(engine);
     // Damaged under a box that runs: its pages, which the next search reads.
@@ -435,4 +435,31 @@ async fn what_older_releases_kept_of_deleted_ones_goes_as_the_background_begins(
     until("they stayed", || !old.join("agents.ses_child.json").exists() && !old.join("engine.ses_1.json").exists()).await;
     assert!(old.join("agents.ses_1.json").exists() && said.reads.load(Ordering::Relaxed) < 20, "long before all are read");
     round.abort();
+}
+
+#[tokio::test]
+async fn a_rental_offers_only_settled_rows_and_keeps_the_previous_text_for_an_edit() {
+    let (home, said) = (tempfile::tempdir().unwrap(), Arc::new(Said::default()));
+    let engine = engine(home.path(), &said);
+    let _subscribed = engine.indexed_rounds();
+    let changed = kuvo_store::now_ms_u64();
+    said.say("ses_done", 1, "A settled fixture.");
+    said.say("ses_work", changed, "A current fixture.");
+    // An explicit search reads the busy one too. Only the settled one may travel.
+    assert_eq!(found(&engine, "fixture").await.len(), 2);
+    let catalog = engine.search_catalog().await.unwrap();
+    assert_eq!(catalog.headers.len(), 2);
+    assert_eq!(catalog.ready, [("ses_done".to_owned(), 1)].into());
+    let first = engine.indexed_text("ses_done", 1, None).unwrap().unwrap().0;
+    assert!(matches!(engine.words_round(said.as_ref()).await.unwrap(), Round::Done { again: Some(_) }));
+    said.say("ses_done", 2, "An edited fixture.");
+    engine.words_round(said.as_ref()).await.unwrap();
+    assert!(engine.indexed_text("ses_done", 1, None).unwrap().is_none());
+    let (next, was) = engine.indexed_text("ses_done", 2, Some(1)).unwrap().unwrap();
+    assert_ne!(next, first);
+    assert_eq!(was.as_ref(), Some(&first));
+    assert_eq!(engine.indexed_text("ses_done", 2, Some(1)).unwrap().unwrap().1, None);
+    said.all.lock().unwrap().remove("ses_done");
+    engine.words_round(said.as_ref()).await.unwrap();
+    assert!(engine.search_catalog().await.unwrap().ready.is_empty());
 }

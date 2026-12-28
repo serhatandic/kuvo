@@ -147,7 +147,7 @@ pub(crate) fn list_mails(payload: Value, at: i64, long: bool) -> Option<Vec<Enve
 
 /// Quiet Work Queue reads mark every frame, including a one-frame reply.
 /// The marker is outside the assembled JSON and its digest.
-pub(crate) fn memory_work_queue_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
+pub fn memory_work_queue_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
     queue_mails(payload, at, true, MAX_PARTS)
 }
 

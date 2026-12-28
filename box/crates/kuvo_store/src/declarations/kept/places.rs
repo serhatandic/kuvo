@@ -232,6 +232,8 @@ pub const KEPT: &[Kept] = &[
     theirs("data/", "OpenCode's own"),
     rows("search-index/conversations.sqlite", &[table("*", CONVERSATION)], ONE),
     each("search-index/conversations.sqlite.lock", 4, LOCK),
+    rows("search-index/sandbox-*.sqlite", &[table("receipt", ONE), table("*", CONVERSATION)], "The sandbox leaves, its rental ends or another computer takes the copy"),
+    each("search-index/sandbox-*.sqlite.lock", 4, LOCK),
 
     // The app.
     theirs("desktop/", ONE),
