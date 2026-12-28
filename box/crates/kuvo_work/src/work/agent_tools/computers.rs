@@ -1,7 +1,8 @@
 //! The person's computers, for any agent: how each stands (`computers_read`, as the Computers page
 //! has it, from what this one already heard), and one of their conversations moved to another of
-//! them (`move_session`). A move is always the person's to decide, on a card, in every approval
-//! mode: the tool only proposes it, and only `Moves::apply` or `Moves::go_on` begins one.
+//! them (`move_session`).
+//! Agent requests use the same places, folder choices and move journal as Runs on.
+//! A direct request and an answered card share the durable follow-up.
 //!
 //! Reading the list never wakes a computer. Checking a requested move can wake its sandbox.
 
@@ -10,10 +11,10 @@ use std::{sync::Arc, time::Duration};
 use http::{Method, StatusCode};
 use http_body_util::BodyExt as _;
 use kuvo_store::bot_turns::ON_A_CARD;
-use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::Member, moves::TURN_RUNS};
+use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::Member, moves::{NEXT_BYTES, TOOL_MOVES, TURN_RUNS}};
 use kuvo_protocol::display_words::age;
 use kuvo_server::{Caller as Requester, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Transport, WeakDispatcher};
-use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Style, Then, View};
+use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Row, Style, Then, View};
 use kuvo_wire::keys::encode;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -142,6 +143,30 @@ fn computer_line(row: &Value, main: Option<&str>, since: Option<&str>, whole: bo
     out
 }
 
+/// Only a positive reading for the selected account says it is signed in.
+/// An installed OpenCode does not establish any of its providers' sign-ins.
+fn agent_status(rows: &[Value], provider: &str) -> Option<String> {
+    let agent = kuvo_agents::accounts::Provider::of_model(provider)?.kind;
+    let known = |id: &str| rows.iter().find(|row| row["id"] == id && row["metadata"]["unchecked"] != true && row["section"] != "addCodingAgent");
+    let account = known(provider);
+    let installed = known(agent.provider());
+    let name = agent.display_name();
+    if installed.is_some_and(|row| row["state"] == "notInstalled") {
+        return Some(format!("{name} isn’t installed"));
+    }
+    if let Some(row) = account {
+        let name = row["name"].as_str().unwrap_or(name);
+        match row["state"].as_str()? {
+            "signedIn" => return Some(format!("{name} installed and signed in")),
+            "signedOut" | "ended" => return Some(format!("{name} installed, signed out")),
+            "notInstalled" => return Some(format!("{name} isn’t installed")),
+            _ => {}
+        }
+    }
+    installed.filter(|row| matches!(row["state"].as_str(), Some("signedIn" | "signedOut" | "ended" | "installed")))
+        .map(|_| format!("{name} installed"))
+}
+
 impl Work {
     /// This computer's own routes, once they're served.
     pub fn attach_routes(&self, dispatcher: &Dispatcher) {
@@ -165,7 +190,7 @@ impl Work {
         if status.is_success() { Ok(body) } else { Err(Refusal::json(status, body)) }
     }
 
-    pub(super) async fn computers_read_tool(&self, args: &Map<String, Value>) -> Said {
+    pub(super) async fn computers_read_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
         let read = match self.own_route(Method::GET, "kuvo/computers".into(), None, None).await {
             Ok(read) => read,
             Err(refusal) => return refused(words_of(refusal).await),
@@ -185,10 +210,60 @@ impl Work {
         }
         let view = self.peers.view();
         let now = self.peers.now();
+        let accounts = view.accounts(now);
+        let provider = caller.and_then(|caller| caller.data["model"]["providerID"].as_str());
+        let project = caller.and_then(|caller| view.local.list.as_ref()?.sessions.get(&caller.session))
+            .map(|row| &row.facts).filter(|facts| facts.kind == kuvo_peers::lists::Kind::Project);
+        let mut nearby = std::collections::HashSet::new();
+        if let Some(facts) = project {
+            let home = facts.home.as_ref().map(|home| home.computer.clone()).unwrap_or_else(|| view.roster.local().id);
+            nearby.insert(home.clone());
+            let directory = facts.project.as_ref().unwrap_or(&facts.directory);
+            for (lists, origin) in view.list_origins(now) {
+                if lists.sessions.iter().any(|other| other.facts.home.as_ref().is_some_and(|from| from.computer == home)
+                    && other.facts.project.as_ref() == Some(directory) && other.facts.away != Some(true))
+                {
+                    nearby.insert(origin.computer.id);
+                }
+            }
+        }
         let lines: Vec<String> = rows.iter().map(|row| {
             let heard = row["key"].as_str().and_then(|key| view.announcement(key)?.heard);
             let since = heard.and_then(|heard| age(heard as f64, now as f64)).map(|age| age.words);
-            computer_line(row, read["mainComputer"].as_str(), since.as_deref(), wanted.is_some())
+            let mut line = computer_line(row, read["mainComputer"].as_str(), since.as_deref(), wanted.is_some());
+            let here = row["here"] == true;
+            let mut facts = Vec::new();
+            if here {
+                if kuvo_os::power::laptop() { facts.push("laptop".to_owned()); }
+                if let Ok(Some(bytes)) = kuvo_store::files::read(&self.home.join("setup-takeover.json"))
+                    && let Ok(settings) = serde_json::from_slice::<Value>(&bytes)
+                    && settings["alwaysOn"] == true
+                {
+                    facts.push("set as always on".into());
+                }
+                if let Ok(free) = kuvo_os::platform::available_space(&self.home) {
+                    facts.push(format!("{:.1} GB free disk space", free as f64 / 1e9));
+                }
+            }
+            if let Some(size) = row["sandbox"]["size"].as_str() {
+                facts.push(format!("plan size {size}"));
+            }
+            if let Some(provider) = provider
+                && let Some(told) = accounts.iter().find(|t| if here { t.origin.here } else { row["key"] == t.origin.computer.id })
+                && !told.checking && !told.older
+                && let Some(accounts) = &told.accounts
+                && let Some(status) = agent_status(&accounts.rows, provider)
+            {
+                facts.push(status);
+            }
+            if here && project.is_some() || row["key"].as_str().is_some_and(|key| nearby.contains(key)) {
+                facts.push("this project is here".into());
+            }
+            if !facts.is_empty() {
+                let when = if here { "" } else { "Last reported, " };
+                line.push_str(&format!(". {when}{}", facts.join(", ")));
+            }
+            line
         }).collect();
         let mut out = lines.join("\n");
         if read["computers"].as_array().is_some_and(|all| all.len() < 2) {
@@ -223,10 +298,35 @@ impl Work {
                     Some(bot) => bot.described.get("name").and_then(Value::as_str).map(str::to_owned),
                     None => self.list.engine().work_engine().session_data(session).await.ok().and_then(|data| data["title"].as_str().map(str::to_owned)),
                 };
-                Ok(json!({ "title": title.filter(|title| !title.is_empty()).unwrap_or_else(|| "New session".into()), "from": self.own_name(), "place": place }))
+                if place.as_ref().is_some_and(|place| place["ok"] == true)
+                    && let Some(peer) = self.peers.view().roster.members.iter().find(|peer| encode(&peer.key) == to)
+                    && !self.peers.view().advertises(&peer.key, TOOL_MOVES)
+                {
+                    return Err(bad(format!("{} needs a newer version of Kuvo. It updates by itself.", name_of(peer))));
+                }
+                let mut answer = json!({ "title": title.filter(|title| !title.is_empty()).unwrap_or_else(|| "New session".into()), "from": self.own_name(), "place": place });
+                if places["project"].is_object() {
+                    answer["project"] = places["project"].clone();
+                }
+                Ok(answer)
             }
             Some("move") => {
-                let body = json!({ "kind": kind, "id": id, "to": to, "receipt": true });
+                let mut body = json!({ "kind": kind, "id": id, "to": to, "receipt": true });
+                if let Some(agent) = args.get("agent") {
+                    let ticket = agent["ticket"].as_str().filter(|id| id.strip_prefix("mov_")
+                        .is_some_and(|tail| tail.len() == 24 && tail.bytes().all(|b| b.is_ascii_hexdigit())))
+                        .ok_or_else(|| bad("That move request is incomplete."))?;
+                    // The owner may have begun it before the asker saved its receipt.
+                    match self.own_route(Method::GET, format!("kuvo/moves/receipt?id={ticket}"), None, None).await {
+                        Ok(_) => return Ok(json!({"move":ticket})),
+                        Err(error) if error.status() == StatusCode::NOT_FOUND => {}
+                        Err(error) => return Err(error),
+                    }
+                    body["agent"] = agent.clone();
+                }
+                for field in ["project", "with", "env", "envFiles", "envIdentity"] {
+                    if let Some(value) = args.get(field) { body[field] = value.clone(); }
+                }
                 let begun = self.own_route(Method::POST, "kuvo/moves".into(), Some(body), caller).await?;
                 Ok(json!({ "move": begun["move"]["id"] }))
             }
@@ -245,7 +345,11 @@ impl Work {
         };
         let name = name_of(peer);
         let older = format!("The conversation is on {name}, whose Kuvo is too old to move it from here, or hasn’t answered since this computer started. It updates by itself. Until then the user can move it in the app, from the conversation’s menu.");
-        if !self.peers.view().advertises(&peer.key, COMPUTERS_FEATURE) { return Err(older); }
+        let view = self.peers.view();
+        if !view.advertises(&peer.key, COMPUTERS_FEATURE) { return Err(older); }
+        if args.get("do").is_some_and(|action| action != "stands") && !view.advertises(&peer.key, TOOL_MOVES) {
+            return Err(format!("{name} needs a newer version of Kuvo. It updates by itself."));
+        }
         let caller = caller.ok_or("Only a conversation on this computer can reach another.")?;
         let moves = args.get("do").is_some_and(|what| what == "move");
         match self.call_peer(peer, "computers", args, caller, Keep::No, None).await {
@@ -259,10 +363,14 @@ impl Work {
         }
     }
 
-    pub(super) async fn move_session_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn move_session_tool(&self, caller: Option<&Caller>, origin: Option<&str>, args: &Map<String, Value>) -> Said {
         let (Some((proposals, _)), Some(caller)) = (&self.proposing, caller) else {
             return refused("Only a conversation on this computer can ask to move one.");
         };
+        let then = text(args, "then").map(kuvo_agents::redact_credentials);
+        if then.as_ref().is_some_and(|work| work.len() > NEXT_BYTES) {
+            return refused(format!("Keep then to a short next step, up to {NEXT_BYTES} bytes."));
+        }
         let session = text(args, "session").unwrap_or(&caller.session);
         if !session_id(session) {
             return refused("session is the conversation's address, like ses_…: list_agents shows it. Leave it out for this conversation.");
@@ -304,12 +412,35 @@ impl Work {
         }
         let title = place["title"].take().as_str().unwrap_or("New session").to_owned();
         let own_move = here && session == caller.session;
-        let payload = json!({
+        let request = text(args, "user_request").filter(|_| origin == Some(caller.session.as_str()));
+        let requested = match kuvo_services::direct::request(
+            self.list.engine(), &self.home, self.settings.is_mac(), &caller.session,
+            &caller.data, "move_session", request,
+        ).await {
+            Ok(id) => id.filter(|_| !place["project"]["env"].is_object()),
+            Err(why) => return refused(why),
+        };
+        let direct = requested.is_some();
+        let mut bytes = [0; 12];
+        if let Some(message) = requested {
+            // A harness can retry the same call across a restart. The request,
+            // destination and conversation identify one decision.
+            use sha2::{Digest, Sha256};
+            let request = format!("move/{}/{message}/{session}/{key}", caller.session);
+            bytes.copy_from_slice(&Sha256::digest(request)[..12]);
+        } else if getrandom::fill(&mut bytes).is_err() {
+            return refused(STARTING);
+        }
+        let ticket = format!("mov_{}", hex::encode(bytes));
+        let mut payload = json!({
             "session": session, "title": title, "own": own_move, "to": key, "toName": to_name,
+            "ticket": ticket, "direct": direct, "project": place["project"],
             "from": from.as_ref().map(|from| encode(&from.key)), "fromName": place["from"], "asker": caller.session,
             // (Of one on another computer, what it said: reading the card asks it nothing.)
             "confirm": place["place"]["confirm"],
         });
+        let continues = then.is_some();
+        if let Some(work) = then { payload["then"] = work.into(); }
         let asker = Asker {
             session: caller.session.clone(),
             bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
@@ -325,8 +456,19 @@ impl Work {
             reason: text(args, "why").map(kuvo_agents::redact_credentials),
             payload,
         };
-        let after = if own_move {
-            "On a yes this conversation moves once your turn is over, so end your turn soon. No message comes: it goes on there when the user writes"
+        if direct {
+            return match proposals.follow(asker, draft) {
+                Ok(_) => {
+                    let after = if own_move { " End this turn now." } else { "" };
+                    said(format!("Moving “{title}” to {to_name}.{after} Kuvo will report the result in the chat."))
+                }
+                Err(why) => refused(why),
+            };
+        }
+        let after = if own_move && continues {
+            "On a yes this conversation moves once your turn is over. End this turn now. Kuvo will give you the next step there"
+        } else if own_move {
+            "On a yes this conversation moves once your turn is over. End your turn soon. No next step was requested"
         } else {
             "You get their answer as a message, so go on or end your turn; don't wait"
         };
@@ -371,6 +513,9 @@ impl Work {
             let asked = json!({ "do": "place", "session": payload["session"], "to": payload["to"] });
             let stands = self.move_do(None, None, None, asked).await?;
             let gone = || format!("{} isn’t one of your computers any more.", payload["toName"].as_str().unwrap_or("It"));
+            if stands["place"]["ok"] == true && choices(&stands["project"]) != choices(&payload["project"]) {
+                return Err("The project changed. Ask for the move again to see what would go.".into());
+            }
             return stands["place"].is_object().then(|| stands["place"].clone()).ok_or_else(gone);
         };
         let view = self.peers.view();
@@ -404,7 +549,7 @@ impl Work {
         view.asks = Some((confirm["title"].as_str().map_or_else(|| format!("Move “{title}” to {to}?"), str::to_owned), format!("From {from}")));
         let goes = confirm["message"].as_str().unwrap_or_default();
         // (A yes is to what they read. A turn that ends or starts meanwhile changes none of it.)
-        view.base = json!([view.base, goes.replace(TURN_RUNS, "")]).to_string();
+        view.base = json!([view.base, goes.replace(TURN_RUNS, ""), choices(&payload["project"])]).to_string();
         // One on another computer is said as that one said it, which isn't asked again.
         let (heading, goes) = if payload["from"].is_null() {
             ("What moves and what stays".to_owned(), goes.to_owned())
@@ -412,6 +557,28 @@ impl Work {
             (format!("What moves and what stays, as {from} said when this was asked"), goes.replace(TURN_RUNS, TURN_WAITS))
         };
         view.changes = vec![Change { key: "goes".into(), title: heading, style: Style::Text, now: Some(goes), ..Change::default() }];
+        let project = &payload["project"];
+        for other in project["sessions"].as_array().into_iter().flatten() {
+            if let Some(id) = other["id"].as_str() {
+                view.rows.push(Row {
+                    id: id.to_owned(), title: other["title"].as_str().unwrap_or("New session").into(),
+                    picked: Some(false), ..Row::default()
+                });
+            }
+        }
+        if let Some(files) = project["env"]["files"].as_array().filter(|_| project["env"]["identity"].is_string()) {
+            let names = files.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            view.rows.push(Row {
+                id: "env".into(), title: format!("Include local settings ({names})"),
+                picked: Some(false), ..Row::default()
+            });
+        }
+        if !view.rows.is_empty() {
+            view.rows.insert(0, Row {
+                id: payload["session"].as_str().unwrap_or_default().into(),
+                title: title.into(), picked: Some(true), ..Row::default()
+            });
+        }
         view.verb = Some(confirm["label"].as_str().unwrap_or("Move").into());
         Ok(view)
     }
@@ -427,7 +594,25 @@ impl Work {
     /// Begins the move: the payload with its id, to follow it by. An error: it didn't begin.
     async fn begin_move(&self, payload: &Value, by: Option<Requester>) -> Result<Value, String> {
         let (there, caller) = self.move_from(payload).await?;
-        let begun = self.move_do(there.as_ref(), caller.as_ref(), by, json!({ "do": "move", "session": payload["session"], "to": payload["to"] })).await?;
+        let mut request = json!({ "do": "move", "session": payload["session"], "to": payload["to"] });
+        if let Some(ticket) = payload["ticket"].as_str() {
+            request["agent"] = json!({
+                "ticket": ticket, "own": payload["own"], "direct": payload["direct"], "then": payload["then"],
+            });
+        }
+        if payload["project"].is_object() {
+            request["project"] = true.into();
+            if let Some(ids) = payload["with"].as_array() { request["with"] = json!(ids); }
+            let env = &payload["project"]["env"];
+            if env.is_object() {
+                request["env"] = (payload["env"] == true).into();
+                if payload["env"] == true {
+                    request["envFiles"] = env["files"].clone();
+                    request["envIdentity"] = env["identity"].clone();
+                }
+            }
+        }
+        let begun = self.move_do(there.as_ref(), caller.as_ref(), by, request).await?;
         let mut payload = payload.clone();
         payload["move"] = begun["move"].clone();
         payload["since"] = json!(self.peers.now());
@@ -446,6 +631,15 @@ impl Work {
     }
 }
 
+// Working and idle can change while a card is open. What a yes would
+// carry must not change silently.
+fn choices(project: &Value) -> Value {
+    let mut sessions: Vec<_> = project["sessions"].as_array().into_iter().flatten()
+        .filter_map(|row| row["id"].as_str()).collect();
+    sessions.sort_unstable();
+    json!([project["name"], project["env"], sessions])
+}
+
 /// The cards for moves, and what answers them.
 struct Moves(Work);
 
@@ -457,6 +651,17 @@ impl ProposalKind for Moves {
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
             let (title, to) = (payload["title"].as_str().unwrap_or_default(), payload["toName"].as_str().unwrap_or_default());
+            let mut chosen = payload.clone();
+            if !answer.picked.is_empty() {
+                let root = payload["session"].as_str().unwrap_or_default();
+                if !answer.picked.iter().any(|id| id == root) {
+                    return Err(bad("Keep the conversation you asked to move selected."));
+                }
+                chosen["with"] = json!(answer.picked.iter().filter(|id| id.as_str() != root && id.as_str() != "env").collect::<Vec<_>>());
+                chosen["env"] = answer.picked.iter().any(|id| id == "env").into();
+                answer.keep.payload(chosen.clone())?;
+            }
+            let payload = &chosen;
             // Its own conversation would take this card with it: the answer is kept there first.
             if payload["own"] == true {
                 return Ok(Done {
@@ -514,7 +719,22 @@ impl ProposalKind for Moves {
                 } else {
                     match work.how_it_went(&payload).await {
                         Stands::Moving => return Some(payload),
-                        Stands::Done(_) => return None,
+                        Stands::Done(note) => {
+                            if payload["direct"] == true && payload["own"] != true {
+                                let from = payload["fromName"].as_str().unwrap_or_default();
+                                let moved = if payload["project"].is_object() { " and a copy of its project" } else { " and its wake-ups" };
+                                let mut line = format!("Moved {what}{moved} from {from} to {to}. Vault items, integrations and browser sign-ins stayed on {from}.");
+                                if let Some(note) = note { line.push(' '); line.push_str(&note); }
+                                let Some(wake) = work.list.engine().agents_wake_engine() else { return Some(payload) };
+                                let saved = wake.keep_unanswered(&kuvo_engine::LateAnswer {
+                                    session: payload["asker"].as_str().unwrap_or_default(),
+                                    ask: payload["ticket"].as_str().unwrap_or_default(), again: "",
+                                    asked: payload["since"].clone(), line: &line, told: "", card: None,
+                                }).await;
+                                if saved.is_err() { return Some(payload); }
+                            }
+                            return None;
+                        }
                         Stands::Failed(why) => Some(why),
                         Stands::Unknown => None,
                     }
@@ -541,6 +761,15 @@ impl ProposalKind for Moves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_account_can_say_it_is_signed_in() {
+        let rows = vec![json!({"id":"codex","name":"Codex","state":"signedIn"}),
+            json!({"id":"claude","state":"signedOut","metadata":{"unchecked":true}})];
+        assert_eq!(agent_status(&rows, "codex").as_deref(), Some("Codex installed and signed in"));
+        assert!(agent_status(&rows, "claude").is_none());
+        assert!(agent_status(&[], "codex").is_none());
+    }
 
     #[test]
     fn a_computer_is_said_as_it_stands_and_what_isnt_known_as_that() {

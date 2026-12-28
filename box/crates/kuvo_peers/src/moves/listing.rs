@@ -677,7 +677,12 @@ pub(crate) fn register_start(
                     if place["ok"]!=true {continue}
                     let name=place["name"].as_str().unwrap_or("the other computer");
                     let others=info["sessionCount"].as_u64().map_or_else(||info["sessions"].as_array().map_or(0,Vec::len),|n|n as usize);
-                    let mut message=format!("The conversation and a copy of {} go to {name}. Local .env files stay here.",preview.name);
+                    let mut message=format!("The conversation and a copy of {} go to {name}.",preview.name);
+                    if preview.copying_settings {
+                        message.push_str(" The local settings you approved go with this project.");
+                    } else {
+                        message.push_str(" Local .env files stay here.");
+                    }
                     if others!=0 {message.push_str(&format!(" Other sessions working here stay here ({others})."));}
                     if info["stopCount"].is_number() || info["stops"].as_array().is_some_and(|v|!v.is_empty()) {message.push_str(" Its running commands stop.");}
                     if let Some(account) = place["needs"]["account"]["name"].as_str() {

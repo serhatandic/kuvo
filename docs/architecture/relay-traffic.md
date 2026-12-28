@@ -851,6 +851,16 @@ The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
 the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
 (885 out and 56,670 back). The next minute with the screen closed cost zero.
 
+## A move requested in conversation
+
+`computers_read` sends zero bytes. The full feature list gains 14 bytes for `moves.tools`, with
+no change to an unchanged announcement. A cross-computer lookup adds at most 1,034 bytes for the
+project choice already bounded by Runs on. The person's words stay with the asker. A direct move
+adds 14 bytes for `direct` in the uncompressed manifest. The next step rides in its existing queue.
+`a_tool_move_adds_one_stable_message_only_to_the_departing_copy` bounds the example with a 17-byte
+step at 640 bytes before compression, with 2,001 sessions and 3,000 older messages. Replaying
+the same move or combining it with an interrupted turn adds no second message.
+
 ## Watching a move between two other computers
 
 The move scenario in `moves.test.mjs` uses three residents and twenty active

@@ -944,8 +944,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
 - **A session moved from there** (`computers.by-agents`), for `move_session` on a session that lives on
   another computer. `computers` with `do`: `place` (`session`, `to`) answers `{title, from, place}`, with
   `place` as `kuvo/moves/places` has it; `move` begins it and answers `{move}`, its id; `stands` (`move`)
-  answers as `kuvo/moves/receipt` does. The asker's box sends `move` only after the person's yes on the
-  card there. It's taken only while that computer allows work from your other computers.
+  answers as `kuvo/moves/receipt` does. Both ends must advertise `moves.tools`. The reply to `place`
+  includes the optional `project` from Runs on. Its choices travel on `move` with the same names.
+  The asker's box checks the person's original words, turn and permissions locally or gets their
+  answer on a card. The quote stays there. The source accepts work only while it allows work from
+  other computers. An optional `agent` names the move by a stable `ticket`, says whether this is the
+  asker's `own` conversation and a `direct` request, and can give a next step (`then`, up to 512 bytes).
+  A cut and the next step share a single queue entry under the ordinary activation fence.
 - **Settings there** (`settings.by-agents`), for `settings_read` and `settings_change` with a `computer`.
   `settings` with `do`: `read` (`args`, as the tool takes them) answers `{text}`; `change` (`args`) answers
   `{done: {told, step?}}`, or `{card: {wanted, shown, asked?}}` where it's the person's to decide, with

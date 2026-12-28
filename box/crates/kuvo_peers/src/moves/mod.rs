@@ -688,3 +688,6 @@ pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
 /// Project sessions travel with their folder and can return to it.
 pub const PROJECTS: &str = "moves.projects";
+/// Both ends understand the agent's project choices and direct move receipt.
+pub const TOOL_MOVES: &str = "moves.tools";
+pub const NEXT_BYTES: usize = 512;

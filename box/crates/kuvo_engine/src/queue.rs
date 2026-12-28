@@ -1781,54 +1781,63 @@ struct CarriedWaiting {
     message: Prompt,
 }
 
+fn move_message_id(session: &str, turn: &str) -> String {
+    format!("msg_{}", &hex::encode(Sha256::digest(format!("move/{session}/{turn}")))[..32])
+}
+
+impl Queue {
+    fn move_message(&mut self, id: String, text: String, at: u64) {
+        let mut prompt = Prompt { id: id.clone(), text: text.clone(), ..Default::default() };
+        prompt.mark_person(false);
+        self.waiting.insert(0, Waiting {
+            id: id.clone(), text, at, prompt: Arc::new(prompt), ..Default::default()
+        });
+        if !self.order.is_empty() {
+            self.order.insert(0, id);
+        }
+    }
+
+    /// Only edit the snapshot. If the move fails, a cut resumes locally
+    /// with its original instruction and a completed turn stays quiet.
+    fn going_on(&mut self, session: &str, next: crate::MoveNext<'_>) {
+        let cut = next.turn.map(|turn| move_message_id(session, turn));
+        let interrupted = self.waiting.iter_mut().find(|row| Some(&row.id) == cut.as_ref());
+        if interrupted.is_none() && next.then.is_none() { return; }
+        let work = next.then.unwrap_or("Continue the work you were doing from where you stopped.");
+        let text = format!("First tell the user you’re now working on {}. Then go on with the job. {work}", next.destination);
+        if let Some(row) = interrupted {
+            Arc::make_mut(&mut row.prompt).text = text.clone();
+            row.text = text;
+        } else {
+            let id = move_message_id(session, next.movement);
+            if !self.contains(&id) {
+                self.move_message(id, text, next.at);
+            }
+        }
+    }
+}
+
 /// Keep the continuation in the queue owned by the conversation. Cancellation
 /// releases it here, a switch releases it there. Its id is stable across retries.
 pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str) -> io::Result<()> {
     let _guard = engine.turn(session).await;
-    let id = format!(
-        "msg_{}",
-        &hex::encode(Sha256::digest(format!("move/{session}/{turn}")))[..32]
-    );
-    let text = "Your turn was interrupted. Continue the work you were doing from where you stopped.".to_owned();
-    let mut prompt = Prompt {
-        id: id.clone(),
-        text: text.clone(),
-        delivery: Delivery::Queue,
-        files: Vec::new(),
-        send_now: false,
-        metadata: None,
-    };
-    prompt.mark_person(false);
-    engine
-        .queues
-        .put(session, move |state| {
-            // Keep the continuation under the existing hold. Only its owner can resume it.
-            if !state.contains(&id) {
-                let next = Waiting {
-                    id: id.clone(),
-                    text,
-                    at: disk::now(),
-                    prompt: Arc::new(prompt),
-                    ..Default::default()
-                };
-                state.waiting.insert(0, next);
-                if !state.order.is_empty() {
-                    state.order.insert(0, id);
-                }
-            }
-        })
-        .await
-        .map(drop)
+    let id = move_message_id(session, turn);
+    engine.queues.put(session, move |state| {
+        if !state.contains(&id) {
+            state.move_message(id, "Your turn was interrupted. Continue the work you were doing from where you stopped.".into(), disk::now());
+        }
+    }).await.map(drop)
 }
 
 pub(crate) async fn pack_move(
     engine: &Engine,
     target: Target<'_>,
     sessions: &[String],
+    next: Option<crate::MoveNext<'_>>,
 ) -> Result<BTreeMap<String, Value>, MoveEngineError> {
     let mut packed = BTreeMap::new();
-    for session in sessions {
-        let state = engine
+    for (index, session) in sessions.iter().enumerate() {
+        let mut state = engine
             .queues
             .get(session)
             .await
@@ -1841,6 +1850,9 @@ pub(crate) async fn pack_move(
         }
         if !state.is_paused() && !entries.is_empty() {
             return Err(MoveEngineError::WaitingQueue);
+        }
+        if index == 0 && let Some(next) = next {
+            state.going_on(session, next);
         }
         if !state.is_paused() && state.waiting.is_empty() {
             continue;

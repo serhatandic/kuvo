@@ -317,7 +317,7 @@ impl Work {
                         }
                     };
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "watch_for_change" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
+                        ("move_session" | "start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "watch_for_change" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -586,8 +586,8 @@ impl Work {
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
             "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
             "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,
-            "computers_read" => self.computers_read_tool(args).await,
-            "move_session" => self.move_session_tool(caller.as_ref(), args).await,
+            "computers_read" => self.computers_read_tool(caller.as_ref(), args).await,
+            "move_session" => self.move_session_tool(caller.as_ref(), session, args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),

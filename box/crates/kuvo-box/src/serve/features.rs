@@ -293,7 +293,7 @@ pub(super) fn advertised(
         "work-queue.badge",
     ]);
     // move protocol (kuvo_peers/moves/listing.rs and transfer).
-    features.extend(["moves", "moves.check", "moves.two-computers", kuvo_peers::moves::PROJECTS]);
+    features.extend(["moves", "moves.check", "moves.two-computers", kuvo_peers::moves::PROJECTS, kuvo_peers::moves::TOOL_MOVES]);
     // vault routes and service (kuvo_services/vault).
     features.extend(["vault", "vault.same", "vault.system-key", "vault.copies", kuvo_setup::VAULT_LIST_FEATURE, "vault.browser-fill", "vault.browser-asks", "vault.browser-password-prompts", "vault.ssh-keys"]);
     features.extend(["vault.activity-merged", "vault.pause-setup", "vault.grants-default", "vault.holder-changes", "vault.holder-conditional"]);
