@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- The bots and group chats pinned on top of the sidebar are larger and line up with the list under them: the first with its faces, the third with the end of its rows.
 - A bot can be made of plush, be a sticker or be a small display (Matrix), with the color, shape and face it has. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. Every bot stays flat until you do.
 - When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
 - While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.

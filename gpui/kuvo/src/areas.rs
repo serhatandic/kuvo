@@ -193,6 +193,8 @@ pub enum Go {
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct InColumn {
     pub narrow: bool,
+    /// How wide its rows are.
+    pub wide: gpui::Pixels,
     pub marked: Marked,
     /// What's open under a group chat's row, by its key: its new name, or whether to delete it.
     pub popover: Option<(String, gpui::AnyView)>,

@@ -59,6 +59,9 @@ impl Workspace {
     fn list_column(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let narrow = self.layout.compact;
+        let beside = if narrow { space::S1 } else { space::S2 };
+        // (Its own right edge is a line.)
+        let wide = width - beside * 2. - px(1.);
         let bots = self.area_view(Area::Bots).cloned();
         if let Some(view) = &bots {
             let marked = match self.area {
@@ -72,7 +75,7 @@ impl Workspace {
                 PopoverAnchor::Row(key) if crate::group_chats::reference(key).is_some() => Some((key.clone(), popover.view())),
                 _ => None,
             });
-            view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, marked, popover }, cx));
+            view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, wide, marked, popover }, cx));
         }
         let walks = self.marks_walked(&self.list_focus, window, cx);
         let sessions = if narrow { Vec::new() } else { sidebar::rows(self, walks, cx) };
@@ -93,7 +96,7 @@ impl Workspace {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
-            .px(if narrow { space::S1 } else { space::S2 })
+            .px(beside)
             .pt(space::S2)
             .pb(space::S3)
             .map(|list| Self::walks(list, cx))

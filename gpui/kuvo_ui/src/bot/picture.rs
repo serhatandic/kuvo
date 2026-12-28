@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gpui::{App, Bounds, Corners, Global, Hsla, Pixels, RenderImage, Window};
 
 use super::look::{Material, Shape};
-use super::material::{Drawing, Drawn, Stood};
+use super::material::{Drawing, Drawn, LARGE, Stood};
 use super::motion::{Manner, Pose};
 use super::paint::{paint_flat, paint_ring};
 use crate::theme::BotTone;
@@ -44,8 +44,7 @@ impl Pace {
     }
 }
 
-/// A face up to this large (points) that moves gets at most this many pictures a second.
-const SMALL: f32 = 66.;
+/// A face among others ([`LARGE`]) that moves gets a picture this often at most (s).
 const EACH: f32 = 1. / 30.;
 
 /// How many pictures a small face that breathes goes through: all of its breath, at two places its
@@ -164,7 +163,7 @@ pub(super) fn paint_made(
     let stays = {
         let shown = shown.read(cx);
         // (Never held back for its last frame: that one stays.)
-        let soon = moves && side <= SMALL && (0. ..EACH - 0.004).contains(&(pace.clock - shown.clock));
+        let soon = moves && side < LARGE && (0. ..EACH - 0.004).contains(&(pace.clock - shown.clock));
         shown.now.as_ref().is_some_and(|held| soon || is(held))
     };
     if !stays {

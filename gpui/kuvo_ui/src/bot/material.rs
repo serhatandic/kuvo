@@ -126,7 +126,7 @@ fn bodies(shape: Shape, color: &str, pose: &Pose, made: Made, side: f32, scale: 
 }
 
 fn eyes_on(shape: Shape, color: &str, pose: &Pose, side: f32, scale: f32) -> Vec<Eye> {
-    let every = if radius(side) * scale < 60. { 3 } else { 2 };
+    let every = if radius(side) * scale < 70. { 3 } else { 2 };
     let mut on = Vec::with_capacity(2);
     eyes(shape, color, pose, side, |points, angle| on.push(eye(&points, angle, every)));
     on
@@ -138,11 +138,16 @@ fn edge(side: f32, tone: &BotTone) -> f32 {
     if tone.selected_row.l > 0.5 { 0. } else { ((96. - side) / 48.).clamp(0., 1.) }
 }
 
+/// A face this large (points) is one looked at by itself, on a bot's page or in New Bot: it has the
+/// floor under it, and moves as finely as it can. Smaller ones, up to those pinned, stand among
+/// others.
+pub(super) const LARGE: f32 = 72.;
+
 /// How far from the slot's middle a material reaches, in the body's radii: its edge, its shadow.
 fn reach(made: Made, side: f32) -> f32 {
     match made {
         // (The floor under a large one.)
-        Made::Plush if side > 60. => 1.45,
+        Made::Plush if side >= LARGE => 1.45,
         Made::Plush | Made::Sticker => 1.24,
         Made::Matrix => 1.14,
     }
@@ -312,9 +317,8 @@ pub(super) struct Stood {
 }
 
 /// How long a large face goes on from one drawn body (s): its fur and light are seen to stir. On
-/// one this small (points) they aren't.
+/// a smaller one they aren't.
 const STIRS: f32 = 1. / 12.;
-const STILL: f32 = 66.;
 
 impl Stood {
     /// Whether `body` can be drawn from this one: it has turned and stretched too little for its
@@ -322,13 +326,13 @@ impl Stood {
     fn near(&self, body: &Body, drawing: &Drawing, clock: f32) -> bool {
         let (was, is) = (self.at, body.transform);
         let eyes = middle(&body.eyes);
-        let large = drawing.side > STILL;
+        let large = drawing.side >= LARGE;
         (is.roll - was.roll).abs() < 0.09
             && (is.sx / was.sx - 1.).abs() < 0.05
             && (is.sy / was.sy - 1.).abs() < 0.05
             && (is.x - was.x).hypot(is.y - was.y) < 0.08
-            // A sticker's fold and stars keep clear of its eyes: a pixel and a half behind at most.
-            && (drawing.made != Made::Sticker || (eyes.0 - self.eyes.0).hypot(eyes.1 - self.eyes.1) * drawing.r < 1.5)
+            // A sticker's fold and stars keep clear of its eyes: about a point behind at most.
+            && (drawing.made != Made::Sticker || (eyes.0 - self.eyes.0).hypot(eyes.1 - self.eyes.1) < if large { 1.5 / drawing.r } else { 0.035 })
             && (!large || (0. ..STIRS).contains(&(clock - self.clock)))
     }
 }
@@ -417,7 +421,7 @@ mod tests {
     fn a_moving_bot_drawn_from_its_last_body_looks_as_it_would_drawn_anew() {
         let tone = crate::Theme::new(crate::Appearance::Light).colors.art.bot;
         for material in [Material::Plush, Material::Sticker, Material::Matrix] {
-            for (shape, side) in [(Shape::Round, 40.), (Shape::Bloom, 52.), (Shape::Gem, 84.)] {
+            for (shape, side) in [(Shape::Round, 40.), (Shape::Bloom, 68.), (Shape::Gem, 84.)] {
                 let mut motion = Motion::settled_in(seed_of("bot_ada"), "calm", State::Working, Manner::at(side));
                 let (mut stood, mut bodies, mut frames) = (None::<Stood>, 0, 0);
                 for frame in 1..=240 {

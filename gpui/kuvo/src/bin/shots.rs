@@ -2527,6 +2527,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pins-one", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-nine", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-three", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-five", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-selected", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-smallest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-widest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-row-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-face-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
@@ -7243,8 +7248,8 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" => 420.,
-                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" | "pins-widest" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" | "pins-smallest" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" | "queue-item-long-title-narrow" => 440.,

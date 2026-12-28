@@ -112,9 +112,11 @@ fn materials() -> anyhow::Result<()> {
     const MATERIALS: [&str; 4] = ["flat", "plush", "sticker", "matrix"];
     const SECONDS: usize = 8;
     println!("| Scenario | Material | Frames/s | Pictures/s | A draw | One core | Over flat | First draw | Kept |\n|---|---|---|---|---|---|---|---|---|");
-    for (label, count, pinned, working, height) in scenarios {
+    // ("materials pinned": only the scenarios that say so, for longer.)
+    let only = std::env::args().nth(2);
+    for (label, count, pinned, working, height) in scenarios.into_iter().filter(|(label, ..)| only.as_ref().is_none_or(|only| label.contains(only.as_str()))) {
         let mut rounds: [Vec<Round>; 4] = Default::default();
-        let many = if count > 13 { 3 } else { 7 };
+        let many = if count > 13 { 3 } else if only.is_some() { 15 } else { 7 };
         for turn in 0..many * MATERIALS.len() {
             let which = turn % MATERIALS.len();
             let material = MATERIALS[which];
