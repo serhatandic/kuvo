@@ -10,8 +10,6 @@
 //! The decision outlives the main moving to another computer; a Chief it names is made by the
 //! computer that decided it, which keeps that intent (`primaryBotAdoption`) until it's made.
 
-use std::time::Duration;
-
 use serde_json::{Map, Value, json};
 
 use super::{Owner, PrimaryDecision};
@@ -277,7 +275,6 @@ impl Owner {
             edits::Outgoing::stage(&self.files, &self.link, &own, edit, edits::Submitter::Computer)?;
         self.deliver_edit(&mut outgoing).await?;
         self.primary_report_base = Some(revision);
-        self.next_edits = Some(tokio::time::Instant::now() + Duration::from_secs(5));
         Ok(())
     }
 

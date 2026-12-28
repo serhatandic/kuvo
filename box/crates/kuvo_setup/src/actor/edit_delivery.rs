@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use tokio::sync::oneshot;
+use tokio::{
+    sync::oneshot,
+    time::{Duration, Instant},
+};
 
 use super::{Owner, Response};
 use crate::{Error, edits, lease};
@@ -68,7 +71,27 @@ impl Owner {
         Ok(Some(receipt))
     }
 
+    pub(super) fn retry_edits(&mut self) {
+        let retry = Instant::now() + Duration::from_secs(5);
+        self.next_edits = Some(self.next_edits.map_or(retry, |due| due.min(retry)));
+    }
+
+    /// The outbox may already be idle. A file notification can bring the
+    /// next attempt forward, but a pending edit must get one without it.
     pub(super) async fn deliver_edit(
+        &mut self,
+        outgoing: &mut edits::Outgoing,
+    ) -> Result<(), Error> {
+        let result = self.try_edit(outgoing).await;
+        // A failed receipt write can leave the on-disk edit pending even
+        // after the main computer accepted it.
+        if result.is_err() || outgoing.queued_edit.is_some() {
+            self.retry_edits();
+        }
+        result
+    }
+
+    async fn try_edit(
         &mut self,
         outgoing: &mut edits::Outgoing,
     ) -> Result<(), Error> {
@@ -104,11 +127,15 @@ impl Owner {
         }
         let mut waiting = edits::waiting(&self.files)?;
         // (The rest the next time, and then these again: one that's never answered holds up no other.)
+        let total = waiting.len();
         let from = waiting.partition_point(|row| row.turn() <= self.edits_told);
         if from < waiting.len() {
             waiting.drain(..from);
         }
         waiting.truncate(AT_ONCE);
+        if waiting.len() < total {
+            self.retry_edits();
+        }
         for mut outgoing in waiting {
             self.edits_told = outgoing.turn();
             self.deliver_edit(&mut outgoing).await?;
@@ -194,6 +221,67 @@ mod tests {
         let from = main.own().unwrap().public.clone();
         member.receive_edit_receipt(&from, &json!({"setup": envelope.setup, "receipt": receipt})).unwrap();
         receipt
+    }
+
+    #[tokio::test]
+    async fn an_offline_edit_gets_another_delivery_even_without_a_file_notification() {
+        use crate::actor::Command;
+
+        let root = tempfile::tempdir().unwrap();
+        let (main, member) = pair(root.path()).await;
+        let (mut main, _) = main.owner(None).unwrap();
+        let (mut member, _) = member.owner(None).unwrap();
+        // Idle after the startup scan, with no relay and no file watcher.
+        member.next_edits = None;
+        let target = edits::Target { kind: SharedKind::SetupUsageNotices };
+        let before = edits::view(&member.files, &member.link, target, false).unwrap();
+        let edit = edits::Edit::read(json!({
+            "ref": target, "operation": "usage-quiet", "baseRevision": before["revision"],
+            "fields": {"underTenPercent": "never"},
+        })).unwrap();
+        let pending = member.execute(Command::SubmitEdit(edit, edits::Submitter::Computer)).await.unwrap();
+        assert_eq!(pending.status, 202);
+        let waiting = edits::waiting(&member.files).unwrap();
+        assert_eq!(waiting.len(), 1);
+        let due = member.next_edits.expect("nothing will send the saved edit again");
+        assert!(due <= Instant::now() + Duration::from_secs(5));
+        // The first retry can also miss. Keep the same operation scheduled
+        // until the main computer answers.
+        member.next_edits = None;
+        member.flush_edits().await.unwrap();
+        assert_eq!(member.edits_told, waiting[0].turn());
+        assert!(member.next_edits.is_some());
+        main.lease.hold(&main.link);
+        assert_eq!(answered(&mut main, &mut member, &waiting[0]).await["status"], "committed");
+        assert_eq!(main.link.value(target.kind).unwrap()["underTenPercent"], "never");
+        assert!(edits::waiting(&member.files).unwrap().is_empty());
+        member.next_edits = None;
+        member.flush_edits().await.unwrap();
+        assert!(member.next_edits.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_receipt_write_keeps_the_same_edit_due() {
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut main, _, mut outgoing, _) = changed(root.path(), json!({auto_archive::DAYS: 30})).await;
+        outgoing.keep(&main.files).unwrap();
+        main.next_edits = None;
+        // Block the receipt write after the pending edit was read.
+        let outbox = main.files.path("run/owned-data/edit-outbox");
+        let saved = root.path().join("saved");
+        fs::rename(&outbox, &saved).unwrap();
+        fs::write(&outbox, []).unwrap();
+        assert!(main.deliver_edit(&mut outgoing).await.is_err());
+        assert_eq!(outgoing.receipt["status"], "committed");
+        assert!(main.next_edits.is_some());
+        let sequence = main.link.shared[&SharedKind::SetupUsageDisplay].sequence;
+        fs::remove_file(&outbox).unwrap();
+        fs::rename(saved, outbox).unwrap();
+        main.flush_edits().await.unwrap();
+        assert_eq!(main.link.shared[&SharedKind::SetupUsageDisplay].sequence, sequence);
+        assert!(edits::waiting(&main.files).unwrap().is_empty());
     }
 
     #[tokio::test]

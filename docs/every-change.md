@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Settings you change while the main computer is offline no longer need another change to reach it when it comes back.
 - Restarting Kuvo no longer assigns a model to a bot that had none unless it was waiting for its first sign-in.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
