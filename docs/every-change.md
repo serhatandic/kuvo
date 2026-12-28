@@ -13,6 +13,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo uses fewer messages to keep the Work Queue up to date across computers while agents work.
 - Keeping Insights open uses less data when another computer records new calls.
 - When you move work between computers, the others use less data to follow its progress.
+- Taking a message back on another computer clears it from the open chat. A slow Activity card no longer holds up new replies when you come back.
+- When you bring Kuvo back to the front, the chat and Activity catch up together. Waiting messages stay in place until they’re delivered or removed.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
 - Search and + on top of the sidebar are larger, on a soft fill instead of an outline, and the magnifying glass is redrawn everywhere.
 - The bots and group chats pinned on top of the sidebar are larger and line up with the list under them: the first with its faces, the third with the end of its rows.

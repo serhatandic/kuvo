@@ -1905,7 +1905,7 @@
     "GET kuvo/sessions/:id/delivery/events": {
       "relayBytes": 409600,
       "area": "sessions",
-      "description": "The owner's queue plus drafts waiting here; `deliveryLine` says what still waits here, steady across retries: not sent yet until a try went without an answer."
+      "description": "The owner's queue plus drafts waiting here. `complete` is false until the owner lists its queue, and `unavailable` says a read failed. `deliveryLine` says what still waits here, steady across retries: not sent yet until a try went without an answer."
     },
     "DELETE kuvo/sessions/:id/delivery/:message": {
       "relayBytes": 409600,

@@ -178,6 +178,7 @@ impl Conversation {
         }
         let kept: std::collections::HashSet<&str> = self.messages.iter().map(Message::id).collect();
         self.revisions.retain(|id, _| kept.contains(id.as_str()));
+        self.folded_inputs.retain(|_, row| kept.contains(row.as_str()));
         true
     }
 

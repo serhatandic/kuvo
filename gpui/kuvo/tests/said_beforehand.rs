@@ -106,8 +106,12 @@ fn a_message_on_its_way_offers_what_its_box_said_until_its_row_comes_and_is_sent
         "shownIn": "composer", "actions": offers("now", "Off It Goes") });
     take(&view, vec![listed], cx);
     assert_eq!(rows(&view, &id, cx), [Some("Off It Goes".to_owned())]);
-    // It's taken to the agent: no row, and no offer, comes back for it.
+    // A queue omission isn't a receipt. Its row stays until delivery.
     take(&view, Vec::new(), cx);
+    assert_eq!(rows(&view, &id, cx), [Some("Off It Goes".to_owned())]);
+    stand_in.deliver_waiting(SESSION, &id);
+    view.update(cx, |view, cx| view.read_again_now(&BoxClient::new(stand_in.clone()), cx));
+    cx.run_until_parked();
     assert!(rows(&view, &id, cx).is_empty(), "nothing offered on one that went");
     assert!(bounds(cx, &format!("go-{id}")).is_none());
     assert_eq!(stand_in.seen_at("POST", &format!("kuvo/sessions/{SESSION}/send")).len(), 1, "sent once");

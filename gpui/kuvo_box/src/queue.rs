@@ -3,6 +3,7 @@
 //! good), steered into the run under way, or sent now; and the queue resumed after a Stop.
 
 use serde::Deserialize;
+pub use kuvo_protocol::waiting::{Reading, Waiting};
 
 use crate::client::{BoxClient, Draft, Sent, draft_body};
 use crate::error::{Error, Refusal, Result};
@@ -15,6 +16,11 @@ use crate::transport::Request;
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Queue {
     pub paused: bool,
+    /// Delivery feeds before beta 106 don't distinguish an outbox from
+    /// the complete queue. Never use their omissions as receipts.
+    pub complete: Option<bool>,
+    #[serde(default)]
+    pub unavailable: bool,
     /// Every message waiting, in order; none while where it runs can't be read.
     pub items: Option<Vec<Item>>,
     /// Why what waits on the box waits, in its words, while its engine is being updated (PROTOCOL.md,
@@ -283,7 +289,10 @@ impl BoxClient {
     /// The queue with every message waiting (`?items=1`: a client that doesn't draw them isn't
     /// slowed by the engine's being asked).
     pub fn queue(&self, session: &str) -> Result<Queue> {
-        self.get(&format!("{}?items=1&stops=1", route(session)))
+        let mut queue: Queue = self.get(&format!("{}?items=1&stops=1", route(session)))?;
+        // This route reads the owner directly, including on older releases.
+        queue.complete = Some(queue.items.is_some());
+        Ok(queue)
     }
 
     /// Follows `session`'s queue: now, and again as it changes.
@@ -446,7 +455,7 @@ impl DeliveryBox {
     }
 
     pub fn follow_queue(&self, session: &str) -> Follow<Followed<Queue>> {
-        follow_lines(&self.client, self.path(session, "/events") + "&stops=1")
+        crate::follow::follow_lines_saying_unready(&self.client, self.path(session, "/events") + "&stops=1")
     }
 
     /// Follows the next prompt `session`'s own computer suggests.

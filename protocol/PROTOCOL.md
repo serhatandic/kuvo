@@ -415,6 +415,12 @@ agents' versions, and tries a failed update again.
   reached it. It stays the same across retries while that computer is away. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
   words verbatim with the waiting message; neither treat it as delivered nor as a terminal
   failure. An item already present in the owner's queue takes precedence.
+  - On the local `…/delivery/events` feed, `complete: false` means the reader has only the
+    outbox or the owner’s last known rows. An empty outbox then has `items: null`.
+    `unavailable: true` signals a failed read. Only `complete: true` confirms the whole
+    queue. A missing row never proves delivery, including on older feeds without these
+    flags. Keep the waiting row until a delivery or transcript entry replaces it, or until
+    both a complete queue and a transcript read started afterwards lack its id.
   - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
     (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
     own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:

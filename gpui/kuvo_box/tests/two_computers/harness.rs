@@ -604,3 +604,16 @@ pub fn until<T>(what: &str, within: Duration, mut check: impl FnMut() -> Option<
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// A bot that lives on B, its conversation where B keeps conversations.
+pub fn a_bot_on_b(two: &TwoComputers, id: &str, session: &str) {
+    let folder = two.b.home.join("bots").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let at = "2026-10-01T09:00:00Z";
+    let look = json!({ "color": "sky", "shape": "gem", "face": "wink" });
+    std::fs::write(folder.join("bot.json"), json!({ "kuvo": 1, "id": id, "name": "VPS Manager", "job": "Looks after the server", "look": look, "created": at, "updated": at }).to_string()).unwrap();
+    std::fs::write(folder.join("session"), session).unwrap();
+    std::fs::write(folder.join("MEMORY.md"), "# VPS Manager's memory\n").unwrap();
+    std::fs::write(folder.join("via"), "bridge").unwrap();
+    two.agents("B", "agents.seed", json!([session, { "title": "VPS Manager", "directory": folder, "metadata": { "kuvo": { "bot": id } } }]));
+}

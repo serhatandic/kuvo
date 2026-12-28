@@ -5,7 +5,7 @@
 use serde::Deserialize;
 
 use crate::Result;
-use crate::follow::{Followed, follow_lines};
+use crate::follow::{Followed, follow_lines_saying_unready};
 use crate::paths;
 use crate::{BoxClient, Follow};
 
@@ -45,7 +45,7 @@ impl BoxClient {
 
     /// `session`'s side chats, now and as they change.
     pub fn follow_side_chats(&self, session: &str) -> Follow<Followed<SideChats>> {
-        follow_lines(self, format!("{}/events", route(session)))
+        follow_lines_saying_unready(self, format!("{}/events", route(session)))
     }
 }
 

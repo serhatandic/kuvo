@@ -22,7 +22,7 @@ use crate::model_picker::{Catalog, ModelPicker};
 use crate::unsent::Written;
 use crate::yours::SendWith;
 
-use kuvo_box::queue::DeliveryBox;
+use kuvo_box::queue::{DeliveryBox, Item};
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
 use kuvo_box::models::{ModelState, Offered, OfferedFor, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_beside};
@@ -206,8 +206,9 @@ pub struct Outgoing {
     /// The conversation has its copy, which came without its files: they show under it.
     pub arrived: bool,
     receipt_pending: bool,
-    /// Where its box's queue has it (`queue_has`): the box's row stands for it while it waits.
-    pub at_box: AtBox,
+    /// The last row that stood for this draft. The composer survives closing
+    /// and reopening the conversation, so a steer or edit survives that too.
+    pub(crate) at_box: Option<std::sync::Arc<Item>>,
     /// Sent for after the run while there was something to wait for (a run, a queue): it goes to
     /// the queue over the composer. (With nothing, its box sends it at once.)
     for_queue: bool,
@@ -240,29 +241,10 @@ enum NotNow {
     Unanswered,
 }
 
-/// Where a message sent from here is, as its box's queue says. It stays the client's to draw until
-/// the conversation has it: it never goes from the screen between the queue and the conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum AtBox {
-    /// Its box's queue hasn't listed it (yet, or it never waits there).
-    #[default]
-    Unseen,
-    /// Its box's queue lists it: the box's row is drawn for it.
-    Waiting,
-    /// Its box's queue listed it and no longer does: handed to the agent, on its way into the
-    /// conversation.
-    Handed,
-}
-
 impl Outgoing {
     /// Sent for after the run and not handed to the agent yet: it's drawn in the queue over the
     /// composer from the moment it's sent, not in the conversation.
     pub fn is_queued(&self) -> bool {
-        self.for_queue && self.at_box != AtBox::Handed
-    }
-
-    /// Sent for after the run (whether or not it's been handed to the agent since).
-    pub fn is_for_queue(&self) -> bool {
         self.for_queue
     }
 
@@ -612,7 +594,7 @@ impl Composer {
             now.names.extend(self.sent_names(&reply.attached));
         }
         // (One its box turned down, or whose answer was lost, is shown here alone too.)
-        let here_only = |outgoing: &&Outgoing| !outgoing.taken && !outgoing.arrived && outgoing.at_box == AtBox::Unseen && !outgoing.receipt_pending;
+        let here_only = |outgoing: &&Outgoing| !outgoing.taken && !outgoing.arrived && outgoing.at_box.is_none() && !outgoing.receipt_pending;
         let mut parts: Vec<Written> = self.starting.iter().cloned().collect();
         parts.extend(self.outgoing.iter().filter(here_only).map(|outgoing| Written { words: outgoing.words.clone(), files: outgoing.files.clone(), names: outgoing.names.clone(), ..Written::default() }));
         let (before, unchanged) = match (&self.editing, &self.browsing) {
@@ -2008,7 +1990,7 @@ impl Composer {
         }
         let words = draft.quote.clone().unwrap_or(text);
         let names = self.sent_names(&files);
-        self.outgoing.push(Outgoing { id: draft.id.clone(), words, files: files.clone(), failed: None, taken: false, arrived: false, receipt_pending: false, at_box: AtBox::Unseen, for_queue: draft.delivery == Delivery::Queue && self.can_queue(), draft: draft.clone(), held: false, names: names.clone() });
+        self.outgoing.push(Outgoing { id: draft.id.clone(), words, files: files.clone(), failed: None, taken: false, arrived: false, receipt_pending: false, at_box: None, for_queue: draft.delivery == Delivery::Queue && self.can_queue(), draft: draft.clone(), held: false, names: names.clone() });
         cx.emit(ComposerEvent::Outgoing);
         let carried = std::sync::Arc::new(std::sync::OnceLock::new());
         if !draft.files.is_empty() {
@@ -2147,7 +2129,7 @@ impl Composer {
                     this.watch_draft_receipt(id, receipt.operation, cx);
                 }
                 Ok(_) => this.mark(&id, |outgoing| outgoing.taken = true, cx),
-                Err(NotNow::Refused(why)) => this.mark(&id, |outgoing| if outgoing.at_box == AtBox::Unseen { outgoing.failed = Some(why) }, cx),
+                Err(NotNow::Refused(why)) => this.mark(&id, |outgoing| if outgoing.at_box.is_none() { outgoing.failed = Some(why) }, cx),
             }
             this.on_its_way = None;
             this.answered(cx);
@@ -2187,7 +2169,7 @@ impl Composer {
                     return;
                 }
                 this.on_its_way = None;
-                if this.outgoing.iter().any(|outgoing| outgoing.id == id && !outgoing.taken && outgoing.at_box == AtBox::Unseen) {
+                if this.outgoing.iter().any(|outgoing| outgoing.id == id && !outgoing.taken && outgoing.at_box.is_none()) {
                     this.to_go.push_front(going);
                 }
                 this.next_to_go(cx);
@@ -2267,19 +2249,19 @@ impl Composer {
         }
     }
 
-    /// What its box's queue lists now (`waiting`, by id). One it lists is drawn as the box's row;
-    /// one it listed and no longer does was handed to the agent, and stays drawn in the
-    /// conversation until the conversation has it (`arrived`): never let go between the two.
-    pub fn queue_has(&mut self, waiting: impl Fn(&str) -> bool, cx: &mut Context<Self>) {
+    /// Listing a message confirms it reached the queue. Only a transcript
+    /// receipt or a confirmed take-back releases the local copy.
+    pub(crate) fn queue_has(&mut self, waiting: &std::collections::HashMap<&str, &Item>, cx: &mut Context<Self>) {
         let mut changed = false;
         for outgoing in &mut self.outgoing {
-            let now = match (waiting(&outgoing.id), outgoing.at_box) {
-                (true, _) => AtBox::Waiting,
-                (false, AtBox::Waiting) => AtBox::Handed,
-                (false, at) => at,
-            };
-            if now != outgoing.at_box {
-                outgoing.at_box = now;
+            if let Some(&row) = waiting.get(outgoing.id.as_str())
+                && outgoing.at_box.as_deref() != Some(row)
+            {
+                if row.revision > 0 && row.words != outgoing.words {
+                    outgoing.words.clone_from(&row.words);
+                    outgoing.draft.pasted.clear();
+                }
+                outgoing.at_box = Some(std::sync::Arc::new(row.clone()));
                 // (Its box has had it: it went, whatever its answer said on the way.)
                 outgoing.taken = true;
                 outgoing.failed = None;

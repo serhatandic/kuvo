@@ -52,10 +52,11 @@ pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, sessio
                             tell.send_modify(|told: &mut Option<Value>| {
                                 // (`items: null`: its agents couldn't be read just then. What it
                                 // listed last stands, so nothing waiting there blinks out.)
-                                if queue["items"].is_null()
-                                    && let Some(last) = told.as_mut()
-                                {
-                                    queue["items"] = last["items"].take();
+                                if queue["items"].is_null() {
+                                    queue["unavailable"] = json!(true);
+                                    if let Some(last) = told.as_mut() {
+                                        queue["items"] = last["items"].take();
+                                    }
                                 }
                                 *told = Some(queue);
                             });
@@ -63,6 +64,14 @@ pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, sessio
                     }
                 }
             }
+            // A reader resuming its view must be able to finish even if this
+            // subscription can't be opened. Keep retrying as before.
+            tell.send_if_modified(|last| {
+                let queue = last.get_or_insert_with(|| json!({}));
+                if queue["unavailable"] == true { return false; }
+                queue["unavailable"] = json!(true);
+                true
+            });
             tokio::select! {
                 () = stop.cancelled() => return,
                 () = timer_fires::sleep(Timer::DeliveryFollow, again) => {}
@@ -76,7 +85,11 @@ pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, sessio
 /// What a client here is shown of the conversation's queue: the owner's, then what still waits
 /// here for it (one the owner lists isn't listed twice).
 pub(super) fn merged(mut here: Value, owner: Option<&Value>) -> Value {
-    let Some(owner) = owner else { return here };
+    let Some(owner) = owner else { return partial(here) };
+    if owner["items"].is_null() && owner.get("paused").is_none() {
+        here["unavailable"] = json!(true);
+        return partial(here);
+    }
     let waiting = here["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
     let mut shown = owner.clone();
     let listed = shown["items"].as_array().cloned().unwrap_or_default();
@@ -98,6 +111,21 @@ pub(super) fn merged(mut here: Value, owner: Option<&Value>) -> Value {
         if shown.get(key).is_none() {
             shown[key] = default;
         }
+    }
+    if owner["items"].is_array() && owner["unavailable"] != true {
+        shown["complete"] = json!(true);
+        shown
+    } else {
+        partial(shown)
+    }
+}
+
+/// The outbox alone still tells us about drafts saved here. An empty
+/// outbox says nothing about the owner's rows, even to an older client.
+pub(super) fn partial(mut shown: Value) -> Value {
+    shown["complete"] = json!(false);
+    if shown["items"].as_array().is_some_and(Vec::is_empty) {
+        shown["items"] = Value::Null;
     }
     shown
 }
@@ -129,8 +157,8 @@ mod tests {
     fn the_owners_queue_comes_first_and_what_waits_here_after_it_once() {
         let here = json!({ "paused": false, "held": [], "items": [{ "id": "msg_b" }, { "id": "msg_c" }] });
         let owner = json!({ "paused": true, "held": ["msg_a"], "items": [{ "id": "msg_a", "delivery": "queue" }, { "id": "msg_b", "delivery": "queue" }] });
-        assert_eq!(merged(here.clone(), Some(&owner)), json!({ "paused": true, "held": ["msg_a"],
+        assert_eq!(merged(here.clone(), Some(&owner)), json!({ "paused": true, "held": ["msg_a"], "complete": true,
             "items": [{ "id": "msg_a", "delivery": "queue" }, { "id": "msg_b", "delivery": "queue" }, { "id": "msg_c" }] }));
-        assert_eq!(merged(here.clone(), None), here);
+        assert_eq!(merged(here.clone(), None), partial(here));
     }
 }

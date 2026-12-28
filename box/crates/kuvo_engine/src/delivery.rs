@@ -1732,6 +1732,7 @@ impl Delivery {
             crate::queue::actions::bar(&mut shown, false, true);
             shown
         };
+        let unavailable = target.owner == "here" && engine.is_some() && shown["items"].is_null();
         let mut items = match shown["items"].as_array_mut() {
             Some(listed) => {
                 let listed = std::mem::take(listed);
@@ -1829,6 +1830,9 @@ impl Delivery {
             items.push(item);
         }
         shown["items"] = json!(items);
+        if unavailable {
+            shown["unavailable"] = json!(true);
+        }
         if let Some(name) = &target.name {
             if unsent {
                 shown["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
@@ -2269,7 +2273,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         async move {
             let session = sessions::id(&call)?;
             let target = Target::for_session(&here, &call, &session)?;
-            let snapshot = store.queue(&here, &session, &target).await?;
+            let mut snapshot = store.queue(&here, &session, &target).await?;
+            if matches!(call.request.caller, Caller::Local(_)) {
+                snapshot["complete"] = json!(false);
+            }
             Ok(RouteReply::json::<200>(sessions::typed(snapshot)?))
         }
     });
@@ -2289,16 +2296,27 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let mut queue_files = queue::follow_files(&here.home);
             // Another computer's conversation: its own queue too, while this follow lasts.
             let following = call.cancel.child_token();
+            let local = matches!(call.request.caller, Caller::Local(_));
             let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, stops, following.clone()));
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let _following = following.drop_guard();
                 let mut fresh = store.queue(&here, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
                 let mut last = Value::Null;
                 let mut listed = None;
-                // The first line remains the durable queue, then the current local engine queue.
+                // The first line has only the durable outbox, even for a local chat.
+                fresh = owner_queue::partial(fresh);
                 let mut initial = true;
                 let mut retry = false;
                 loop {
+                    // Only the app's local line needs the extra information.
+                    // Paired readers keep the same outbox payload and cadence.
+                    if !local && let Some(fields) = fresh.as_object_mut() {
+                        fields.remove("complete");
+                        fields.remove("unavailable");
+                        if fields.get("items").is_some_and(Value::is_null) {
+                            fields.insert("items".into(), json!([]));
+                        }
+                    }
                     if fresh != last {
                         let shown = queue::actions::for_client(fresh.clone(), stops);
                         yield JsonLine::new(serde_json::from_value(shown).map_err(io::Error::other)?)?;
@@ -2332,10 +2350,23 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     }
                     match store.queue_kept(Some(&here), &session, &target, &mut listed).await {
                         Ok(queue) => {
-                            fresh = owner_queue::merged(queue, owner.as_ref().and_then(|owner| owner.borrow().clone()).as_ref());
+                            fresh = if target.owner != "here" {
+                                let latest = owner.as_mut().and_then(|owner| owner.borrow_and_update().clone());
+                                owner_queue::merged(queue, latest.as_ref())
+                            } else if queue["unavailable"] == true {
+                                owner_queue::partial(queue)
+                            } else {
+                                let mut queue = queue;
+                                queue["complete"] = json!(true);
+                                queue
+                            };
                             retry = false;
                         },
-                        Err(_) => { retry = true; },
+                        Err(_) => {
+                            retry = true;
+                            fresh["complete"] = json!(false);
+                            fresh["unavailable"] = json!(true);
+                        }
                     }
                 }
             }))

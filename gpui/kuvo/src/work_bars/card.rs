@@ -98,6 +98,7 @@ const LIST_MORE: usize = 20;
 const WAITS: std::time::Duration = std::time::Duration::from_secs(1);
 
 type Feed<T> = (Follow<Followed<T>>, Task<()>);
+type ApplySection = Box<dyn FnOnce(&mut ActivityCard, &mut Context<ActivityCard>)>;
 
 /// A conversation's Activity, drawn in its column beside the conversation.
 pub struct ActivityCard {
@@ -144,6 +145,8 @@ pub struct ActivityCard {
     _side: Option<Feed<SideChats>>,
     pub(super) subagents: Heard<Subagents>,
     _subagents: Option<Feed<Subagents>>,
+    // At most the newest answer for each visible section, for one return.
+    pending: HashMap<Section, ApplySection>,
     _activity_subscription: Subscription,
     /// Which sections it shows, as this computer's box keeps them.
     sections: Entity<Sections>,
@@ -178,18 +181,31 @@ impl Focusable for ActivityCard {
 }
 
 /// Follows one of the card's feeds, each update taken by `take`.
-fn follow<T: Send + 'static>(follow: Follow<Followed<T>>, cx: &mut Context<ActivityCard>, take: impl Fn(&mut ActivityCard, Followed<T>, &mut Context<ActivityCard>) + 'static) -> Option<Feed<T>> {
+fn follow<T: Send + 'static>(section: Section, follow: Follow<Followed<T>>, cx: &mut Context<ActivityCard>, take: fn(&mut ActivityCard, Followed<T>, &mut Context<ActivityCard>)) -> Option<Feed<T>> {
     let updates = follow.updates().clone();
     let task = cx.spawn(async move |this, cx| {
         while let Ok(update) = updates.recv().await {
             let taken = this.update(cx, |this, cx| {
-                take(this, update, cx);
-                cx.notify();
+                let holding = this.activity.update(cx, |bars, cx| {
+                    let Some(pending) = &mut bars.resuming else { return false };
+                    if matches!(update, Followed::Failed(_)) {
+                        pending.failed = true;
+                        cx.notify();
+                    }
+                    true
+                }).unwrap_or(false);
+                if holding {
+                    this.pending.insert(section, Box::new(move |this, cx| take(this, update, cx)));
+                } else {
+                    take(this, update, cx);
+                    cx.notify();
+                }
             });
             if taken.is_err() {
-                break;
+                return;
             }
         }
+        let _ = this.update(cx, |card, cx| card.activity.update(cx, |bars, cx| bars.feed_ended(cx)));
     });
     Some((follow, task))
 }
@@ -252,7 +268,13 @@ impl ActivityCard {
             _side: None,
             subagents: Heard::Not,
             _subagents: None,
-            _activity_subscription: cx.observe(activity, |this: &mut ActivityCard, _, cx| {
+            pending: HashMap::new(),
+            _activity_subscription: cx.observe(activity, |this: &mut ActivityCard, bars, cx| {
+                if bars.read(cx).resuming.is_none() {
+                    for apply in std::mem::take(&mut this.pending).into_values() {
+                        apply(this, cx);
+                    }
+                }
                 // (Kept for its conversation while another's shows: it draws nothing meanwhile.)
                 if !this.paused {
                     this.read_wanted(cx);
@@ -263,6 +285,9 @@ impl ActivityCard {
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
                 let context = this.shows(Section::Context, cx);
+                for (section, active) in this.feeds() {
+                    if !active { this.pending.remove(&section); }
+                }
                 this.activity.update(cx, |bars, cx| {
                     if context && !bars.context_heard { bars.read_context(cx) }
                 }).ok();
@@ -303,12 +328,12 @@ impl ActivityCard {
         if !pictures && !self.shows(Section::Outputs, cx) {
             self._outputs = None;
         } else if live && self._outputs.is_none() {
-            self._outputs = follow(client.follow_session_outputs(&session), cx, Self::take_outputs);
+            self._outputs = follow(Section::Outputs, client.follow_session_outputs(&session), cx, Self::take_outputs);
         } else if !live && self.outputs.is_waiting() {
             self.take_outputs(once(client.session_outputs(&session, None)), cx);
         }
         if pictures && live && self._output_pictures.is_none() {
-            self._output_pictures = client.follow_session_output_pictures(&session).and_then(|feed| follow(feed, cx, |this, update, cx| {
+            self._output_pictures = client.follow_session_output_pictures(&session).and_then(|feed| follow(Section::Pictures, feed, cx, |this, update, cx| {
                 if let Followed::Now(page) = update {
                     this.take_output_pictures(page, cx);
                 }
@@ -332,7 +357,7 @@ impl ActivityCard {
             if matches!(self.side, Heard::Never) {
                 self.side = Heard::Not;
             }
-            self._side = follow(client.follow_side_chats(&session), cx, |this, update, _| this.side.take(update));
+            self._side = follow(Section::SideChats, client.follow_side_chats(&session), cx, |this, update, _| this.side.take(update));
         } else if !live && self.side.is_waiting() {
             self.side.take(once(client.side_chats(&session)));
         }
@@ -342,7 +367,7 @@ impl ActivityCard {
         if !self.shows(Section::Subagents, cx) {
             self._subagents = None;
         } else if live && self._subagents.is_none() {
-            self._subagents = follow(client.follow_subagents(&session), cx, |this, update, _| this.subagents.take(update));
+            self._subagents = follow(Section::Subagents, client.follow_subagents(&session), cx, |this, update, _| this.subagents.take(update));
         } else if !live && self.subagents.is_waiting() {
             self.subagents.take(once(client.subagents(&session)));
         }
@@ -350,7 +375,7 @@ impl ActivityCard {
         if !self.shows(Section::WakeUps, cx) {
             self._wakes = None;
         } else if live && self._wakes.is_none() {
-            self._wakes = follow(client.follow_wake_schedule(&session), cx, |this, update, _| {
+            self._wakes = follow(Section::WakeUps, client.follow_wake_schedule(&session), cx, |this, update, _| {
                 this.wakes.take(update);
                 // (One that was allowed says so until its list does.)
                 this.doing.take_if(|doing| matches!(doing, Asked::Allow(_)));
@@ -358,6 +383,16 @@ impl ActivityCard {
         } else if !live && self.wakes.is_waiting() {
             self.wakes.take(once(client.wake_schedule(&session)));
         }
+    }
+
+    fn feeds(&self) -> [(Section, bool); 5] {
+        [
+            (Section::Outputs, self._outputs.is_some()),
+            (Section::Pictures, self._output_pictures.is_some()),
+            (Section::SideChats, self._side.is_some()),
+            (Section::Subagents, self._subagents.is_some()),
+            (Section::WakeUps, self._wakes.is_some()),
+        ]
     }
 
     /// Whether it shows `section`, as chosen.
@@ -775,6 +810,7 @@ impl ActivityCard {
                     this.paused = true;
                     this._outputs = None;
                     this._output_pictures = None;
+                    this.pending.clear();
                     this._side = None;
                     this._subagents = None;
                     this._wakes = None;

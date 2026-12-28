@@ -62,6 +62,21 @@ pub type PanelOpener = Rc<dyn Fn(crate::panel::Arrival, &mut Window, &mut App)>;
 pub type ActivityToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type BotLook = Rc<dyn Fn(&str, &App) -> Option<(String, Look)>>;
 
+/// Hold any early answers for the returning chat. A section that is
+/// still loading when the chat is ready will update normally afterwards.
+#[derive(Default)]
+struct Resuming {
+    background: Option<Followed<Background>>,
+    context: Option<kuvo_box::Result<(BoxClient, SessionContext)>>,
+    failed: bool,
+}
+
+pub(crate) enum ActivityRead {
+    Waiting,
+    Ready,
+    Failed,
+}
+
 pub struct WorkBars {
     client: BoxClient,
     session: String,
@@ -103,6 +118,9 @@ pub struct WorkBars {
     _group_chats: Option<Subscription>,
     panel: Option<PanelOpener>,
     bot_look: Option<BotLook>,
+    // While a covered chat is catching up, the card and its header
+    // must keep showing the same Activity until the chat is ready too.
+    resuming: Option<Resuming>,
     _background_task: Option<Task<()>>,
     _background_follow: Option<Follow<Followed<Background>>>,
     /// Where the conversation lives on its box, once known (its context is read there).
@@ -162,6 +180,7 @@ impl WorkBars {
             _group_chats: None,
             panel: None,
             bot_look: None,
+            resuming: None,
             _background_task: None,
             _background_follow: None,
             place: None,
@@ -187,7 +206,39 @@ impl WorkBars {
         self._background_task = None;
     }
 
-    pub(crate) fn follow_background(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn resume_background(&mut self, cx: &mut Context<Self>) {
+        self.resuming = Some(Resuming::default());
+        self.follow_background(cx);
+    }
+
+    pub(crate) fn activity_read(&self) -> ActivityRead {
+        match &self.resuming {
+            Some(read) if read.failed => ActivityRead::Failed,
+            Some(read) if read.background.is_none() => ActivityRead::Waiting,
+            _ => ActivityRead::Ready,
+        }
+    }
+
+    pub(crate) fn show_background(&mut self, cx: &mut Context<Self>) {
+        let Some(read) = self.resuming.take() else { return };
+        if let Some(update) = read.background {
+            self.take_background_update(update, cx);
+        }
+        if let Some(context) = read.context {
+            self.show_context(context);
+        }
+        // The card applies the held sections in its existing observer.
+        cx.notify();
+    }
+
+    fn feed_ended(&mut self, cx: &mut Context<Self>) {
+        if let Some(read) = &mut self.resuming {
+            read.failed = true;
+            cx.notify();
+        }
+    }
+
+    fn follow_background(&mut self, cx: &mut Context<Self>) {
         // What runs for it, now and as the box says it changes (one past the counts' limit too).
         let follow = self.client.follow_session_background(&self.session);
         let updates = follow.updates().clone();
@@ -195,9 +246,10 @@ impl WorkBars {
         self._background_task = Some(cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this.update(cx, |this, cx| this.take_background_update(update, cx)).is_err() {
-                    break;
+                    return;
                 }
             }
+            let _ = this.update(cx, |bars, cx| bars.feed_ended(cx));
         }));
     }
 
@@ -294,8 +346,14 @@ impl WorkBars {
     }
 
     fn take_background_update(&mut self, update: Followed<Background>, cx: &mut Context<Self>) {
+        if let Some(read) = &mut self.resuming {
+            read.failed |= matches!(update, Followed::Failed(_));
+            read.background = Some(update);
+            cx.notify();
+            return;
+        }
         match update {
-            Followed::Now(background) => self.take_background(background, cx),
+            Followed::Now(background) => self.show_activity(background, cx),
             // (What it said last stays: the line tries again by itself.)
             Followed::Failed(_) => {
                 self.background_heard = true;
@@ -307,6 +365,10 @@ impl WorkBars {
 
     /// What runs for it besides its turn, as its box said: drawn as it's said.
     pub fn take_background(&mut self, background: Background, cx: &mut Context<Self>) {
+        self.take_background_update(Followed::Now(background), cx);
+    }
+
+    fn show_activity(&mut self, background: Background, cx: &mut Context<Self>) {
         self.background_heard = true;
         self.background_known = true;
         self.background_failed = false;
@@ -547,7 +609,8 @@ impl WorkBars {
         let told = Some((running, messages));
         if self.told != told {
             self.told = told;
-            if self.shown && crate::activity_sections::shown(Section::Context, cx) {
+            // Opening the column already requested the context for this return.
+            if self.shown && self.resuming.is_none() && crate::activity_sections::shown(Section::Context, cx) {
                 self.read_context(cx);
             }
         }
@@ -572,11 +635,11 @@ impl WorkBars {
         };
         let then = move |this: &mut WorkBars, result: kuvo_box::Result<(BoxClient, SessionContext)>, cx: &mut Context<Self>| {
             if this.context_reads != read { return; }
-            this.context_heard = true;
-            if let Ok((owner, context)) = result {
-                this.take_context(owner, context);
+            if let Some(pending) = &mut this.resuming {
+                pending.failed |= result.is_err();
+                pending.context = Some(result);
             } else {
-                this.summarize = None;
+                this.show_context(result);
             }
             cx.notify();
         };
@@ -588,7 +651,20 @@ impl WorkBars {
         }
     }
 
+    fn show_context(&mut self, result: kuvo_box::Result<(BoxClient, SessionContext)>) {
+        self.context_heard = true;
+        if let Ok((owner, context)) = result {
+            self.take_context(owner, context);
+        } else {
+            self.summarize = None;
+        }
+    }
+
     fn take_context(&mut self, owner: BoxClient, context: SessionContext) {
+        // A setting saved while the window was returning supersedes that read.
+        if let Some(pending) = &mut self.resuming {
+            pending.context = None;
+        }
         self.context = context.size;
         self.summarize = context.summarize.map(|control| (owner, control));
     }
