@@ -86,7 +86,7 @@ struct Waiting {
 pub struct WorkHandle {
     send: mpsc::Sender<Command>,
     closed: Arc<Notify>,
-    /// Wakes a rented computer on standby before a session is started there.
+    /// Wakes a rented computer for a direct request.
     rentals: Option<crate::ownership::Handle>,
 }
 
@@ -99,10 +99,17 @@ impl Drop for CallDropped {
 }
 
 impl WorkHandle {
-    /// Sessions started on a rented computer on standby wake it first, through `rentals`.
     pub fn with_rentals(mut self, rentals: crate::ownership::Handle) -> Self {
         self.rentals = Some(rentals);
         self
+    }
+
+    /// Wait for the requested service to announce itself again before sending a call or letter.
+    pub async fn wake_for(&self, key: ComputerKey, feature: &str) -> bool {
+        if let Some(rentals) = &self.rentals && rentals.sleeping_rental(&key) {
+            return rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;
+        }
+        true
     }
 
     /// The caller supplies its locally resolved lead and rules. Use `keep` for mutations whose
@@ -115,19 +122,13 @@ impl WorkHandle {
         keep: bool,
         quiet: bool,
     ) -> io::Result<Outcome> {
-        // A session started on a rented computer on standby wakes it, and goes once it answers:
-        // never before, so it's never started twice. (One that doesn't wake in time is said to
-        // be away, with nothing sent.) A move does once the person said yes, never to ask how it stands.
-        let wakes = match request.tool {
-            calls::Tool::StartSession | calls::Tool::Bots | calls::Tool::Settings => true,
-            calls::Tool::Computers => request.args.get("do").is_some_and(|what| what == "move"),
-            _ => false,
-        };
-        let rentals = self.rentals.as_ref().filter(|r| wakes && r.is_rental(&key));
+        // Quiet calls search for a session whose owner isn't known. Never wake every computer.
+        let direct = !quiet && request.needs_computer();
         let feature = request.tool.feature();
-        if let Some(rentals) = rentals && rentals.sleeping_rental(&key) {
-            rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;
+        if direct {
+            self.wake_for(key, feature).await;
         }
+        let rentals = self.rentals.as_ref().filter(|r| direct && r.is_rental(&key));
         let (wake, held) = oneshot::channel();
         let (reply, mut wait) = oneshot::channel();
         // A dropped tool request wakes its owner without checking every waiter on a timer.

@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { seedCodexSession } from "./codex.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
@@ -100,6 +101,53 @@ test("a worktree of a repository no project holds is a chat, not the project who
   assert.deepEqual([facts.kind, facts.project, facts.directory], ["chat", undefined, tree]);
   assert.deepEqual((await kept(record)).map(each => each.directory), [app]);
 });
+
+// The action and folder stay Kuvo's words. The reason belongs only to the ask, including when
+// the person reads it on another computer. A previous release can read the ask or make it.
+for (const older of process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN ? ["neither", "reader", "asker"] : ["neither"]) {
+  test(`make_project gives the other computer the reason separately (older: ${older})`, { timeout: 60000 }, async t => {
+    const { computer, leases } = await bench(t);
+    const main = await computer("Main");
+    const lab = await computer("Lab", boxBinary(older === "neither" ? undefined : process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+    const [reader, asker] = older === "reader" ? [lab, main] : [main, lab];
+    const session = "ses_project";
+    if (asker === main) seedCodexSession(main.home, session);
+    const here = await main.start().ready();
+    const primary = main.connect(here);
+    const setup = (await primary("GET", "kuvo/setup")).json.setup;
+    const invite = await primary("POST", "kuvo/computers/add/code", {}, desktop);
+    assert.equal(invite.status, 201, invite.text);
+    await until(() => leases.leaseFor(setup), "Main must own its lease");
+    // Only the development installer understands the fixture's invitation.
+    const joined = await lab.join(invite.json.code, { joinWith: boxBinary() });
+    assert.equal(joined.code, 0, joined.log);
+    if (asker === lab) seedCodexSession(lab.home, session);
+    const there = await lab.start().ready();
+    const listener = reader === main ? here : there;
+    const read = reader.connect(listener);
+    const local = asker.connect(asker === main ? here : there);
+    const key = (await local("GET", "kuvo/setup")).json.you.key;
+    const route = `kuvo/peer-session/${key}/${session}/asks`;
+    await until(async () => (await read("GET", route, undefined, desktop)).status === 200, "The chat must be reachable");
+    const events = await openLine(listener, "", route + "/events", desktop, 45000);
+    t.after(() => events.close());
+    const stream = events.frames();
+    assert.deepEqual((await stream.next()).value.asks, []);
+    const reason = older === "asker" ? {} : { why: "Check the import.\nKeep the original safe." };
+    const result = await local("POST", "kuvo/agent-tools", { name: "make_project", arguments: { name: "Tide Pool", ...reason }, session });
+    assert.equal(result.json.isError, false, result.text);
+    const [card] = (await stream.next()).value.asks;
+    assert.match(card.title, /Tide Pool/);
+    assert.equal(card.shown.line, card.message);
+    assert.deepEqual(card.choices.map(choice => choice.answer), ["once", "reject"]);
+    if (older === "asker") {
+      assert.equal(card.shown.why, undefined);
+    } else {
+      assert.equal(card.shown.why, "Check the import. Keep the original safe.");
+      assert.equal(JSON.stringify(card).split(card.shown.why).length, 2);
+    }
+  });
+}
 
 test("make_project adds an existing folder as it is, nothing made in it", { timeout: 60000 }, async t => {
   const { here, env, beside, repository } = await computer(t, "existing-folder");

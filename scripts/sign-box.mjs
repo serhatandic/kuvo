@@ -2,6 +2,7 @@
 // "Updates"), and prints boxes.json: the manifest and its signature, in one file, so the two
 // can't come from different releases.
 //   KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json>
+//   node scripts/sign-box.mjs --key-stdin <version> …          read the PEM from a pipe
 //   … node scripts/sign-box.mjs --schedule <boxes.json>          signs it again as published now
 //   … node scripts/sign-box.mjs --apps <boxes.json> <address> <app pack>…   names the installed apps
 // For a Rust release, add one --target <triple> <pack> <URL> for each target.
@@ -161,12 +162,14 @@ function appIn(name, target, bytes) {
   }
   return [...files.values()].reduce((sum, file) => sum + file.length, 0);
 }
-const [version, pack, url, boxFile, ...options] = process.argv.slice(2);
-if (!version || !pack || !url || !boxFile || !process.env.KUVO_BOX_SIGNING_KEY) {
+const fromPipe = process.argv[2] === "--key-stdin";
+const [version, pack, url, boxFile, ...options] = process.argv.slice(fromPipe ? 3 : 2);
+const pem = fromPipe ? fs.readFileSync(0, "utf8") : process.env.KUVO_BOX_SIGNING_KEY;
+if (!version || !pack || !url || !boxFile || !pem) {
   console.error("Usage: KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json|--rust-packs> [--bridge <signed boxes.json>]");
   process.exit(2);
 }
-const key = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
+const key = crypto.createPrivateKey(pem);
 if (key.asymmetricKeyType !== "ed25519") {
   console.error("KUVO_BOX_SIGNING_KEY isn't an Ed25519 key.");
   process.exit(1);

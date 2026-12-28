@@ -40,8 +40,12 @@ impl AskCard {
                 _ => shown.line.clone(),
             },
         };
+        // (Another session's agent is never this chat's.)
+        let here = self.asker.as_ref().and_then(|asker| asker.name.as_deref()).filter(|_| shown.place.is_none());
+        let asker = here.or(shown.from.as_ref().map(|from| from.name.as_str())).unwrap_or("The agent");
         let mut frame = AskFrame::new(self.named(id), lead, title)
             .line(line)
+            .reason(asker, shown.reason())
             .waits(shown.waits && !self.is_taken_back())
             .most_height(tallest(window))
             .scroll(&self.scroll)

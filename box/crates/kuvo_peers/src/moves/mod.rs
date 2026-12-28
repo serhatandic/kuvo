@@ -21,7 +21,7 @@ mod wake_archive;
 mod wake_folder;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io,
     path::Path,
 };
@@ -222,6 +222,18 @@ impl Journal {
 
     fn away(&self) -> bool {
         self.live() && (self.role == Role::From) == self.stage.switched()
+    }
+
+    fn freezes(&self) -> bool {
+        self.step.as_deref() != Some("check")
+            && self.extra.get("phase").and_then(Value::as_str) != Some("copying")
+    }
+
+    fn roots(&self) -> io::Result<Vec<String>> {
+        match self.extra.get("trip") {
+            Some(t) => Ok(serde_json::from_value(t["sessions"].clone())?),
+            None => Ok(vec![self.sessions.first().unwrap_or(&self.thing).clone()]),
+        }
     }
 
     fn cancelled(&self, run: &Path) -> bool {
@@ -521,8 +533,9 @@ fn apply_owners(
         } else {
             None
         };
+        let freezes = movement.freezes();
         for id in std::iter::once(movement.thing).chain(movement.sessions) {
-            if movement.step.as_deref() != Some("check") {
+            if freezes {
                 ownership.frozen.insert(id.clone());
             }
             if let Some(destination) = destination
@@ -560,7 +573,7 @@ impl BackupFences {
     pub fn read(run: &Path) -> Result<Self, kuvo_store::format::Error> {
         let mut frozen = BTreeSet::new();
         for movement in journals(run)?.into_iter().filter(Journal::live) {
-            if movement.step.as_deref() != Some("check") {
+            if movement.freezes() {
                 frozen.insert(movement.thing);
                 frozen.extend(movement.sessions);
             }

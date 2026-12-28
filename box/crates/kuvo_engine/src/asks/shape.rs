@@ -54,19 +54,35 @@ impl Asker {
     }
 }
 
-/// An agent's reason on one line, without quotes of its own around it; none where it only repeats
-/// what the card shows anyway.
-fn reason(why: &str, card: &Value) -> Option<String> {
-    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = why.trim_matches(['"', '“', '”']).trim();
-    let repeated = card["command"].as_str() == Some(why)
-        || card["resources"].as_array().is_some_and(|all| all.iter().any(|each| each.as_str() == Some(why)));
-    if why.is_empty() || repeated {
-        return None;
+/// Bound an agent's words before keeping the request. They are never part of the action.
+pub fn ask_reason(why: &str) -> Option<String> {
+    one_line(&kuvo_store::credentials::redact(why))
+}
+
+// Leave the outer quotes and the direction of the surrounding sentence to Kuvo.
+fn one_line(why: &str) -> Option<String> {
+    let clean = why.replace(|c: char| c.is_control() || matches!(c,
+        '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'), " ");
+    let words = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = words.trim_matches(['"', '“', '”']).trim();
+    if words.is_empty() { return None; }
+    let mut letters = words.chars().map(|c| match c { '“' => '‘', '”' => '’', _ => c });
+    let mut short: String = letters.by_ref().take(WHY).collect();
+    if letters.next().is_some() {
+        short.pop();
+        short.push('…');
     }
-    let mut letters = why.chars();
-    let short: String = letters.by_ref().take(WHY).collect();
-    Some(if letters.next().is_some() { format!("{}…", short.trim_end()) } else { short })
+    Some(short)
+}
+
+/// Whether `text` has all of `why` in it, word for word but for case and punctuation.
+fn says(text: &str, why: &str) -> bool {
+    let words = |text: &str| {
+        let words = text.to_lowercase().replace(|c: char| !c.is_alphanumeric(), " ");
+        words.split_whitespace().map(|word| format!(" {word}")).collect::<String>() + " "
+    };
+    let why = words(why);
+    !why.trim().is_empty() && words(text).contains(&why)
 }
 
 /// `card` with its whole `shown`. `waits`: whether work stands still until it's answered.
@@ -75,7 +91,16 @@ pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker, waits: bool) {
         Some(Value::Object(shown)) => shown,
         _ => plain(card),
     };
-    let why = shown.get("why").and_then(Value::as_str).and_then(|why| reason(why, card));
+    // A detail or a warning keeps its own line. Never repeat it as the agent's reason.
+    let why = shown.get("why").and_then(Value::as_str).and_then(one_line).filter(|why| {
+        // (Where the reason has a line of its own, the card's words said a little differently are
+        // no reason either.)
+        let own = shown.contains_key("line");
+        let repeats = |text: &Value| text.as_str().is_some_and(|text| text == why || own && says(text, why));
+        !repeats(&card["command"])
+            && !card["resources"].as_array().is_some_and(|all| all.iter().any(repeats))
+            && !["title", "line", "note"].iter().any(|key| shown.get(*key).is_some_and(repeats))
+    });
     match &why {
         Some(why) => shown.insert("why".into(), json!(why)),
         None => shown.remove("why"),
@@ -169,6 +194,37 @@ mod tests {
             assert_eq!(shown["line"], "Claude Code asks");
             assert!(shown.get("why").is_none());
         }
+    }
+
+    #[test]
+    fn a_kept_reason_cannot_end_the_quote_or_include_a_token() {
+        assert_eq!(ask_reason("  ").as_deref(), None);
+        assert_eq!(ask_reason("Use “sample” with token=example.").as_deref(), Some("Use ‘sample’ with token=…"));
+    }
+
+    #[test]
+    fn a_reason_leaves_the_cards_own_words_intact_and_does_not_repeat_them() {
+        let shown = |why: Value| {
+            let mut card = json!({"kind":"other", "shown":{
+                "title":"Delete Scout?", "line":"This can’t be undone.", "note":"Its chats go too.", "why":why
+            }});
+            complete(&mut card, 7, &asker("Mira"), false);
+            card["shown"].take()
+        };
+        let plain = shown(Value::Null);
+        for repeated in ["Delete Scout?", "This can’t\n be undone.", "Its chats go too.", "  “ ” ", "delete scout", "Its chats go too"] {
+            assert_eq!(shown(json!(repeated)), plain);
+        }
+        // (Part of a word, or more than the card says, is a reason.)
+        for why in ["Its chat", "Delete Scout, its work is done.", "👍"] {
+            assert_eq!(shown(json!(why))["why"], why);
+        }
+        let mut with = shown(json!("“The trial\r\nis over.\u{202e}”"));
+        assert_eq!(with.as_object_mut().unwrap().remove("why"), Some(json!("The trial is over.")));
+        assert_eq!(with, plain);
+        let long = shown(json!("é".repeat(10000)));
+        assert_eq!(long["why"], format!("{}…", "é".repeat(199)));
+        assert_eq!(shown(json!("é".repeat(200)))["why"], "é".repeat(200));
     }
 
     #[test]

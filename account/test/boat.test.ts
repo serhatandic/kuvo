@@ -154,6 +154,21 @@ describe("snapshot download hosts", () => {
   });
   after(() => boat.stop());
 
+  it("refuses an earlier signed inventory link beside the correct object name", async () => {
+    boat.exportChunkOrigins = [bucket(""), bucket("")];
+    boat.exportGenerations = 2;
+    boat.staleInventoryLink = true;
+    try { await assert.rejects(client(pattern).exportManifest(id), /inventory mismatch/); }
+    finally { boat.staleInventoryLink = false; boat.exportGenerations = 1; }
+  });
+
+  it("waits for an inventory still being written after a stop", async () => {
+    boat.exportChunkOrigins = [bucket(""), bucket("")];
+    boat.inventoryNotReady = 1;
+    try { assert.ok((await client(pattern).exportManifest(id)).inventory); }
+    finally { boat.inventoryNotReady = 0; }
+  });
+
   it("exports chunks from the base bucket and new numbered shards alongside exact hosts", async () => {
     const exporter = client(`${pattern}, chunks.example-storage.com`);
     for (const origins of [[bucket("-1"), bucket("-21")], [bucket(""), "https://chunks.example-storage.com"]]) {
@@ -182,6 +197,12 @@ describe("snapshot download hosts", () => {
       boat.exportChunkOrigins = [bucket("-1"), origin];
       await assert.rejects(exporter.exportManifest(id), /Unexpected snapshot storage origin/, origin);
     }
+  });
+
+  it("keeps malformed signed links out of exceptions", async () => {
+    boat.exportChunkOrigins = ["malformed-link-marker"];
+    const error = await client(pattern).exportManifest(id).then(() => null, error => error);
+    assert.ok(error instanceof Error && !("input" in error) && !error.message.includes("malformed-link-marker"));
   });
 
   it("requires a bucket prefix and a fixed domain for a shard pattern", () => {
@@ -229,12 +250,23 @@ describe("boat client", () => {
     boat.pageSize = 1;
     try {
       for (const rental of ["sbx_a", "sbx_b", "sbx_c"]) await client.create(rental, "small", 60, "claim", "https://broker.test/", `${rental}.1`);
+      boat.conflictingCursor = true;
+      try { await assert.rejects(client.absent("not-on-first-page")); }
+      finally { boat.conflictingCursor = false; }
       const found = await client.find("sbx_b");
       assert.equal(found?.labels?.["kuvo-rental"], "sbx_b");
       assert.equal(await client.find("sbx_missing"), undefined);
       [...boat.machines.values()].find((m) => m.labels["kuvo-rental"] === "sbx_c").state = "cancelled";
       assert.equal(await client.find("sbx_c"), undefined);
     } finally { boat.pageSize = 200; }
+  });
+
+  it("an incomplete filtered page is never evidence that a lost create made nothing", async () => {
+    await client.create("sbx_partial", "small", 60, "claim", "https://broker.test/", "sbx_partial.1");
+    boat.omitListLabels = true;
+    try { await assert.rejects(client.find("sbx_partial")); }
+    finally { boat.omitListLabels = false; }
+    assert.ok(await client.find("sbx_partial"));
   });
 
   it("reads boat's error body and Retry-After, and a refused start pauses sales", async () => {

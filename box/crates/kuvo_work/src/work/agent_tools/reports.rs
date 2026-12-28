@@ -95,7 +95,7 @@ impl Work {
             declined: "The report to the Kuvo team wasn’t sent.".into(),
             declined_words: "Not sent".into(),
             quiet: false,
-            reason: None,
+            reason: text(args, "why").map(str::to_owned),
             payload: json!({ "what": logs::clean(what), "log": log, "reply": reply, "key": format!("{:032x}", u128::from_le_bytes(key)) }),
         };
         let asker = Asker {

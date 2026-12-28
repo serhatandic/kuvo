@@ -56,7 +56,7 @@ impl Writer {
             let item = id.clone();
             let target = blocking(move || {
                 Ok(existing.shared_items()?.iter().find(|row| row.id == item)
-                    .map(|row| Value::Object((*row.saved).clone())))
+                    .map(|row| row.row()))
             }).await?.ok_or_else(|| bad("There's no item like that."))?;
             if let Some(source) = target.get("source") {
                 let display = read::item_name(&target);
@@ -108,7 +108,7 @@ impl Writer {
             let initial = if let Some(issue) = &linked {
                 writer.refuse_issue(all, &issue.source_key, issue.source["id"].as_str(), &item.owner, Some(&id))?;
                 writer.attach_issue(item, issue, &actor, now)?
-            } else { Value::Object((*item.saved).clone()) };
+            } else { item.row() };
             let mut result = None;
             writer.edit_row(item, &args, &staged, ChangeContext { all, people: &people, now, who: &actor }, initial, changes.as_deref_mut(), |row| {
                 fields(row, &args, now, &actor, operation.as_ref())?;
@@ -326,7 +326,7 @@ impl Writer {
                 return Err(deleted(item));
             }
             if item.owner == owner {
-                let item = read::item_name(&Value::Object((*item.saved).clone()));
+                let item = read::item_name(&item.row());
                 return Err(bad(format!("{item} is in that queue already.")));
             }
             writer.admit(&owner)?;
@@ -342,7 +342,7 @@ impl Writer {
             }
             let now = now.max((item.updated.at + 1.0) as i64);
             let who = actor(&caller);
-            let mut row = Value::Object((*item.saved).clone());
+            let mut row = item.row();
             row["owner"] = owner.clone().into();
             row["updated"] = json!({"at":now,"by":who});
             moving::note_hand(&mut row, &item.owner, &owner, &who, now);
@@ -615,7 +615,7 @@ pub(super) fn fields(
 
 pub(in crate::queue::items) fn deleted(item: &Item) -> Refusal {
     let entry = item.removed.as_ref().expect("deleted queue item");
-    let name = read::item_name(&Value::Object((*item.saved).clone()));
+    let name = read::item_name(&item.row());
     if entry.by["user"] == true {
         bad(format!(
             "The user deleted {name}: only they bring it back. Ask them if it's still needed."

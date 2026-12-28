@@ -498,6 +498,193 @@ class HeavyTests(unittest.TestCase):
         result = subprocess.run([HEAVY, "mac", "/bin/sh", "-c", nested], env=self.env, timeout=30)
         self.assertEqual(result.returncode, 0)
 
+    def test_opposite_acquisitions_never_queue_under_another_lock(self):
+        # Take both locks before either job asks for the other. Hold them until
+        # both have answered, so even the faster one cannot free the other's lane.
+        with ExitStack() as stack:
+            jobs = []
+            for outer, inner, env in (("rust", "rust-box", self.env), ("rust-box", "rust", self.refused_ps())):
+                gate = os.path.join(self.locks, outer)
+                os.mkfifo(gate)
+                pipe = os.open(gate, os.O_RDWR)
+                stack.callback(os.close, pipe)
+                command = 'echo ready; read x < "$1"; "$2" "$3" true; echo $?; read x < "$1"'
+                job = subprocess.Popen([HEAVY, outer, "sh", "-c", command, "sh", gate, HEAVY, inner],
+                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                jobs.append((job, pipe))
+                stack.callback(job.stdout.close)
+                stack.callback(job.wait, timeout=30)
+                stack.callback(job.terminate)
+                self.assertEqual(job.stdout.readline(), "ready\n")
+            for _, pipe in jobs:
+                os.write(pipe, b"go\n")
+            for job, _ in jobs:
+                self.assertTrue(select.select([job.stdout], [], [], 10)[0])
+                self.assertIn("another lane", job.stdout.readline())
+                self.assertEqual(job.stdout.readline(), f"{WAITS}\n")
+            for job, pipe in jobs:
+                os.write(pipe, b"done\n")
+                self.assertEqual(job.wait(timeout=30), 0)
+        for kind in ("rust", "rust-box"):
+            self.assertFalse(list(Path(self.queue(kind)).glob("[01]-*")))
+            self.assertEqual(self.run_heavy(kind, "true")[0], 0)
+
+    def test_a_long_observation_leaves_both_test_slots_free(self):
+        self.assertEqual(self.run_heavy("observe", "true")[0], 0)
+        code, message = self.run_heavy("box", HEAVY, "observe", "true")
+        self.assertEqual(code, 64)
+        self.assertIn("run heavy.sh observe directly", message)
+        claim = f"{self.lock('box')}:{os.getpid()}"
+        self.assertEqual(self.run_heavy("observe", "true", KUVO_HEAVY_HELD=claim)[0], 0)
+        self.assertEqual(self.run_heavy("observe", "true", KUVO_HEAVY_HELD=claim, PATH=self.refused_ps()["PATH"])[0], 0)
+        with ExitStack() as stack:
+            for kind in ("observe", "box", "box"):
+                stack.callback(Held([HEAVY, kind], self.env).let_go)
+            for kind in ("observe", "box"):
+                self.assertEqual(self.run_heavy(kind, "true")[0], WAITS)
+        self.assertEqual(self.run_heavy("observe", "cargo", "test")[0], 64)
+        self.assertEqual(self.run_heavy("observe", "node", "--test", "never-run")[0], 64)
+        self.assertEqual(self.run_heavy("observe", "true", KUVO_HEAVY_LOAD="-1")[0], WAITS)
+
+    def test_low_disk_still_stops_the_writer_before_cargo(self):
+        with tempfile.TemporaryDirectory() as home:
+            scripts = Path(home) / "scripts"
+            scripts.mkdir()
+            for name in ("cargo-box.sh", "heavy.sh", "cargo-worktree.sh", "sccache-server.sh"):
+                shutil.copy2(Path(HEAVY).with_name(name), scripts / name)
+            (Path(home) / "box").mkdir()
+            (Path(home) / "box/Cargo.toml").touch()
+            (scripts / "df").write_text("#!/bin/sh\necho 'disk 20000 18000 2000 90% /'\n")
+            (scripts / "df").chmod(0o755)
+            env = {k: v for k, v in self.env.items() if not k.startswith(("CARGO_", "RUST", "KUVO_SHARED_"))}
+            env.update(HOME=home, PATH=str(scripts) + os.pathsep + env["PATH"])
+            result = subprocess.run([scripts / "cargo-box.sh", "check"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Not enough free disk space", result.stderr)
+
+    def test_live_jobs_of_the_previous_copy_still_own_their_slots(self):
+        old = self.previous_heavy("d870fa7ce0")
+        with ExitStack() as stack:
+            for kind in ("rust", "rust-box", "box", "box"):
+                stack.callback(Held([old, kind], self.env).let_go)
+            for kind in ("rust", "rust-box", "box"):
+                self.assertEqual(self.run_heavy(kind, "true")[0], WAITS)
+            # A newer checkout can use its own observation lock before main switches.
+            self.assertEqual(self.run_heavy("observe", "true", KUVO_HEAVY_CANONICAL=old)[0], 0)
+        for kind in ("rust", "rust-box", "box"):
+            self.assertEqual(self.run_heavy(kind, "true")[0], 0)
+
+    def test_the_mac_helper_has_its_own_turn_after_rust(self):
+        # Reach the signer and fail there. No real compiler, app, key or signing.
+        root = Path(self.locks).resolve()
+        scripts = root / "scripts"
+        scripts.mkdir()
+        (root / "gpui").mkdir()
+        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "assemble-desktop-app.sh"):
+            shutil.copy2(Path(HEAVY).with_name(name), scripts / name)
+        for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt", "gpui/LICENSES-DEPS.md", "gpui/kuvo/mac/Info.plist"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).touch()
+        for cpu in ("aarch64", "x86_64"):
+            for system in ("apple-darwin", "unknown-linux-musl", "pc-windows-gnullvm"):
+                folder = root / f"rust-program-{cpu}-{system}"
+                folder.mkdir()
+                for exe in ("kuvo-box", "kuvo-keeper", "kuvo-box.exe", "kuvo-keeper.exe", "kuvo-starter.exe", "libunwind.dll"):
+                    (folder / exe).write_text("fixture")
+
+        def tool(name, body):
+            program = scripts / name
+            program.write_text("""#!/bin/sh
+set -eu
+case "$* $(/usr/bin/env)" in
+    *pipe-canary*) echo "${0##*/}" >>"$HOME/leak"; exit 19 ;;
+esac
+""" + body + "\n")
+            program.chmod(0o755)
+
+        tool("sccache-server.sh", "true")
+        tool("dirname", 'exec /usr/bin/dirname "$@"')
+        (scripts / "heavy.sh").rename(scripts / "lane.sh")
+        tool("heavy.sh", 'exec "$HOME/scripts/lane.sh" "$@"')
+        tool("cargo", """
+            heavy.sh --holds rust
+            if heavy.sh --holds mac-build; then exit 15; fi
+            mkdir -p release
+            cp /usr/bin/true release/kuvo
+            printf '{"target_directory":"%s"}' "$PWD"
+        """)
+        tool("xcrun", 'heavy.sh --holds mac-build\necho icon > "$4/AppIcon.icns"')
+        tool("build-helper.sh", """
+            heavy.sh --holds mac-build
+            if heavy.sh --holds rust; then exit 16; fi
+            mkdir "$1"
+            touch "$1/kuvo-keys"
+        """)
+        tool("sparkle.sh", 'heavy.sh --holds mac-build\necho "$HOME"')
+        tool("ditto", 'mkdir -p "$2/Versions/B/Resources"')
+        tool("plutil", "true")
+        tool("strip", "true")
+        tool("lipo", "exit 1")
+        tool("box-release.sh", """
+            mkdir "$5"
+            touch "$5/box-$4-$2.tar.gz" "$5/kuvo-install-bin" "$5/kuvo-install"
+        """)
+        tool("node", """
+            if [ "$1" = -e ]; then printf '%s' "$PWD"; exit 0; fi
+            test "$1" = scripts/sign-box.mjs
+            test "$2" = --key-stdin
+            test "$(cat)" = 'pipe-canary
+second line'
+            touch "$HOME/arrived"
+            exit 17
+        """)
+        env = dict(self.env, HOME=str(root), OUT=str(root / "build"), PATH=str(scripts) + os.pathsep + self.env["PATH"],
+                   NODE="node", RUST_PROGRAMS=str(root), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
+                   BOX_SIGNING_KEY="inherited", BOX_KEY="pipe-canary")
+        result = subprocess.run([scripts / "build-desktop-app.sh"], env=env, cwd=root, capture_output=True, text=True, timeout=30)
+        if (root / "leak").exists():
+            self.fail("key in argv or environment of " + (root / "leak").read_text())
+        self.assertTrue((root / "arrived").exists(), result.stderr)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertFalse((root / "build/Kuvo.app").exists())
+        # Exercise the real reader too. Use a disposable key and a tiny local
+        # manifest. Only a signature from this exact key can pass.
+        (root / "box.json").write_text('{"version":"0.0.0"}')
+        signer = Path(HEAVY).with_name("sign-box.mjs").resolve()
+        subprocess.run(["node", "-e", r"""
+            const c = require("node:crypto");
+            const { privateKey, publicKey } = c.generateKeyPairSync("ed25519");
+            const input = privateKey.export({ type: "pkcs8", format: "pem" });
+            const signed = JSON.parse(require("node:child_process").execFileSync(process.execPath,
+              [process.argv[1], "--key-stdin", "0.0.0", "box.json", "https://example.invalid/box", "box.json"], {input}));
+            const bytes = Buffer.concat([Buffer.from("kuvo-box v1\n"), Buffer.from(signed.manifest, "base64")]);
+            if (!c.verify(null, bytes, publicKey, Buffer.from(signed.signature, "base64"))) process.exit(1);
+        """, signer], cwd=root, env={"HOME": str(root), "PATH": self.env["PATH"]}, check=True, timeout=15)
+
+    def test_the_longest_scenarios_start_each_stream_and_every_selection_stays(self):
+        def streams(*names):
+            script = Path(HEAVY).with_name("scenario-streams.py")
+            result = subprocess.run([sys.executable, script, self.locks, "12", *names],
+                                    env=self.env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            a, b = result.stdout.rstrip("\n").split("|")
+            self.assertCountEqual((a + " " + b).split(), names)
+            return a.split(), b.split()
+
+        self.assertEqual(streams(), ([], []))
+        self.assertEqual(streams("x", "y", "z"), (["x", "z"], ["y"]))
+        for n in (9, 10, 11, 12):
+            folder = Path(self.locks) / f"after-{n}"
+            folder.mkdir()
+            for name, cost in (("cuts", 13), ("queue", 1055), ("restore", 12), ("traffic", 1015), ("settings", 129)):
+                if n == 12 or (n == 11 and name == "cuts"):
+                    cost = 5000
+                (folder / f"{name}.tap").write_text(f"# pass 1\n# duration_ms {cost * 1000}\n")
+        (folder.parent / "after-11" / "traffic.tap").write_text("# pass 0\n# duration_ms 5\n")
+        (folder.parent / "after-11" / "queue.tap").write_text("TAP version 13\n")
+        self.assertEqual(streams("restore", "queue", "cuts", "traffic", "settings"),
+                         (["queue", "cuts", "restore"], ["traffic", "settings"]))
+
     def lock(self, name):
         return os.path.join(self.locks, f"kuvo-code-heavy-{name}-{os.getuid()}.lock")
 
@@ -567,9 +754,9 @@ class HeavyTests(unittest.TestCase):
         finally:
             old.let_go()
 
-    def previous_heavy(self):
-        """heavy.sh as it was before slots (the script an older checkout runs), to run beside this one."""
-        source = subprocess.run(["git", "show", "de71a5b7b:scripts/heavy.sh"], cwd=os.path.dirname(HEAVY), capture_output=True, text=True)
+    def previous_heavy(self, revision="de71a5b7b"):
+        """The script of an older checkout, to run beside this one."""
+        source = subprocess.run(["git", "show", f"{revision}:scripts/heavy.sh"], cwd=os.path.dirname(HEAVY), capture_output=True, text=True)
         if source.returncode != 0:
             self.skipTest("the previous heavy.sh isn't in this checkout's history")
         folder = tempfile.mkdtemp()
@@ -977,7 +1164,7 @@ class HeavyTests(unittest.TestCase):
 
     def test_status_says_for_each_lane_who_holds_it_whether_it_runs_and_who_waits(self):
         lanes = self.status()
-        self.assertEqual(sorted(lanes), ["box", "lokum", "mac", "mac-build", "pc", "rust", "rust-box"])
+        self.assertEqual(sorted(lanes), ["box", "lokum", "mac", "mac-build", "observe", "pc", "rust", "rust-box"])
         job = Held([HEAVY, "box"], self.env)
         try:
             self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 free; none waiting$")

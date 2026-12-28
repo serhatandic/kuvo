@@ -1186,9 +1186,9 @@ mod group_chat_tests {
         let rows = writer.store.items().unwrap();
         assert_eq!(rows.len(), 1);
         let after = &rows[0];
-        assert_eq!(after.notes.len(), 1);
-        assert_eq!(after.notes[0]["text"], crate::group_chats::result::note(&group_chat, "result_review").unwrap());
-        assert_eq!(after.notes[0]["by"]["session"], "ses_lead");
+        assert_eq!(after.notes().len(), 1);
+        assert_eq!(after.notes()[0]["text"], crate::group_chats::result::note(&group_chat, "result_review").unwrap());
+        assert_eq!(after.notes()[0]["by"]["session"], "ses_lead");
         assert_eq!(after.owner, before.owner);
         assert_eq!(after.number, before.number);
         assert_eq!(after.status, before.status);

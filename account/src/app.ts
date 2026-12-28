@@ -10,6 +10,7 @@ import {
   cancelSubscription,
   changeSubscription,
   checkoutState,
+  confirmRentalEnd,
   endCancelledSandboxes,
   handleCreemWebhook,
   licenceStatus,
@@ -21,6 +22,7 @@ import {
 } from "./billing.ts";
 import { SANDBOX_PAID_PATH } from "./config.ts";
 import { mainComputerSeen, Rentals } from "./rentals.ts";
+import { alertOverdue } from "./rental-checks.ts";
 import { refundFailedRentals, undoDoubledLicences } from "./refunds.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
@@ -203,7 +205,7 @@ export async function createService(deps: Deps): Promise<Service> {
   initOwnerSettings(deps);
   const websiteHosts = Array.from(deps.config.websiteOrigins, origin => new URL(origin).hostname);
   const routes: Route[] = [];
-  const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps) : null;
+  const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps, confirmRentalEnd) : null;
   const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
   const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
@@ -432,7 +434,7 @@ export async function createService(deps: Deps): Promise<Service> {
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
-  // `?format=chunks-v1` (export-manifest.ts): the only format, and always asked for by name.
+  // A buyer requests its export format explicitly. Only v2 can open sealed snapshots.
   route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
   route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
@@ -602,6 +604,7 @@ export async function createService(deps: Deps): Promise<Service> {
       notifyWaitlist(deps);
       await renewGrants(deps);
       await endCancelledSandboxes(deps);
+      alertOverdue(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
       if (rentals) await refundFailedRentals(deps);

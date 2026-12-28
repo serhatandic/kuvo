@@ -6,11 +6,10 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, Window, div, px,
 };
-use kuvo_box::moves::{Along, Leaving, Moves, Moving, Place, Places, Receipt, Target};
+use kuvo_box::moves::{Along, Leaving, Moves, Moving, Place, Places, Receipt, Stays, Target};
 use kuvo_box::{
     BoxClient, Error,
     bots::Elsewhere,
-    boxes::Boxes,
     follow::{Follow, Followed},
 };
 use kuvo_ui::{
@@ -98,6 +97,7 @@ pub(crate) enum Notice {
         title: Option<String>,
         message: String,
         note: Option<String>,
+        stays: Option<Stays>,
     },
     Tracking {
         target: Target,
@@ -121,7 +121,6 @@ impl Notice {
 
 pub struct MovesView {
     client: BoxClient,
-    computers: Option<Boxes>,
     live: bool,
     said: Moves,
     pending: HashMap<Target, Option<Moving>>,
@@ -130,8 +129,6 @@ pub struct MovesView {
     /// What this window took along with its files: said over its conversation while that's open.
     trips: HashMap<Target, Choice>,
     canceling: HashSet<Target>,
-    /// Sessions asked home, until it's known how they can come.
-    coming: HashSet<Target>,
     open: Option<Target>,
     notices: Vec<Notice>,
     focus: FocusHandle,
@@ -159,7 +156,6 @@ impl MovesView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             client,
-            computers: None,
             live,
             said: Moves::default(),
             pending: HashMap::new(),
@@ -167,7 +163,6 @@ impl MovesView {
             asking: HashMap::new(),
             trips: HashMap::new(),
             canceling: HashSet::new(),
-            coming: HashSet::new(),
             open: None,
             notices: Vec::new(),
             focus: cx.focus_handle(),
@@ -194,10 +189,6 @@ impl MovesView {
             view.said = said;
         }
         view
-    }
-
-    pub(crate) fn set_computers(&mut self, computers: Boxes) {
-        self.computers = Some(computers);
     }
 
     fn take(&mut self, said: Moves, cx: &mut Context<Self>) {
@@ -348,7 +339,7 @@ impl MovesView {
             .unwrap_or_else(|| "Couldn’t load your computers.".into());
         let return_to = window.focused(cx);
         let here = match &current {
-            Some(Heading::RunsOn(_, here)) => here.clone(),
+            Some(Heading::RunsOn(_, here)) => here.clone().filter(|_| state.client.here()),
             _ => None,
         };
         let heading = move || match &current {
@@ -377,9 +368,10 @@ impl MovesView {
                 let (Some(state), Some(menu)) = (view.upgrade(), menu_weak.upgrade()) else { return };
                 let state = state.read(cx);
                 let live = state.live;
+                // (As its conversation reaches it: by its key, over the connection there is now.)
                 let client = match &source {
-                    Some(source) => state.computers.as_ref().and_then(|computers| computers.client(&source.key)),
-                    None => Some(state.client.clone()),
+                    Some(source) => state.client.peer_for_owner(&source.key, &source.name),
+                    None => state.client.clone(),
                 };
                 let this = again.borrow().as_ref().and_then(Weak::upgrade);
                 let failed = {
@@ -388,11 +380,6 @@ impl MovesView {
                         Some(read) => MenuItem::retry(words, move |window, cx| read(window, cx)),
                         None => MenuItem::Failed(words.into()),
                     }
-                };
-                let Some(client) = client else {
-                    let status = failed(source_error.clone());
-                    menu.update(cx, |menu, cx| menu.set_items(with(heading(), status), cx));
-                    return;
                 };
                 if live {
                     menu.update(cx, |menu, cx| menu.set_items(with(heading(), MenuItem::Loading("Looking for your computers…".into())), cx));
@@ -562,47 +549,6 @@ impl MovesView {
             Some(moving) => (moving.trip.is_some() || self.trips.contains_key(target)).then_some(Some(moving)),
             None => (self.trips.contains_key(target) && self.pending.contains_key(target)).then_some(None),
         }
-    }
-
-    pub(crate) fn is_coming(&self, target: &Target) -> bool {
-        self.coming.contains(target)
-    }
-
-    /// Brings `target` home, as picking its home in Runs on does: read afresh at `client`, the
-    /// computer it's on, then asked about or gone at once.
-    pub(crate) fn bring_home(&mut self, target: &Target, home: &kuvo_box::project_place::Home, client: BoxClient, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy(target) || !self.coming.insert(target.clone()) {
-            return;
-        }
-        cx.notify();
-        let (item, reads) = (target.clone(), client.clone());
-        let fallback = Place { key: home.computer.clone(), name: home.name.clone(), ok: false, why: None, confirm: None, home: true };
-        let done = move |view: &mut Self, answer: kuvo_box::Result<Places>, window: &mut Window, cx: &mut Context<Self>| {
-            view.coming.remove(&item);
-            let (project, place, why) = match answer {
-                Ok(list) => (list.project, list.places.into_iter().find(|place| place.home), None),
-                Err(error) => (None, None, Some(words(&error, "Couldn’t check how it can come home. Check the connection and try again."))),
-            };
-            let place = place.unwrap_or(fallback);
-            let choice = Choice { client, target: item, place, project, along: None };
-            if choice.place.ok && choice.place.confirm.is_some() {
-                view.ask_choice(choice, window.focused(cx), window, cx);
-                return;
-            }
-            let why = why.or_else(|| choice.place.why.clone()).unwrap_or_else(|| format!("{} can’t take it now. Try again in a moment.", choice.place.name));
-            view.trips.insert(choice.target.clone(), choice.clone());
-            view.failed(choice, Some("It couldn’t come home".into()), why, cx);
-        };
-        let target = target.clone();
-        if !self.live {
-            done(self, reads.move_places(&target), window, cx);
-            return;
-        }
-        self._tasks.retain(|task| !task.is_ready());
-        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let answer = cx.background_executor().spawn(async move { reads.move_places(&target) }).await;
-            this.update_in(cx, |view, window, cx| done(view, answer, window, cx)).ok();
-        }));
     }
 
     pub(crate) fn is_canceling(&self, target: &Target) -> bool {
@@ -873,6 +819,7 @@ impl MovesView {
                 title,
                 message,
                 note,
+                stays,
             } => {
                 self.pending.remove(target);
                 self.remove_progress(&moved.id);
@@ -882,6 +829,7 @@ impl MovesView {
                     title,
                     message,
                     note,
+                    stays,
                 });
                 cx.emit(MoveFinished(target.clone()));
                 cx.notify();
@@ -1076,7 +1024,7 @@ impl MovesView {
             .rev()
             .filter(|notice| view.in_bell(notice))
             .map(|notice| match notice {
-                Notice::Done { moved, target, title, message, note } => {
+                Notice::Done { moved, target, title, message, note, .. } => {
                     let (computer, target, this) = (moved.to.clone(), target.clone(), this.clone());
                     let label = moved.place.as_ref().map(|name| format!("Open on {name}")).unwrap_or_else(|| "Open on the other computer".into());
                     kuvo_ui::Notice::listed("move-done", kuvo_ui::Tone::Info, title.as_ref().unwrap_or(message).clone())

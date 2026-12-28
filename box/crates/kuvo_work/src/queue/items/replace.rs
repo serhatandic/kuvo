@@ -21,7 +21,7 @@ impl Changes {
     pub(super) fn row(&mut self, item: &Item) -> &mut Value {
         &mut self.rows
             .entry(item.id.clone())
-            .or_insert_with(|| (item.owner.clone(), Value::Object((*item.saved).clone()))).1
+            .or_insert_with(|| (item.owner.clone(), item.row())).1
     }
 
     /// An item as it is now in `owner`'s queue, new there or in place of what it was in any.

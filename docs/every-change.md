@@ -9,11 +9,58 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - When a project comes home in stages, each session brings only the changes since the last return. If the original disk is missing, you can use a separate folder.
 
+- When sandbox sales reopen, a canceled order runs through its paid end date. A refunded or charged-back payment no longer starts a sandbox.
+- Sandbox exports keep links within your home folder working after extraction. Pipes and links outside that folder appear in the archive’s note without a missing-file warning.
+- If an approval for a session on another computer expires while Kuvo is closed, the agent hears about it when Kuvo reopens.
+- The card for a bot’s new job says which text is the new job and which is the one it replaces, and a skill’s card says where its instructions start.
+- Sandbox exports now restore databases and disk images with empty regions. If one file is missing from a complete snapshot, the archive names it and keeps the other files.
+- If a sandbox deletion request never reached the provider, a paid renewal keeps the same computer and files once Kuvo confirms the disk is still there.
+
+- An early payment failure no longer cuts short a paid sandbox month. Scheduling cancellation can’t turn a failed renewal into another paid month.
+- The three export days start when the stopped disk has a usable file list. A payment still being checked keeps the disk safe.
+- If a sandbox couldn’t be made, Kuvo keeps looking for the charge to refund even when only a declined attempt appears.
+
+- Export Data lists a hard link as skipped if its target disagrees with the final file list.
+
+- A late renewal can keep the same sandbox even if its confirmation arrives after the deadline. Kuvo checks payment again before deleting the disk and gives you three full export days once the plan has ended and the sandbox has stopped.
+- A failed renewal can’t extend paid time. Once paid time runs out, the sandbox shows Paused until payment is confirmed.
+
+- Export Data recovers hard links even after the original was removed. It lists individual files it skipped and refuses ambiguous versions or a mismatched file list.
+
+- Kuvo checks the final write and file size before keeping a local sandbox export.
+
+- A temporary “not found” answer no longer makes a sandbox disappear during export.
+
+- A sandbox that failed to start can no longer join your setup while it’s being removed.
+
+- If the first payment list is empty after a sandbox fails to start, Kuvo keeps checking for a charge to refund.
+
+- Export Data waits for a newly stopped sandbox’s file list and refuses a link to an older copy.
+
+- Canceling an export while it finishes saving keeps the previous file intact.
+
+- Agent messages, session queue changes and requests for models, projects or a conversation now wake a sandbox from standby. Browsing the list of agents leaves it asleep and shows when it last answered.
+- A failed sandbox export keeps the file you previously saved there. Kuvo confirms the new archive only after it is in place.
+- Export Data saves your sandbox home as one ordinary tar archive. It includes the last version of each file and leaves out deleted files. Kuvo checks available space, retries interrupted downloads and stops if it cannot verify the files.
+- Sandbox exports now include the information needed to open files inherited from the original image and identify which files remain.
+- Kuvo keeps checking a sandbox whose creation was interrupted if its provider returns an incomplete list.
+- An older Kuvo that cannot open a sealed sandbox export is refused the download so it cannot report unreadable files as verified.
+- Paying again while a sandbox stops now waits for its files to finish saving before work can resume.
+- Time spent retrying a payment no longer uses up the three days to export your sandbox.
+- If new sandboxes keep disappearing before joining, Kuvo stops after three attempts and starts the same refund process as for other setup failures.
+- A sandbox can wake again if the account service restarted just as it was going to sleep.
+- Kuvo no longer says a sandbox was paid for while its first payment is still being retried.
+- A provider reply about a different sandbox can no longer take away access to your files.
+- A new sandbox that stopped while your main computer was away wakes to finish joining when the invitation arrives.
+- Kuvo keeps checking that a sandbox is gone after its provider accepts a deletion request, even if the account service restarts.
+- A late payment confirmation no longer starts a countdown to delete a renewing sandbox. Kuvo checks for the renewal as soon as its paid period ends.
 - A move keeps both computers awake while copying and can continue after Kuvo restarts on the computer it left.
 
 - When a session can’t move to another computer, Kuvo tells you why instead of saying it’s gone.
 
+- When a bot or session asks for approval, the card shows its reason in its own words. They can now give one for a project, a limit reset, a job change, a sign-in or a problem report too.
 - A conversation says which computer it runs on, under its message box. A chat moves to another of your computers from there.
+- Moving a bot or session that’s on another computer works as soon as its conversation opens. Before, right after Kuvo started, the menu could say that computer couldn’t be reached.
 - Kuvo remembers which project folders and Chats you folded in the sidebar on this computer, even after a restart.
 - A new session shows the chosen provider’s mark while it works. If the mark isn’t known yet, its space stays empty so a bot’s face never flashes there.
 - A bot’s face now sits beside its first line. The time appears under the message with Copy and Quote. The buttons no longer overlap message bubbles.
@@ -25,6 +72,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - The menu beside Send is gone. If you use ⌘Return to send, ⇧⌘Return queues a message for after this run (Ctrl+Shift+Enter on Windows and Linux).
 - Long conversations use less memory while you read them and while a reply streams in.
+- Kuvo uses less memory when it opens a Work Queue with a long history.
 
 - Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
 - On a new computer, Insights shows totals and rankings from your other computers without waiting for every call to copy. It says when figures are partial.
@@ -40,6 +88,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Closing Insights stops fast updates. Your computers still save each other’s new usage once a day in case you lose a computer or a rental ends.
 
 - Back brings you to your place in a chat with the same steps expanded. Kuvo keeps fewer unused editors in memory and keeps your drafts.
+- The sidebar shares conversation details Kuvo already has, so keeping many conversations takes less memory.
+
 - Reading a conversation on another computer uses less data. A command sends its output while you have its step open and stops when you close it.
 
 - Changing the main computer no longer sends Work Queue files it already has or files on finished items it hasn't asked for.

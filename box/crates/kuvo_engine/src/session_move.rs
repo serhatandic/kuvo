@@ -930,20 +930,15 @@ impl AgentMove {
     pub async fn project_sessions(&self) -> io::Result<Vec<crate::AgentSessionRow>> {
         self.source.inventory().await
     }
-    pub async fn finish_move_step(&self, id: &str) -> io::Result<()> {
-        if self.running(id)
-            && let Some(turn) = self.source.finish_move_step(id).await?
-        {
-            // The ownership fence prevents delivery here. A crash after
-            // interrupting the agent must not lose its next turn.
-            queue::continue_move(&self.engine, id, &turn, true).await?;
-            if !self.source.interrupt_turns(id, vec![turn.clone()]).await? {
-                queue::continue_move(&self.engine, id, &turn, false).await?;
-            }
-        }
-        self.source.stop_background(id).await?;
-        Ok(())
+    /// Close the prompt fence and drain writers without waiting for the turn we need to pause.
+    pub async fn settle_writes(&self, sessions: &[String]) -> io::Result<()> {
+        settle_writes(&self.engine, sessions).await.map_err(io::Error::other)
     }
+
+    pub async fn continue_cut(&self, session: &str, turn: &str) -> io::Result<()> {
+        queue::continue_move(&self.engine, session, turn).await
+    }
+
     pub async fn settle(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
         settle_writes(&self.engine, sessions).await?;
         let Some(mut running) = self.source.running_changes() else {

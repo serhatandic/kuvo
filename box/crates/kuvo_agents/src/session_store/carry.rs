@@ -228,15 +228,24 @@ impl Carrying {
         }
     }
 
+    pub fn runs(&self) -> &SessionRuns {
+        &self.runs
+    }
+
     /// A conversation and everything that goes with it: its subagents' sessions, and its side
     /// chats (`kuvo.sideOf`, in the order they were started) with theirs.
     pub async fn family(&self, root: &str) -> io::Result<Vec<String>> {
+        self.families(&[root.to_owned()]).await
+    }
+
+    /// A single inventory read for the selected roots and all their descendants.
+    pub async fn families(&self, roots: &[String]) -> io::Result<Vec<String>> {
         let all = self.store.headers().await?;
-        if !all.iter().any(|header| header.id() == root) {
+        if roots.is_empty() || roots.iter().any(|root| !all.iter().any(|header| header.id() == root)) {
             return Err(ErrorKind::NotFound.into());
         }
         let mut family = vec![];
-        let mut pending = VecDeque::from([root.to_owned()]);
+        let mut pending = VecDeque::from(roots.to_vec());
         let mut known = BTreeSet::new();
         while let Some(id) = pending.pop_front() {
             if !known.insert(id.clone()) {
@@ -369,7 +378,14 @@ impl Carrying {
         most: u64,
         origin: Option<&str>,
     ) -> io::Result<Packed> {
-        let family = self.family(root).await?;
+        self.pack_roots(&[root.to_owned()], into, conversation, most, origin).await
+    }
+
+    pub async fn pack_roots(
+        &self, roots: &[String], into: &Path, conversation: bool, most: u64, origin: Option<&str>,
+    ) -> io::Result<Packed> {
+        let family = self.families(roots).await?;
+        let root = &roots[0];
         self.settle(&family).await?;
         for id in &family {
             self.runs.resolve_legacy_model(id).await?;
@@ -460,8 +476,9 @@ impl Carrying {
         })
     }
 
-    pub async fn digest(&self, root: &str, conversation: bool) -> io::Result<String> {
-        let family = self.family(root).await?;
+    pub async fn digest(&self, roots: &[String], conversation: bool) -> io::Result<String> {
+        let family = self.families(roots).await?;
+        let root = &roots[0];
         self.settle(&family).await?;
         let (store, roster, root) = (self.store.clone(), self.agents.roster(), root.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -480,8 +497,8 @@ impl Carrying {
     }
 
     /// Retain the portable transcript next to the moved chat's trash record.
-    pub async fn keep(&self, root: &str, into: &Path) -> io::Result<()> {
-        let family = self.family(root).await?;
+    pub async fn keep(&self, family: &[String], into: &Path) -> io::Result<()> {
+        let family = family.to_vec();
         let (store, into) = (self.store.clone(), into.to_owned());
         tokio::task::spawn_blocking(move || {
             files::remove_tree_synced(&into)?;
@@ -510,11 +527,12 @@ impl Carrying {
         rewritten: BTreeMap<String, Vec<Value>>,
         queued: BTreeSet<String>,
         chat: bool,
-        project: bool,
+        project_roots: Vec<String>,
     ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
-        let mut verified = tokio::task::spawn_blocking(move || manifest(&path, &id)).await??;
+        let project = !project_roots.is_empty();
+        let mut verified = tokio::task::spawn_blocking(move || verify_manifest(&path, &id, &project_roots)).await??;
         verified.project = project;
         let manifest = &mut verified.manifest;
         if manifest
@@ -1057,7 +1075,12 @@ struct Verified {
     manifest: Manifest,
     headers: BTreeMap<String, Map<String, Value>>,
 }
+#[cfg(test)]
 fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
+    verify_manifest(from, root, &[])
+}
+
+fn verify_manifest(from: &Path, root: &str, project_roots: &[String]) -> io::Result<Verified> {
     let manifest: Manifest =
         serde_json::from_reader(files::open_payload(&from.join("carry.json"))?)?;
     if manifest.root != root || !valid_id(root) {
@@ -1082,7 +1105,11 @@ fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
         // (Each one after the root is a subagent's of one before it, or a side chat beside one.)
         let side = header.side_of().filter(|main| ids.contains(*main));
         if header.parent() != session.parent.as_deref()
-            || session.id != root && session.parent.is_none() && side.is_none()
+            || if project_roots.contains(&session.id) {
+                session.parent.is_some() || header.side_of().is_some()
+            } else {
+                session.id != root && session.parent.is_none() && side.is_none()
+            }
         {
             return Err(invalid("Its conversations aren't its own."));
         }

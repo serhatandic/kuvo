@@ -2,6 +2,7 @@
 
 mod elicitation;
 mod shape;
+pub use shape::ask_reason;
 pub(crate) mod whose;
 use elicitation::Elicitation;
 

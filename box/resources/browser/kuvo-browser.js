@@ -3376,7 +3376,8 @@ async function tool(name, args) {
       }
       // From the vault, when this conversation may use one of its sign-ins here (or the one named):
       // only on that sign-in's own site. Without one, you're asked, as always.
-      const vault = await vaultFill(p, { origin: url, purpose: "sign-in", ...(item ? { item } : {}) });
+      const why = [...(string("why") ?? "")].slice(0, 200).join("");
+      const vault = await vaultFill(p, { origin: url, purpose: "sign-in", ...(item ? { item } : {}), ...(why ? { why } : {}) });
       if (vault?.status === 200) {
         const fields = [[username, vault.value.username, "the username", "text"], [password, vault.value.values?.password, "the password", "password"]].filter(([index, value]) => index !== null && value);
         if (!fields.length) return text(note() + `“${vault.value.item.name}” has nothing for those fields.`);
@@ -3394,7 +3395,8 @@ async function tool(name, args) {
         return withNote(snapshot(p).then((page) => `Filled ${filled.join(" and ")} for ${host} from the vault's “${vault.value.item.name}” (you can't see them). Submit the form to sign in.\n\n` + page));
       }
       if (vault && (vault.status === 403 || (item && vault.status !== 423))) return text(note() + (vault.value?.message || "The vault didn't fill that."), vault.status !== 403);
-      const answer = await askUser({ kind: "signIn", host, targetId: p.target, username: username !== null, password: password !== null });
+      const answer = await askUser({ kind: "signIn", host, targetId: p.target, username: username !== null, password: password !== null,
+        ...(why ? { prompt: why } : {}) });
       if (answer.type !== "signIn") return text(note() + noAnswer(answer, "sign in"));
       const fields = [[username, answer.username, "the username", "text"], [password, answer.password, "the password", "password"]].filter(([index, value]) => index !== null && value);
       if (!fields.length) return text(note() + "The user didn't give a sign-in for that.");

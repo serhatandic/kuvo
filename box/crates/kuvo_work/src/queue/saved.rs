@@ -179,8 +179,14 @@ impl View {
 }
 
 fn items_of(tables: &Tables<'_>, place: &Place) -> Result<Items, Error> {
-    let rows = tables.items(&place.name())?;
-    Ok(Arc::new(rows.iter().filter_map(|row| Some(Arc::new(shown_at(place, Item::read(&row.owner, &row.json)?)))).collect()))
+    let mut items = Vec::new();
+    tables.visit_items(&place.name(), |_, row| {
+        if let Some(item) = Item::from_row(&row.owner, row.json) {
+            items.push(Arc::new(shown_at(place, item)));
+        }
+    })?;
+    items.sort_unstable_by(|a, b| (&a.owner, &a.id).cmp(&(&b.owner, &b.id)));
+    Ok(Arc::new(items))
 }
 
 /// What saves these items in a place that has `kept`: what others asked for in them, and those that
@@ -195,7 +201,7 @@ fn items_steps(view: &View, place: Place, put: Vec<Row>, gone: Vec<String>) -> R
     }).collect();
     let found = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
         .ok().map(|at| &kept[at]);
-    let same = |row: &Row| found(row).is_some_and(|item| row.item.as_object() == Some(&*item.saved));
+    let same = |row: &Row| found(row).is_some_and(|item| row.item == item.row());
     let put = put.into_iter().filter(|row| !same(row)).map(|row| {
         Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|mut item| {
             // Follow the same hold across promotion and demotion. The remote
@@ -223,6 +229,7 @@ fn items_steps(view: &View, place: Place, put: Vec<Row>, gone: Vec<String>) -> R
 }
 
 fn shown_at(place: &Place, mut item: Item) -> Item {
+    Arc::make_mut(&mut item.saved).pack();
     item.on_main = *place != Place::Own;
     item
 }
@@ -259,7 +266,7 @@ impl Step {
                     tables.remove_item(&place, id)?;
                 }
                 for item in put {
-                    tables.put_item(&place, &item.owner, &item.saved)?;
+                    tables.put_item(&place, &item.owner, &item.saved.whole())?;
                 }
                 Ok(())
             }
@@ -628,8 +635,8 @@ impl Store {
         }
         let places = [Place::Own, Place::Copy].into_iter().chain(view.merges.keys().map(|setup| Place::Merge(setup.clone())));
         for place in places {
-            let kept: Vec<_> = view.items(&place).iter().filter(|item| older::kept_more(&item.saved))
-                .map(|item| Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))).collect();
+            let kept: Vec<_> = view.items(&place).iter().filter(|item| item.saved.kept_more())
+                .map(|item| Row::new(item.owner.clone(), item.row())).collect();
             if !kept.is_empty() { self.saved.commit(items_steps(&view, place, kept, Vec::new())?)?; }
         }
         if left {
@@ -661,9 +668,9 @@ impl Store {
                     .ok().map(|index| &own[index])
                     .or_else(|| row.item.get("handedBy").and_then(|_| own.iter().find(|item| item.id == id)));
                 if let Some(old) = old {
-                    let old = &old.saved;
-                    if row.item.as_object() != Some(old) {
-                        super::copies::reconcile::record(&Value::Object((**old).clone()), &mut row.item, &self.computer, now);
+                    let old = old.row();
+                    if row.item != old {
+                        super::copies::reconcile::record(&old, &mut row.item, &self.computer, now);
                     }
                 }
             }
@@ -1087,7 +1094,7 @@ mod tests {
             assert!(store.made(&waiting::made_id(made)).unwrap().is_some(), "{made} would be made again");
         }
         let was = store.view().unwrap();
-        let mut edited = Value::Object((*was.items(&Place::Own)[0].saved).clone());
+        let mut edited = was.items(&Place::Own)[0].row();
         edited["title"] = "Reaped".into();
         store.save_items(Place::Own, vec![Row::new("usr_you", edited)], Vec::new()).unwrap();
         let before = was.state::<MainMark>(state::MAIN).unwrap().unwrap();

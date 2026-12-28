@@ -9,6 +9,29 @@ import { agentsOn } from "./acp.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 
+// A released Rust box accepts the stand-in WebSocket relay but can still register
+// a code with the public service. Check another build before asking it for a code.
+// There is no version difference between debug and release. Older boxes that
+// predate short codes have no such endpoint. Read each program at most once.
+const checkedPrograms = new Set();
+async function requireLocalCodes({ file, typescript }) {
+  if (typescript || checkedPrograms.has(file)) return;
+  const service = "https://link.kuvo.run/setup-code";
+  let tail = "", usesService = false;
+  for await (const chunk of fs.createReadStream(file, { encoding: "latin1", highWaterMark: 1024 * 1024 })) {
+    const text = tail + chunk;
+    if (text.includes("KUVO_TEST_SETUP_PORT")) {
+      checkedPrograms.add(file);
+      return;
+    }
+    usesService ||= text.includes(service);
+    // Keep enough for either string to span two reads.
+    tail = text.slice(1 - service.length);
+  }
+  assert.ok(!usesService, "Use a debug build for KUVO_LEAD_BIN. This program can only use the public setup code service.");
+  checkedPrograms.add(file);
+}
+
 /**
  * With `agents`, each computer's conversations run on the scripted Antigravity (`acp.mjs`): `computer.agents`
  * seeds and scripts them, and an older release's bridge runs beside its resident.
@@ -79,7 +102,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         }
         const child = startBox({ binary: runWith, home, env: { ...env, ...overrides }, relay });
         children.push(child);
-        runs.push({ name: `${name}, start ${runs.filter(each => each.name.startsWith(name + ",")).length + 1}`, run: child });
+        runs.push({ name: `${name}, start ${runs.filter(each => each.name.startsWith(name + ",")).length + 1}`, run: child, runWith });
         return child;
       };
       const start = (runWith = implementation, overrides = {}, { bridge: withBridge = true } = {}) => {
@@ -96,6 +119,12 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         };
       };
       const join = async (code, { afterStart, resident, joinWith = implementation } = {}) => {
+        if (!joinWith.typescript && /^[a-z0-9]{4}-?[a-z0-9]{4}-?[a-z0-9]{4}$/i.test(code.trim())) {
+          assert.ok(env.KUVO_TEST_SETUP_PORT, "A short code needs the local setup code service and approval.");
+          assert.ok(afterStart || env.KUVO_TEST_INVITATIONS === "0",
+            "Expected a whole invitation. A short code needs approval while the installer waits.");
+          if (joinWith.file !== binary.file) await requireLocalCodes(joinWith);
+        }
         // The TS installer starts its old link if nothing is running. Own that
         // process explicitly, then stop it before starting the resident.
         let legacy;
@@ -126,7 +155,13 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
           await legacy?.stop();
         }
       };
-      const connect = record => (method, route, body, headers, timeout) => request(record, method, route, body, headers, timeout);
+      const connect = record => async (method, route, body, headers, timeout) => {
+        if (method === "POST" && route === "kuvo/computers/add/code") {
+          const issuer = runs.findLast(({ run }) => run.child.pid === record.pid)?.runWith;
+          if (issuer && issuer.file !== binary.file) await requireLocalCodes(issuer);
+        }
+        return request(record, method, route, body, headers, timeout);
+      };
       const command = async (args, input) => {
         const child = boxCommand(implementation, home, env, relay, args, {}, "pipe");
         children.push(child);

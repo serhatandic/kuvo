@@ -402,6 +402,14 @@ impl Background {
 
     /// Stop it, if it still runs. False for one not known here.
     pub async fn stop(&self, id: &str) -> bool {
+        self.stop_command(id, false).await
+    }
+
+    pub(crate) async fn stop_running(&self, id: &str) -> bool {
+        self.stop_command(id, true).await
+    }
+
+    async fn stop_command(&self, id: &str, only_running: bool) -> bool {
         let Some((source, running)) = self.read(|state| {
             state
                 .commands
@@ -413,7 +421,7 @@ impl Background {
         if running {
             source.stop().await;
         }
-        true
+        running || !only_running
     }
 
     /// Lists subagent `id` at work under `parent` while the returned activity lives.

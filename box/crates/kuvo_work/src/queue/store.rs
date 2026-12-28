@@ -383,6 +383,130 @@ pub(super) fn who(value: &Value) -> Option<Value> {
     (!kept.is_empty()).then_some(Value::Object(kept))
 }
 
+/// The fields needed by readers of the list, and the original history of this
+/// revision. A writer can replace the item while a reader still has it. Reading
+/// the current database row then would mix two revisions. Keep the bounded
+/// history as one text, expanding only the item being opened, edited or copied.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Record {
+    fields: Fields,
+    history: Option<Arc<History>>,
+}
+
+/// Merging a pending copy needs relation events from both sides, even when
+/// the item itself hasn't changed. Leave just those entries ready to scan.
+#[derive(Debug, PartialEq)]
+struct History {
+    bytes: Vec<u8>,
+    relations: Vec<Value>,
+}
+
+impl Record {
+    fn new(fields: Fields) -> Self {
+        Self { fields, history: None }
+    }
+
+    /// Only for a stored revision. Temporary items made while editing never pack.
+    pub(super) fn pack(&mut self) {
+        if self.history.is_some() { return; }
+        self.history = self.fields.get_mut("events").and_then(|events| {
+            if events.as_array()?.is_empty() { return None; }
+            let bytes = serde_json::to_vec(events).ok()?;
+            // Keep unusual numbers or nesting as-is if reading the text back
+            // wouldn't yield exactly the same values. Keep the field's position.
+            if serde_json::from_slice::<Value>(&bytes).ok().as_ref() != Some(events) { return None; }
+            let Value::Array(entries) = events.take() else { unreachable!() };
+            let relations = entries.into_iter().filter(|entry| super::copies::reconcile::relation(entry).is_some()).collect();
+            Some(Arc::new(History { bytes, relations }))
+        });
+    }
+
+    pub(super) fn kept_more(&self) -> bool { super::copies::older::kept_more(&self.fields) }
+
+    pub(super) fn get(&self, key: &str) -> Option<&Value> {
+        debug_assert_ne!(key, "events");
+        self.fields.get(key)
+    }
+
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        self.fields.contains_key(key)
+    }
+
+    pub(super) fn insert(&mut self, name: String, value: Value) -> Option<Value> {
+        assert_ne!(name, "events");
+        self.fields.insert(name, value)
+    }
+
+    pub(super) fn remove(&mut self, name: &str) -> Option<Value> {
+        assert_ne!(name, "events");
+        self.fields.remove(name)
+    }
+
+    fn unpack(bytes: &[u8]) -> Value {
+        serde_json::from_slice(bytes).expect("the immutable history was checked when packed")
+    }
+
+    pub(super) fn link_events(&self) -> &[Value] {
+        match &self.history {
+            Some(history) => &history.relations,
+            None => array(self.fields.get("events")),
+        }
+    }
+
+    fn history(&self) -> std::borrow::Cow<'_, [Value]> {
+        match &self.history {
+            Some(history) => {
+                let Value::Array(entries) = Self::unpack(&history.bytes) else { unreachable!() };
+                std::borrow::Cow::Owned(entries)
+            }
+            None => std::borrow::Cow::Borrowed(array(self.fields.get("events"))),
+        }
+    }
+
+    pub(super) fn whole(&self) -> Fields {
+        self.clone().into_fields()
+    }
+
+    fn into_fields(self) -> Fields {
+        let mut fields = self.fields;
+        if let Some(history) = &self.history {
+            fields.insert("events".into(), Self::unpack(&history.bytes));
+        }
+        fields
+    }
+}
+
+impl PartialEq for Record {
+    fn eq(&self, other: &Self) -> bool {
+        if self.history == other.history { self.fields == other.fields } else { self.whole() == other.whole() }
+    }
+}
+
+impl Serialize for Record {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.whole().serialize(serializer)
+    }
+}
+
+impl std::ops::Index<&str> for Record {
+    type Output = Value;
+    fn index(&self, key: &str) -> &Value {
+        self.get(key).expect("item field")
+    }
+}
+
+fn valid_note(entry: &Value) -> bool {
+    entry["at"].is_number() && entry["text"].is_string() && who(&entry["by"]).is_some()
+}
+
+fn valid_event(entry: &Value) -> bool {
+    entry["at"].is_number()
+        && entry["kind"].as_str().is_some_and(|kind| !kind.is_empty() && kind.encode_utf16().count() <= 40)
+        && who(&entry["by"]).is_some()
+        && entry["by"].to_string().encode_utf16().count() <= 500
+        && entry.to_string().encode_utf16().count() <= 2000
+}
+
 #[derive(Clone)]
 /// (Its large parts are shared by its copies, so a list of every item is copied cheaply: each is
 /// copied whole only where it's changed, `Arc::make_mut`.)
@@ -404,13 +528,16 @@ pub(super) struct Item {
     pub created: Stamp,
     pub updated: Stamp,
     pub removed: Option<Stamp>,
-    pub notes: Arc<Vec<Value>>,
-    pub events: Arc<Vec<Value>>,
+    /// Only where the checked list differs from the original.
+    filtered_notes: Option<Arc<Vec<Value>>>,
+    filtered_events: Option<Arc<Vec<Value>>>,
+    /// Participation inferred from history for a link made before onIt.
+    pub(super) inferred: Vec<(String, f64)>,
     pub files: Vec<Value>,
     pub links: Vec<Value>,
     pub sessions: Vec<Value>,
     pub handed: Vec<Value>,
-    pub saved: Arc<Fields>,
+    pub saved: Arc<Record>,
     /// A read copy of the main computer's item: changed through the main (`copies`).
     pub on_main: bool,
     /// Local arrival time of each hold. What was here on opening predates every new turn.
@@ -433,8 +560,12 @@ impl Item {
     }
 
     pub(super) fn read(owner: &str, value: &Value) -> Option<Self> {
+        Self::from_row(owner, value.clone())
+    }
+
+    pub(super) fn from_row(owner: &str, value: Value) -> Option<Self> {
         let saved = value.as_object()?;
-        let (id, title) = Self::identity(value)?;
+        let (id, title) = Self::identity(&value)?;
         let (id, title) = (id.to_owned(), title.to_owned());
         let number = positive_integer(&value["number"]);
         let (status, labels) = match value["status"].as_str().filter(|status| !status.is_empty()) {
@@ -473,16 +604,21 @@ impl Item {
                 .cloned()
                 .collect()
         };
-        let mut events = list("events", |entry| {
-            entry["at"].is_number()
-                && entry["kind"]
-                    .as_str()
-                    .is_some_and(|kind| !kind.is_empty() && kind.encode_utf16().count() <= 40)
-                && who(&entry["by"]).is_some()
-                && entry["by"].to_string().encode_utf16().count() <= 500
-                && entry.to_string().encode_utf16().count() <= 2000
+        let notes = array(saved.get("notes"));
+        let filtered_notes = (!notes.iter().all(valid_note)).then(|| Arc::new(list("notes", valid_note)));
+        let events = array(saved.get("events"));
+        let filtered_events = (events.len() > 50 || !events.iter().all(valid_event)).then(|| {
+            let mut checked = list("events", valid_event);
+            checked.drain(..checked.len().saturating_sub(50));
+            Arc::new(checked)
         });
-        events.drain(..events.len().saturating_sub(50));
+        let history = filtered_events.as_ref().map_or(events, |checked| checked.as_slice());
+        let sessions = list("sessions", |entry| entry["session"].as_str().is_some_and(session_id));
+        let inferred = sessions.iter().filter(|link| !link["onIt"].is_boolean()).filter_map(|link| {
+            let session = link["session"].as_str()?;
+            let since = link["since"].as_f64().unwrap_or_default();
+            super::view::participated(history, session, since).then(|| (session.to_owned(), since))
+        }).collect();
         Some(Self {
             id,
             number,
@@ -493,7 +629,9 @@ impl Item {
             created,
             updated,
             removed,
-            events: Arc::new(events),
+            filtered_events,
+            filtered_notes,
+            inferred,
             body: value["body"].as_str().unwrap_or_default().into(),
             order: value["order"].as_f64().unwrap_or_default(),
             priority: value["priority"]
@@ -501,9 +639,6 @@ impl Item {
                 .filter(|id| status::PRIORITIES.iter().any(|priority| priority.id == *id))
                 .unwrap_or("normal")
                 .into(),
-            notes: Arc::new(list("notes", |entry| {
-                entry["at"].is_number() && entry["text"].is_string() && who(&entry["by"]).is_some()
-            })),
             files: list("files", |entry| {
                 entry["name"].as_str().is_some_and(file_name) && entry["size"].is_number()
             })
@@ -519,15 +654,13 @@ impl Item {
             })
             .collect(),
             links: list("links", |entry| entry["url"].is_string()),
-            sessions: list("sessions", |entry| {
-                entry["session"].as_str().is_some_and(session_id)
-            }),
+            sessions,
             handed: list("handed", |entry| {
                 entry["from"].is_string() && entry["to"].is_string()
             }),
             own_status: None,
             asked: None,
-            saved: Arc::new(saved.clone()),
+            saved: Arc::new(Record::new(match value { Value::Object(fields) => fields, _ => unreachable!() })),
             on_main: false,
             seen_holds: Vec::new(),
             waiting: false,
@@ -535,9 +668,35 @@ impl Item {
         })
     }
 
+    pub(super) fn row(&self) -> Value {
+        Value::Object(self.saved.whole())
+    }
+
+    pub(super) fn notes(&self) -> &[Value] {
+        self.filtered_notes.as_ref().map_or_else(|| array(self.saved.get("notes")), |notes| notes.as_slice())
+    }
+
+    pub(super) fn events(&self) -> std::borrow::Cow<'_, [Value]> {
+        self.filtered_events.as_ref().map_or_else(|| self.saved.history(), |events| std::borrow::Cow::Borrowed(events.as_slice()))
+    }
+
+    pub(super) fn number_note(&mut self, text: String, now: i64) {
+        let mut row = self.row();
+        super::items::number_note(&mut row, text, now);
+        let Value::Object(fields) = row else { unreachable!() };
+        self.filtered_notes = None;
+        self.saved = Arc::new(Record::new(fields));
+    }
+
     /// A changed queue writes the same checked fields it reads, keeping newer fields.
     pub(super) fn normalized(mut self) -> Value {
-        let mut saved = Arc::unwrap_or_clone(std::mem::take(&mut self.saved));
+        let mut saved = Arc::unwrap_or_clone(std::mem::take(&mut self.saved)).into_fields();
+        let notes = self.filtered_notes.map(Arc::unwrap_or_clone).unwrap_or_else(|| {
+            match saved.get_mut("notes").map(Value::take) {
+                Some(Value::Array(notes)) => notes,
+                _ => Vec::new(),
+            }
+        });
         for (key, value) in [
             ("id", self.id.into()),
             ("owner", self.owner.into()),
@@ -546,7 +705,7 @@ impl Item {
             ("status", self.own_status.unwrap_or(self.status).into()),
             ("order", self.order.into()),
             ("labels", self.labels.into()),
-            ("notes", Arc::unwrap_or_clone(self.notes).into()),
+            ("notes", notes.into()),
             ("files", self.files.into()),
             ("links", self.links.into()),
             ("sessions", self.sessions.into()),
@@ -570,12 +729,15 @@ impl Item {
                 saved.remove(key);
             }
         }
-        for (key, checked) in [("events", Arc::unwrap_or_clone(self.events)), ("handed", self.handed)] {
-            if saved.get(key).is_some_and(Value::is_array) {
-                saved.insert(key.into(), checked.into());
-            } else {
-                saved.remove(key);
-            }
+        if let Some(events) = self.filtered_events {
+            saved.insert("events".into(), Arc::unwrap_or_clone(events).into());
+        } else if !saved.get("events").is_some_and(Value::is_array) {
+            saved.remove("events");
+        }
+        if saved.get("handed").is_some_and(Value::is_array) {
+            saved.insert("handed".into(), self.handed.into());
+        } else {
+            saved.remove("handed");
         }
         for name in ["wanted", "importedAs"] {
             if self
@@ -631,7 +793,7 @@ impl Item {
         {
             return *digest;
         }
-        let digest = kuvo_wire::json::digest(&super::copies::steps::document(&self.owner, &self.saved));
+        let digest = kuvo_wire::json::digest(&super::copies::steps::document(&self.owner, self.saved.whole()));
         let _ = self.digest.set((fields, digest));
         digest
     }
@@ -746,6 +908,34 @@ pub(super) fn writes() -> tokio::sync::watch::Receiver<u64> {
 mod opening {
     use super::*;
 
+    #[test]
+    fn the_saved_history_and_the_history_shown_stay_distinct() {
+        let owner = "usr_you";
+        let mut row = json!({
+            "id":"wqi_00000000000000000001", "title":"A queue item",
+            "notes":[{"at":1,"by":{"user":true},"text":"first"},null],
+            "events":(0..55).map(|i| json!({"at":i,"by":{"user":true},"kind":"new","other":{"x":i}})).collect::<Vec<_>>(),
+            "future":{"by":"kept"},
+        });
+        row["events"][50]["by"] = Value::Null;
+        row["events"][1]["kind"] = json!("related");
+        row["events"][1]["item"] = json!("wqi_00000000000000000002");
+        let mut item = Item::read(owner, &row).unwrap();
+        Arc::make_mut(&mut item.saved).pack();
+        assert!(item.saved.history.is_some());
+        assert_eq!(item.saved.link_events(), &[row["events"][1].clone()]);
+        assert_eq!(item.row(), row);
+        assert_eq!(serde_json::to_value(&item.saved).unwrap(), row);
+        let normalized = item.normalized();
+        let events = normalized["events"].as_array().unwrap();
+        assert_eq!(events.len(), 50);
+        assert_eq!(events.first().unwrap()["at"], 4);
+        assert_eq!(events.last().unwrap()["other"]["x"], 54);
+        assert!(events.iter().all(|event| event["at"] != 50));
+        assert_eq!(normalized["notes"], json!([row["notes"][0]]));
+        assert_eq!(normalized["future"], row["future"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_request_waits_for_the_queue_to_open_and_no_longer_than_that() {
         let home = tempfile::tempdir().unwrap();
@@ -811,7 +1001,7 @@ mod costs {
             time("clone every row", &mut || { std::hint::black_box(rows.clone()); });
             time("clone every Item", &mut || { std::hint::black_box(items.clone()); });
             time("compare every row", &mut || { std::hint::black_box(rows == rows.clone()); });
-            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| kuvo_wire::json::digest(&super::super::copies::steps::document(&item.owner, &item.saved))).count()); });
+            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| kuvo_wire::json::digest(&super::super::copies::steps::document(&item.owner, item.saved.whole()))).count()); });
         }
     }
 }

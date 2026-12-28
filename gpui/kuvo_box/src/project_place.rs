@@ -16,7 +16,7 @@ pub const STARTABLE: &str = "projects.startable";
 /// How the session's project is getting onto the computer it runs on, and what came back from it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Project {
-    /// The placement, by its id on that computer (none: only `home` is said of it).
+    /// The placement, by its id on that computer (none: it's a session away from home, of which nothing is said).
     #[serde(default)]
     pub placement: String,
     /// The computer it's put on, by its key.
@@ -29,9 +29,6 @@ pub struct Project {
     /// `cancelled`.
     #[serde(default)]
     pub state: String,
-    /// Where the session's project belongs, while the session is away from it (`moves.projects`).
-    #[serde(default)]
-    pub home: Option<Home>,
     /// What's said of it now: none once there's nothing to say.
     #[serde(default)]
     pub shown: Option<Shown>,
@@ -41,25 +38,6 @@ pub struct Project {
     /// Its changes brought to this computer, as last asked.
     #[serde(default, rename = "bringBack")]
     pub bring_back: Option<BringBack>,
-}
-
-/// A session away from its project's computer, and what bringing it home would bring.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Home {
-    /// The home computer, by its key.
-    pub computer: String,
-    pub name: String,
-    pub trip: String,
-    /// `working`, `changed`, `same`, or `unknown` while it hasn't been read.
-    pub state: String,
-    /// What changed since it left, in the box's words.
-    #[serde(default)]
-    pub words: Option<String>,
-    /// Whether home answers now; `why` where it doesn't.
-    #[serde(default)]
-    pub can: bool,
-    #[serde(default)]
-    pub why: Option<String>,
 }
 
 /// A trip's files put into the home folder (`landing` of the opened session): how that stands, and
@@ -82,6 +60,12 @@ pub struct Landing {
     /// Written on since: a quiet line from then on, no card.
     #[serde(default)]
     pub quiet: bool,
+    /// The computer it came from, by its name.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// What was made there and couldn't come (none: everything did).
+    #[serde(default)]
+    pub stays: Option<crate::moves::Stays>,
 }
 
 /// What's said, in the box's words: a line over the composer, or a card over it where the person

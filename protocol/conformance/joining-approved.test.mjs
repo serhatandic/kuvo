@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { SetupCodes } from "../../relay/src/setup-code.ts";
-import { until, write } from "./adapter.mjs";
+import { boxBinary, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 
@@ -27,7 +27,7 @@ async function approving(t, options) {
   const port = await listening(t, (request, response) => codes.handle(request, response, "127.0.0.1"));
   const { computer, leases, relay } = await bench(t, options);
   // `older`: hands out and takes whole invitations, as a computer still on beta.100 does.
-  const add = (name, { older = false, ...env } = {}, how) => computer(name, undefined,
+  const add = (name, { older = false, binary, ...env } = {}, how) => computer(name, binary,
     () => ({ KUVO_TEST_INVITATIONS: older ? "1" : "0", KUVO_TEST_SETUP_PORT: String(port), ...env }), how);
   const open = async box => box.connect(await box.start().ready());
   const post = (ask, route, body) => ask("POST", "kuvo/computers/add/" + route, body, app, 60000);
@@ -53,6 +53,37 @@ async function approving(t, options) {
   const setup = async ask => (await ask("GET", "kuvo/setup")).json;
   return { add, open, post, join, setup, leases, relay };
 }
+
+const lead = boxBinary(process.env.KUVO_LEAD_BIN);
+test("the current installer joins a main that issues short codes after approval", {
+  timeout: 60000, skip: lead.typescript && "The TypeScript main predates short codes.",
+}, async t => {
+  const { add, open, setup, join } = await approving(t);
+  const studio = await add("Studio", { binary: lead });
+  const lab = await add("Lab", { KUVO_TEST_INVITATIONS: "1" });
+  const main = await open(studio);
+  const before = await setup(main);
+  const { decided, outcome } = await join(main, lab, {
+    command: async (code, options) => {
+      // The remote work fixtures expect a whole invitation. Waiting here for an
+      // installer with a short code would leave nobody to approve the request.
+      await assert.rejects(lab.join(code), /approval/);
+      return lab.join(code, options);
+    },
+    allow: async pair => {
+      assert.equal((await setup(main)).computers.length, 1);
+      return pair("approve");
+    },
+  });
+  assert.equal(decided.status, 200, decided.text);
+  assert.equal(decided.json.state, "approved", decided.text);
+  assert.equal(outcome.code, 0, outcome.log);
+  const member = await setup(await open(lab));
+  assert.equal(member.setup, before.setup);
+  assert.equal(member.you.key, decided.json.key);
+  assert.ok(member.computers.some(row => row.key === before.you.key));
+  assert.ok((await setup(main)).computers.some(row => row.key === member.you.key));
+});
 
 test("an invitation nobody approved is refused, and a code approved on another computer works", { timeout: 120000 }, async t => {
   const { add, open, post, join, setup, relay } = await approving(t);

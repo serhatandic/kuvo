@@ -270,10 +270,10 @@ pub(super) struct Index {
 impl Index {
     pub fn read(item: &Item) -> Option<Self> {
         let index: Self = serde_json::from_value(item.saved.get("mentionIndex")?.clone()).ok()?;
-        (index.notes.len() == item.notes.len()
+        (index.notes.len() == item.notes().len()
             && index.targets.iter().all(|id| item_id(id))
             && live_ranges(&item.body, &index.body)
-            && index.notes.iter().zip(item.notes.iter()).all(|(ranges, note)| {
+            && index.notes.iter().zip(item.notes().iter()).all(|(ranges, note)| {
                 live_ranges(note["text"].as_str().unwrap_or_default(), ranges)
             }))
         .then_some(index)
@@ -326,7 +326,7 @@ impl Index {
         };
         let body = bind(&item.body);
         let notes: Vec<_> = item
-            .notes
+            .notes()
             .iter()
             .map(|note| bind(note["text"].as_str().unwrap_or_default()))
             .collect();
@@ -480,7 +480,7 @@ pub(super) fn rewrite_joined(
     if let Some(body) = row.get_mut("body") {
         rewrite(body, &mut index.body);
     }
-    let mut notes = (*item.notes).clone();
+    let mut notes = item.notes().to_vec();
     for (note, ranges) in notes.iter_mut().zip(&mut index.notes) {
         if let Some(value) = note.get_mut("text") {
             rewrite(value, ranges);
@@ -513,7 +513,7 @@ pub(super) fn recover(parser: &Mentions, items: &mut [Arc<Item>], shown: usize) 
     let names = |item: &Item| {
         named.is_some_and(|named| {
             std::iter::once(&*item.body)
-                .chain(item.notes.iter().map(|note| note["text"].as_str().unwrap_or_default()))
+                .chain(item.notes().iter().map(|note| note["text"].as_str().unwrap_or_default()))
                 .any(|text| may_name(text, named))
         })
     };

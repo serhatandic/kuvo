@@ -270,8 +270,7 @@ impl<'de> Deserialize<'de> for Part {
 }
 
 /// An item's fields as they're compared: with whose queue it's in.
-pub(in crate::queue) fn document(owner: &str, saved: &Fields) -> Value {
-    let mut fields = saved.clone();
+pub(in crate::queue) fn document(owner: &str, mut fields: Fields) -> Value {
     fields.insert("owner".into(), owner.into());
     fields.into()
 }
@@ -334,7 +333,7 @@ pub fn between(was: &Items, now: &Items, made: &BTreeMap<String, Vec<String>>, b
     for id in ids {
         let made = made.get(id).cloned().unwrap_or_default();
         let item = now.get(id);
-        let of = |item: Option<&Arc<Item>>| item.map(|item| document(&item.owner, &item.saved));
+        let of = |item: Option<&Arc<Item>>| item.map(|item| document(&item.owner, item.saved.whole()));
         let (was, now) = (of(was.get(id)), of(item));
         let mut patch = match (&was, &now) {
             (Some(was), Some(now)) => {
@@ -398,7 +397,7 @@ impl Applying {
         for (n, part) in diff.items.iter_mut().enumerate() {
             let was = match self.changed.get(&part.id) {
                 Some(changed) => changed.as_ref().map(|row| row.item.clone()),
-                None => self.items.iter().find(|item| item.id == part.id).map(|item| document(&item.owner, &item.saved)),
+                None => self.items.iter().find(|item| item.id == part.id).map(|item| document(&item.owner, item.saved.whole())),
             };
             let mut before = |now: Option<&Value>, patch: &Value| if let Some(before) = Before::of(was.as_ref(), now, &mut patch.clone()) { self.was.insert(part.id.clone(), before); };
             if part.patch.is_null() {
@@ -481,10 +480,10 @@ mod tests {
         assert!(copy.take(&sent));
         assert_eq!((copy.at, copy.check.as_str()), ((3, 8), diff.check.as_str()));
         let Applied { rows, gone, made: receipts } = copy.done(&[sent]).unwrap();
-        let mut all: BTreeMap<_, _> = was.iter().map(|item| (item.id.clone(), document(&item.owner, &item.saved))).collect();
+        let mut all: BTreeMap<_, _> = was.iter().map(|item| (item.id.clone(), document(&item.owner, item.saved.whole()))).collect();
         gone.iter().for_each(|id| { all.remove(id).unwrap(); });
         rows.into_iter().for_each(|row| { all.insert(row.id().unwrap().into(), row.item); });
-        assert_eq!(all.into_values().collect::<Vec<_>>(), now.iter().map(|item| document(&item.owner, &item.saved)).collect::<Vec<_>>());
+        assert_eq!(all.into_values().collect::<Vec<_>>(), now.iter().map(|item| document(&item.owner, item.saved.whole())).collect::<Vec<_>>());
         assert_eq!(receipts, made.iter().flat_map(|(item, ids)| ids.iter().map(|id| (id.clone(), item.clone()))).collect::<Vec<_>>());
         diff
     }
@@ -608,7 +607,7 @@ mod tests {
         let queue = items(&[item("a", 1)]);
         let before = check_of(&queue, (3, 7));
         let id = queue[0].id.clone();
-        let (mut parts, mut digests, mut now) = (Vec::new(), Vec::new(), document(&queue[0].owner, &queue[0].saved));
+        let (mut parts, mut digests, mut now) = (Vec::new(), Vec::new(), document(&queue[0].owner, queue[0].saved.whole()));
         for title in ["Sow", "Reap"] {
             now["title"] = title.into();
             parts.push(Part { id: id.clone(), patch: json!({"title":title}), made: Vec::new() });

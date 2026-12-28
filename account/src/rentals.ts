@@ -3,13 +3,18 @@ import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "n
 import { promisedMode, salesOpen, salesAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, randomId, secretsEqual, sha256Hex } from "./crypto.ts";
+import type { CreemStatus } from "./creem.ts";
+import { resolved, uncertain } from "./rental-checks.ts";
+import { endSandbox } from "./sales.ts";
+import { raiseAlert } from "./spikes.ts";
+import { diskDecision, ERASE, EXPORT_WINDOW, MAIN_HOLD, rentalTerm } from "./rental-term.ts";
 import type { Deps } from "./deps.ts";
 import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { checkFailureRun, pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
 import { post } from "./outbox.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
-import { EXPORT_FORMAT, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
+import { EXPORT_FORMAT, LEGACY_EXPORT_FORMAT, MissingExportKey, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
 import type { Signedin } from "./sessions.ts";
 
@@ -29,14 +34,8 @@ const LEASE = 2 * HOUR;
  * heartbeat reply. Null: never (its provider can't sleep). A box that doesn't read it keeps its own.
  */
 export const IDLE_SLEEP_SECONDS = 3600;
-/** How long an ended plan's data is kept for export, from the plan's end. */
-export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
+export { EXPORT_WINDOW, MAIN_HOLD };
 const EXPORT = EXPORT_WINDOW;
-/**
- * How much longer than the export window a rental is kept while its last heartbeat says it's its
- * owner's main computer, for main to move to another of their computers; then it's erased anyway.
- */
-export const MAIN_HOLD = 7 * DAY;
 /**
  * How long a kept rental whose plan ended while it was main runs when it's started to hand main to
  * one of its owner's computers, and how long before another such start may be asked for.
@@ -66,7 +65,7 @@ const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  billing_end: number | null; period_end: number | null; sub_status: string | null; grant_id: string | null; offered_in: string | null;
+  subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
@@ -80,7 +79,7 @@ type Row = {
 /** Why a rental couldn't be made (the `failure` column). */
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
-const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
+const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.subscription_id,
   CASE WHEN s.ends_at < sub.period_end THEN s.ends_at ELSE sub.period_end END AS period_end,
   CASE WHEN s.ends_at IS NOT NULL AND sub.status <> 'canceled' THEN 'scheduled_cancel' ELSE sub.status END AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
@@ -133,8 +132,13 @@ export class Rentals {
   private readonly drainRefusals = new Map<string, string>();
   private readonly deps: Deps;
   private readonly providers: ProviderRegistry;
-  constructor(deps: Deps) {
+  private readonly confirmEnd: (deps: Deps, id: string, subscription: string, decide: (started: number) => boolean) => Promise<boolean>;
+  constructor(deps: Deps, confirmEnd: Rentals["confirmEnd"]) {
+    this.confirmEnd = confirmEnd;
     this.deps = deps; this.providers = deps.providers;
+    // A stop is fenced before the request goes out. On restart its outcome is
+    // uncertain. Inspect first, and retry only if the machine still reads running.
+    deps.db.run("UPDATE rentals SET retry_at=? WHERE phase='stopping' AND retry_at=0 AND deleted_at IS NULL", deps.clock.now());
     // The broker URL, template or other provider settings may have changed.
     // Only creates started in this process have a reproducible request body.
     this.inheritedClaims = new Set(deps.db.all<{ claim_hash: string }>(
@@ -172,7 +176,8 @@ export class Rentals {
     return row;
   }
   private paid(row: Row, now = this.deps.clock.now()): boolean {
-    return row.state === "live" && row.period_end !== null && row.period_end > now && row.erase_requested === 0 && row.deleted_at === null && (row.ended_at === null || now < row.ended_at + EXPORT);
+    return row.state === "live" && rentalTerm(row.sub_status, row.period_end, now) === "paid" &&
+      row.erase_requested === 0 && row.deleted_at === null;
   }
   private ttl(row: Row): number {
     return Math.max(1, Math.floor(Math.min(LEASE, (row.period_end ?? 0) - this.deps.clock.now()) / 1000));
@@ -202,7 +207,7 @@ export class Rentals {
     // holdId: the setup's main enrolls only the rentals it took the hold for itself.
     return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
-      paid: this.paid(row), revoke: row.erase_requested === 1 || row.deleted_at !== null,
+      paid: this.paid(row), revoke: row.erase_requested === ERASE.accepted || row.deleted_at !== null,
       exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
   }
   bind(who: Signedin, id: string, body: Body) {
@@ -328,19 +333,33 @@ export class Rentals {
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
       demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
-  /** The ended rental's export, checked whole, in the one format there is (export-manifest.ts). */
+  /** The ended rental's export, checked whole, in the format the buyer understands. */
   async exportManifest(who: Signedin, id: string, format: string | null): Promise<ExportManifest> {
     const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
-      this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
+      this.deps.clock.now() < row.ended_at + EXPORT && !row.erase_requested && row.deleted_at === null;
     const row = this.own(who, id);
-    if (format !== EXPORT_FORMAT) throw new ApiError("invalid_request");
+    if (format !== EXPORT_FORMAT && format !== LEGACY_EXPORT_FORMAT) throw new ApiError("invalid_request");
     if (!eligible(row) || row.machine_id === null) throw new ApiError("subscription_ended");
     const provider = this.provider(row);
     if (!provider.capabilities.export || !provider.exportManifest) throw new ApiError("subscription_ended");
     if ((await provider.inspect(row.machine_id)).state !== "stopped") throw new ApiError("rental_not_stopped");
-    const manifest = checkExportManifest(await provider.exportManifest(row.machine_id));
-    if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
-    return manifest;
+    let manifest: ExportManifest;
+    try { manifest = checkExportManifest(await provider.exportManifest(row.machine_id)); }
+    catch (error) {
+      if (error instanceof MissingExportKey) throw new ApiError("export_key_missing");
+      throw error;
+    }
+    const current = this.own(who, id);
+    if (!eligible(current) || current.machine_id !== row.machine_id) throw new ApiError("subscription_ended");
+    if (manifest.entries.some(entry => entry.seal)) {
+      if (format === LEGACY_EXPORT_FORMAT) throw new ApiError("export_update_required");
+      // Only the buying setup's current account holder can receive opening keys.
+      // Check after the provider calls, in case the holder changed or signed out.
+      if (!this.deps.db.get(`SELECT 1 FROM sessions WHERE id=? AND account_id=? AND setup_id=?
+          AND holder IS NOT NULL AND revoked_at IS NULL`, who.sessionId, who.accountId, current.setup_id)) throw new ApiError("export_not_holder");
+    }
+    if (format === LEGACY_EXPORT_FORMAT) return { format, entries: manifest.entries.map(({name, size, chunks}) => ({name, size, chunks})) };
+    return { ...manifest, format };
   }
   /**
    * `handover`: asked by one of the owner's computers that can't take main back from this rental,
@@ -413,6 +432,8 @@ export class Rentals {
     const existing = this.inFlight.get(id);
     if (existing) return existing;
     const job = this.step(id).catch(async error => {
+      const row = this.row(id);
+      if (!this.paid(row)) uncertain(this.deps, id, "disk", row.erase_requested ? "confirmation of removal" : "a stopped, exportable disk");
       const provided = error instanceof ProviderError ? error : null;
       const retry = provided?.lasting ? LASTING_RETRY : provided ? provided.retrySeconds : 30;
       this.update(id, "retry_at=?", this.deps.clock.now() + Math.min(600, Math.max(5, retry)) * 1000);
@@ -535,107 +556,187 @@ export class Rentals {
     }
     this.update(id, "machine_id=?, phase='getting_ready'", machine.id);
   }
+  /** With no current lease, keep the disk stopped both during an export and while billing catches up. */
+  private async keepStopped(row: Row, provider: SandboxProvider, now: number) {
+    const id = row.id;
+    const phase = row.ended_at !== null ? "export" : row.state === "ended" ? "stopping" : "sleeping";
+    if (!row.machine_id) return;
+    const info = await provider.inspect(row.machine_id);
+    // An answer about an old period may arrive after payment.
+    if (this.paid(this.row(id))) return;
+    if (info.state === "gone") {
+      if (row.state !== "ended") throw new Error("Missing machine during renewal");
+      // The provider deleted it already: nothing is left to keep or export.
+      this.removal(id, "gone");
+      return;
+    }
+    // (Started to hand main over: it runs until it says it's main no more, or its time is up,
+    // even once the computer it hands over to says it holds main, so that it hears that one took
+    // over and what it wrote reaches it. It's started only while it's still kept for main.)
+    const handingOver = phase === "export" && row.handover_until !== null && row.handover_until > now && provider.wake !== undefined;
+    if (row.phase === "stopping" && info.state !== "stopped" &&
+        (info.state !== "running" || !row.retry_at || row.retry_at > now || handingOver)) return;
+    if (info.state === "running" && provider.capabilities.sleep && !handingOver) {
+      // Payment can arrive during the snapshot. Fence the old guest even if
+      // renewal, resubscription or a restart intervenes before the next read.
+      this.update(id, "phase='stopping', ready_to_stop=0");
+      await provider.sleep!(row.machine_id);
+      this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL, retry_at=0");
+      if ((await provider.inspect(row.machine_id)).state !== "stopped") return;
+      this.update(id, "stopped_at=?, phase=?", now, phase);
+      return true;
+    } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
+      await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
+      this.update(id, "stopped_at=NULL");
+    } else if (info.state === "stopped") {
+      if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
+      // Maintenance uses only the provider minimum and never authorizes guest work.
+      else if (now - row.stopped_at >= this.refreshAfter(provider)) {
+        await provider.wake!(row.machine_id, row.plan, 60);
+        this.update(id, "stopped_at=NULL, refreshed=1");
+        return;
+      }
+    }
+    if ((!provider.capabilities.sleep || info.state === "stopped") && !this.paid(this.row(id))) this.update(id, "phase=?", phase);
+    return info.state === "stopped";
+  }
+  private tellOwner(row: Row, ended: number, now: number, held: boolean) {
+    const id = row.id;
+    if (held) {
+      if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
+      if (row.erase_hold_mailed === 0) {
+        const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
+        if (account) this.deps.db.transaction(() => {
+          post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD), { tells: { of: "rental_ended", sandbox: id, ended, held: true } });
+          this.update(id, "erase_hold_mailed=1");
+        });
+      }
+    }
+    // Two mails: when it ends, and on its last day.
+    const lastDay = EXPORT_DAYS - 1;
+    const day = now >= ended + lastDay * DAY ? lastDay : 0;
+    if (now < ended + EXPORT && day > row.reminder_day) {
+      const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
+      // (Worth having only while there's something left to export.)
+      if (account) this.deps.db.transaction(() => {
+        post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
+          { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
+        this.update(id, "reminder_day=?", day);
+      });
+    }
+  }
+
+  private decision(row: Row, ready = false, started: number | null = null) {
+    return diskDecision({
+      paid: this.paid(row), ended: row.state === "ended" && row.period_end !== null, machine: !!row.machine_id,
+      stopped: row.stopped_at !== null, ready, offered: row.ended_at, main: !!row.is_main,
+    }, this.deps.clock.now(), started);
+  }
+
+  private removal(id: string, outcome: "accepted" | "gone") {
+    this.deps.db.transaction(() => {
+      if (outcome === "gone") {
+        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", this.deps.clock.now());
+        resolved(this.deps, id, "disk");
+        this.drainRefusals.delete(id);
+      } else this.update(id, "erase_requested=?", ERASE.accepted);
+      // Payment may have arrived while the provider was answering. It
+      // bought no work. Reconcile coverage again, including shared bills.
+      if (endSandbox(this.deps, id)) {
+        const { subscription_id } = this.row(id);
+        this.deps.db.run("UPDATE subscriptions SET checked_at=0 WHERE id=?", subscription_id);
+        raiseAlert(this.deps, "refund_failed", "A payment arrived during sandbox removal",
+          `Check subscription ${subscription_id} and refund any payment for sandbox ${id} that could not be served.`, 0);
+      }
+    });
+  }
+
+  private async retain(row: Row, provider: SandboxProvider, now: number) {
+    const { id } = row;
+    const wait = (reason: string) => {
+      const current = this.row(id);
+      if (!this.paid(current) && current.deleted_at === null) uncertain(this.deps, id, "disk", reason);
+    };
+    if (!row.machine_id) {
+      // A refused create is different from a lost creation reply. No
+      // provider delete is needed for a machine known never to have existed.
+      if (row.failure && !row.create_body && row.refund && row.refund !== "manual") {
+        this.update(id, "deleted_at=?, phase='deleted'", now);
+        resolved(this.deps, id, "disk");
+        return;
+      }
+      const found = await provider.findByRental(id);
+      if (!found) return wait("the machine ID");
+      this.update(id, "machine_id=?", found.id);
+      row = this.row(id);
+      if (this.paid(row)) return;
+    }
+
+    // A restart or failed request can leave a local intent without an
+    // accepted operation. Inspect the exact machine before releasing the
+    // fence. A fresh billing read below can then recover even a lost renewal.
+    if (row.erase_requested) {
+      const info = await provider.inspect(row.machine_id!);
+      if (info.id !== row.machine_id) return wait("the original machine");
+      if (info.state === "gone") return this.removal(id, "gone");
+      if (row.erase_requested === ERASE.accepted) return wait("confirmation of removal");
+      if (info.state !== "stopped" && info.state !== "running") return wait("a stable machine state");
+      this.update(id, "erase_requested=0, phase=?, retry_at=0", info.state === "stopped" ? "sleeping" : "ready");
+      row = this.row(id);
+      if (this.paid(row)) return resolved(this.deps, id, "disk");
+    }
+    let action = this.decision(row);
+    if (action === "check") {
+      const confirmed = await this.confirmEnd(this.deps, id, row.subscription_id, started => {
+        const current = this.row(id);
+        if (current.subscription_id !== row.subscription_id || current.machine_id !== row.machine_id ||
+            current.deleted_at !== null || current.ended_at !== row.ended_at ||
+            this.decision(current, false, started) !== "delete") return false;
+        this.update(id, "erase_requested=?, phase='deleting'", ERASE.requested);
+        return true;
+      }).catch(() => false);
+      if (confirmed) {
+        const current = this.row(id);
+        if (current.state !== "ended" || current.ended_at !== row.ended_at || current.subscription_id !== row.subscription_id) return;
+        const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
+        await provider.release(row.machine_id!, reason, () => this.removal(id, "accepted"));
+        return this.removal(id, "gone");
+      }
+      row = this.row(id);
+      if (this.paid(row)) return;
+    }
+
+    const stopped = await this.keepStopped(row, provider, now);
+    row = this.row(id);
+    if (row.deleted_at !== null) return resolved(this.deps, id, "disk");
+    if (this.paid(row)) return;
+    if (action === "check" || action === "billing") return wait("billing or checkout confirmation");
+    if (row.ended_at === null) {
+      if (!stopped || !row.machine_id || !provider.capabilities.export || !provider.exportManifest) return wait("a stopped, exportable disk");
+      // Validate the same manifest a buyer would receive. Keep no URLs or keys.
+      checkExportManifest(await provider.exportManifest(row.machine_id));
+      row = this.row(id);
+      if (this.decision(row, true) !== "offer") return;
+      this.update(id, "ended_at=?, phase='export'", this.deps.clock.now());
+      row = this.row(id);
+      action = this.decision(row);
+    }
+    resolved(this.deps, id, "disk");
+    this.tellOwner(row, row.ended_at!, this.deps.clock.now(), action === "main");
+  }
+
   private async step(id: string) {
     let row = this.row(id);
     const now = this.deps.clock.now();
-    const paid = this.paid(row, now);
-    if (row.deleted_at !== null || (row.retry_at > now && paid)) return;
+    if (row.deleted_at !== null || (row.erase_requested && row.retry_at > now)) return;
+    if (this.decision(row) !== "work") {
+      if (this.deps.db.get("SELECT 1 FROM rental_checks WHERE sandbox_id=? AND task='disk' AND next_at>?", id, now)) return;
+      return this.retain(row, this.provider(row), now);
+    }
+    if (row.retry_at > now) return;
     const provider = this.provider(row);
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
-    if (paid && row.ended_at !== null) {
-      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase='failed' THEN phase ELSE 'sleeping' END");
-      row = this.row(id);
-    }
-    if (!paid) {
-      // The window begins at expiry, not the last stop. Never resurrect deleted disk under the old key.
-      const ended = row.ended_at ?? Math.min(row.billing_end ?? now, row.period_end ?? now, now);
-      this.update(id, "ended_at=?", ended);
-      // At the window's end it's erased, unless its last heartbeat says it's still its owner's main
-      // computer: then it waits, at most MAIN_HOLD more, for main to move. A chargeback or an asked-for
-      // erase never waits.
-      const held = row.ended_reason !== "chargeback" && row.erase_requested === 0 && row.is_main === 1 &&
-        now >= ended + EXPORT && now < ended + EXPORT + MAIN_HOLD;
-      // One that couldn't be made has nothing to export: it ends at once, without the export mails.
-      const neverMade = row.failure !== null && row.machine_id === null && row.create_body === null;
-      // Grants and shared plans may renew after a short gap and still need their restart retry.
-      const finalFailure = neverMade && row.refund !== null && row.refund !== "manual";
-      const erase = finalFailure || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
-      if (held) {
-        if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
-        if (row.erase_hold_mailed === 0) {
-          const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
-          if (account) this.deps.db.transaction(() => {
-            post(this.deps, `kuvo-main-held-${id}-${ended}`, mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD), { tells: { of: "rental_ended", sandbox: id, ended, held: true } });
-            this.update(id, "erase_hold_mailed=1");
-          });
-        }
-        row = this.row(id);
-      }
-      // Two mails: when it ends, and on its last day.
-      const lastDay = EXPORT_DAYS - 1;
-      const day = now >= ended + lastDay * DAY ? lastDay : 0;
-      if (!erase && !neverMade && day > row.reminder_day) {
-        const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
-        // (Worth having only while there's something left to export.)
-        if (account) this.deps.db.transaction(() => {
-          post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
-            { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
-          this.update(id, "reminder_day=?", day);
-        });
-        row = this.row(id);
-      }
-      // A create request can have committed remotely even if its response was lost.
-      if (!row.machine_id && row.create_body) {
-        const machine = await provider.findByRental(id);
-        if (machine) this.update(id, "machine_id=?", machine.id);
-        row = this.row(id);
-        if (!machine && row.create_started && now < (row.claim_until ?? 0) + GIVE_UP) {
-          // The provider may still be finishing the create whose reply was lost. Keep this
-          // tombstone reconciling; absence from one list is not proof of no remote machine.
-          // An hour past its claim, nothing that create could have made is coming.
-          this.update(id, "phase='deleting'");
-          return;
-        }
-      }
-      if (erase) {
-        row = this.row(id);
-        if (this.paid(row)) return;
-        this.update(id, "erase_requested=1");
-        const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
-        if (row.machine_id) await provider.release(row.machine_id, reason);
-        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
-        this.drainRefusals.delete(id);
-      } else if (row.machine_id) {
-        const info = await provider.inspect(row.machine_id);
-        if (info.state === "gone") {
-          // The provider deleted it already: nothing is left to keep or export.
-          this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
-          this.drainRefusals.delete(id);
-          return;
-        }
-        // (Started to hand main over: it runs until it says it's main no more, or its time is up,
-        // even once the computer it hands over to says it holds main, so that it hears that one took
-        // over and what it wrote reaches it. It's started only while it's still kept for main.)
-        const handingOver = row.handover_until !== null && row.handover_until > now && provider.wake !== undefined;
-        if (info.state === "running" && can.sleep && !handingOver) {
-          await provider.sleep!(row.machine_id);
-          this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL");
-        } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
-          await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
-          this.update(id, "stopped_at=NULL");
-        } else if (info.state === "stopped") {
-          if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
-          // Refresh stopped disk mid-export window too, so a full window is actually retained.
-          else if (now - row.stopped_at >= refresh) {
-            await provider.wake!(row.machine_id, row.plan, 60);
-            this.update(id, "stopped_at=NULL, refreshed=1");
-          }
-        }
-        this.update(id, "phase='export'");
-      } else if (!neverMade) this.update(id, "phase='export'");
-      return;
-    }
     if (!row.machine_id) {
       // It couldn't be made: nothing more is tried until the service restarts.
       if (!row.setup_id || row.phase === "failed" || !this.canStart(row)) return;
@@ -662,14 +763,19 @@ export class Rentals {
     // be waiting for its owner to join it and must keep its disk.
     const staleClaim = row.guest_key === null && row.joined_at === null && row.create_body !== null &&
       (!row.create_started || (row.claim_until !== null && row.claim_until <= now));
-    const failed = info.state === "error" || staleClaim;
+    const failed = info.state === "error" || staleClaim || row.phase === "deleting";
     if (failed || info.state === "gone") {
       if (row.joined_at === null) {
         // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
         // few times in a row at most.
-        if (failed) await provider.release(row.machine_id!, "failed_init");
-        const inRow = failed ? (this.failedMakes.get(id) ?? 0) + 1 : 0;
-        if (failed) this.failedMakes.set(id, inRow);
+        if (failed && info.state !== "gone") {
+          // Revoke the invitation, guest and claim together BEFORE deletion.
+          // Even a restart or a late ready response cannot let this machine join.
+          this.update(id, "phase='deleting', guest_key=NULL, invitation=NULL, invitation_until=NULL, claim_hash=NULL, claim_until=0");
+          await provider.release(row.machine_id!, "failed_init");
+        }
+        const inRow = (this.failedMakes.get(id) ?? 0) + 1;
+        this.failedMakes.set(id, inRow);
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
         const what = staleClaim ? "has an obsolete claim" : info.state === "error" ? "is error" : "is gone";
         if (inRow >= FAILED_MAKES) await this.fail(this.row(id), provider, "machine_failed", `its machine ${what} before joining, ${inRow} in a row`);
@@ -692,7 +798,10 @@ export class Rentals {
         this.update(id, "stopped_at=?, refreshed=0", now);
         row = this.row(id);
       }
-      if (row.demand || deadlineDue) {
+      // The installer collects its invitation by heartbeat. The first lease can
+      // have run out while the owner's main computer was away.
+      const joining = row.joined_at === null && row.invitation !== null && (row.invitation_until ?? 0) > now;
+      if (row.demand || deadlineDue || joining) {
         this.update(id, "phase='resuming', ready_to_stop=0, heart_at=NULL, refreshed=0");
         await provider.wake!(row.machine_id!, row.plan, this.ttl(row));
         this.update(id, "stopped_at=NULL,retry_at=0");

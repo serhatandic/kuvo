@@ -45,6 +45,14 @@ so children end even if the test runner dies.
 Run only the relevant targets. The Cargo wrappers take a build slot. Use
 `scripts/heavy.sh box` for Node scenarios. Never drive the installed Mac app’s window.
 
+Run the Cargo wrappers and the desktop bundle script directly. They queue each build
+and release its slot before the next phase. A command inside another lane can take
+a free slot immediately. If it would wait, it exits 75. Run it on its own.
+
+Use `scripts/heavy.sh observe <command>` for a passive watch or long memory sample.
+One observation can run alongside the two test jobs, with the usual memory check
+and a default limit of 90 minutes. Keep compiles and tests in their own lanes.
+
 ```sh
 scripts/cargo-box.sh test -p kuvo-box --test info
 scripts/test-box.sh -p kuvo_store --test golden
@@ -106,6 +114,8 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
   scripts/heavy.sh box node --test protocol/conformance/two-boxes.test.mjs
 ```
 
+For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. Use the signed program in scenarios that start with the two computers already paired.
+
 Once a computer has started, its setup is in `run/setup.db`, and `run/link.json` has only a small part of it. In `setup-store.mjs`, `readSetup` reads all of it and `seedEarlierSetup` gives a stopped computer another one; in Rust, `kuvo_store::link::read` and `write`. A scenario that writes `run/link.json` itself after the first start is stopped with an error, as the computer wouldn't read it.
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
@@ -126,7 +136,9 @@ Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scri
 
 And on a Linux computer, on the release's x86-64 Linux program (musl, as people get it): `KUVO_TEST_BIN=<release kuvo-box> scripts/cargo-box.sh test -p kuvo-box --test peers a_busy_computer_starts_and_catches_up_within_its_memory_budget -- --ignored --nocapture` (about two minutes once the test is built). It fails when a computer with much history takes 400 MiB or more while it starts and catches up. It isn't part of a debug round: a debug build takes twice as much.
 
-To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh box node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
+On Mac and Linux, run `KUVO_TEST_BIN=<release kuvo-box> scripts/cargo-box.sh test -p kuvo-box --test peers a_long_history_stays_within_the_residents_memory_budget -- --ignored --nocapture`. With the sidebar open and one old Work Queue item read, the program must settle below 180 MiB (Mac footprint or Linux anonymous resident memory). The budget stays the same as the history grows.
+
+To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh observe node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
 
 For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. On Windows it runs beside the person's Kuvo, which stays open: it uses half the processors, below normal priority, and gives up the test account's right to end anyone else's processes before the first test (`job.ps1`). The runner uses its own `scripts/heavy.sh` unless `KUVO_HEAVY_SH` overrides it.
 
@@ -183,3 +195,24 @@ with synthetic data and no process records. A sequence is a JSON array such as
 The runner returns 0 for a match, 1 for a difference and 2 for an input or launch error. For a
 Claude Code conversation, see `claude-conversation.mjs` there. See the
 [conversion list](architecture/rust-box.md#3-the-contract-the-box-meets).
+
+### One Mac round for several merges
+
+A local runner can call `scripts/test-round.sh LOGS RUNNER N "crates" "scenarios"`
+and append more triples of merge number, crates and scenarios. Use absolute paths
+for LOGS and RUNNER. Start after the commits are in main. The script pins HEAD
+before waiting for compile results. Every requested merge must be in that history.
+A repeat can use `WAIT` for the first compile log. The first number names the
+summary. Crates and scenarios run once each, including the usual store, settings
+and app route checks. Use a new number for each independent round.
+
+The merge prepares vectors with `python3 -I scripts/round-build.py routes "$(git rev-parse HEAD)"`.
+The round reuses checked copies in a detached checkout. Under
+`~/.kuvo-code-build/test-rounds` the last two snapshots of each kind keep
+only the three route exports, the debug programs or the fixture program.
+A different commit, toolchain, build flags or feature selection gets a separate
+build. Cargo still owns every target directory. A canceled or damaged entry
+must be rebuilt. The runner receives `--pinned` with `H`, `W`, `N`, `D`, `S`,
+`CR`, `CO` and the app options. It supplies the Mac's private fixtures and
+scenario commands, then sources `scripts/round-tests.sh`. Only use `SNAP=0`
+for a checkout held fixed by the caller.

@@ -51,6 +51,8 @@ pub enum Proposal {
     BotTeam,
     /// The same, once one of them couldn't be made.
     BotTeamPart,
+    /// Another job in place of the one a bot has.
+    BotJob,
     /// A skill someone else makes, with a script.
     SkillFrom,
     /// Several from one repository.
@@ -342,6 +344,18 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card["shown"] = json!({ "title": "Delete Scout?", "line": "This can’t be undone." });
             card
         }
+        Proposal::BotJob => {
+            let job = |key: &str, title: &str, now: &str, first: u32| json!({ "key": key, "title": title, "style": "markdown", "now": now, "editable": false, "first": first });
+            let mut card = base("Scout", "Another job", "Change Job", vec![
+                job("job", "New job", "Check the nightly build at 07:00 and open an item in the Work Queue for each test that failed twice.", 6),
+                job("was", "In place of", "Check the nightly build and post what failed.", 2),
+            ]);
+            card["proposal"]["kind"] = json!("bot");
+            card["proposal"]["look"] = json!({ "color": "amber", "shape": "gem", "face": "calm" });
+            card["proposal"]["reject"] = json!("Keep Its Job");
+            card["shown"] = json!({ "title": "Give Scout another job?", "line": "It takes the place of the one it has." });
+            card
+        }
         Proposal::SettingAway | Proposal::SettingSince => {
             let since = which == Proposal::SettingSince;
             let mut card = base("Storage", "Setting on Lab", "Change", vec![
@@ -414,6 +428,11 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
         kept["changes"] = json!([]);
         kept["words"] = json!("Created. They’re starting on their jobs.");
         kept["rows"] = json!(made);
+    } else if added && proposal["accept"] == "Change Job" {
+        // (As its box keeps it: asked in the card's own words, with both jobs.)
+        for part in ["title", "line"] { kept[part] = ask["shown"][part].clone(); }
+        kept["words"] = json!("Job changed");
+        kept["open"] = json!("bot:bot_scout");
     } else if added && proposal["kind"] == "bot" {
         kept["changes"] = json!([]);
         kept["line"] = json!("Every Monday at 09:00, on studio-mini");
@@ -664,6 +683,7 @@ impl StandIn {
             Proposal::BotHeld => ("Make it Fridays at 16:00, and shorter", "None of your bots does this yet, so I'd make a new one."),
             Proposal::BotChanged => ("Make it Fridays at 16:00, and shorter", "Fridays at 16:00, five lines at most."),
             Proposal::BotTeam | Proposal::BotTeamPart => ("Make me a team that looks after our repositories", "Three would cover it: one for what changed, one for reviews and one for packages."),
+            Proposal::BotJob => ("I keep missing failed tests in Scout’s posts.", "Scout could put them in your Work Queue instead."),
             Proposal::BotDelete => ("Delete Scout", "You can also pause it, and it stays."),
             Proposal::SkillFrom => ("Add the release notes skill from rivertown/skills", "It’s one skill with a small script. Have a look at it first."),
             Proposal::SkillsFrom => ("Add the skills from rivertown/skills", "There are three. Leave out what you don’t want."),

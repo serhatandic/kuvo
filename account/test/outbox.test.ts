@@ -172,6 +172,8 @@ it("the mail that a sandbox stopped isn't sent once its plan was renewed, and is
   const [renews, stays] = [await ends("renews@example.com"), await ends("stays@example.com")];
   post.held = true;
   clock.at = creem().sub(stays).periodEnd + MINUTE;
+  // Both stops have been confirmed. A missing renewal event alone no longer means an end.
+  for (const id of [renews, stays]) await deliver(creem().setStatus(id, "unpaid"));
   await minuteJob();
   await minuteJob();
   assert.equal(waiting(), 2);

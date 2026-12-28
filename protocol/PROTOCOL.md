@@ -789,11 +789,17 @@ cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it ne
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
-the export as one tar (`README.txt`, then the files the account service lists, naming no provider),
-`Content-Length` its whole size, every chunk checked before the archive's end is sent; the app writes it to the file its user picked, syncs it, then says
+one tar with its exact `Content-Length`. The app can send the space available at the
+destination in bytes as `x-kuvo-export-space`. For layered snapshots the buying computer
+opens the layers and selects each surviving home path from its source in the final
+inventory. Other file exports have a `README.txt` and the listed files. Only the buying
+computer receives the signed links and any opening keys. The last two tar blocks are
+sent only after verification. The app writes beside the selected file, syncs the complete
+archive, replaces the destination atomically and then sends
 `POST …/export/saved {bytes, path}`, and the box says `saved` (verified) or `failed`.
 `DELETE kuvo/account/rentals/:id/export` cancels it. Progress is the row's `sandbox.export`, whatever
-page is open. A file that isn't saved whole is removed by the app: the stream can't resume.
+page is open. A short stream discards only its temporary file. A lost acknowledgement
+leaves the complete archive on disk.
 
 A project put on another computer (`projects.place`) is kept there as a placement. A conversation
 in it carries `project` on its page (`GET kuvo/sessions/:session/open` and its later pages): the

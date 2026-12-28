@@ -23,19 +23,24 @@ use crate::{Engine, api};
 /// own, in that conversation's folder, listed only with it.
 pub const SIDE_OF: &str = "sideOf";
 
+/// The list and the agent store share one immutable header. Type the small fields
+/// used on every pass and read the open-ended metadata from that same revision.
 #[derive(Deserialize, PartialEq)]
+#[serde(try_from = "Map<String, Value>")]
 pub(crate) struct Session {
     pub id: String,
-    #[serde(default)]
     pub title: String,
-    #[serde(rename = "parentID")]
     pub parent: Option<String>,
-    #[serde(default)]
     pub time: Times,
-    #[serde(default)]
-    pub metadata: Map<String, Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    pub header: Arc<Map<String, Value>>,
+}
+
+impl TryFrom<Map<String, Value>> for Session {
+    type Error = serde_json::Error;
+
+    fn try_from(header: Map<String, Value>) -> Result<Self, Self::Error> {
+        Self::from_header(Arc::new(header))
+    }
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -53,22 +58,39 @@ pub(crate) struct Times {
 }
 
 impl Session {
+    pub(crate) fn from_header(header: Arc<Map<String, Value>>) -> Result<Self, serde_json::Error> {
+        if header.get("metadata").is_some_and(|value| !value.is_object()) {
+            return Err(serde::de::Error::custom("expected a metadata object"));
+        }
+        Ok(Self {
+            id: String::deserialize(header.get("id").unwrap_or(&Value::Null))?,
+            title: header.get("title").map(String::deserialize).transpose()?.unwrap_or_default(),
+            parent: Option::deserialize(header.get("parentID").unwrap_or(&Value::Null))?,
+            time: header.get("time").map(Times::deserialize).transpose()?.unwrap_or_default(),
+            header,
+        })
+    }
+
+    fn metadata(&self) -> Option<&Map<String, Value>> {
+        self.header.get("metadata")?.as_object()
+    }
+
     pub(crate) fn archived_by_engine(&self) -> bool {
         self.time.archived.is_some_and(|when| when != 0)
     }
 
     pub(crate) fn archived(&self) -> bool {
         self.archived_by_engine()
-            || self.metadata.get("kuvo.archived") == Some(&Value::Bool(true))
+            || self.metadata().and_then(|metadata| metadata.get("kuvo.archived")) == Some(&Value::Bool(true))
             || self.notes().and_then(|notes| notes.get("archived")) == Some(&Value::Bool(true))
     }
 
     pub(crate) fn pinned(&self) -> bool {
-        self.metadata.get("kuvo.pinned") == Some(&Value::Bool(true))
+        self.metadata().and_then(|metadata| metadata.get("kuvo.pinned")) == Some(&Value::Bool(true))
     }
 
     pub(crate) fn notes(&self) -> Option<&Map<String, Value>> {
-        self.metadata.get("kuvo")?.as_object()
+        self.metadata()?.get("kuvo")?.as_object()
     }
 
     /// A bot's own conversation. A delegated session only has `by.bot`.
@@ -89,10 +111,10 @@ impl Session {
     }
 
     pub(crate) fn directory(&self) -> &str {
-        self.extra
+        self.header
             .get("location")
             .and_then(|location| location["directory"].as_str())
-            .or_else(|| self.extra.get("directory").and_then(Value::as_str))
+            .or_else(|| self.header.get("directory").and_then(Value::as_str))
             .unwrap_or_default()
     }
 
@@ -571,7 +593,7 @@ async fn change_info(
         .run_until_cancelled(prepare)
         .await
         .ok_or_else(|| cancelled(action))??;
-    let mut session: Session = typed(info.clone())?;
+    let session: Session = typed(info.clone())?;
     session.check_independent()?;
 
     let automatic_check = if let Some((list, days, merged, children, peer_work)) = automatic {
@@ -613,7 +635,7 @@ async fn change_info(
                 }
                 edit.top
                     .insert(format!("kuvo.{field}"), Some(value.clone()));
-                edit.change(&mut session.metadata)
+                edit.change(&mut session.metadata().cloned().unwrap_or_default())
             }
         }
     };
