@@ -128,7 +128,7 @@ impl Wake {
 #[error("Couldn’t wake {0}.")]
 pub struct WakeFailed(String);
 
-impl From<WakeFailed> for kuvo_server::Refusal {
+impl std::convert::From<WakeFailed> for kuvo_server::Refusal {
     fn from(error: WakeFailed) -> Self {
         Self::json(http::StatusCode::SERVICE_UNAVAILABLE,
             json!({"reason":"wakeFailed", "message":error.to_string()}))
