@@ -2,7 +2,7 @@
 //! accepted. Only a cursor, one outstanding ticket and the short outcome
 //! belong to the parent journal. No list of conversations travels with it.
 
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 use http::StatusCode;
 use http_body_util::BodyExt;
@@ -14,8 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Handle, Journal, Kind, background, driver, journals, listing};
-use crate::setup_lists::Reader;
+use super::{Handle, Journal, Kind, background, driver, journals};
+use crate::{
+    lists::{self, Facts, LocalList, Session},
+    setup_lists::Reader,
+};
 
 const PLAN: ObjectFormat = ObjectFormat::additive("Selected moves");
 const FILE: &str = "companions.json";
@@ -55,20 +58,70 @@ pub(super) async fn words(error: Refusal) -> String {
         .unwrap_or_else(|| "Kuvo couldn’t check this session.".into())
 }
 
+// A list can carry either a complete line of starters or just the nearest
+// one. Walk both the published facts and the local facts the same way.
+fn started_by<'a>(root: &str, id: &str, get: impl Fn(&str) -> Option<&'a Facts>) -> bool {
+    if id == root { return false; }
+    let mut row = get(id);
+    for _ in 0..20 {
+        let Some(facts) = row else { break };
+        if facts.parent.is_some() || facts.archived == Some(true) || facts.away == Some(true) { break; }
+        let Some(line) = &facts.line else { break };
+        if line.iter().any(|id| id == root) { return true; }
+        let Some(starter) = line.last() else { break };
+        row = get(starter);
+    }
+    false
+}
+
+pub(super) fn started_here<'a>(
+    list: &'a LocalList, root: &'a str,
+) -> impl Iterator<Item = (&'a String, &'a Facts)> {
+    list.sessions.iter().filter_map(move |(id, row)| {
+        started_by(root, id, |key| list.sessions.get(key).map(|row| &row.facts))
+            .then_some((id, &row.facts))
+    })
+}
+
+impl Item {
+    fn listed(id: &str, facts: &Facts) -> Self {
+        let title = facts.title.as_deref().filter(|title| !title.is_empty()).unwrap_or("New session");
+        Self {
+            id: id.into(), title: title.into(), project: facts.kind == lists::Kind::Project,
+            settings: None, why: None,
+        }
+    }
+}
+
 impl Plan {
-    /// Like the bot's existing count, follow starts through intermediate
-    /// sessions and exclude subagents, archived work and copies already away.
+    fn local(root: &str, list: &LocalList) -> Self {
+        let mut items: Vec<_> = started_here(list, root)
+            .map(|(id, facts)| Item::listed(id, facts))
+            .collect();
+        items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        Self { root: root.into(), items }
+    }
+
+    /// No peer calls or file inspection. The source will check what it can
+    /// actually carry when awake. Any exception or settings choice changes
+    /// the same revision that guards the list of session ids.
+    pub fn kept(root: &str, sessions: &[Arc<Session>]) -> Self {
+        let rows: BTreeMap<_, _> = sessions.iter()
+            .filter(|row| row.facts.line.is_some())
+            .map(|row| (row.id.as_str(), &row.facts))
+            .collect();
+        let items = rows.iter().filter_map(|(&id, &facts)| {
+            started_by(root, id, |key| rows.get(key).copied()).then(|| Item::listed(id, facts))
+        }).collect();
+        Self { root: root.into(), items }
+    }
+
     pub async fn read(reader: &Reader, mover: &Handle, engine: &Engine, root: &str) -> Result<Self, Refusal> {
         let view = reader.view();
-        let list = view.local.list.as_ref().filter(|_| !view.local.from_last_run).ok_or_else(changed)?;
+        let list = view.local.list.as_ref().filter(|_| view.local.knows_its_own()).ok_or_else(changed)?;
         let live = journals(&reader.run).map_err(|_| changed())?;
-        let mut ids = listing::started_here(&view, root);
-        ids.sort_unstable();
-        let mut items = Vec::with_capacity(ids.len());
-        for id in ids {
-            let title = list.sessions.get(&id).and_then(|s| s.facts.title.clone())
-                .filter(|title| !title.is_empty()).unwrap_or_else(|| "New session".into());
-            let mut item = Item { id, title, project: false, settings: None, why: None };
+        let mut plan = Self::local(root, list);
+        for item in &mut plan.items {
             item.why = if live.iter().any(|row| row.live() && row.covers(&item.id)) {
                 Some(driver::MOVING.into())
             } else {
@@ -101,9 +154,19 @@ impl Plan {
                     }
                 }
             };
-            items.push(item);
         }
-        Ok(Self { root: root.into(), items })
+        Ok(plan)
+    }
+
+    // The selection is immutable. Keep the same numbering after a restart
+    // even if an earlier transfer had to stay behind after it started.
+    pub fn progress(&self, index: usize) -> String {
+        let going = |items: &[Item]| items.iter().filter(|item| item.why.is_none()).count();
+        let number = going(&self.items[..index]) + 1;
+        let total = going(&self.items);
+        let title = crate::calls::plain(&self.items[index].title, 80);
+        let title = if title.is_empty() { "New session" } else { title.trim_end() };
+        format!("Moving “{title}”, {number} of {total}")
     }
 
     pub fn revision(&self, to: &str) -> String {
@@ -191,6 +254,7 @@ pub(super) fn record(row: &mut Journal, index: usize, item: &Item, reason: Optio
         row.extra.insert("taken".into(), (done + 1).into());
     }
     row.extra.shift_remove("child");
+    row.extra.shift_remove("movingSession");
     row.extra.insert("cursor".into(), (index + 1).into());
 }
 
@@ -208,6 +272,49 @@ pub(super) fn finish(row: &mut Journal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_and_live_use_the_same_starters_even_in_a_large_list() {
+        let root = "ses_bot";
+        let mut list = LocalList { needs_you: Some(vec![]), ..LocalList::default() };
+        let mut add = |id: &str, fields: Value| {
+            let mut facts = json!({"kind":"chat", "directory":"/work", "created":1, "updated":2});
+            facts.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            let row = serde_json::from_value::<lists::LocalSession>(json!({"facts":facts})).unwrap();
+            list.sessions.insert(id.into(), Arc::new(row));
+        };
+        for n in 0..3000 {
+            add(&format!("ses_{n}"), json!({"line":["ses_other"]}));
+        }
+        add(root, json!({"bot":"bot_demo"}));
+        add("ses_a", json!({"line":[root]}));
+        add("ses_b", json!({"line":["ses_a"], "kind":"project", "project":"/work", "title":"Website header"}));
+        add("ses_c", json!({"line":[root, "ses_a"]}));
+        add("ses_d", json!({"line":[root], "archived":true}));
+        add("ses_e", json!({"line":[root], "away":true}));
+        add("ses_f", json!({"line":[root], "parent":"ses_a", "kind":"subagent"}));
+        let mut live = Plan::local(root, &list);
+        let mut published = lists::Local { list: Some(list), ..Default::default() }.publication().unwrap();
+        published.sessions.reverse();
+        let kept = Plan::kept(root, &published.sessions);
+        assert_eq!(kept.preview("Desk"), live.preview("Desk"));
+        assert_eq!(kept.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ses_a", "ses_b", "ses_c"]);
+        assert!(kept.items[1].project);
+        live.items[1].settings = Some(Settings { files: vec![".env".into()], identity: "one".into(), take: false });
+        assert_ne!(kept.revision("Desk"), live.revision("Desk"));
+        assert!(kept.preview("Desk").get("settings").is_none());
+    }
+
+    #[test]
+    fn progress_skips_known_exceptions_and_bounds_the_title() {
+        let mut plan = Plan { root: "ses_bot".into(), items: (0..4).map(|n| Item {
+            id: format!("ses_{n}"), title: "Website\n\u{202e}header".into(), project: false,
+            settings: None, why: (n == 1).then(|| "Already moving".into()),
+        }).collect() };
+        assert_eq!(plan.progress(2), "Moving “Website header”, 2 of 3");
+        plan.items[3].title = "a".repeat(3000);
+        assert_eq!(plan.progress(3), format!("Moving “{}”, 3 of 3", "a".repeat(80)));
+    }
 
     #[test]
     fn a_large_selection_sends_no_inventory_and_a_changed_choice_is_stale() {

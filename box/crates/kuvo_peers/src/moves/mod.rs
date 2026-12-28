@@ -97,6 +97,8 @@ struct Shown {
     size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<String>,
     #[serde(default, flatten)]
     trip: Option<TripShown>,
 }
@@ -270,6 +272,10 @@ impl Journal {
             sent: self.sent,
             size: self.size,
             waiting: None,
+            progress: self.extra.get("movingSession")
+                .filter(|_| self.extra.contains_key("child") && !self.extra.contains_key("waitingForChild"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             trip: self.extra.get("trip").and_then(|t| {
                 let phase = match self.stage {
                     Stage::Holding if self.step.as_deref() == Some("check") => "checking",

@@ -1102,6 +1102,7 @@ impl Driver {
                     let hash = Sha256::digest(format!("child/{}/{index}", row.id));
                     let ticket = format!("mov_{}", hash[..12].iter().map(|b| format!("{b:02x}")).collect::<String>());
                     row.extra.insert("child".into(), ticket.clone().into());
+                    row.extra.insert("movingSession".into(), plan.progress(index).into());
                     row.save(self.run_dir())?;
                     ticket
                 }

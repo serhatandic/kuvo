@@ -882,6 +882,13 @@ person, if any. The session list stays on the source. The usual moves carry each
 once, and only the bot bundle includes the result (up to 8 KiB of words about sessions left
 behind plus a short count). There is no batch status poll between the participating computers.
 
+Looking at a sleeping bot’s sessions uses the session list already here and sends zero bytes.
+The source checks the same selection revision on waking. The bot’s progress uses the existing
+move response. Observers advertising `moves.tools` get the line only with an ordinary move
+notice. A new line alone sends zero bytes. In `moves::notices`, `Moving “Website header”, 2 of 3`
+adds 49 bytes to the serialized list of 20 moves with 50 conversations each. A change of stage
+with that line fits in a delta under 400 bytes. Earlier readers receive zero additional bytes.
+
 ## Watching a move between two other computers
 
 The move scenario in `moves.test.mjs` uses three residents and twenty active

@@ -1069,11 +1069,14 @@ integrations and browser sign-ins stay on the source.
 
 With `sandbox.work` on the nearest computer, add `from=<source key>` to
 `GET kuvo/moves/places?kind=…&id=…` to list candidates for a sleeping source.
-A bot or standalone chat offers a provisional `confirm`. Only after confirmation,
-wait for the source and check the selected destination against its own answer.
-Ask again if the warning changes. Where there is no provisional question, in
-particular for a session in a project, selecting the destination requires the
-source to inspect the files and offer project options.
+A bot or standalone chat offers a provisional `confirm`. A bot can offer
+`companions` from the nearest computer’s copy of the session list. Only after
+confirmation, wait for the source and check the selected destination against
+its own answer. Ask again if the warning changes or, when taking sessions,
+if `companions.revision` changes, even when the counts match. A live check
+can find settings choices or reasons a session must stay. Where there is no
+provisional question, in particular for a session in a project, selecting the
+destination requires the source to inspect the files and offer project options.
 
 Ask the source for `GET kuvo/moves/places`. For each destination show `places[].confirm`
 when `ok` is true, or `why` and `note` when false. Both computers must be connected for
@@ -1095,8 +1098,9 @@ current message and stays local. With an outstanding settings choice it still as
 
 After the request the client can go away. The boxes finish one move at a time by peer mail.
 A batch uses one destination wake and checks the bot first. Each session has its own move
-and receipt. A session that cannot go stays on the source. The bot moves last with a summary
-in its conversation and in the originating receipt’s `note`.
+and receipt. The bot’s `progress` names the session in transit and its position among the
+sessions that passed the initial check. A session that cannot go stays on the source.
+The bot moves last with a summary in its conversation and in the originating receipt’s `note`.
 
 1. `check`: the destination says whether it can run the item. Nothing is held yet.
 2. The source holds the item, lets it settle (a minute at most) and packs it (1 GB at most).

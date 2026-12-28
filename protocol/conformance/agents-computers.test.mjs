@@ -516,6 +516,13 @@ test("a bot asks to take its sessions, restarts before the last one, then moves 
   assert.deepEqual(await pair.cards(parent), []);
   await until(() => moveAt(studio, row => row.thing === "ses_project" && row.phase === "sending"), logs, 90000);
   assert.ok(kept(studio, parent) && !kept(lab, parent));
+  const listing = await pair.ask("GET", "kuvo/moves", undefined, app);
+  const bot = listing.json.moves.find(row => row.thing === "bot_traveller");
+  // Build was already known to be staying. Only the two sessions actually going count.
+  assert.equal(bot.progress, "Moving “Itinerary”, 2 of 2", listing.text);
+  const receipt = await pair.ask("GET", "kuvo/moves/receipt?id=" + bot.id, undefined, app);
+  assert.equal(receipt.json.move.progress, bot.progress, receipt.text);
+  assert.equal(receipt.json.move.name, "Traveller");
   delete studio.env.KUVO_TEST_HOLD_TRIP;
   await pair.restart();
   await until(() => !kept(studio, parent) && kept(lab, parent)
@@ -559,6 +566,7 @@ for (const take of [false, true]) test(`the app moves a bot ${take ? "with" : "w
   assert.ok(kept(studio, "ses_blocked"));
   const outcome = await ask("GET", "kuvo/moves/receipt?id=" + result.json.move.id, undefined, app);
   assert.equal(outcome.json.state, "done", outcome.text);
+  assert.doesNotMatch(outcome.json.move.progress, /Checklist|Itinerary/);
   if (take) assert.match(outcome.json.note, /Build.*command running/);
 });
 

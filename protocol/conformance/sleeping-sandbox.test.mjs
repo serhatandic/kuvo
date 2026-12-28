@@ -256,3 +256,77 @@ test("standby read marks survive a restart and never read a later turn", { timeo
   await merged([null, time + 2000, time]);
   assert.equal(leases.wakes, 1);
 });
+
+test("a sleeping bot offers its sessions on the first look and rechecks the exact selection on wake", { timeout: 300000 }, async t => {
+  const bot = "bot_trip1", root = "ses_trip";
+  const { desk, guest, leases, sleep, waking, connect } = await pair(t, (_, guest) => {
+    const home = path.join(guest.home, "bots", bot), directory = path.join(home, "workspace");
+    write(path.join(home, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Trip",
+      model: { providerID: "antigravity", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+    for (const [file, value] of [["directory", directory], ["session", root], ["via", "bridge"]]) write(path.join(home, file), value);
+    write(path.join(directory, "note"), "Trip plan");
+    guest.agents.seed(root, { directory, title: "Trip", metadata: { kuvo: { bot } } });
+    const chats = path.join(guest.home, "chats");
+    fs.mkdirSync(chats, { recursive: true });
+    const task = (id, title, startedBy, archived = false) => guest.agents.seed(id, {
+      directory: chats, title, metadata: {
+        kuvo: { startedBy, ...(startedBy === root && { by: { bot } }) },
+        ...(archived && { "kuvo.archived": true }),
+      },
+    });
+    task("ses_one", "One", root);
+    task("ses_two", "Two", "ses_one");
+    task("ses_other", "Two", root, true);
+    task("ses_unrelated", "Elsewhere", "ses_unrelatedLead");
+  });
+  const route = "kuvo/moves/places?kind=bot&id=" + bot;
+  const places = async box => {
+    const result = await box.ask("GET", route + (box === desk ? "&from=" + guest.key : ""));
+    return result.json?.places?.find(place => place.key === desk.key && place.ok);
+  };
+  const logs = () => desk.process.log() + guest.process.log();
+  const live = await until(async () => {
+    const place = await places(guest);
+    return place?.companions?.count === 2 && place;
+  }, logs, 45000);
+  await until(async () => {
+    const kept = await places(desk);
+    return kept?.companions?.revision === live.companions.revision && kept.confirm.title === live.confirm.title;
+  }, logs, 45000);
+  await sleep();
+  for (let n = 0; n < 30; n++) {
+    const kept = await places(desk);
+    assert.deepEqual(kept.companions, live.companions);
+    assert.deepEqual(kept.confirm, live.confirm);
+  }
+  assert.equal(leases.wakes, 0);
+  assert.equal((await waking(connect)).status, 202);
+  const awake = await until(async () => {
+    const place = await places(guest);
+    return place?.companions?.revision === live.companions.revision && place;
+  }, logs, 30000);
+  assert.deepEqual(awake.confirm, live.confirm);
+  // The number and titles are identical. A different session now has the second slot.
+  for (const [id, archived] of [["ses_two", true], ["ses_other", false]]) {
+    const result = await guest.ask("POST", "kuvo/sessions/" + id + "/archive", { archived });
+    assert.equal(result.status, 200, result.text);
+  }
+  const changed = await until(async () => {
+    const current = (await places(guest))?.companions;
+    return current?.count === 2 && current.revision !== live.companions.revision && current;
+  }, logs, 30000);
+  const move = takeSessions => guest.ask("POST", "kuvo/moves", { kind: "bot", id: bot, to: desk.key, receipt: true, takeSessions });
+  const refused = await move(live.companions.revision);
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal((await guest.ask("GET", "kuvo/moves")).json.moves.length, 0);
+  const begun = await move(changed.revision);
+  assert.equal(begun.status, 202, begun.text);
+  await until(async () => {
+    const receipt = await guest.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+    assert.notEqual(receipt.json?.state, "failed", receipt.text);
+    return receipt.json?.state === "done";
+  }, logs, 90000);
+  for (const id of [root, "ses_one", "ses_other"]) assert.ok(fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")));
+  for (const id of ["ses_two", "ses_unrelated"]) assert.ok(fs.existsSync(path.join(guest.home, "agents/sessions", id, "session.json")));
+  assert.equal(leases.wakes, 1);
+});

@@ -418,7 +418,9 @@ The source stages `run/moves/<move>/companions.json` once, as a v1 additive obje
 the bot conversation id, selected items, reasons to stay and approved settings names and
 identities. It contains no settings contents. The parent move journal’s optional `selection`
 identifies the list, `cursor` and `child` name the current ordinary move, and `taken` and
-`stayed` are its partial result. A changed or unknown selection stops the batch. The source
+`stayed` are its partial result. The optional `movingSession` line is saved and cleared
+with `child`. A computer watching the move can keep it as optional `progress` in the
+existing `elsewhere.json` notice. A changed or unknown selection stops the batch. The source
 removes the file with the move’s staging directory. Only the short `companions` result
 goes in the bot bundle and destination journal.
 
