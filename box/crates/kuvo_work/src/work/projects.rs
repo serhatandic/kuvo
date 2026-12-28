@@ -273,7 +273,7 @@ pub(super) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path,
     let Ok(Ok(args)) = asked else {
         return Some(CloneFailure::Local("Kuvo won’t run git there.".into()));
     };
-    let mut command = Command::new(kuvo_os::git::program());
+    let mut command = kuvo_os::git::async_command();
     command.args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);

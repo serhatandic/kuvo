@@ -14,7 +14,7 @@ use kuvo_store::skills::{CLAUDE_SKILL_PLUGIN, strip_claude_skill_plugin};
 use kuvo_wire::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::{fs, process::Command, time};
+use tokio::{fs, time};
 
 use crate::{
     Engine, disk, parts, send,
@@ -1679,7 +1679,11 @@ async fn touched_project<'a>(
 }
 
 pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
-    let mut command = Command::new(kuvo_os::git::program());
+    git_result(folder, args).await.ok()
+}
+
+pub(crate) async fn git_result(folder: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = kuvo_os::git::async_command();
     command
         .kill_on_drop(true)
         .current_dir(folder)
@@ -1689,14 +1693,11 @@ pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
-    let output = time::timeout(Duration::from_secs(5), command.output())
+    time::timeout(Duration::from_secs(5), command.output())
         .await
-        .ok()?
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .map_err(|_| "Git took too long.".to_owned())?
+        .map_err(|error| error.to_string())
+        .and_then(kuvo_os::git::text)
 }
 
 #[cfg(test)]
@@ -1785,37 +1786,21 @@ struct Tree {
 }
 
 async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<Tree, Refusal> {
+    // No session creation has been attempted. A gateway error would tell the
+    // starter to wait for confirmation of a start whose outcome is uncertain.
     let failed = |why: String| {
-        Refusal::new(
-            StatusCode::BAD_GATEWAY,
-            format!(
-                "Couldn't make a worktree of {}: {why}",
-                project
-                    .file_name()
-                    .unwrap_or(project.as_os_str())
-                    .to_string_lossy()
-            ),
-        )
+        let why = crate::mask::masked(&why);
+        let name = project.file_name().unwrap_or(project.as_os_str()).to_string_lossy();
+        bad(format!("Couldn't make a worktree of {name}. {why}"))
     };
     let records = crate::worktree_notes::read(&engine.home)
         .await
-        .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+        .map_err(|error| failed(error.to_string()))?;
     let prefix = engine
         .worktree_git(project, &["rev-parse", "--show-prefix"], false)
-        .await
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::CONFLICT,
-                "That folder isn't in a git repository.",
-            )
-        })?;
+        .await.map_err(failed)?;
     if let Some(git) = &engine.worktree_git {
-        if !git.first_commit(project).await {
-            return Err(Refusal::new(
-                StatusCode::CONFLICT,
-                "This branch has no commits yet. Make a first commit, then start a session in a worktree.",
-            ));
-        }
+        git.first_commit(project).await.map_err(failed)?;
     }
     let base = engine
         .worktree_git(
@@ -1823,13 +1808,13 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
             false,
         )
-        .await;
+        .await.ok();
     // Capture the actual commit, not a moving branch name, and use the selected project's
     // checkout (which may itself be linked or detached).
     let head = engine
         .worktree_git(project, &["rev-parse", "--verify", "HEAD"], false)
         .await
-        .ok_or_else(|| failed("This branch has no commits yet.".into()))?;
+        .map_err(failed)?;
     let parent = worktree_parent(engine, settings, project)
         .await
         .map_err(failed)?;
@@ -1848,7 +1833,7 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
     let listed = engine
         .worktree_git(project, &["worktree", "list", "--porcelain", "-z"], false)
         .await
-        .ok_or_else(|| failed("Its worktrees couldn't be read.".into()))?;
+        .map_err(failed)?;
     let mut occupied = Vec::new();
     let registered = listed
         .split('\0')
@@ -1873,7 +1858,7 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
         record: Value::Null,
         mark: String::new(),
     };
-    if engine
+    if let Err(reason) = engine
         .worktree_git(
             project,
             &[
@@ -1887,12 +1872,11 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
             true,
         )
         .await
-        .is_none()
     {
         // A failing post-checkout hook can leave a registered checkout behind. Git removes it;
         // if Git never registered it, remove our empty reservation instead.
         undo_tree(engine, &tree).await;
-        return Err(failed("Its checkout couldn't be made.".into()));
+        return Err(failed(reason));
     }
     let prefix = settings["branch_prefix"]
         .as_str()
@@ -1905,73 +1889,55 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
         } else {
             format!("{prefix}{root_name}-{suffix}")
         };
-        if engine
-            .worktree_git(
-                &tree.root,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{candidate}"),
-                ],
-                false,
-            )
-            .await
-            .is_none()
-            && engine
-                .worktree_git(
-                    &tree.root,
-                    &[
-                        "for-each-ref",
-                        "--count=1",
-                        "--format=%(refname)",
-                        &format!("refs/remotes/*/{candidate}"),
-                    ],
-                    false,
-                )
-                .await
-                .is_some_and(|s| s.is_empty())
-        {
-            branch = Some(candidate);
-            break;
+        let existing = engine.worktree_git(
+            &tree.root,
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                &format!("refs/heads/{candidate}"),
+                &format!("refs/remotes/*/{candidate}"),
+            ],
+            false,
+        ).await;
+        match existing {
+            Ok(names) if names.is_empty() => {
+                branch = Some(candidate);
+                break;
+            }
+            Ok(_) => continue,
+            Err(reason) => {
+                undo_tree(engine, &tree).await;
+                return Err(failed(reason));
+            }
         }
     }
-    let mut made = false;
-    if let Some(branch) = &branch {
-        made = engine
-            .worktree_git(&tree.root, &["switch", "--quiet", "-c", branch], true)
-            .await
-            .is_some()
-            || engine
-                .worktree_git(
-                    &tree.root,
-                    &["symbolic-ref", "--quiet", "--short", "HEAD"],
-                    false,
-                )
-                .await
-                .as_ref()
-                == Some(branch);
-    }
-    let Some(branch) = branch.filter(|_| made) else {
+    let Some(branch) = branch else {
         undo_tree(engine, &tree).await;
-        return Err(failed(if prefix.is_empty() {
-            "Its branch couldn't be made.".into()
-        } else {
-            format!(
-                "A branch starting with “{prefix}” couldn’t be made in this repository. Change Branch prefix under Projects in this computer’s settings, then try again."
-            )
-        }));
+        return Err(failed("No free branch name was found. Change Branch prefix in Projects settings and try again.".into()));
     };
+    if let Err(reason) = engine.worktree_git(&tree.root, &["switch", "--quiet", "-c", &branch], true).await
+        && !engine.worktree_git(&tree.root, &["symbolic-ref", "--quiet", "--short", "HEAD"], false)
+            .await.is_ok_and(|current| current == branch)
+    {
+        undo_tree(engine, &tree).await;
+        return Err(failed(format!(
+            "Git couldn't create the branch. {reason} Check Branch prefix in Projects settings."
+        )));
+    }
     // (Kuvo puts away or deletes only what it finds its own mark in.)
     let mark = async {
         let gitdir = engine.worktree_git(&tree.root, &["rev-parse", "--absolute-git-dir"], false).await?;
-        let mark = crate::worktree_notes::new_mark().ok()?;
-        crate::worktree_notes::set_mark(Path::new(&gitdir), &mark).ok().map(|()| mark)
-    }
-    .await;
-    let Some(mark) = mark else {
-        undo_tree(engine, &tree).await;
-        return Err(failed("Kuvo couldn't mark it as its own.".into()));
+        let mark = crate::worktree_notes::new_mark().map_err(|error| error.to_string())?;
+        crate::worktree_notes::set_mark(Path::new(&gitdir), &mark).map_err(|error| error.to_string())?;
+        Ok::<_, String>(mark)
+    }.await;
+    let mark = match mark {
+        Ok(mark) => mark,
+        Err(reason) => {
+            undo_tree(engine, &tree).await;
+            return Err(failed(format!("Kuvo couldn't mark it as its own. {reason}")));
+        }
     };
     tree.mark = mark;
     tree.record = json!({ "project": project, "root": tree.root, "folder": tree.folder,
@@ -2070,7 +2036,7 @@ async fn undo_tree(engine: &Engine, tree: &Tree) {
             true,
         )
         .await
-        .is_some();
+        .is_ok();
     if !removed {
         // Before `git worktree add` registers it, the reservation is just an empty directory.
         // Do not recursively delete anything Git has refused to remove.
@@ -2096,8 +2062,7 @@ async fn worktree_parent(
 ) -> Result<PathBuf, String> {
     let common = engine
         .worktree_git(project, &["rev-parse", "--git-common-dir"], false)
-        .await
-        .ok_or_else(|| "That folder isn't in a git repository.".to_owned())?;
+        .await?;
     let common = fs::canonicalize(project.join(common))
         .await
         .map_err(|e| e.to_string())?;
@@ -2138,8 +2103,8 @@ async fn worktree_parent(
         Some(id) => id.to_owned(),
         None => engine
             .worktree_git(project, &["rev-list", "--max-parents=0", "--all"], false)
-            .await
-            .and_then(|roots| roots.lines().min().map(str::to_owned))
+            .await?
+            .lines().min().map(str::to_owned)
             .ok_or_else(|| "That repository has no commits.".to_owned())?,
     };
     Ok(engine
