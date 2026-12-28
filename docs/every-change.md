@@ -13,6 +13,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On Windows, Kuvo and its agents can work with long paths in Git worktrees. On every system, Kuvo explains why Git couldn’t create a worktree when a session fails to start.
 - Agents can use the project names Kuvo lists, including names taken from folders. When two projects share a name, Kuvo asks for the full folder path.
 - When an agent asks to start a session in a bot’s private folder, Kuvo explains how to choose another folder instead of silently starting in Chats.
+- On a new sandbox or computer, Overview offers your plans to sign in to as soon as Kuvo confirms no agent is signed in.
 - The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - Before you sign in to an agent, the model picker keeps the order from your other computer and leaves hidden and retiring models out of new conversations.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.

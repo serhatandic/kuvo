@@ -355,18 +355,17 @@ fn every_row(connection: &rusqlite::Connection, query: &str) -> rusqlite::Result
     query.query_map([], |row| (0..columns).map(|at| row.get(at)).collect())?.collect()
 }
 
-/// An absent database on a new computer is empty. An unreadable one is unknown.
-pub(super) fn current_credentials(home: &Path) -> Option<BTreeSet<(String, String)>> {
-    if !database(home).try_exists().ok()? {
+/// An absent database on a new computer is empty. An unreadable database or migration
+/// record is unknown, even if the fallback path for a failed migration doesn't exist.
+pub(crate) fn current_credentials(home: &Path) -> Option<BTreeSet<(String, String)>> {
+    let database = match kuvo_store::home::read_native_opencode(home).ok()? {
+        Some(native) => native.database,
+        None => kuvo_store::home::legacy_opencode_database(home),
+    };
+    if !database.try_exists().ok()? {
         return Some(BTreeSet::new());
     }
-    active_credential_ids(home)
-}
-
-/// The active credential IDs, not their secrets. An unavailable database is
-/// different from an available database with no active credentials.
-pub(crate) fn active_credential_ids(home: &Path) -> Option<BTreeSet<(String, String)>> {
-    let connection = open(&database(home))?;
+    let connection = open(&database)?;
     let mut statement = connection.prepare(
         "SELECT integration_id, id FROM credential WHERE active = 1 AND integration_id IS NOT NULL"
     ).ok()?;
@@ -518,6 +517,11 @@ mod tests {
     fn an_empty_computer_and_an_unreadable_sign_in_have_different_answers() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(checked_provider_sign_in(home.path()), Some(false));
+        let migration = home.path().join("data/opencode-native-migration.json");
+        std::fs::create_dir_all(migration.parent().unwrap()).unwrap();
+        std::fs::write(&migration, "{").unwrap();
+        assert_eq!(checked_provider_sign_in(home.path()), None);
+        std::fs::remove_file(migration).unwrap();
         let db = database(home.path());
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         let writer = rusqlite::Connection::open(db).unwrap();

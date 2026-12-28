@@ -168,7 +168,7 @@ impl Engine {
         };
         let active_on_disk = if integrations.is_none() {
             let home = self.home.clone();
-            tokio::task::spawn_blocking(move || crate::models::kept::active_credential_ids(&home))
+            tokio::task::spawn_blocking(move || crate::models::kept::current_credentials(&home))
                 .await.ok().flatten()
         } else {
             None
