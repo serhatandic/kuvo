@@ -923,3 +923,13 @@ A rejected replacement uses the existing unlisted local item format with a new
 ID, the proposed revision and no grants. Its durable intent retires only after the
 typed value is safe. A restart recognizes that revision. The setup list, its
 permissions, peer replies and older readers are unchanged.
+
+### Held bot edits during a change of computer identity
+
+A record in `run/bots-held/`, including `refused.json`, may carry `nextSeal`
+beside `seal` during renewal. The existing seal still covers the original edit.
+After verification the new identity signs that edit with a stop reason, so
+changing the link stops it even if Kuvo closes before recording the reason. Finishing or writing again leaves
+the original single-seal shape that beta 105 and 106 read. Unreadable records
+and those whose seals cannot be verified move intact to `run/bots-held/set-aside/`,
+numbered on collision. Nothing goes to a peer.

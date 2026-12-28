@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
 - When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
 - Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
 - If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.

@@ -259,6 +259,7 @@ pub const KEPT: &[Kept] = &[
     whole("run/{answers,asks,at-computer,homes,oversight,pages,permissions,started-elsewhere,stopped,unanswering,vault-asks,work-awake,usage-attribution,marketplace-waits,mcp-sign-ins,skill-updates,tool-limits,tray,browser-install,browser-tabs}.json", 1024, "What it's about is over"),
     whole("run/browser-asks.json", 256, "It's answered"),
     whole("run/group-chats-away.json", 1, "No part of another computer's chat is here"),
+    theirs("run/bots-held/set-aside/", "The person removes the unverified edits or clears Kuvo’s data"),
     each("run/bots-held/*.json", 1024, "Its computer has it, or refused it"),
     whole("run/{bots-held-taken,bots-left,bot-keys-left,edited}.json", 256, BOT),
     whole("run/deleted-downloads-v1.json", 256, "7 days"),

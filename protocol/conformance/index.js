@@ -18,6 +18,7 @@ const areas = new Map([
   ["from-072", "./from-072.test.mjs"],
   ["setup-judge", "./setup-judge.test.mjs"],
   ["adding", "./adding.test.mjs"],
+  ["adding-desktop", "./adding-desktop.test.mjs"],
   ["adding-work", "./adding-work.test.mjs"],
   ["joining-approved", "./joining-approved.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],

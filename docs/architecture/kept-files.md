@@ -191,6 +191,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/{answers,asks,at-computer,homes,oversight,pages,permissions,started-elsewhere,stopped,unanswering,vault-asks,work-awake,usage-attribution,marketplace-waits,mcp-sign-ins,skill-updates,tool-limits,tray,browser-install,browser-tabs}.json` | whole | 1 MB | What it's about is over |
 | `run/browser-asks.json` | whole | 256 KB | It's answered |
 | `run/group-chats-away.json` | whole | 1 KB | No part of another computer's chat is here |
+| `run/bots-held/set-aside/` | by others | — | The person removes the unverified edits or clears Kuvo’s data |
 | `run/bots-held/*.json` | one each | 1 MB | Its computer has it, or refused it |
 | `run/{bots-held-taken,bots-left,bot-keys-left,edited}.json` | whole | 256 KB | Its bot is deleted, and 30 days in the trash are over |
 | `run/deleted-downloads-v1.json` | whole | 256 KB | 7 days |
