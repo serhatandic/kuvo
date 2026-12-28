@@ -136,7 +136,9 @@ fn payload(path: &Path) -> bool {
 }
 
 pub(crate) fn publishing(path: &Path, bytes: &[u8]) -> Option<Change> {
-    (payload(path) && may_reference(bytes)).then(begin)
+    let memory = path.ends_with("MEMORY.md")
+        || path.ancestors().any(|folder| folder.ends_with("memory") || folder.ends_with("trash/notes"));
+    ((payload(path) || memory) && may_reference(bytes)).then(begin)
 }
 
 /// Whether it has something under a folder of that name, not just the word: each message of a
@@ -232,7 +234,7 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     for dir in DIRECTORIES {
         directory(&home.join(dir), "")?;
     }
-    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", ""), ("bots", "")] {
+    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", "")] {
         entries(&home.join(root), |entry| {
             if entry.file_type()?.is_dir() {
                 directory(&entry.path(), but)?;
@@ -242,6 +244,62 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             }
             Ok(())
         })?;
+    }
+    bot_payloads(home, &mut visit)
+}
+
+/// A bot is moved whole to trash/<batch>/<bot> before its conversation goes.
+/// Individual notes in trash/notes/<id> can be restored too. Stay inside the
+/// memory folders, never following links or walking a bot's project.
+fn bot_payloads(home: &Path, visit: &mut impl FnMut(&str)) -> io::Result<()> {
+    use kuvo_os::files::{EntryKind, PinnedDirectory};
+    use std::io::Read;
+    #[derive(Clone, Copy)]
+    enum At { Bots, Trash, Batch, Notes, Bot, Memory }
+    // Keep handles for one path only, even with thousands of bots.
+    fn scan(dir: PinnedDirectory, at: At, depth: usize, visit: &mut impl FnMut(&str)) -> io::Result<()> {
+        if depth > 64 { return Err(io::ErrorKind::InvalidData.into()); }
+        for (name, kind) in dir.entries()? {
+            let name = name.to_str().ok_or(io::ErrorKind::InvalidData)?;
+            if matches!(kind, EntryKind::Link | EntryKind::Other)
+                && (matches!(at, At::Memory | At::Notes) || matches!(at, At::Bot) && matches!(name, "MEMORY.md" | "memory"))
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if kind == EntryKind::Directory {
+                let next = match at {
+                    At::Trash if name == "notes" => At::Notes,
+                    At::Trash => At::Batch,
+                    At::Bots => At::Bot,
+                    At::Batch if name.starts_with("bot_") => At::Bot,
+                    At::Notes | At::Memory => At::Memory,
+                    At::Bot if name == "memory" => At::Memory,
+                    _ => continue,
+                };
+                scan(dir.open_dir(name)?, next, depth + 1, visit)?;
+            } else if kind == EntryKind::File && match at {
+                At::Bot => name == "MEMORY.md" || payload(Path::new(name)),
+                At::Memory => true,
+                _ => false,
+            } {
+                // A larger or unreadable note cannot establish that nothing names a file.
+                const LIMIT: u64 = 1024 * 1024;
+                let mut bytes = Vec::new();
+                dir.open_file(name)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > LIMIT { return Err(io::ErrorKind::FileTooLarge.into()); }
+                if may_reference(&bytes) {
+                    visit(&String::from_utf8_lossy(&bytes).replace("\\/", "/"));
+                }
+            }
+        }
+        Ok(())
+    }
+    for (root, at) in [("bots", At::Bots), ("trash", At::Trash)] {
+        match PinnedDirectory::open(&home.join(root)) {
+            Ok(dir) => scan(dir, at, 0, visit)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Files named in a bot’s memory stay available after the conversation is deleted, including while the bot or its notes are in the Trash.
 - Older undone commits come back even after a long worktree history and Git cleanup.
 - If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, edits in the prepared folder come back with it.
 - Kuvo keeps worktrees it puts away in its own folder, separate from the project’s Git repository.

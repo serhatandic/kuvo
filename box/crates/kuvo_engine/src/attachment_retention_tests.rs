@@ -254,3 +254,32 @@ fn a_file_is_found_however_its_path_is_written() {
     }
     assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_nested", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
 }
+
+resident_test!(saved_files_named_only_by_bot_memory_stay_until_the_memory_goes, {
+    let here = Here::new();
+    let home = here.home.path();
+    let sources = [
+        "bots/bot_a/MEMORY.md", "bots/bot_b/memory/notes/first.md",
+        "trash/20261228-123456-2/bot_c/memory/old.md", "trash/20261228-123456-2/bot_d/MEMORY.md",
+        "trash/notes/note_a/old.md",
+    ];
+    let kept = ["ses_first", "ses_second", "ses_third", "ses_fourth", "ses_fifth"].map(|id| here.files(id));
+    for (path, file) in sources.iter().zip(&kept) {
+        let before = attachment_changes::revision();
+        kuvo_store::files::write_secret(&home.join(path), file.to_string_lossy().as_bytes()).unwrap();
+        assert!(attachment_changes::if_unchanged(before, || ()).is_none());
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(kept.each_ref().map(|path| path.exists()), [true; 5]);
+    assert!(!orphan.exists());
+    for path in sources { std::fs::remove_file(home.join(path)).unwrap(); }
+    // Until the whole inventory can be read, even an apparently unused file stays.
+    let large = home.join("bots/bot_a/MEMORY.md");
+    std::fs::write(&large, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    assert!(here.engine().reconcile_attachments().await.is_err());
+    assert!(kept.iter().all(|path| path.exists()));
+    std::fs::remove_file(large).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(kept.iter().all(|path| !path.exists()));
+});
