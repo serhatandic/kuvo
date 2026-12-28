@@ -883,6 +883,7 @@ pub struct MoveNext<'a> {
     pub destination: &'a str,
     pub turns: Option<&'a Value>,
     pub then: Option<&'a str>,
+    pub answers_you: bool,
 }
 
 impl AgentMove {

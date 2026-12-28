@@ -870,8 +870,9 @@ the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
 no change to an unchanged announcement. A cross-computer lookup adds at most 1,034 bytes for the
 project choice already bounded by Runs on. The person's words stay with the asker. A direct move
 adds 14 bytes for `direct` in the uncompressed manifest. The next step rides in its existing queue.
-`a_tool_move_adds_one_stable_message_only_to_the_departing_copy` bounds the example with a 17-byte
-step at 640 bytes before compression, with 2,001 sessions and 3,000 older messages. Replaying
+`a_tool_move_adds_one_stable_message_only_to_the_departing_copy` measured 494 bytes before
+compression for a 17-byte step with its queue position, among 2,001 sessions and 3,000 older
+messages. The test keeps it under 640 bytes. Replaying
 the same move or combining it with an interrupted turn adds no second message.
 
 For a bot, the destination-specific choice is a count and a 43-character revision. The
@@ -888,6 +889,14 @@ move response. Observers advertising `moves.tools` get the line only with an ord
 notice. A new line alone sends zero bytes. In `moves::notices`, `Moving “Website header”, 2 of 3`
 adds 49 bytes to the serialized list of 20 moves with 50 conversations each. A change of stage
 with that line fits in a delta under 400 bytes. Earlier readers receive zero additional bytes.
+
+The three-computer scenario in `agents-computers.test.mjs` holds 18 other moves of
+50 conversations each. Among 2,002 sessions, a bot with 3,000 old messages moved with
+one session. The `move` frames in both directions carried 149,297 bytes. The observer
+received 2,498 bytes in eight `moving` frames from the source, the largest 431 bytes.
+The test keeps the transfers under 225,000 bytes and the source notices under 4,500
+bytes together and 750 bytes each. Ten reads of the computer choices sent no move
+frames or remote requests.
 
 ## Watching a move between two other computers
 

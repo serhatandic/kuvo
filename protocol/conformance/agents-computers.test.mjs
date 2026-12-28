@@ -5,15 +5,18 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Tools } from "./agent-tools.mjs";
 import { savedRows, saveItems } from "./queue-store.mjs";
-import { readJSON, until, write } from "./adapter.mjs";
+import { savedLine } from "./line.mjs";
+import { keptRows, readJSON, until, write } from "./adapter.mjs";
 import { saveSettings } from "./settings-store.mjs";
 import { saveRunning } from "./running-work.mjs";
-import { bench } from "./bench.mjs";
+import { bench, installBotWords } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
@@ -44,6 +47,7 @@ async function computers(t, { seed = () => {} } = {}) {
   add(studio, "ses_task", "Fix login");
   add(lab, "ses_build", "Long build");
   seed({ studio, lab, add });
+  if ([studio, lab].some(box => fs.existsSync(path.join(box.home, "bots")))) installBotWords(studio, lab);
   let a = studio.start(), b = lab.start();
   const [onStudio, onLab] = await Promise.all([a.ready(), b.ready()]);
   const logs = () => a.log() + "\n" + b.log();
@@ -68,8 +72,13 @@ async function computers(t, { seed = () => {} } = {}) {
     let last;
     return until(async () => (last = await tool("move_session", args, session)).isError === false && last, () => JSON.stringify(last) + "\n" + logs(), 30000);
   };
-  const restart = async () => { await a.stop(); a = studio.start(); return a.ready(); };
-  const restartLab = async () => { await b.stop(); b = lab.start(); return b.ready(); };
+  const stop = async (resident, crash) => {
+    if (!crash) return resident.stop();
+    assert.ok(resident.child.kill("SIGKILL"));
+    await resident.exited;
+  };
+  const restart = async ({ crash } = {}) => { await stop(a, crash); a = studio.start(); return a.ready(); };
+  const restartLab = async ({ crash } = {}) => { await stop(b, crash); b = lab.start(); return b.ready(); };
   return { restart, restartLab, studio, lab, onStudio, onLab, main, member, spare, ask, tool, cards, card, answer, asksToMove, logs };
 }
 
@@ -283,7 +292,7 @@ function movable(studio, id, kind, approval = "fullAccess") {
     write(path.join(folder, "session"), id);
     write(path.join(folder, "directory"), directory);
     write(path.join(folder, "wakes", "4102444800-Trip01-1d"), "Check the schedule.");
-    write(path.join(folder, "memory", "MEMORY.md"), "Remember the plane.");
+    write(path.join(folder, "MEMORY.md"), "Remember the plane.");
     write(path.join(directory, "page"), "Plan the flight.");
   } else if (kind === "chat") {
     directory = kuvo.chat = path.join(studio.home, "chats");
@@ -341,29 +350,56 @@ for (const kind of ["project", "chat", "bot"]) {
       await until(() => moveAt(lab, row => row.activation), logs, 60000);
       assert.equal(lab.agents.inputs().length, 0);
       delete lab.env.KUVO_TEST_HOLD_TRIP;
-      await pair.restartLab();
+      await pair.restartLab({ crash: true });
     }
     await until(() => kept(lab, id) && !kept(studio, id) && lab.agents.inputs().length, logs, 60000);
     const folder = readJSON(path.join(lab.home, "agents/sessions", id, "session.json")).location.directory;
     if (kind === "project") assert.equal(fs.readFileSync(path.join(folder, "page"), "utf8"), "uncommitted");
     if (kind === "bot") {
       assert.equal(fs.readFileSync(path.join(folder, "page"), "utf8"), "Plan the flight.");
-      assert.equal(fs.readFileSync(path.join(lab.home, "bots/bot_traveller/memory/MEMORY.md"), "utf8"), "Remember the plane.");
+      assert.equal(fs.readFileSync(path.join(lab.home, "bots/bot_traveller/MEMORY.md"), "utf8"), "Remember the plane.");
     }
-    await until(async () => {
-      const rows = await lab.agents.rows(readJSON(path.join(lab.home, "run/serve.json")), id);
+    const history = () => keptRows(lab.home, id);
+    const trace = () => JSON.stringify({
+      sent: lab.agents.inputs().map(text => text.slice(-200)),
+      rows: history().map(({ type, text, outcome }) => [type, text?.slice(-150), outcome]),
+    }) + logs();
+    await until(() => {
+      const rows = history();
       const sent = rows.findIndex(row => row.type === "user" && row.text?.includes(next));
       return sent >= 0 && rows.slice(sent + 1).some(row => row.type === "idle");
-    }, logs, 30000);
+    }, trace, 30000);
     const after = await pair.restartLab();
     const rows = await lab.agents.rows(after, id);
-    assert.equal(rows.filter(row => row.type === "user" && row.text?.includes(next)).length, 1);
+    // A bot's page hides the instruction Kuvo sent it. Check the durable turn as well as the page.
+    const prompts = history().filter(row => row.type === "user" && row.text?.includes(next));
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0].metadata.kuvo.person, false);
+    if (kind === "bot") assert.match(lab.agents.inputs()[0], /Your last message goes to the user/);
     assert.equal(rows.filter(row => row.metadata?.kuvo?.notice && /Studio.*Lab/.test(row.text)).length, 1);
     assert.equal(lab.agents.inputs().length, 1);
     assert.ok(lab.agents.inputs()[0].includes(next) && lab.agents.inputs()[0].includes("Lab"));
     assert.equal(studio.agents.inputs().length, 1);
   });
 }
+
+test("the original move call takes a project with its edits and leaves finished work quiet", { timeout: 150000 }, async t => {
+  const id = "ses_plain";
+  const { studio, lab, asksToMove, card, answer, logs } = await computers(t, { seed({ studio }) {
+    const directory = movable(studio, id, "project");
+    write(path.join(directory, ".env"), "KEEP_THIS_HERE=1");
+    studio.agents.seed("ses_neighbour", { directory, title: "Leave here" });
+  } });
+  await asksToMove({ session: id, computer: "Lab" }, "ses_asks");
+  const yes = await answer("ses_asks", await card("ses_asks"), "once");
+  assert.equal(yes.status, 200, yes.text);
+  await until(() => kept(lab, id) && !kept(studio, id), logs, 60000);
+  const folder = readJSON(path.join(lab.home, "agents/sessions", id, "session.json")).location.directory;
+  assert.equal(fs.readFileSync(path.join(folder, "page"), "utf8"), "uncommitted");
+  assert.ok(!fs.existsSync(path.join(folder, ".env")));
+  assert.ok(kept(studio, "ses_neighbour") && !kept(lab, "ses_neighbour"));
+  assert.deepEqual(lab.agents.inputs(), []);
+});
 
 test("a project move carries only the settings and other conversations picked on the card", { timeout: 180000 }, async t => {
   const id = "ses_take";
@@ -407,12 +443,25 @@ test("a project cut while moving itself resumes one job after source restart, ev
   assert.equal(yes.status, 200, yes.text);
   await until(() => studio.agents.cancelled(id), logs, 30000);
   await studio.agents.finishTurn(id);
+  const move = moveAt(studio, row => row.thing === id);
+  assert.equal(move.phase, "step");
+  assert.deepEqual(savedLine(studio.home, id).map(row => row.id), [waiting.id]);
   delete studio.env.KUVO_TEST_HOLD_TRIP;
-  await pair.restart();
-  await until(() => kept(lab, id) && !kept(studio, id) && lab.agents.inputs().length, logs, 60000);
+  const again = studio.connect(await pair.restart({ crash: true }));
+  const describe = () => JSON.stringify({
+    here: kept(studio, id), there: kept(lab, id), local: studio.agents.inputs(), remote: lab.agents.inputs(),
+    source: moveAt(studio, row => row.id === move.id), target: moveAt(lab, row => row.id === move.id),
+  }) + logs();
+  await until(async () => {
+    const result = await again("GET", "kuvo/moves/receipt?id=" + move.id, undefined, app);
+    assert.notEqual(result.json?.state, "failed", result.text);
+    return result.json?.state === "done" && kept(lab, id) && !kept(studio, id);
+  }, describe, 60000);
+  await until(() => lab.agents.inputs().length, describe, 30000);
   const folder = readJSON(path.join(lab.home, "agents/sessions", id, "session.json")).location.directory;
   assert.ok(!fs.existsSync(path.join(folder, ".env")) && kept(studio, "ses_stay"));
   await until(() => lab.agents.inputs().some(text => text.includes(waiting.text)), logs, 30000);
+  assert.ok(lab.agents.inputs()[0].includes(args.then));
   for (const task of [args.then, waiting.text]) {
     assert.equal(lab.agents.inputs().filter(text => text.includes(task)).length, 1);
   }
@@ -477,8 +526,87 @@ test("computer choices use the session's cached account and never infer room on 
     line = (await tool("computers_read", { computer: "Lab" })).text;
     return /Antigravity installed and signed in/.test(line);
   }, () => line + logs(), 30000);
+  t.diagnostic(line);
   const spare = (await tool("computers_read", { computer: "Spare" })).text;
   assert.doesNotMatch(spare, /installed|signed in|free disk|memory|always on|laptop|project is here/);
+});
+
+test("a bot's progress uses ordinary move notices with a large list and a long conversation", { timeout: 240000 }, async t => {
+  const { computer, relay } = await bench(t, { agents: true, presenceEvents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab"), spare = await computer("Spare");
+  const { main, member } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  seedPeerSetup(lab.home, relay.url, 2, 3);
+  seedPeerSetup(spare.home, relay.url, 3, 3);
+  // Leave two of the twenty slots for the bot and its session.
+  for (let n = 0; n < 18; n++) {
+    const id = "mov_held" + n, started = Date.now() + n;
+    const sessions = Array.from({ length: 50 }, (_, i) =>
+      "ses_" + createHash("sha256").update(n + "/" + i).digest("hex").slice(0, 24));
+    write(path.join(studio.home, "run/moves", id + ".json"), JSON.stringify({
+      formatVersion: 1, id, kind: "chat", name: "Project " + n, thing: sessions[0], sessions,
+      stage: "copying", started, role: "to", from: member.key, to: main.key, peer: member.key,
+      complete: true, setUpAt: started,
+    }));
+  }
+  const parent = "ses_traveller", child = "ses_header";
+  installBotWords(studio, lab);
+  const directory = movable(studio, parent, "bot");
+  const messages = Array.from({ length: 3000 }, (_, i) => ({
+    type: "user", text: "Previous discussion " + createHash("sha256").update(String(i)).digest("hex"),
+  }));
+  studio.agents.seed(parent, { directory, title: "Traveller", metadata: { kuvo: { bot: "bot_traveller" } }, messages });
+  const chats = path.join(studio.home, "chats");
+  fs.mkdirSync(chats, { recursive: true });
+  for (let n = 0; n < 2000; n++) studio.agents.seed("ses_other" + n, { directory: chats, title: "Earlier " + n });
+  studio.agents.seed(child, { directory: chats, title: "Website header", metadata: { kuvo: { startedBy: parent } } });
+  const frames = [], start = box => {
+    const run = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+    createInterface({ input: run.child.stderr }).on("line", line => {
+      const match = line.match(/^relay-frame (move|moving|workQueue\.computers|seat\.work) (\d+)/);
+      if (match) frames.push({ source: box, kind: match[1], bytes: Number(match[2]) });
+    });
+    return run;
+  };
+  const source = start(studio), destination = start(lab), observer = spare.start();
+  const [here, , other] = await Promise.all([source.ready(), destination.ready(), observer.ready()]);
+  const logs = () => [source, destination, observer].map(run => run.log().slice(-1000)).join("\n");
+  const ask = studio.connect(here), watch = spare.connect(other);
+  const seen = async () => (await watch("GET", "kuvo/moves", undefined, app)).json?.elsewhere?.find(b => b.box === main.key)?.moves;
+  await until(async () => (await seen())?.length === 18, logs, 60000);
+  await studio.agents.holdTurn(child);
+  const places = "kuvo/moves/places?kind=bot&id=bot_traveller";
+  const look = await until(async () => (await ask("GET", places, undefined, app))
+    .json?.places?.find(p => p.key === member.key && p.ok)?.companions, logs, 30000);
+  assert.equal(look.count, 1);
+  assert.equal(look.stayingCount, 0);
+  frames.length = 0;
+  for (let n = 0; n < 10; n++) {
+    const answer = await ask("POST", "kuvo/agent-tools", { session: parent, name: "computers_read", arguments: {} });
+    assert.match(answer.json.text, /Lab/);
+  }
+  assert.equal(frames.length, 0, "Reading choices sent a move or a remote request");
+  const posted = await ask("POST", "kuvo/moves", { kind: "bot", id: "bot_traveller",
+    to: member.key, takeSessions: look.revision, receipt: true }, app);
+  assert.equal(posted.status, 202, posted.text);
+  await until(async () => (await seen())?.some(row => row.id === posted.json.move.id
+    && row.progress === "Moving “Website header”, 1 of 1"), logs, 30000);
+  await studio.agents.finishTurn(child);
+  await until(async () => {
+    const receipt = await ask("GET", "kuvo/moves/receipt?id=" + posted.json.move.id, undefined, app);
+    assert.notEqual(receipt.json?.state, "failed", receipt.text);
+    return receipt.json?.state === "done" && (await seen())?.length === 18;
+  }, logs, 90000);
+  assert.ok(kept(lab, child) && !kept(studio, child));
+  const history = keptRows(lab.home, parent).filter(row => row.type === "user" && row.text?.startsWith("Previous discussion"));
+  assert.equal(history.length, messages.length);
+  assert.deepEqual(history.map(row => row.text), messages.map(row => row.text));
+  const notices = frames.filter(f => f.source === studio && f.kind === "moving").map(f => f.bytes);
+  const transfer = frames.filter(f => f.kind === "move").reduce((bytes, f) => bytes + f.bytes, 0);
+  t.diagnostic(`2,002 sessions, 3,000 old messages. Transfer in both directions ${transfer} bytes. Source notices ${JSON.stringify(notices)} bytes.`);
+  assert.ok(notices.length > 0 && notices.length <= 16);
+  assert.ok(notices.every(bytes => bytes < 750));
+  assert.ok(notices.reduce((sum, bytes) => sum + bytes, 0) < 4500);
+  assert.ok(transfer > 0 && transfer < 225000);
 });
 
 async function companions(t, { hold = false, settings = false } = {}) {
@@ -524,7 +652,7 @@ test("a bot asks to take its sessions, restarts before the last one, then moves 
   assert.equal(receipt.json.move.progress, bot.progress, receipt.text);
   assert.equal(receipt.json.move.name, "Traveller");
   delete studio.env.KUVO_TEST_HOLD_TRIP;
-  await pair.restart();
+  await pair.restart({ crash: true });
   await until(() => !kept(studio, parent) && kept(lab, parent)
     && lab.agents.inputs().some(text => text.includes("Check the itinerary")), logs, 90000);
   assert.ok(kept(studio, "ses_blocked") && !kept(lab, "ses_blocked"));
@@ -538,7 +666,7 @@ test("a bot asks to take its sessions, restarts before the last one, then moves 
   const onLab = lab.connect(pair.onLab);
   const wakes = await onLab("GET", `kuvo/wakes/${parent}`, undefined, app);
   assert.deepEqual(wakes.json.wakes.map(row => row.note), ["Check the schedule."]);
-  const known = await onLab("POST", "kuvo/agent-tools", { session: parent, name: "list_sessions", arguments: {} });
+  const known = await onLab("POST", "kuvo/agent-tools", { session: parent, name: "list_sessions", arguments: { all: true } });
   assert.match(known.json.text, /ses_child/, known.text);
   const rows = await lab.agents.rows(pair.onLab, parent);
   assert.equal(rows.filter(row => row.metadata?.kuvo?.notice && /Build.*command running/.test(row.text)).length, 1);

@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { openLine, until } from "./adapter.mjs";
 import { providers } from "./acp.mjs";
-import { bench } from "./bench.mjs";
+import { bench, installBotWords } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -150,8 +150,7 @@ for (const what of ["bot", "chat", "project"]) {
       }
       desk.agents.seed(session, { directory, title: "Traveller", metadata: kind === "bot" ? { kuvo: { bot: id } } : {} });
       if (kind === "bot") {
-        const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
-        for (const box of [desk, guest]) write(path.join(box.home, "bin/bot-words.json"), words);
+        installBotWords(desk, guest);
         desk.agents.seed("ses_lead", { title: "Lead" });
         write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Traveller", model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
         for (const [name, value] of [["directory", directory], ["session", session], ["via", "bridge"], ["MEMORY.md", "Remember"]]) write(path.join(bot, name), value);
@@ -305,15 +304,63 @@ test("standby read marks survive a restart and never read a later turn", { timeo
   assert.equal(leases.wakes, 1);
 });
 
+const bot = "bot_trip1", root = "ses_trip";
+function seedTripBot(box, other) {
+  installBotWords(box, other);
+  const home = path.join(box.home, "bots", bot), directory = path.join(home, "workspace");
+  write(path.join(home, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Trip",
+    model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+  for (const [file, value] of [["directory", directory], ["session", root], ["via", "bridge"]]) write(path.join(home, file), value);
+  write(path.join(directory, "note"), "Trip plan");
+  box.agents.seed(root, { directory, title: "Trip", metadata: { kuvo: { bot } } });
+}
+
+test("one sandbox wake covers a failed session, the next session and the bot", { timeout: 240000 }, async t => {
+  const { desk, guest, leases, sleep, waking } = await pair(t, (desk, guest) => {
+    seedTripBot(desk, guest);
+    const seed = (box, id, title, text) => {
+      const directory = path.join(box.home, "chats");
+      fs.mkdirSync(directory, { recursive: true });
+      box.agents.seed(id, { directory, title, metadata: { kuvo: box === desk ? { startedBy: root } : {} },
+        messages: [{ type: "user", text }] });
+    };
+    seed(desk, "ses_a", "First draft", "Original on Desk");
+    seed(guest, "ses_a", "Separate draft", "Original on Guest");
+    seed(desk, "ses_b", "Second draft", "Send this one");
+  });
+  const logs = () => desk.process.log() + guest.process.log();
+  const place = async () => (await desk.ask("GET", "kuvo/moves/places?kind=bot&id=" + bot))
+    .json?.places?.find(p => p.key === guest.key && p.ok);
+  await until(place, logs, 30000);
+  await sleep();
+  const look = await place();
+  assert.equal(look?.companions?.count, 2, JSON.stringify(look));
+  assert.equal(look.companions.stayingCount, 0);
+  assert.equal(leases.wakes, 0);
+  const begun = await waking(() => desk.ask("POST", "kuvo/moves", {
+    kind: "bot", id: bot, to: guest.key, receipt: true, takeSessions: look.companions.revision,
+  }));
+  assert.equal(begun.status, 202, begun.text);
+  const outcome = await until(async () => {
+    const result = await desk.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+    assert.notEqual(result.json?.state, "failed", result.text);
+    return result.json?.state === "done" && result.json;
+  }, logs, 120000);
+  assert.match(outcome.note, /One session moved.*First draft.*stayed.*(already|another conversation)/i);
+  const words = async (box, id) => (await box.agents.rows(box.listener, id)).filter(r => r.type === "user").map(r => r.text);
+  assert.deepEqual(await words(desk, "ses_a"), ["Original on Desk"]);
+  assert.deepEqual(await words(guest, "ses_a"), ["Original on Guest"]);
+  assert.deepEqual(await words(guest, "ses_b"), ["Send this one"]);
+  for (const id of [root, "ses_b"]) assert.ok(!fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")));
+  const rows = await guest.agents.rows(guest.listener, root);
+  assert.equal(rows.filter(row => row.metadata?.kuvo?.notice && /First draft.*stayed/.test(row.text)).length, 1);
+  assert.equal(leases.wakes, 1);
+  assert.deepEqual(guest.agents.inputs(), []);
+});
+
 test("a sleeping bot offers its sessions on the first look and rechecks the exact selection on wake", { timeout: 300000 }, async t => {
-  const bot = "bot_trip1", root = "ses_trip";
-  const { desk, guest, leases, sleep, waking, connect } = await pair(t, (_, guest) => {
-    const home = path.join(guest.home, "bots", bot), directory = path.join(home, "workspace");
-    write(path.join(home, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Trip",
-      model: { providerID: "antigravity", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
-    for (const [file, value] of [["directory", directory], ["session", root], ["via", "bridge"]]) write(path.join(home, file), value);
-    write(path.join(directory, "note"), "Trip plan");
-    guest.agents.seed(root, { directory, title: "Trip", metadata: { kuvo: { bot } } });
+  const { desk, guest, leases, sleep, waking, connect } = await pair(t, (desk, guest) => {
+    seedTripBot(guest, desk);
     const chats = path.join(guest.home, "chats");
     fs.mkdirSync(chats, { recursive: true });
     const task = (id, title, startedBy, archived = false) => guest.agents.seed(id, {

@@ -1792,27 +1792,34 @@ impl Queue {
         self.waiting.insert(0, Waiting {
             id: id.clone(), text, at, prompt: Arc::new(prompt), ..Default::default()
         });
-        if !self.order.is_empty() {
-            self.order.insert(0, id);
-        }
+        // Without a rank, messages already in the agent's line precede
+        // everything kept here, including the work they were waiting for.
+        self.order.insert(0, id);
     }
 
     /// Only edit the snapshot. If the move fails, a cut resumes locally
     /// with its original instruction and a completed turn stays quiet.
     fn going_on(&mut self, session: &str, next: crate::MoveNext<'_>) {
         let cut = next.turns.and_then(|turns| turns[session].as_str()).map(|turn| move_message_id(session, turn));
-        let interrupted = self.waiting.iter_mut().find(|row| Some(&row.id) == cut.as_ref());
+        let interrupted = self.waiting.iter().position(|row| Some(&row.id) == cut.as_ref());
         if interrupted.is_none() && next.then.is_none() { return; }
         let work = next.then.unwrap_or("Continue the work you were doing from where you stopped.");
         let text = format!("First tell the user you’re now working on {}. Then go on with the job. {work}", next.destination);
-        if let Some(row) = interrupted {
+        let row = if let Some(index) = interrupted {
+            let row = &mut self.waiting[index];
             Arc::make_mut(&mut row.prompt).text = text.clone();
             row.text = text;
+            row
         } else {
             let id = move_message_id(session, next.movement);
-            if !self.contains(&id) {
-                self.move_message(id, text, next.at);
-            }
+            if self.contains(&id) { return; }
+            self.move_message(id, text, next.at);
+            &mut self.waiting[0]
+        };
+        // This is Kuvo's instruction, never a new request from the person.
+        // A bot continuing its own job still owes them its answer.
+        if next.answers_you {
+            Arc::make_mut(&mut row.prompt).metadata = Some(json!({"kuvo":{"person":false,"answersYou":true}}));
         }
     }
 }
@@ -1848,13 +1855,22 @@ pub(crate) async fn pack_move(
         {
             return Err(MoveEngineError::WaitingQueue);
         }
-        if !state.is_paused() && !entries.is_empty() {
+        // Check ownership *before* adding any instruction to the snapshot.
+        // A saved continuation makes the box select queued inputs, just as
+        // a pause does (Admission::in_turn). The agent still owns steers.
+        if !state.is_paused() && entries.iter().any(|entry| {
+            state.waiting.is_empty() || !entry.is_queued() || !entry.is_message()
+                || entry.handed_over || entry.taken || entry.edit_hold || entry.turn_wait.is_some()
+        }) {
             return Err(MoveEngineError::WaitingQueue);
         }
         if let Some(mut next) = next {
             // The explicit job belongs only to the root. Each side or
             // companion still gets its own cut and destination, if any.
-            if index != 0 { next.then = None; }
+            if index != 0 {
+                next.then = None;
+                next.answers_you = false;
+            }
             state.going_on(session, next);
         }
         if !state.is_paused() && state.waiting.is_empty() {

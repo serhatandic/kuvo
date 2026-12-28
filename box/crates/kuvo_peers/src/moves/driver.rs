@@ -3616,6 +3616,7 @@ async fn snapshot(
         destination,
         turns: row.extra.get("turns"),
         then: row.extra.get("then").and_then(Value::as_str),
+        answers_you: row.kind == Some(Kind::Bot) && !row.extra.contains_key("pauseForMove"),
     });
     let queues = engine.sessions
         .queue_snapshot(&row.sessions, next)
