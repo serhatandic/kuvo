@@ -166,7 +166,10 @@ impl AgentSessionSource for Agent {
         Box::pin(async move { self.store.delete(id).await.map(|_| true) })
     }
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
-        Box::pin(async move { Ok(self.store.read(id).await?.map(|s| s.into_fields())) })
+        Box::pin(async move {
+            let _reading = READS.with(watch::Sender::subscribe);
+            Ok(self.store.read(id).await?.map(|s| s.into_fields()))
+        })
     }
     fn create(&self, n: kuvo_engine::NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async move {
@@ -889,10 +892,30 @@ async fn machines_on(connected: watch::Receiver<bool>) -> (Machine, Machine, tok
     (a, b, bridge)
 }
 
+thread_local! {
+    // Both computers share this test's single-thread clock. A jump during a real disk read
+    // would use up the queue's one second to check the account and hold a prompt until idle.
+    static READS: watch::Sender<()> = watch::channel(()).0;
+}
+
 async fn pass(seconds: u64) {
+    READS.with(Clone::clone).closed().await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(seconds)).await;
     tokio::time::resume();
+}
+
+/// Run the part and mail timers only until the event arrives. The test's outer timeout
+/// counts every step too. Keep listening to the same event across steps.
+async fn advance_until<T>(event: impl std::future::Future<Output = T>) -> T {
+    tokio::pin!(event);
+    loop {
+        if let Ok(value) = timeout(Duration::from_millis(30), &mut event).await {
+            return value;
+        }
+        relays_heard().await;
+        pass(30).await;
+    }
 }
 
 #[tokio::test]
@@ -2718,6 +2741,12 @@ impl Machine {
         request(self.group_chats.clone(), self.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
         result
     }
+    /// Once the leader has the turn, its prompt should arrive in real time.
+    async fn until_plan(&self, r: &GroupChatRef) {
+        advance_until(self.wait_saved(r, |chat| {
+            chat.grant.as_ref().is_some_and(|grant| grant.kind == GrantKind::Plan)
+        })).await;
+    }
     /// The leader's turn about its work, and what it says.
     async fn looks_after(&mut self) -> String {
         let row = self.take(LEAD).await;
@@ -2969,7 +2998,7 @@ async fn a_part_for_a_bot_you_deleted_goes_back_to_the_leader() {
             of.peers.local(local).await;
             a.complete(BUILD).await;
             a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
-            later(&a, 0).await;
+            a.until_plan(&r).await;
             let said = a.looks_after().await;
             assert!(said.contains(&format!("{name} was deleted")), "{said}");
             assert_eq!(a.rows(&r).await[1].1, format!("Can’t start, {name} was deleted"));
@@ -3739,11 +3768,11 @@ async fn a_part_its_conversation_never_takes_goes_back_to_the_leader() {
         a.hands_out(&r, &[(json!({"session":BUILD}), "Build"), (json!({"session":UNUSED}), "Review")]).await;
         a.take(BUILD).await;
         *a.agent.unable.lock().unwrap() = Some(UNUSED.into());
+        let since = tokio::time::Instant::now();
         a.complete(BUILD).await;
         a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
-        for _ in 0..12 {
-            later(&a, 3).await;
-        }
+        a.until_plan(&r).await;
+        assert!(since.elapsed() >= Duration::from_secs(30 * 60));
         assert!(a.looks_after().await.contains("Unused couldn’t be given it for half an hour"));
         a.part(json!({"part":"1.2","choice":"give","to":{"session":BUILD}})).await;
         a.take(BUILD).await;
@@ -4301,19 +4330,19 @@ async fn a_word_about_a_part_from_anyone_else_changes_nothing() {
 #[tokio::test]
 async fn a_turn_that_is_also_yours_goes_on_when_its_part_is_called_off() {
     timeout(LONG, async {
-        let (mut a, mut b, link, relay, _r) = begun_and_away().await;
+        let (mut a, mut b, link, relay, r) = begun_and_away().await;
         b.steer(NEON).await;
-        later(&a, 33).await;
+        a.clock.fetch_add(33 * 60_000, Ordering::SeqCst);
+        a.until_plan(&r).await;
         a.looks_after().await;
         a.part(json!({"part":"1.1","choice":"drop"})).await;
         a.complete(LEAD).await;
         a.told().await;
         link.send_replace(true);
-        while !b.says(NEON, "The leader called off the part").await {
-            later(&a, 1).await;
-        }
+        let (id, _) = advance_until(b.messages.recv()).await.unwrap();
+        assert_eq!(id, NEON);
+        assert!(b.says(NEON, "The leader called off the part").await);
         assert!(b.agent.recent(NEON, 30).await.unwrap().iter().all(|row| row["reason"] != "stopped"));
-        assert!(b.messages.try_recv().is_ok());
         relay.abort();
     })
     .await

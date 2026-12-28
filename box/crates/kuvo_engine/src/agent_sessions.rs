@@ -1078,6 +1078,8 @@ mod tests {
     struct Gated {
         hub: std::sync::Mutex<Option<AgentEventHub>>,
         gate: std::sync::OnceLock<LineGate>,
+        answered: tokio::sync::Notify,
+        lines: watch::Sender<u64>,
     }
 
     impl AgentSessionSource for Gated {
@@ -1091,6 +1093,18 @@ mod tests {
 
         fn use_line_gate(&self, gate: LineGate) {
             let _ = self.gate.set(gate);
+        }
+
+        fn line_changes(&self) -> Option<watch::Receiver<u64>> {
+            Some(self.lines.subscribe())
+        }
+
+        fn go_on<'a>(&'a self, id: &'a str, _goes: bool) -> AgentCall<'a, bool> {
+            Box::pin(async move {
+                assert_eq!(id, "ses_asks");
+                self.answered.notify_one();
+                Ok(true)
+            })
         }
     }
 
@@ -1118,23 +1132,28 @@ mod tests {
         let source = Arc::new(Gated {
             hub: std::sync::Mutex::new(Some(AgentEventHub::new())),
             gate: std::sync::OnceLock::new(),
+            answered: tokio::sync::Notify::new(),
+            lines: watch::channel(0).0,
         });
         let engine = crate::Engine::new(home.path().to_owned(), Default::default())
             .unwrap()
             .with_agent_model_source(Arc::new(Capped))
             .with_agent_sessions(source.clone());
-        assert!(source.gate.get().unwrap()("ses_asks"), "the box answers while it runs");
-        // (The box's follower of the events ends with them.)
-        source.hub.lock().unwrap().take();
-        let kept = Arc::downgrade(&source);
-        drop((source, engine));
+        let gate = source.gate.get().unwrap().clone();
+        assert!(gate("ses_asks"), "the box answers while it runs");
+        // The initial queue scan and the answer both own the engine legitimately. Finish the
+        // request before closing the feed, then wait for the follower to drop its receiver.
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while kept.upgrade().is_some() {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
+            source.answered.notified().await;
+            source.hub.lock().unwrap().take();
+            source.lines.closed().await;
         })
         .await
-        .expect("nothing keeps them");
+        .expect("the line was answered and its follower stopped");
+        let kept = Arc::downgrade(&source);
+        drop((source, engine));
+        assert!(kept.upgrade().is_none(), "the gate kept the engine");
+        assert!(!gate("ses_asks"), "a stopped box cannot answer");
     }
 
     fn said(n: usize) -> AgentEvent {
