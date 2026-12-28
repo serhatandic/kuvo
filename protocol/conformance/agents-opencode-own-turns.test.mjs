@@ -311,7 +311,14 @@ test("a run whose first step comes late after its command's end stays the only o
 });
 
 test("an ask a feed gap hid is shown once, however often it's read, and its answer gets there", {skip, timeout: 90000}, async () => {
-  await scripted(async ({call, route, log, session, heard, waits, send, ended, asks, native}) => {
+  await scripted(async ({call, route, log, session, heard, waits, send, ended, asks, rows, native}) => {
+    // Seeing the same card (or none) before the new feed has caught up proves nothing.
+    // OpenCode sends these words only when Kuvo reads the permission again on that feed.
+    const readAgain = async words => {
+      await native(`/${session}/fixture-drop-feed`, {ask: "per_hidden", words});
+      await waits(async () => JSON.stringify(await rows()).includes(words),
+        `The conversation never caught up after the gap: ${words}`, 4000);
+    };
     write(log + ".hold", "");
     await send("msg_first");
     await waits(() => heard("prompt").length === 1, "The first message never arrived.");
@@ -322,15 +329,13 @@ test("an ask a feed gap hid is shown once, however often it's read, and its answ
     }, "The hidden request never reached the conversation.", 15000);
     assert.equal(first.length, 1);
     // Read again after another gap, it's still the one card.
-    await native(`/${session}/fixture-drop-feed`);
-    await new Promise(resolve => setTimeout(resolve, 4000));
+    await readAgain("Still waiting for permission.");
     assert.deepEqual((await asks()).map(ask => ask.id), [first[0].id]);
     const answered = await call("POST", `${route}/asks/${encodeURIComponent(first[0].id)}`, {answer: "once"});
     assert.ok(answered.status < 300, answered.text);
     await waits(() => heard("permission").length, "Its answer never got there.");
     // OpenCode still lists it as it's read once more: it's answered, and stays so.
-    await native(`/${session}/fixture-drop-feed`);
-    await new Promise(resolve => setTimeout(resolve, 4000));
+    await readAgain("The answer arrived.");
     assert.deepEqual(await asks(), []);
     assert.deepEqual(heard("permission-failed").map(row => row.decision), ["once", "once"]);
     assert.deepEqual(heard("permission"), [{kind: "permission", id: "per_hidden", decision: "once"}]);
