@@ -4,7 +4,6 @@
 //! `<home>/box/placements.json`; each runs while it's under way, and one left under way runs
 //! again when the box starts.
 
-pub mod bring_back;
 mod live;
 #[cfg(test)]
 mod local_files_tests;
@@ -35,7 +34,7 @@ use serde_json::{Map, Value, json};
 use tokio::{sync::watch, task::AbortHandle};
 
 use futures_util::{StreamExt, stream::FuturesOrdered};
-use model::{Changes, Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitReason, Waiting};
+use model::{Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitReason, Waiting};
 use live::NotApplied;
 use source::Facts;
 
@@ -267,9 +266,7 @@ impl Placements {
     /// than a day ago go too (a `.env` in one never stays for want of another copy being made).
     fn look_again(&self) {
         pack::forget_old(&self.home);
-        if kuvo_peers::moves::project_moves() {
-            self.sweep_trips();
-        }
+        self.sweep_trips();
         let again: Vec<String> = self
             .all()
             .into_iter()
@@ -365,7 +362,7 @@ impl Placements {
     /// now go (as the box starts, too).
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
         if self.engine.set(engine).is_err() { return; }
-        if kuvo_peers::moves::project_moves(){self.resume_returns();}
+        self.resume_returns();
         for placement in self.all().into_iter().filter(|p| !p.holds()) {
             self.release(placement.sessions);
         }
@@ -523,16 +520,22 @@ impl Placements {
             let here=self.link.get()?.reader().view().roster.here?;
             return Some(json!({"computer":encode(&here),"directory":folder,"home":origin}));
         }
-        let told = self.told_one(&placement.id, local).await?;
+        let mut told = self.shown(&placement, local);
+        // COMPAT(2027-03-11): a completed placement without a trip keeps its own files.
+        if placement.state == State::Ready && told["shown"].is_null() {
+            told["shown"] = json!({
+                "tone":"quiet", "short":"Older copy", "card":false,
+                "words":kuvo_peers::project_link::older_copy(&self.names(&placement).0)
+            });
+        }
         let here = self.link.get().and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
         let mut project = serde_json::Map::new();
-        for field in ["state", "progress", "waiting", "error", "env", "changes", "shown", "directory"] {
+        for field in ["state", "progress", "waiting", "error", "env", "shown", "directory"] {
             project.insert(field.into(), told.get(field).cloned().unwrap_or(Value::Null));
         }
         project.insert("computer".into(), json!(here.unwrap_or_else(|| "here".into())));
         project.insert("placement".into(), json!(placement.id));
         project.insert("from".into(), json!(placement.from));
-        project.insert("bringBack".into(), self.placement_bring_told(&placement));
         Some(Value::Object(project))
     }
 
@@ -588,7 +591,7 @@ impl Placements {
                     directory, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
                     error: None, placed: None, env_only: false, pulling: None, sessions: Vec::new(),
-                    bringing: None, brought: None, bring_back: None,
+                    beta: Default::default(),
                 };
                 if let Ok(mut kept) = self.kept.lock() {
                     kept.placements.push(placement.clone());
@@ -1269,19 +1272,19 @@ impl Placements {
     async fn ask_pack(&self, link: &Link, key: ComputerKey, placement: &Placement, ask: &pack::Ask) -> Result<pack::Built, Pull> {
         let asked = json!({"pack": {"directory": placement.source, "have": ask.have, "files": ask.files, "envOnly": ask.env_only}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(Pull::from)?;
-        pack::Built::offered(&answer["pack"], pack::Budget::Copy).map_err(|error| Pull::Failed(error.to_string()))
+        pack::Built::offered(&answer["pack"]).map_err(|error| Pull::Failed(error.to_string()))
     }
 
     /// Pulls pack `built` from `key` into this placement's staging folder, on from what's there
     /// of it already: [`WINDOW`] chunks on their way at once, each written in order as it comes.
     async fn pull(&self, link: &Link, key: ComputerKey, id: &str, staging: &Path, built: &pack::Built) -> Result<PathBuf, Pull> {
-        self.pull_into(link, key, staging, built, pack::Budget::Copy, |done, total| self.progress(id, done, total)).await
+        self.pull_into(link, key, staging, built, |done, total| self.progress(id, done, total)).await
     }
 
     /// Pulls pack `built` from `key` into `staging`, on from what's there of it already.
-    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, budget: pack::Budget, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
+    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
         use std::io::Write as _;
-        built.check(budget).map_err(|error| Pull::Failed(error.to_string()))?;
+        built.check().map_err(|error| Pull::Failed(error.to_string()))?;
         let staging = staging.to_owned();
         std::fs::create_dir_all(&staging).map_err(|error| Pull::Failed(error.to_string()))?;
         let part = staging.join(format!("{}.part", built.id));
@@ -1335,10 +1338,10 @@ impl Placements {
     pub(crate) async fn bring_file(&self, from: &str, file: &pack::Built, folder: &Path) -> Result<PathBuf, NotBrought> {
         let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(from)) else { return Err(NotBrought::Away) };
         link.wake_for(&key).await;
-        let mut pulled = self.pull_into(link, key, folder, file, pack::Budget::Copy, |_, _| {}).await;
+        let mut pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
         if matches!(pulled, Err(Pull::Gone)) {
             // (It may have come damaged.)
-            pulled = self.pull_into(link, key, folder, file, pack::Budget::Copy, |_, _| {}).await;
+            pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
         }
         pulled.map_err(|why| match why {
             Pull::Away => NotBrought::Away,
@@ -1627,23 +1630,6 @@ impl Placements {
         });
     }
 
-    /// What changed here since `placement` was placed: its commits since, and the files that
-    /// differ from what was placed (committed or not).
-    pub async fn changes(&self, placement: &Placement) -> Option<Changes> {
-        if placement.state != State::Ready { return None; }
-        let folder = PathBuf::from(placement.directory.as_deref()?);
-        let placed = placement.placed.as_ref()?;
-        let is_git = folder.join(".git").exists();
-        let mut files = pack::differing(&folder, placed).await?;
-        let mut commits = 0;
-        if let Some(since) = placed.head.as_deref().filter(|_| is_git) {
-            commits = projects::git(&folder, &["rev-list", "--count", &format!("{since}..HEAD")], &[]).await?.parse().ok()?;
-            let committed = projects::git(&folder, &["diff", "--name-only", "-z", "--no-renames", since, "HEAD"], &[]).await.unwrap_or_default();
-            files.extend(committed.split('\0').filter(|path| !path.is_empty()).map(str::to_owned));
-        }
-        Some(Changes { commits, files: files.len() as u64 })
-    }
-
     /// The names a placement's words use, as this computer reads them.
     fn names(&self, placement: &Placement) -> (String, String) {
         let titled = if self.settings.is_mac() { "This Mac" } else if cfg!(windows) { "This PC" } else { "This computer" };
@@ -1658,33 +1644,24 @@ impl Placements {
     }
 
     /// `placement` as a client reads it.
-    fn shown(&self, placement: &Placement, changes: Option<Changes>, brought_current: bool, local: bool) -> Value {
+    fn shown(&self, placement: &Placement, local: bool) -> Value {
         let (here, from) = self.names(placement);
         // (While an update runs, its files are aside for a moment.)
         let runs = placement.state.busy() || self.running.lock().is_ok_and(|running| running.contains_key(&placement.id));
         let staging = Self::staging_of(placement).filter(|_| !runs);
         let out = live::out_of_place(staging.as_deref(), &self.kept_files(&placement.id));
         let out: Vec<_> = out.into_iter().map(|(folder, files)| (projects::shown_path(&folder.to_string_lossy(), self.settings.account()), files)).collect();
-        placement.told(changes, brought_current, local, &out, project_shown::Names { here: &here, from: &from })
+        placement.told(local, &out, project_shown::Names { here: &here, from: &from })
     }
 
     /// Every placement here as a client reads it.
-    pub async fn told(&self, local: bool) -> Vec<Value> {
-        let mut told = Vec::new();
-        for placement in self.all() {
-            let changes = self.changes(&placement).await;
-            let brought = self.brought_current(&placement).await;
-            told.push(self.shown(&placement, changes, brought, local));
-        }
-        told
+    pub fn told(&self, local: bool) -> Vec<Value> {
+        self.all().iter().map(|p| self.shown(p, local)).collect()
     }
 
-    /// `id`'s placement as a client reads it.
-    pub async fn told_one(&self, id: &str, local: bool) -> Option<Value> {
-        let placement = self.get(id)?;
-        let changes = self.changes(&placement).await;
-        let brought = self.brought_current(&placement).await;
-        Some(self.shown(&placement, changes, brought, local))
+    /// The placement named by the caller, with its current progress.
+    pub fn told_one(&self, id: &str, local: bool) -> Option<Value> {
+        self.get(id).map(|p| self.shown(&p, local))
     }
 
     /// What another computer asks of this one's projects, or of a placement here.
@@ -1711,20 +1688,19 @@ impl Placements {
             let built = pack::build(&self.home, directory, &from, &have).await?;
             return Ok(json!({"pack": built}));
         }
-        if let Some(asked) = ask.get("bringBack") {
-            return self.bring_asked(&from, asked).await;
+        // COMPAT(2027-03-11): 105 can ask about a copy from either end.
+        // Refuse before it starts pulling a pack, and acknowledge a late result.
+        if ask.get("whose").is_some() || ask.get("bringBack").is_some() || ask.get("bringBackFor").is_some() {
+            let view = self.link.get().ok_or("This computer is still starting.")?.reader().view();
+            let name = match ask.get("bringBackFor") {
+                Some(request) => request["computer"].as_str().and_then(decode_exact::<32>)
+                    .and_then(|key| view.roster.member(&key).map(|peer| peer.name.as_str())),
+                None => Some(view.roster.name.as_str()),
+            };
+            return Err(kuvo_peers::project_link::older_copy(name.filter(|s| !s.is_empty()).unwrap_or("the other computer")));
         }
-        if let Some(told) = ask.get("brought") {
-            return self.brought(&from, told);
-        }
-        if let Some(asked) = ask.get("whose") {
-            let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
-            return Ok(json!({"from": self.whose(directory)}));
-        }
-        if let Some(asked) = ask.get("bringBackFor") {
-            let (Some(computer), Some(directory)) = (asked["computer"].as_str(), asked["directory"].as_str()) else { return Err("Name the computer and the folder.".into()) };
-            let record = self.bring_back(computer, directory).map_err(|(_, why)| why)?;
-            return Ok(json!({"bringBack": self.bring_told(&record)}));
+        if ask.get("brought").is_some() {
+            return Ok(json!({}));
         }
         if ask.get("projects").is_some() {
             return Ok(json!({"projects": self.own_projects()}));
@@ -1747,7 +1723,7 @@ impl Placements {
                 Some("env") => self.env_now(&placement.id),
                 _ => return Err("There's no such action.".into()),
             };
-            return Ok(json!({"placement": done.map(|p| self.shown(&p, None, false, false))}));
+            return Ok(json!({"placement": done.map(|p| self.shown(&p, false))}));
         }
         Err("This computer doesn't know that question.".into())
     }
@@ -1794,7 +1770,7 @@ impl Placements {
     async fn forward(&self, computer: &str, here: Option<&str>, id: &str, action: &str) -> Result<Value, (u16, String)> {
         if here == Some(computer) {
             let done = match action { "retry" => self.retry(id), "cancel" => self.cancel(id), "env" => self.env_now(id), _ => self.get(id) };
-            return done.map(|p| json!({"placement": self.shown(&p, None, false, true)})).ok_or((404, "There's no such project here.".into()));
+            return done.map(|p| json!({"placement": self.shown(&p, true)})).ok_or((404, "There's no such project here.".into()));
         }
         let link = self.link.get().ok_or((503, "This computer isn't connected to your others yet.".to_owned()))?;
         let key = decode_exact::<32>(computer).ok_or((404, "There's no such computer in this setup.".to_owned()))?;
@@ -1950,7 +1926,7 @@ impl kuvo_peers::project_link::Source for Given {
             if ask.get("action").and_then(|a| a["action"].as_str()) == Some("look") {
                 let id = ask["action"]["placement"].as_str().unwrap_or_default();
                 let mine = self.0.get(id).filter(|p| p.from == encode(&from));
-                return Ok(json!({"placement": mine.map(|p| self.0.shown(&p, None, false, false))}));
+                return Ok(json!({"placement": mine.map(|p| self.0.shown(&p, false))}));
             }
             self.0.answer(from, ask).await
         })
@@ -2209,7 +2185,7 @@ mod tests {
                 source_id: None, legacy: false, name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
                 waiting: None, from_checked: false, current: None, behind_reason: None,
                 env: Env::default(), error: None, placed: None, env_only: false, pulling: None,
-                sessions: vec!["ses_held".into()], bringing: None, brought: None, bring_back: None,
+                sessions: vec!["ses_held".into()], beta: Default::default(),
             };
             assert!(placement.holds(), "{state:?}");
             placement.state = State::Ready;

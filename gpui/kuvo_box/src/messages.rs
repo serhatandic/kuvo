@@ -770,8 +770,7 @@ impl Page {
 /// A box that opens a conversation in one answer (`kuvo/sessions/<id>/open`).
 pub const OPEN: &str = "sessions.open";
 
-/// The route that opens `session` in one answer, its page `limit` messages long. (`takes`: this
-/// app brings a project's session home, so its box says that instead of Bring Changes.)
+/// Open a page of the session with its project and any landing at home.
 pub(crate) fn open_route(session: &str, limit: usize, had: Option<&kuvo_wire::page::Page>) -> String {
     // (Which page it has, so only what changed since is sent; a box from before sends it whole.)
     let since = had.map_or("", |had| &had.name);

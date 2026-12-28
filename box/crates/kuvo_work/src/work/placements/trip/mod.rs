@@ -302,7 +302,7 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
             }
             let meta = entry.metadata()?;
             bytes = bytes.checked_add(meta.len()).ok_or_else(pack::too_big)?;
-            pack::Budget::Copy.check(bytes)?;
+            pack::check_size(bytes)?;
             let mode = if cfg!(windows) {
                 "unknown"
             } else if pack::executable(&entry.path()) {
@@ -549,10 +549,9 @@ impl Snapshot {
             &manifest,
             manifest.bundle.then_some(bundle.as_path()),
             &payloads,
-            pack::Sending::Copy,
         )?;
         let built = pack::Built { id, size };
-        built.check(pack::Budget::Copy)?;
+        built.check()?;
         Ok(built)
     }
 }
@@ -582,7 +581,6 @@ fn receive_with_base(
         archive,
         &unpacked,
         &AtomicBool::new(false),
-        pack::Budget::Copy,
     )?;
     let manifest: pack::Manifest =
         serde_json::from_reader(fs::File::open(unpacked.join("manifest.json"))?)?;

@@ -609,7 +609,7 @@ pub(crate) fn register_start(
                 // (A rented computer on standby isn't away: a move there wakes it first.)
                 let standby = mover.sleeping_rental(&key);
                 let why = if let Some(name)=&project {Some((super::driver::in_project(name),"Works in a project"))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
-                    else if folder.is_some() && !starting_moves(&view, &key, accepted, lane) && !view.advertises(&peer.key,super::PROJECT_MOVES) {
+                    else if folder.is_some() && !starting_moves(&view, &key, accepted, lane) && !view.advertises(&peer.key,super::PROJECTS) {
                         Some((format!("{name} needs a newer version of Kuvo. It updates by itself."),"Needs a Kuvo update"))
                     }
                     else if let Some(why)=issue.as_ref() {

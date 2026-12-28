@@ -356,9 +356,6 @@ impl Placements {
         sending::awake(self.answer_pass(from, ask)).await
     }
     async fn answer_pass(&self, from: ComputerKey, ask: &Value) -> io::Result<Value> {
-        if !kuvo_peers::moves::project_moves() {
-            return Err(damaged());
-        }
         if let Some(value) = ask.get("tripStart") {
             let own = self.clone();
             let value = value.clone();
@@ -467,8 +464,8 @@ impl Placements {
                 return Err(damaged());
             }
             let _awake = kuvo_os::rental::enter().map_err(|_| unavailable())?;
-            pack::Budget::returning(&at)?.check(built.size)?;
-            built.check(pack::Budget::Copy)?;
+            pack::check_room(&at, built.size)?;
+            built.check()?;
             if !pack::valid_id(&built.id) {
                 return Err(damaged());
             }
@@ -482,7 +479,7 @@ impl Placements {
             let archive = loop {
                 let offset = std::sync::atomic::AtomicU64::new(done);
                 let result = self
-                    .pull_into(link(self)?, from, &staging, built, pack::Budget::Copy, |n, _| {
+                    .pull_into(link(self)?, from, &staging, built, |n, _| {
                         offset.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
                     })
                     .await;

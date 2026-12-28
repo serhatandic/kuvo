@@ -148,7 +148,7 @@ impl Copied {
     }
 
     async fn words(&self) -> String {
-        self.here.told_one("plc", true).await.unwrap()["shown"]["words"].as_str().unwrap_or_default().to_owned()
+        self.here.told_one("plc", true).unwrap()["shown"]["words"].as_str().unwrap_or_default().to_owned()
     }
 }
 
@@ -604,7 +604,7 @@ async fn a_submodule_with_something_in_it_is_never_taken_away() {
             assert!(copied.words().await.contains("would replace sub."), "{case}: {}", copied.words().await);
 
             std::fs::rename(copied.folder.join("sub"), copied.home.path().join("aside")).unwrap();
-            assert_eq!(copied.here.told_one("plc", true).await.unwrap()["shown"]["action"]["id"], "retry", "{case}");
+            assert_eq!(copied.here.told_one("plc", true).unwrap()["shown"]["action"]["id"], "retry", "{case}");
             let ended = if fast { copied.fast_forward().await } else { copied.refresh().await };
             assert_eq!(ended.current, Some(true), "{case}");
             assert_eq!(read(&copied.folder, "sub").as_deref(), file.then_some("theirs\n"), "{case}");

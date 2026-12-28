@@ -2120,6 +2120,31 @@ mod announced_tests {
     }
 
     #[test]
+    fn the_project_feature_replaces_one_name_in_the_announcement() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        view.served = include_str!("../../kuvo_protocol/FEATURES").lines().collect();
+        let announcement = |features: &[&str]| {
+            kuvo_wire::mail::Envelope(serde_json::from_value(json!({
+                "agents": {"features": features, "list": [], "computer": {"atWork": [], "asking": []}}
+            })).unwrap()).encode()
+        };
+        let starting = view.features();
+        assert!(starting.contains(&crate::moves::PROJECTS));
+        view.transfers = true;
+        view.agent_moves = true;
+        let mut names = view.features();
+        let now = announcement(&names);
+        assert_eq!(names.iter().filter(|&&name| name == crate::moves::PROJECTS).count(), 1);
+        // An unchanged announcement reuses its revision instead of repeating the directory.
+        assert_eq!(announcement(&view.features()), now);
+        names.retain(|&name| name != crate::moves::PROJECTS);
+        assert_eq!(now.len(), announcement(&names).len() + 17);
+        names.push("projects.bringBack");
+        assert_eq!(now.len() + 4, announcement(&names).len());
+    }
+
+    #[test]
     fn a_name_no_computer_reads_is_served_but_not_told() {
         let run = tempfile::tempdir().unwrap();
         let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;

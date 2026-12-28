@@ -504,7 +504,7 @@ impl Driver {
             return Err(unavailable());
         }
         if folder.is_some()
-            && !destination.is_some_and(|p| view.advertises(&p.key, super::PROJECT_MOVES))
+            && !destination.is_some_and(|p| view.advertises(&p.key, super::PROJECTS))
         {
             let name = listing::place_name(listing::name_of(&view.roster, &request.to));
             return Err(Refusal::new(
@@ -1059,7 +1059,7 @@ impl Driver {
             // After a restart the relay can connect before its first directory update.
             // Let the peer announce the transfer protocol before opening the folder link.
             if row.extra.contains_key("trip") && (!view.relay_connected
-                || !view.advertises(&key, super::PROJECT_MOVES)
+                || !view.advertises(&key, super::PROJECTS)
                 || !view.advertises(&key, crate::project_link::FEATURE)
                 || view.reach.away_since(&row.peer).is_some())
             {
@@ -1257,7 +1257,7 @@ impl Driver {
                 .await;
             return Ok(());
         }
-        if op == "drop" && given["project"] == true && stored.is_none() && super::project_moves() {
+        if op == "drop" && given["project"] == true && stored.is_none() {
             // The project can have arrived before any conversation was offered. Remember
             // giving it up even then, so a late offer can never reopen the trip.
             let receipts = Receipts::open(self.run_dir());
@@ -2454,7 +2454,7 @@ impl Driver {
             }
         }
         row.lane = lane;
-        if given["project"] == true && super::project_moves() {
+        if given["project"] == true {
             row.extra.insert("trip".into(), json!({"id":row.id}));
         }
         row.bundle = bundle.clone();
@@ -2687,7 +2687,7 @@ impl Driver {
         let project = manifest.extra.get("trip");
         let mut project_roots = Vec::new();
         let directory = if let Some(t) = project {
-            if !chat || !row.lane || !super::project_moves() {
+            if !chat || !row.lane {
                 return Err(io::Error::other(
                     "This computer needs a newer version of Kuvo.",
                 ));
@@ -3552,7 +3552,6 @@ fn check_chat(run: &Path, session: Value, native: bool) -> Result<Value, Refusal
     }
     if !is_chat
         && (!native
-            || !super::project_moves()
             || directory.is_none_or(|p| !p.is_absolute())
             || session.pointer("/metadata/kuvo/bot").is_some())
     {
@@ -4254,7 +4253,7 @@ async fn subject(
             sides.push(SideChat { model: self::model(&header), name: side_name(&header), id });
         }
     }
-    let folder = if kind == Kind::Chat && lane && super::project_moves() {
+    let folder = if kind == Kind::Chat && lane {
         let chats = chats_dir(run.parent().ok_or_else(unavailable)?);
         header
             .pointer("/location/directory")

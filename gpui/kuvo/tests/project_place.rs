@@ -68,7 +68,7 @@ fn over_composer(cx: &mut VisualTestContext, selector: &str) -> bool {
 
 fn project(state: &str, shown: Value) -> Value {
     json!({ "placement": "plc_1", "computer": "key_studio", "from": "key_stand_in", "directory": "/home/kuvo/website", "state": state,
-        "progress": null, "waiting": null, "error": null, "shown": shown, "env": { "found": [], "copied": false, "asked": false, "shown": null }, "changes": null, "bringBack": null })
+        "progress": null, "waiting": null, "error": null, "shown": shown, "env": { "found": [], "copied": false, "asked": false, "shown": null } })
 }
 
 #[gpui::test]
@@ -133,22 +133,14 @@ fn a_failed_placement_is_a_card_whose_try_again_asks_the_box(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn changes_on_the_other_computer_are_brought_back_from_a_line_which_then_names_the_branch(cx: &mut TestAppContext) {
+fn an_older_copy_says_where_its_files_stay_without_an_action(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, view, cx) = open(cx, stand_in.clone());
-    let mut placed = project("ready", json!({ "tone": "quiet", "words": "Studio changed 3 files in website", "short": "Studio changed 3 files in website", "card": false, "action": { "id": "bring_back", "label": "Bring Changes to MacBook Pro" } }));
-    placed["changes"] = json!({ "commits": 1, "files": 3 });
-    says(&stand_in, &view, Some(placed.clone()), cx);
-    assert!(shown(cx, "project-place") && !over_composer(cx, "project-place") && !shown(cx, "project-place-spinner"));
-    click(cx, "project-place-action");
-    assert_eq!(stand_in.project_calls(), vec![json!({ "route": "kuvo/projects/bring-back", "body": { "from": "key_studio", "directory": "/home/kuvo/website" } })]);
-    // Under way, then done: its own line, and the offer gone (its box drops it).
-    placed["shown"] = Value::Null;
-    placed["bringBack"] = json!({ "id": "bb_1", "state": "applying", "branch": null, "commits": 1, "files": 3, "error": null, "shown": { "tone": "working", "words": "Bringing the changes to MacBook Pro…", "short": "Bringing the changes to MacBook Pro…", "card": false } });
-    says(&stand_in, &view, Some(placed.clone()), cx);
-    assert!(shown(cx, "project-bring-back") && shown(cx, "project-bring-back-spinner"));
-    placed["bringBack"] = json!({ "id": "bb_1", "state": "done", "branch": "kuvo/website-dec-14", "commits": 1, "files": 3, "error": null, "shown": { "tone": "done", "words": "Brought to MacBook Pro: on the new branch kuvo/website-dec-14", "short": "Brought to MacBook Pro", "card": false } });
-    says(&stand_in, &view, Some(placed), cx);
-    assert!(shown(cx, "project-bring-back") && !shown(cx, "project-bring-back-spinner") && !over_composer(cx, "project-bring-back"));
-    assert!(!shown(cx, "project-place"));
+    says(&stand_in, &view, Some(project("ready", json!({
+        "tone": "quiet", "words": "This copy was made by an older version. Its files stay on Studio.",
+        "short": "Older copy", "card": false
+    }))), cx);
+    assert!(shown(cx, "project-place") && !over_composer(cx, "project-place"));
+    assert!(!shown(cx, "project-place-action") && !shown(cx, "project-place-spinner"));
+    assert!(stand_in.project_calls().is_empty());
 }

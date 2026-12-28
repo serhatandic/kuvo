@@ -92,7 +92,7 @@ pub struct Placed {
     #[serde(default)]
     pub files: std::collections::BTreeMap<String, String>,
     /// Local baselines for shared configuration. Never put these digests
-    /// in a pack request, a bring-back or the regular file deletion set.
+    /// in a pack request or the regular file deletion set.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_files: std::collections::BTreeMap<String, String>,
     /// Files of the person's here that the last refresh left as they are, where the source has its
@@ -157,15 +157,20 @@ pub struct Placement {
     /// The sessions here that work in it: what's sent to them waits while it isn't here yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<String>,
-    /// What's being brought back to the computer it came from, as it was when it was packed.
+    // COMPAT(2027-03-11): keep beta receipts intact when saving other placements.
+    #[serde(flatten)]
+    pub(super) beta: BetaReceipts,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BetaReceipts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bringing: Option<super::bring_back::Bringing>,
-    /// What was last brought back, as it was then.
+    bringing: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brought: Option<Placed>,
-    /// The last bring-back, as the computer it came from told it.
+    brought: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bring_back: Option<BringBack>,
+    bring_back: Option<Value>,
 }
 
 impl Placement {
@@ -201,55 +206,9 @@ impl Default for Kept {
     fn default() -> Self { Self { format_version: version(), placements: Vec::new() } }
 }
 
-/// Where bringing a placement's changes back stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BringState {
-    Fetching,
-    Applying,
-    Done,
-    Failed,
-}
-
-/// Why bringing changes back failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BringCode {
-    /// The computer it's on isn't answering.
-    #[serde(alias = "sandbox_away")]
-    ComputerAway,
-    NotARepository,
-    CopyFailed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BringFailure {
-    pub code: BringCode,
-    pub message: String,
-}
-
-/// What was done to a project on another computer, brought back to this one on a new branch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BringBack {
-    pub id: String,
-    pub state: BringState,
-    pub branch: Option<String>,
-    pub commits: u64,
-    pub files: u64,
-    pub error: Option<BringFailure>,
-}
-
-/// What changed in a placement on the computer it was put on, since it was placed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Changes {
-    pub commits: u64,
-    pub files: u64,
-}
-
 impl Placement {
-    /// As a client reads it: with what changed here since, and its words. `out`: files here that
-    /// couldn't go back in their place, by the folder they're in.
-    pub fn told(&self, changes: Option<Changes>, brought_current: bool, local: bool, out: &[(String, Vec<String>)], names: super::project_shown::Names<'_>) -> Value {
+    /// The placement and any files that couldn't go back in their place.
+    pub fn told(&self, local: bool, out: &[(String, Vec<String>)], names: super::project_shown::Names<'_>) -> Value {
         let mut told = serde_json::to_value(self).unwrap_or_default();
         if let Some(fields) = told.as_object_mut() {
             fields.remove("placed");
@@ -259,8 +218,7 @@ impl Placement {
             fields.remove("bringing");
             fields.remove("brought");
             fields.remove("bringBack");
-            fields.insert("changes".into(), serde_json::to_value(changes).unwrap_or_default());
-            let mut shown = super::project_shown::shown(self, changes.as_ref(), brought_current, names);
+            let mut shown = super::project_shown::shown(self, names);
             let mut choice = super::project_shown::env_shown(self, names);
             // Older clients always draw a checkbox for an env card, even
             // without an action. Give the destination the reason on its line.

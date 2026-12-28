@@ -25,7 +25,6 @@ pub(in crate::work::placements::trip) fn import_from(
         archive,
         &unpacked,
         &AtomicBool::new(false),
-        pack::Budget::Copy,
     )?;
     let manifest: pack::Manifest =
         serde_json::from_reader(fs::File::open(unpacked.join("manifest.json"))?)?;

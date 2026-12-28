@@ -308,7 +308,7 @@ struct State {
     queues: HashMap<String, Vec<Value>>,
     /// Each session's project being put on another computer, as its page carries it (`project`).
     placed: HashMap<String, Value>,
-    /// What was asked of placements and bring-backs (`kuvo/projects/…`), in order: `{route, body}`.
+    /// What was asked of placements (`kuvo/projects/…`), in order: `{route, body}`.
     project_calls: Vec<Value>,
     /// The projects a session can start in on each other computer, by its key, as this box lists
     /// them (`kuvo/projects/startable`); one not listed is away.
@@ -5746,11 +5746,6 @@ impl StandIn {
                     Some(projects) => answer(200, json!({ "projects": projects })),
                     None => answer(503, json!({ "message": "That computer isn’t answering." })),
                 }
-            }
-            ("POST", ["kuvo", "projects", "bring-back"]) => {
-                state.project_calls.push(json!({ "route": route, "body": body }));
-                answer(202, json!({ "bringBack": { "id": "bb_1", "state": "fetching", "branch": null, "commits": 0, "files": 0, "error": null,
-                    "shown": { "tone": "working", "words": "Bringing the changes to MacBook Pro…", "short": "Bringing…", "card": false } } }))
             }
             ("POST", ["kuvo", "sessions", session, "delivery"]) => {
                 let owner = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());

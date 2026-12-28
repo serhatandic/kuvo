@@ -475,13 +475,12 @@ fn combining_shows_itself_and_waits_with_try_again_where_it_cant(cx: &mut TestAp
     assert!(shown(cx, "landing-combining"));
 }
 
-/// An older computer still says its changes could come as a branch: they're named, and that way of
-/// bringing them isn't offered beside the new one.
+/// COMPAT(2027-03-11): a page from 105 can still include the retired action.
 #[gpui::test]
-fn an_older_computers_changes_are_named_without_bring_changes(cx: &mut TestAppContext) {
+fn an_older_computers_changes_are_named_without_a_branch_action(cx: &mut TestAppContext) {
     let said = |id: &str| json!({
         "placement": "plc_1", "computer": "key_studio", "directory": "/home/kuvo/website", "state": "ready",
-        "shown": { "tone": "quiet", "words": "Studio changed 3 files in website", "short": "Studio changed 3 files in website", "card": false, "action": { "id": id, "label": "Bring Changes" } },
+        "shown": { "tone": "quiet", "words": "Studio changed 3 files in website", "short": "Studio changed 3 files in website", "card": false, "action": { "id": id, "label": "Old action" } },
     });
     let stand_in = stand_in(Some(alone()));
     stand_in.set_project(SESSION, Some(said("bring_back")));

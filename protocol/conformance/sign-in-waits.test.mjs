@@ -921,7 +921,7 @@ for (const accepts of [false, true]) test(accepts
   for (const box of [source,dest]) {
     const root = box.agents.root;
     standInCodex(root,{signedIn:"chatgpt"});
-    Object.assign(box.env,{KUVO_TEST_PROJECT_MOVES:"1",CODEX_HOME:path.join(root,".codex"),KUVO_CODEX_ROOT:root});
+    Object.assign(box.env,{CODEX_HOME:path.join(root,".codex"),KUVO_CODEX_ROOT:root});
     write(path.join(box.home,"agents/accounts.json"),JSON.stringify([{formatVersion:1},{kind:"codex",id:"account2",label:"Work"}]));
     write(path.join(work(box),"fixture"),"empty");
   }

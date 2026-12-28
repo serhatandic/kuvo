@@ -749,6 +749,13 @@ either 0 or 2,000 ordered IDs (`carrying_batch_order_costs_one_flag_regardless_o
 A source refuses a move to an incompatible computer locally. There is no extra round trip
 or traffic while a conversation waits.
 
+A full announcement spends 17 JSON bytes on `moves.projects`, replacing a
+21-byte feature name. `the_project_feature_replaces_one_name_in_the_announcement`
+measures the four-byte saving before compression. With no other computers,
+the publisher sends nothing. With a peer on beta 105 or later, an unchanged
+announcement reuses its revision. The initial empty move list is unchanged
+and has no repeat timer. Idle project moves add zero bytes.
+
 For a project, a refused agent check returns the position of the conversation in the
 request. The source resolves that to the selected session without another message.
 `a_refusal_returns_one_position_even_for_thousands_of_conversations` measures 10 extra

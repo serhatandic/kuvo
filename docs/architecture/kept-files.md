@@ -145,7 +145,6 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/put-away/` | by others | — | The worktree is brought back, or 30 days after its conversation is gone |
 | `box/kept-files/` | by others | — | The person takes them |
 | `box/packs/` | by others | — | A day |
-| `box/bring-backs/` | by others | — | It's brought back |
 | `box/subagents-v1.json` | whole | 2 MB | They're removed in Settings |
 | `box/legacy-opencode-subagents-v1/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/adopted-from/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
@@ -156,7 +155,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/projects.json` | whole | 512 KB | The project is removed |
 | `box/asks-counted.json` | whole | 256 KB | 8 days |
 | `box/{conversation-compaction,conversation-compaction-bots,conversation-compaction-sessions}.json` | whole | 256 KB | The choice is taken back |
-| `box/{folders,git,instructions,instructions-unreadable,kuvo-updates,model-names,models,opencode,opencode-projected-mcp-v1,pages,permissions,permissions-later,time-zone,whats-new,work-queue-preferences,bring-backs}.json` | whole | 256 KB | Kuvo's folder: there's one |
+| `box/{folders,git,instructions,instructions-unreadable,kuvo-updates,model-names,models,opencode,opencode-projected-mcp-v1,pages,permissions,permissions-later,time-zone,whats-new,work-queue-preferences}.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `box/{agents-update-themselves,approval,work}.json` | whole | 256 KB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/{projects-tidied,defaults-added,global-adopted,opencode-projected-v1,opencode-subagents-archived-v1,rehome}` | one each | 64 KB | Kuvo's folder: there's one |
 | `config/` | by others | — | The person's own |
