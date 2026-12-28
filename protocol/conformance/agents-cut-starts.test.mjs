@@ -397,6 +397,7 @@ for (const [name, agent] of Object.entries(agents)) for (const [step, first] of 
       // Its sender never had an answer, and asks once more: it's known.
       const known = await here.send(message, words);
       assert.equal(known.status, 200, known.text);
+      // A second dispatch could reach the agent after the sender got its receipt.
       await delay(500);
       assert.equal(here.heard(words), 1, here.told());
     });
@@ -417,6 +418,7 @@ for (const [name, agent] of Object.entries(agents)) {
     await here.answered(message);
     await until(() => here.heard(words), () => "The agent never had it.\n" + here.told(), 30000);
     await until(async () => !(await here.waiting()).length, () => "It's still in the queue.\n" + here.told());
+    // Watch both prompts for a late duplicate after the queue empties.
     await delay(1500);
     assert.deepEqual([here.heard(words), here.heard(after)], [1, 1], here.told());
   });
@@ -456,6 +458,7 @@ for (const [name, agent] of Object.entries(agents)) for (const step of ["start-h
     await fixture.start();
     await until(() => here.heard(words) > 0, () => "The agent never had it.\n" + here.told(), 30000);
     await until(async () => !(await here.waiting()).length, () => "It's still in the queue.\n" + here.told());
+    // A recovered wake must stay at one delivery even after the queue empties.
     await delay(2000);
     assert.equal(here.heard(words), 1, here.told());
   });

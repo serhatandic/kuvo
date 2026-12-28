@@ -3335,6 +3335,7 @@ test("a child answer Codex failed and can't be read back goes again in the same 
     // (Its holder tells it Codex's failure again.)
     const soon = await codex.replyForm(parent, form.id, { db: "SQLite" });
     assert.equal(soon.status, 503, soon.text);
+    // Retry only after the 1500 ms doubt period. An earlier probe is itself another answer.
     await new Promise((resolve) => setTimeout(resolve, 1600));
     const later = await codex.replyForm(parent, form.id, { db: "SQLite" });
     assert.equal(later.status, 200, later.text);
@@ -3353,6 +3354,7 @@ test("a child answer Codex never replied to goes again in the same words, in tim
     await cut;
     await codex.start();
     write(path.join(codex.root, "codex-withhold-history"), "");
+    // The unanswered send must age past the same 1500 ms period across the restart.
     await new Promise((resolve) => setTimeout(resolve, 1600));
     const later = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
     await until(() => starts().length === 2, "The answer never went again.");

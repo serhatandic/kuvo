@@ -95,6 +95,7 @@ test("usage goes to another computer when it's looked at there, and says so unti
   await settled("lab", 140);
 
   // Nobody looks: nothing is said, whatever is used.
+  // Let both screens pass the 45 s viewing period before measuring the full quiet interval.
   await delay(50_000);
   said.length = 0;
   used(boxes.lab, 7);
@@ -113,6 +114,7 @@ test("usage goes to another computer when it's looked at there, and says so unti
   // Still in reach for the relay, but it says nothing: awaited for a while, then how old its figures are.
   process.kill(runs.lab.child.pid, "SIGSTOP");
   try {
+    // Reading during the first 45 s would keep the screen open and Lab's last answer current.
     await delay(46_000);
     let last;
     await until(async () => { last = await look("studio"); return last.computerNotes && !last.updatingComputers; }, () => `never said Lab is silent: ${JSON.stringify(last.updatingComputers)}`, 150_000, 1000);
@@ -216,6 +218,7 @@ test("an idle minute with thirty pages of Insights waiting costs nothing", { tim
       return [own.length, own.reduce((sum, frame) => sum + frame.bytes, 0)];
     });
   };
+  // Bill a whole minute without opening the screen, even if the first frame never comes.
   await delay(60_000);
   const idle = count();
   t.diagnostic(`closed, 60s, Studio and Lab [frames, bytes] ${JSON.stringify(idle)}`);

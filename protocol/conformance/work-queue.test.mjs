@@ -141,8 +141,10 @@ test("an idle Work Queue parks until a new item needs numbering", { timeout: 300
       return read.sequence > before && read;
     }, "the owned resident didn't report timer counts");
   };
-  await new Promise(resolve => setTimeout(resolve, 500));
+  // The queue has answered a read. Start counting at the first fresh report after that read.
   const before = await sample();
+  assert.ok(Number.isSafeInteger(before.timers["work-queue.exchange"]), "missing Work Queue timer counter");
+  // An empty queue should stay parked for the whole interval, even across periodic wake-ups.
   await new Promise(resolve => setTimeout(resolve, 4500));
   const after = await sample();
   assert.equal(after.timers["work-queue.exchange"], before.timers["work-queue.exchange"],
@@ -2047,6 +2049,7 @@ test("the files of open items follow the main once, and a removal brings the oth
       } finally { allow(); }
     };
   };
+  // In each direction count late copy traffic too, after the handover itself has succeeded.
   await handOver(member, lab, studio, studioKey, (await member("GET", "kuvo/setup")).json, small.id, delayCopy(lab, labProcess));
   await new Promise(resolve => setTimeout(resolve, 13000));
   const back = bytes();
@@ -2057,6 +2060,7 @@ test("the files of open items follow the main once, and a removal brings the oth
   // (A hand-over says one short thing without a name itself, 192 bytes of it.)
   for (const { Studio, Lab } of [back, again]) assert.ok(Studio + Lab < 250, JSON.stringify([back, again]));
 
+  // The unchanged queue has a separate budget of zero bytes for a full minute.
   await new Promise(resolve => setTimeout(resolve, 60000));
   t.diagnostic(`A minute with nothing changed, all that's said of the queue: ${JSON.stringify(said)}`);
   assert.deepEqual(bytes(), { Studio: 0, Lab: 0 });
