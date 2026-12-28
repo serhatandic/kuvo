@@ -417,7 +417,8 @@ impl RunManager {
         let source = rec.source;
         let path = rec.source_path.clone();
         let account = self.bots.inner.account.clone();
-        let plan: Plan = tokio::task::spawn_blocking(move || super::read::read(source, &path, &account))
+        let zone = super::schedules::zone(&self.bots);
+        let plan: Plan = tokio::task::spawn_blocking(move || super::read::read(source, &path, &account, &zone))
             .await
             .map_err(|_| "Couldn’t read its files — its folder may have moved or is unreadable.".to_owned())??;
         let mut bot = plan

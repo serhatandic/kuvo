@@ -13,6 +13,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
 
+- When you bring bots over, each asks only for its own and shared keys. Daily schedules on the hour come over, and Kuvo tells you if a time zone would change a routine.
+- Bringing a bot over again picks up schedule changes without duplicating wake-ups or undoing your edits.
+- The Grok Bot export instructions now include daily, weekday and weekly routines and simple cron schedules.
 - Sign In tells you when it will install the agent on that computer first.
 - If your computer interrupted a check for an installed agent, Kuvo checks again when you send a message.
 - After a restart, a provider set up in OpenCode’s settings can take messages without asking you to sign in again. If a model is gone, Kuvo asks you to choose another.

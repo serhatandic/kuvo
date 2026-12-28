@@ -67,6 +67,9 @@ pub(super) fn chips(bot: &BotPlan, standing: Standing) -> Vec<String> {
 /// The quiet line under a new bot's chips, only when it's needed: "2 Vault keys · 1 left out".
 /// Channels are left out for now (listed only under Details as skipped).
 pub(super) fn note(bot: &BotPlan, standing: Standing) -> Option<String> {
+    if bot.wake_changes.review_time {
+        return Some("A time differs from an earlier import. Updating replaces the schedule in Kuvo.".into());
+    }
     if standing != Standing::New {
         return None;
     }
@@ -237,9 +240,9 @@ pub(in crate::bots) fn schedule(every: &str) -> String {
 /// bot it was brought over as has it already.
 pub(super) fn item(i: &super::Item) -> Value {
     let mut v = json!({"id":i.id,"kind":i.kind,"name":i.name,"state":i.state,"reason":i.reason});
-    if let Content::Wake { every, note, .. } = &i.content {
-        let note: String = note.chars().take(300).collect();
-        v["detail"] = json!(format!("{} · {}", schedule(every), note.trim()));
+    if let Content::Wake(routine) = &i.content {
+        let note: String = routine.note.chars().take(300).collect();
+        v["detail"] = json!(format!("{} · {}", schedule(&routine.every), note.trim()));
     }
     if i.have {
         v["have"] = json!(true);
@@ -456,7 +459,7 @@ mod tests {
 
     fn read(source: super::super::Source, name: &str) -> super::super::Plan {
         let account = tempfile::tempdir().expect("account");
-        super::super::read::read(source, &fixture(name), account.path()).expect("read")
+        super::super::read::read(source, &fixture(name), account.path(), &jiff::tz::TimeZone::UTC).expect("read")
     }
 
     #[test]
